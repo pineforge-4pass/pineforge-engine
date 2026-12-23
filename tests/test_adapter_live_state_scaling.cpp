@@ -53,8 +53,8 @@
 //   - the straddle WITH recording (INT21's residual, finding (c)): each read
 //     folded every bracket family's working tail, and the cycle's first legs
 //     kept every later member in it, erased or not -- 0.15 / 1.67 / 23.5 s at
-//     1k / 4k / 16k bars. BracketRoster now parks the erased members behind a
-//     retained one, so the fold reads what is retained;
+//     1k / 4k / 16k bars. The roster then parked the erased members behind a
+//     retained one, so the fold read what was retained; the roster has gone since;
 //   - a position held all run whose exit is cancelled and re-placed every bar
 //     at a moving level (INT21's finding (b)): a cancelled leg keeps its
 //     lifecycle target, so K1 held one row per bar for the whole cycle and

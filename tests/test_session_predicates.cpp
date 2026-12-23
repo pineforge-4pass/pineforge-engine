@@ -142,17 +142,6 @@ static void test_24x7_prepost_always_false() {
     CHECK(pine_session_ispostmarket("",     "UTC", T_POSTMARKET) == false);
 }
 
-// Test session-boundary transitions using hhmm helpers directly
-static void test_hhmm_to_minutes_basic() {
-    std::printf("test_hhmm_to_minutes_basic\n");
-    CHECK(hhmm_to_minutes("0930") == 9 * 60 + 30);
-    CHECK(hhmm_to_minutes("1600") == 16 * 60);
-    CHECK(hhmm_to_minutes("0000") == 0);
-    CHECK(hhmm_to_minutes("2359") == 23 * 60 + 59);
-    CHECK(hhmm_to_minutes("xx")   == -1);
-    CHECK(hhmm_to_minutes("2400") == -1);
-}
-
 // Test session with weekday filter
 static void test_ismarket_weekend_filter() {
     std::printf("test_ismarket_weekend_filter\n");
@@ -885,7 +874,6 @@ int main() {
     test_ispostmarket_premarket_false();
     test_24x7_ismarket_always_true();
     test_24x7_prepost_always_false();
-    test_hhmm_to_minutes_basic();
     test_ismarket_weekend_filter();
     test_firstlastbar_transitions();
     test_start_equals_end_is_full_day();

@@ -1,5 +1,7 @@
+#include <pineforge/na.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <vector>
@@ -18,15 +20,55 @@ struct Chart final : source::PineStrategyHost {
         opens.push_back(bar.timestamp);
         if (opens.size() == 1) {
             next = pine_time_offset(bar.timestamp, -1, "", "", "", 0, false);
-            direct = scheduler_.next_source_bar(0).has_value();
+            direct = scheduler_.retained_input_is_chart();
         } else {
             prior = pine_time_offset(bar.timestamp, 1, "", "", "", 0, false);
         }
     }
 };
+
+// Every bar handed in for the chart is one of its bars, also without minutes.
+// Only Tuesday and Thursday have some here, and Friday has no bar at all.
+bool bars_without_minutes() {
+    struct Days final : source::PineStrategyHost {
+        std::vector<std::int64_t> opens, next, prior;
+        void on_source_bar(const Bar& bar) override {
+            opens.push_back(bar.timestamp);
+            next.push_back(pine_time_offset(bar.timestamp, -1, "", "", "", 0, false));
+            prior.push_back(pine_time_offset(bar.timestamp, 1, "", "", "", 0, false));
+        }
+    } host;
+    constexpr auto day = 24 * 60 * minute;
+    const std::vector<std::int64_t> opens{4 * day, 5 * day, 6 * day, 7 * day, 9 * day};
+    std::vector<Bar> chart;
+    for (const auto open : opens) chart.push_back({10, 10, 10, 10, 1, open});
+    const Bar minutes[] = {{10, 10, 10, 10, 1, opens[1] + 9 * 60 * minute},
+                           {10, 10, 10, 10, 1, opens[3] + 9 * 60 * minute}};
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_session("24x7");
+    if (host.set_chart_bars(chart.data(), static_cast<int>(chart.size())))
+        host.run(minutes, 2, "1", "1D", true);
+    if (!host.last_error().empty() || host.opens != opens) {
+        std::cerr << "NOT COMPARED: expected 5 daily bars and no error, got " << host.opens.size()
+                  << " bars and '" << host.last_error() << "'\n";
+        return false;
+    }
+    bool same = true;
+    for (std::size_t i = 0; i < opens.size(); ++i) {
+        // Behind the last bar the calendar tells the next day.
+        const auto next = i + 1 < opens.size() ? opens[i + 1] : opens[i] + day;
+        const auto prior = i ? opens[i - 1] : na<std::int64_t>();
+        if (host.next[i] == next && host.prior[i] == prior) continue;
+        same = false;
+        std::cerr << "FAIL: bar " << i << " of the chart: expected next/prior " << next << '/' << prior
+                  << ", got " << host.next[i] << '/' << host.prior[i] << '\n';
+    }
+    return same;
+}
 }  // namespace
 
 int main() {
+    if (!bars_without_minutes()) return 1;
     // A chart step spans all the minutes in one bar, even with an inferred input clock.
     Bar bars[10];
     for (int i = 0; i < 10; ++i) bars[i] = {10, 10, 10, 10, 1, start + i * minute};

@@ -204,7 +204,7 @@ public:
         if (t == at(8, 1, 0) || t == at(8, 5, 0) || t == at(8, 9, 0) || t == at(9, 1, 0)
             || t == at(9, 5, 0)) {
             strategy_cancel_all();
-            strategy_close("", "cleanup", kNaN, kNaN, false);
+            strategy_close_all("cleanup");
         }
     }
 

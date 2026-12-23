@@ -1,0 +1,6 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_open_fee_reads)
+    pineforge_add_unit_test(test_open_fee_reads)
+    list(APPEND TEST_SOURCES test_open_fee_sums)
+    pineforge_add_unit_test(test_open_fee_sums)
+endif()

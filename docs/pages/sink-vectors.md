@@ -4,7 +4,8 @@
 `pf-report-sink/v1` readers. Its Python test stream `valid.pfsink` covers all
 seven record kinds:
 E (equity), T (trade), O (output values), V (output event), K (constants),
-X (trace) and H (state hash).
+X (trace) and H (state hash). They are for the text form. The binary form,
+[the result file](@ref result_file), has small files of its own.
 
 | Stream or manifest | Expected files |
 | --- | --- |
@@ -37,7 +38,7 @@ fields from the writer and the sink request:
 | `run_id` | Caller identifier from `--run-id`, default empty, passed to the native sink descriptor (`docker/run_json.py:6007`, `docker/run_json.py:7310`, `src/report_sink_writer.cpp:228`). |
 | `engine` | Compiled `PINEFORGE_VERSION_STRING` (`src/report_sink_writer.cpp:262`); the reader validates it as a string (`docker/pf_sink.py:183`). |
 | `records` | Ordered descriptors for record kinds enabled in that run (`src/report_sink_writer.cpp:230`, `docker/pf_sink.py:188`). |
-| `records[].type` | One-character record kind (`src/report_sink_writer.cpp:236`, `docker/pf_sink.py:190`). |
+| `records[].type` | One-character record kind (`tables` at `src/report_sink_format.hpp:108-116`, `docker/pf_sink.py:190`). |
 | `records[].fields` | Positional column names (`src/report_sink_writer.cpp:244`, `docker/pf_sink.py:205`). |
 | `records[].types` | Matching wire types, including nullable `?` suffixes (`src/report_sink_writer.cpp:244`, `docker/pf_sink.py:205`). |
 | `records[].units` | Matching column units, or empty strings when unspecified (`src/report_sink_writer.cpp:244`, `docker/pf_sink.py:205`). |

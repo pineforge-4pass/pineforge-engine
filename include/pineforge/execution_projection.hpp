@@ -27,11 +27,12 @@ struct AccountEffectProjection {
     // then add initial_capital_. Do not sum rows first or regroup.
     double realized_balance = 0.0;
     // All paid costs on the projected resulting open book, including a
-    // prospective opening lot's allocated current-ticket share. 0 when empty.
+    // prospective opening lot's allocated current-ticket share. 0 when empty,
+    // but for what rounded shares leave in the one sum of a ten-digit run.
     double remaining_entry_cost = 0.0;
-    // Start from realized_balance; add each resulting lot's marked pnl minus
-    // its paid remaining entry cost in roster order at fill.price. Do not
-    // subtract opening cost twice.
+    // realized_balance plus what each resulting lot makes at fill.price less its paid
+    // cost, in roster order; in ten digits plus the resulting position's profit from its
+    // average price, less remaining_entry_cost. Do not subtract opening cost twice.
     double marked_equity = 0.0;
     // 0 if projected book empty. Else the live position_cycle_seq_ when
     // survivors remain. If would_open from flat or after emptying the old

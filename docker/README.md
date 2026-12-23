@@ -75,9 +75,30 @@ default: no separate limit in the new runtime, 4,096 in the previous one.
 `strategy_get_run_warnings` getter returns a nonempty list of objects with
 `code` (string) and `args` (object). It includes
 `request_timeframe_not_multiple` with `input_tf`, `requested_tf` and `sec_id`,
-and preserves unknown warning codes and their arguments. Older libraries and
+and `request_bars_not_loaded` with `symbol`, `requested_tf`, `input_tf`, `sec_id` and
+`hint`: a request finer than every bar the run was given, whose value is `na` and whose
+array is empty. To give such a request its bars, pass a CSV of finer bars with
+`--aux-security-feed` and its timeframe with `--aux-security-input-tf`; the
+container looks for none by itself. The harness
+preserves unknown warning codes and their arguments. Older libraries and
 runs without warnings keep the earlier report shape and bytes. These warnings
 do not enter sink records or fingerprints.
+
+`quantity_step_missing` appears once if the strategy defaults to a percent of
+equity or a cash amount after overrides and the run has no quantity step.
+`args.default_qty_type` is `"percent_of_equity"` or `"cash"`. Without a step,
+sizes keep six significant digits and can differ from the chart. Give the
+instrument's step in the `--syminfo` JSON file, for example `{"mincontract":0.001}`
+or `{"mincontract":1}` for whole units. An explicit `qty_step` takes precedence.
+
+`bars_outside_named_hours` appears once if an intraday chart bar opens
+outside the session on a trading day. `args.session` gives the hours the
+run used. A chart with bars before the open or after the close gives
+`session` in the `--syminfo` JSON file the hours the chart covers and sets
+`session_kind` to `extended`, for example
+`{"session":"0400-2000","session_kind":"extended"}`: a day then begins with
+the first early bar, and early and late bars count in a requested daily
+value. Setting `extended_hours` alone does not do this.
 
 The marker records the checked host profile and successful native admission.
 It is not independent OS jail proof or a fresh backend query at report time;
@@ -94,6 +115,11 @@ the inherited stream N. The launcher supplies and drains that endpoint;
 Python closes its owned descriptor before publishing the success document.
 The new fields do not change sink records, receipts or fingerprint versions.
 
+With `--report-sink-format 2` the stream, or the file of `--report-sink PATH`,
+is a [result file](../docs/pages/result-file.md) instead: the same rows in small
+binary blocks, and behind them the success document itself. The document names
+the file's rows and check sum in `report_sink`, for a stream too.
+
 ## Run
 
 ```bash
@@ -103,13 +129,17 @@ docker run --rm \
   pineforge > report.json
 ```
 
+A container started with `--read-only` needs a folder on a disk, because a run
+writes its temporary files there and refuses a folder in memory such as
+`--tmpfs /tmp`. Add `--mount type=volume,dst=/var/tmp -e TMPDIR=/var/tmp`.
+
 Mount points (provide exactly one of `strategy.pine` / `strategy.cpp`):
 
 | Host path        | Container path        | Required | Notes                             |
 | ---------------- | --------------------- | :------: | --------------------------------- |
 | `strategy.pine`  | `/in/strategy.pine`   | preferred | PineScript v6 source; transpiled in-container |
 | `strategy.cpp`   | `/in/strategy.cpp`    | back-compat | Pre-transpiled PineForge translation unit (used only if no `.pine`). Must pass the bundled codegen allowlist. The host must set `PINEFORGE_STRATEGY_CPP_SHA256` to the SHA-256 of those exact bytes unless `PINEFORGE_ALLOW_UNATTESTED_CPP=1` (local trust only; a hosted caller must never set it). |
-| `ohlcv.csv`      | `/in/ohlcv.csv`       | yes      | `timestamp,open,high,low,close,volume` |
+| `ohlcv.csv`      | `/in/ohlcv.csv`       | yes      | `timestamp,open,high,low,close,volume`, or TradingView's "Download chart data" file as it is: `time` (UNIX seconds, or dates with a time and an offset) in place of `timestamp`. Without a volume (an empty cell, or no such column) a bar's `volume` is na; TradingView writes the column only when the volume is shown on the chart |
 
 The entrypoint copies mounted C++ into its work directory. It verifies that
 copy against the host's digest, checks it with the same allowlist used for
@@ -192,7 +222,7 @@ is authoritative.
 | `--aux-security-feed`, `--aux-security-input-tf` | Nonempty `PINEFORGE_AUX_SECURITY_FEED`, `PINEFORGE_AUX_SECURITY_INPUT_TF`, in that order; both or neither |
 | `--symbol-feeds` | Nonempty `PINEFORGE_SYMBOL_FEEDS` |
 | `--max-symbol-feeds` | `PINEFORGE_MAX_SYMBOL_FEEDS` is set, including empty or `0` |
-| `--tv-compat`, `--max-inventory-bytes` | Compatibility flag when `PINEFORGE_TV_COMPAT` is exactly `1`, `true`, `yes` or `on`; then the inventory value when `PINEFORGE_MAX_INVENTORY_BYTES` is set, including empty or `0`. Neither flag is forwarded on the compile-guard branch; the runner reads those settings from the inherited environment when the flags are absent |
+| `--max-inventory-bytes` | `PINEFORGE_MAX_INVENTORY_BYTES` is set, including empty or `0`. The flag is not forwarded on the compile-guard branch; the runner reads the setting from the inherited environment when the flag is absent |
 | `--report-sink-fd`, `--run-id` | Corresponding `PINEFORGE_REPORT_SINK_FD`, `PINEFORGE_RUN_ID` is set; empty strings are retained |
 | `--bench`, `--warmup`, `--repeats` | `PINEFORGE_BENCH` is `1`, `true`, `yes` or `on`; warmup/repeats use `PINEFORGE_WARMUP`/`PINEFORGE_REPEATS`, with unset or empty values defaulting to `3`/`20` |
 | `--report-policy`, window arguments | Nonempty `PINEFORGE_REPORT_POLICY`, followed by each nonempty `PINEFORGE_WINDOW_START_MS`, `PINEFORGE_WINDOW_END_MS`, `PINEFORGE_PREROLL_BARS`, `PINEFORGE_FED_START_MS` as `--window-start-ms`, `--window-end-ms`, `--preroll-bars`, `--fed-start-ms` |
@@ -209,8 +239,10 @@ default of its flag (`--limit-ta-lookback` and so on). The engine also reads `PI
 `TMPDIR`, `PF_SCRATCH_ARENA_FD`, `PF_SCRATCH_ARENA_BYTES`,
 `PF_SCRATCH_ARENA_JAILED`, `PF_SCRATCH_WINDOW_BYTES`,
 `PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES`, `PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES`,
-`PINEFORGE_WORK_FILE_LIMIT_BYTES`, `PINEFORGE_MEMORY_LIMIT_BYTES`, `PINEFORGE_MEMORY_RECORD`,
-`PATH` and locale settings. Build mode exports or clears none of them.
+`PINEFORGE_WORK_FILE_LIMIT_BYTES`, `PINEFORGE_WORK_FILES`, `PINEFORGE_CLOSED_TRADES`,
+`PINEFORGE_MEMORY_LIMIT_BYTES`, `PINEFORGE_MEMORY_RECORD`, `PATH` and locale settings. Build mode
+exports or clears none of them, with one exception: when `PINEFORGE_WORK_FILES` is `memory`, the
+entrypoint and the compiler use `/dev/shm` as their `TMPDIR`. Phase 2 needs no such change.
 
 Preserve stdin and the inherited descriptors. Stdout carries the JSON report;
 stderr carries diagnostics. If `PINEFORGE_REPORT_SINK_FD` is set,
@@ -242,11 +274,11 @@ descriptor contract. Each refusal is status 4, `run_request_invalid`, option
 their channel behavior.
 
 No forbidden environment name may be introduced in phase 2. None of these
-twelve `forbidden_flags` may be added to its argv:
+eleven `forbidden_flags` may be added to its argv:
 `--report-channel`, `--terminal-status-fd`, `--report-max-bytes`,
 `--diagnostic-max-bytes`, `--channel-wall-ms`, `--channel-stall-ms`,
 `--post-exit-drain-ms`, `--stop-grace-ms`, `--planned-sink-bytes`,
-`--attempt-id`, `--host-attestation-fd`, `--test-only-host-attestation-fd`.
+`--attempt-id`, `--host-attestation-fd`.
 Build mode checks every argv token, including option values, against these
 flags, including the `--flag=value` form. A matching token is refused with
 status 4, `run_request_invalid`, option `arguments`, naming that token;
@@ -291,8 +323,8 @@ A wrapper needing the entrypoint's mapping must apply it itself, after
 interpreting its launcher's own outcomes and signals.
 
 Phase 2 reads the library, CSV chart and generated source named in
-`artifacts`, the bound inventory when present, syminfo and symbol-feed
-indexes when requested, and the CSVs those indexes name. The manifest hashes
+`artifacts`, syminfo and symbol-feed indexes when requested, and the CSVs
+those indexes name. It does not read a bound inventory. The manifest hashes
 the library, compiled source and bound inventory as left by phase 1.
 `artifacts.ohlcv.sha256` is null: the CSV mount is read during phase 2 and is
 not hashed by the build. `artifacts.request_feed_inventory` is null when no
@@ -307,7 +339,8 @@ Phase 2 must finish before the caller removes these files. Engine writes go
 to stdout, the inherited report descriptor when selected, and temporary
 report-sink, report-replay and command-store files under `TMPDIR` (otherwise
 `/tmp`); `PINEFORGE_COMMAND_SCRATCH_DIR` can select a separate command-store
-directory. The entrypoint passes no named report-output, replay-output or
+directory. With `PINEFORGE_WORK_FILES=memory` they lie in memory and need no directory.
+The entrypoint passes no named report-output, replay-output or
 spill-directory flags. Provide writable scratch and sink destinations
 separately from the read-only build directory.
 
@@ -412,9 +445,10 @@ child-subreaper support; an unavailable mechanism is a usage refusal.
 channel (`--report-channel supervised/v1 --terminal-status-fd M ...`, or the
 environment names listed in its module docstring). It is OFF by default: with
 no channel option or variable set, `run_json.py` behaves exactly as before. It
-is **not yet host-attested**: an ordinary invocation refuses with
-`run_isolation_unavailable{reason:"policy"}` before starting a producer, and
-only an explicit test attestation can run it. For now the full report needs an
+is **not yet host-attested**: every invocation refuses with
+`run_isolation_unavailable{reason:"policy"}` before starting a producer. What
+follows holds once a host can attest its isolation; until then only the tests of
+this repository run it. The full report needs an
 external sink descriptor; the internal snapshot handoff is pending. It does not
 forward the host run-quota marker, so it refuses to start when any variable
 whose name starts with `PF_RUN_QUOTA_` is set.
@@ -437,8 +471,7 @@ with the members `schema`, `version`, `contract`, `attempt_id`, `invocation`,
 refusals and expired graces name their parameter there. Each entry of `limits`
 (including `post_exit_drain_ms` and `stop_grace_ms`) reports `requested`,
 `granted` and `effective`, with `effective` null for an unlimited dimension.
-`complete` stays false while the native execution domain is not measured empty,
-so a test-attested run records `complete: false`.
+`complete` stays false while the native execution domain is not measured empty.
 
 Sink validation. Unjailed runs validate the native sink in file mode with an
 optional cap. Under the jailed profile the validator runs in provisional stdout
@@ -447,7 +480,11 @@ mode with a positive bound: `--planned-sink-bytes`
 run is refused before launch when neither exists. The supervisor holds up to
 that bound in memory until the validator exits 0 with a complete receipt, so an
 operator who sets a very large report allowance on a jailed profile lets the
-supervisor grow to that size.
+supervisor grow to that size. `--container-memory-limit` holds it to a share, `report_channel_limit` of the plan.
+A result file (`--report-sink-format 2`) is
+validated in the same way. It has the report in it, so whoever sets
+`--planned-sink-bytes` counts the whole file; in the text form the report was
+never part of the sink.
 
 ### Transpile only (Pine → C++, no backtest)
 
@@ -531,35 +568,79 @@ An invalid value is refused like `--report-sink-fd` (entrypoint exit 4), and the
 ### Instrument metadata (`PINEFORGE_SYMINFO`)
 
 `PINEFORGE_SYMINFO` (the harness's `--syminfo`) names a JSON file holding the
-instrument's metadata, either a flat object or `{"syminfo": {...}}`; an object
-with extra keys (for example a full instrument record) can be passed as is, keys
-other than those the harness recognizes are ignored. The harness prepares
-the setter arguments before applying them. The flat catalog fields are lot
-metadata, `series_origin_ms`, `mintick`, `pointvalue`, `timezone`, `session`
-and `session_kind`. On the chart `session` gives the local trading hours.
+instrument's metadata, either a flat object or `{"syminfo": {...}}`. A full
+instrument record can be passed as it is: every text and every number in it is a
+field of the chart's market, `type`, `currency` and `volumetype` as much as
+`sector` or `employees`. A script reads each by its name, and the engine works
+with those it knows. The harness prepares
+the setter arguments before applying them. The fields with a rule of their own are lot
+metadata, `series_origin_ms`, `mintick`, `variable_tick_size`, `pointvalue`,
+`timezone`, `session`, `session_kind`, `regular_hours`, `extended_hours`,
+`session_holidays`, `session_corrections`, `currency_rates`, `country`, `tickerid`
+and `pro_name`; under any other name `null`, `true`, `false`, an empty text, a list
+and an object set nothing.
+On the chart `session` gives the local trading hours. Hours without days mean Monday to Friday; a market that trades at the weekend names its days, `1700-1600:1234567`, or uses `24x7`.
 `session_kind` sets `syminfo.session` to `regular` (default) or `extended`
 through `strategy_set_syminfo_string`.
-A full instrument record may also contain `type`, `ticker`, `tickerid`, `currency`,
-`basecurrency`, `description` and `volumetype`; these catalog fields are ignored.
+
+`type` is the kind of market, the word that a script reads in `syminfo.type`. Every
+market of a crypto exchange, spot, perpetual or index, is `"crypto"`. A commodity that
+is traded as a CFD is `"cfd"`. Everything else is written as its own kind: `"stock"`,
+`"fund"`, `"dr"` (a depositary receipt), `"futures"`, `"forex"` or `"index"`. So
+`syminfo.type == "crypto"` is true for a perpetual contract, too. Without `type` a
+script reads `"crypto"`.
+
+`tickerid` is the symbol with its exchange, for example `"EXCHANGE:TICKER"`. A script
+reads it in `syminfo.tickerid`, what stands before the first colon in `syminfo.prefix`
+and what stands behind it in `syminfo.ticker`. A `ticker` in the file counts over
+that. Without either a script reads `"UNKNOWN"` in `syminfo.ticker`.
+
+`session_holidays` lists the symbol's days off and `session_corrections` its days
+with other hours. For a US share over November and December 2025:
+
+```json
+{"type": "stock", "mintick": 0.01, "timezone": "America/New_York", "session": "0930-1600",
+ "session_holidays": [20251127, 20251225],
+ "session_corrections": [[20251128, "0930-1300"], [20251224, "0930-1300"]]}
+```
+
+Give both lists for all of the run, or neither. Without a list a day ends with
+its last bar; on the types `"crypto"`, `"forex"` and `"cfd"` a day that stops early
+shows its daily value with the first bar of the next trading day instead.
+A list is a timetable: the days that it names end at their own
+time, and all others at the usual one. A short day that the list leaves out
+shows its daily value with the first bar of the next trading day, and no longer
+with its own last bar. The warning `request_ended_next_day` counts the days whose
+value came that late.
+
+`variable_tick_size` is for a market whose price step grows with the price, such
+as Korean and Taiwanese shares. It takes TradingView's table as one text: a step,
+the price up to which it applies, the next step, and so on, and last the step
+above the highest of these prices, for example
+`"0.01 10 0.05 50 0.1 100 0.5 500 1 2500 5"`. Without the table a run takes
+`mintick` for the only step.
 
 `scripts/run_strategy.py --runner docker` sends the remaining by-name numeric
 settings in a separate `syminfo_metadata` object. For example:
 
 ```json
-{"qty_step":0.25,"_pineforge_runner_syminfo":{"strings":{"currency":"USD"}},"syminfo_metadata":{"account_currency_fx":1.25,"series_origin_ms":1704067200000,"chart_ema_na_warmup":0}}
+{"qty_step":0.25,"_pineforge_runner_syminfo":{"strings":{"currency":"USD"}},"syminfo_metadata":{"account_currency_fx":1.25,"series_origin_ms":1704067200000}}
 ```
 
 The image passes each convertible value to `strategy_set_syminfo_metadata`
 in object order, like ctypes. The example supplies a scalar FX rate, then
-declares an origin, then turns chart EMA warmup off. The same transport works
+declares an origin. The same transport works
 for fundamental fields and indexed calendar days. An omitted object adds no
 settings. Null and nonnumeric values are skipped; zero is a setting.
-`pricescale` and `minmove` belong here as well. A script reads them as
+A setting of an earlier version that is no longer one stops the run with
+`setting_rejected`, `reason` `removed`; the message says what to give instead.
+`pricescale` and `minmove` can stand here or in the record itself. A script reads them as
 `syminfo.pricescale` and `syminfo.minmove`, and the engine takes its price
 steps from them. Leave them out and a script reads `na`; the converter then
 notes each read with `PF-W1520`.
-The runner puts explicitly requested type and string overrides inside
-`_pineforge_runner_syminfo` (`type` and `strings`, respectively).
+The runner puts its type and its other texts inside
+`_pineforge_runner_syminfo` (`type` and `strings`, respectively), the only place
+where an older image reads them. They count over the same fields of the record.
 They use `strategy_set_syminfo_type` and `strategy_set_syminfo_string`.
 The current reader acknowledges this object with `runner-syminfo/v1`.
 Libraries without these optional exports continue without those fields and
@@ -609,11 +690,15 @@ for both runners to agree.
   and the report, fingerprint included, is what it was before these keys were
   supported, apart from
   `elapsed_seconds` (and, with `--bench`, the timing samples). `mintick`,
-  `pointvalue`, `timezone`, `session` and `type` are not recorded. A supplied
-  `session_kind` is recorded in `applied_runtime.syminfo`.
+  `pointvalue`, `timezone` and `session` are not recorded. Every other text and
+  number of the record is, under its own name.
   Raw metadata calls are recorded under `applied_runtime.syminfo.syminfo_metadata`
   as `[name, value]` pairs so that the fingerprint retains their order. Nonfinite
   doubles are recorded as `"nan"`, `"inf"` or `"-inf"`.
+- Without a `mintick` (or a `variable_tick_size`, or `pricescale` with `minmove`) a run counts prices in steps of
+  0.01. When one of the first 1,000 chart bars has a price between two of those
+  steps, the screen (stderr) says once which price and which `mintick` to give,
+  and the report has `/diagnostics/price_step_not_given`.
 
 - `series_origin_ms` declares the open time in epoch
   milliseconds of the **first bar of the series the reference ran on**,
@@ -624,25 +709,14 @@ for both runners to agree.
   applies nothing: existing behaviour, report and fingerprint are unchanged.
   A library without `strategy_set_syminfo_metadata` fails with
   `strategy_library_incompatible`, as for `mincontract`.
-- Declaring this origin enables `security_range_start_na_warmup`: every
-  `request.security` series starts at the first whole bucket opening at or
-  after the origin, plain security expressions stay `na` until the first
-  completed higher-timeframe bar, and an EMA inside a `request.security`
-  expression is `na` for its first `length - 1` inputs and then SMA-seeded.
-  An undeclared run is not without this everywhere. A request feed that
-  holds a bar before the run's first chart bar is taken as evidence that the
-  run is a window inside longer history. A request of the chart's timeframe
-  or a coarser one then starts at the first chart bar (a requested bar the
-  feed shows already in progress there is left out), and an EMA inside it
-  has the same warmup, counted in requested bars. Every other undeclared
-  request seeds its EMA from its first input: a run without a request feed,
-  a request feed that starts at or after the first chart bar, a request
-  finer than the chart, `request.security_lower_tf`, a request of another
-  symbol and a request whose timeframe changes from bar to bar. Declaring
-  the origin also
-  switches the chart EMA warmup back on when a raw key had switched it off.
-  The low-level raw keys remain available; a raw key set afterwards wins for
-  its context.
+- Declaring this origin also dates the requested series: every
+  `request.security` series starts at midnight UTC of the origin's date,
+  unless `security_range_start_ms` names another start. Without a
+  declaration it starts at midnight UTC of the first loaded chart bar's date,
+  and a weekly or monthly bar counts from the first day of its period. A plain
+  security expression stays `na` until the first completed higher-timeframe
+  bar, and an EMA inside a `request.security` expression is `na` for its first
+  `length - 1` inputs and then SMA-seeded, whether or not an origin is declared.
 - The chart EMA warmup needs no declaration. With no metadata at all a chart
   `ta.ema`, and the EMAs embedded in `ta.macd`, `ta.kc` and `ta.tsi`, follow
   TradingView's rule: `na` until `length` inputs exist, then their simple
@@ -653,28 +727,21 @@ for both runners to agree.
   constant-length top-level calls before the first bar of a batch run with
   no named timeframe, no bar magnifier and no stream. Both give the same
   series. It depends neither on `series_origin_ms` nor on the
-  `request.security` warmup.
-- The raw key `chart_ema_na_warmup` set to `0` through
-  `strategy_set_syminfo_metadata` switches that rule off on purpose: a chart
-  EMA then starts from its first input and is never `na`, as every run did
-  before the rule became the default. It is for a feed that starts later
-  than the series the reference ran on and should not wait `length` bars for
-  a value. The runner carries this key in `syminfo_metadata`.
-- To declare the origin without the `request.security` warmup, set
-  `series_origin_ms` and then the raw key `security_range_start_na_warmup`
-  to `0` through `strategy_set_syminfo_metadata`: `request.security` is as
-  an undeclared run has it. A flat `series_origin_ms` supplied on its own
-  enables that warmup.
+  `request.security` warmup, and no setting turns it off: a bar whose EMA
+  must have a value needs `length - 1` bars of the feed before it.
+- The raw key `security_range_start_ms` in `syminfo_metadata` starts the
+  requested series elsewhere than on the origin's date, for example with the
+  first loaded bar when the feed also holds bars from before the origin.
   `scripts/run_strategy.py`, the corpus driver, declares the first computed
   bar that a TradingView export records (`rangeProvenance.returnedRange.from`
   or `range.returned.from` in its `metrics.json`) as `series_origin_ms`. When
-  the loaded chart feed starts on that bar and no auxiliary or native request
-  feed or pinned request data (`PINEFORGE_REQUESTS_ROOT`) is attached, it
-  writes no `security_range_start_na_warmup`, so the run gets the warmup the
-  origin enables, as any caller that declares its origin does. Otherwise it
-  follows the origin with `security_range_start_na_warmup` set to `0`. A
-  probe's own `chart_ema_na_warmup`, `security_range_start_na_warmup` or
-  `series_origin_ms` wins, and the loaded feed is left as it is.
+  the loaded chart feed starts on that bar, it writes no
+  `security_range_start_ms`, so the requested series start on the origin's
+  date, as for any caller that declares its origin. When the feed starts
+  elsewhere, or when pinned request data (`PINEFORGE_REQUESTS_ROOT`) is the
+  only request feed, it gives the time of the first loaded bar. A probe's own
+  `security_range_start_ms` or `series_origin_ms` wins, and the loaded feed
+  is left as it is.
 - A flat origin declaration echoes `{"series_origin_ms": <v>}` in
   `applied_runtime.syminfo` and `fingerprint.provenance.runtime`. Once the
   first fed chart bar is known, it also carries `series_origin_first_bar_ms`
@@ -683,8 +750,19 @@ for both runners to agree.
   offsets. A later origin is also accepted and adds the typed warning
   field `"series_origin_warning": "origin_after_first_bar"`.
   A wrong declared origin gives wrong values; the declaration does not
-  recover missing history. This option has no defined meaning in live runs
-  and must not be set there.
+  recover missing history. A live run reads it the same way
+  (`--syminfo series_origin_ms=<v>`): the script starts with the first bar that
+  opens at or after it.
+- `currency_rates` lists the rates between two currencies: for an account in
+  another currency than the symbol's, and for the script's own conversions.
+  [Its form, and which rate counts when](../docs/pages/configuration.md#rates-between-any-two-currencies).
+  Each pair goes to `strategy_set_currency_rate_series`, and
+  `applied_runtime.syminfo.currency_rates` records its `from` and `to`, the number
+  of `points` and `effective_values_sha256`, the hash of its times and rates.
+  A list of another form, and a pair that the engine refuses (one currency twice,
+  times that don't rise, a rate that isn't above 0), fail with `syminfo_unreadable`,
+  `args.reason` `value_type`; a library without the function fails with
+  `strategy_library_incompatible`. Absent, `null` or empty applies nothing.
 
 `docker/run_json.py` is vendored: pineforge-release copies it from the engine tag
 at every release, so the metadata handling (`mincontract`, `series_origin_ms`)
@@ -752,8 +830,8 @@ docker run --rm \
   pineforge > report.json
 ```
 
-- A symbol key is the exact string the script passes at run time, exchange
-  prefix and suffix included: `BINANCE:ETHUSDT`, `ETHUSDT` and
+- A symbol key is the string the script passes at run time, exchange prefix and
+  suffix included, in any letter case: `BINANCE:ETHUSDT`, `ETHUSDT` and
   `BINANCE:ETHUSDT.P` are three symbols. For `input.symbol` it is the input's
   value (its default, or the `PINEFORGE_INPUTS` override). A string naming the
   chart's own market reads the chart when the chart's syminfo sets `tickerid` and
@@ -762,7 +840,7 @@ docker run --rm \
   whole minutes as a bare integer (`"240"`, never `"4h"`), else `<n>D|W|M|S`;
   a bare `D`/`W`/`M`/`S` is folded to `1D`/`1W`/`1M`/`1S`. A request at
   `timeframe.period` (or `""`) reads the feed at the chart's timeframe.
-- A feed is a CSV like `ohlcv.csv` (`timestamp,open,high,low,close,volume`; an
+- A feed is a CSV like `ohlcv.csv` (`timestamp,open,high,low,close,volume`, or TradingView's file; an
   empty volume is a symbol that publishes none), paths relative to the index.
   Each bar's close is its open plus the timeframe (calendar months for `M`),
   right for a 24x7 symbol; give a session-bound symbol a `time_close` column
@@ -770,18 +848,19 @@ docker run --rm \
   chart's first bar are delivered as history on it; bars after its last are
   never read. A header-only feed installs the symbol without bars: its requests
   read na on every bar (a symbol with no bars in the window).
-- `syminfo` is the symbol's catalog object, flat or `{"syminfo": {...}}`. Its
-  `type`, `country`, `timezone`, `session`, `trading_hours`, `currency`, `mintick` and `pointvalue` are set as the
-  symbol's facts, which `syminfo.*` reads inside the request; `tickerid` is set
-  as its `canonical` fact, which no `syminfo.*` reads, and the optional `pro_name` as its `pro_name` fact: a key whose `pro_name` is itself is the listing a request of its bare ticker, written in the key's own letter case, reads, and an entry without `pro_name` installs no such fact, as before (the chart's own `tickerid` and `pro_name` go to the engine too); other keys are ignored.
+- `syminfo` is the symbol's catalog object, flat or `{"syminfo": {...}}`. As for the
+  chart, every text and every number in it, and in a `syminfo_metadata` object inside it, is a
+  fact of the symbol, which `syminfo.*` reads inside the request; `tickerid` is set
+  as its `canonical` fact, which no `syminfo.*` reads, and the optional `pro_name` as its `pro_name` fact: a key whose `pro_name` is itself is the listing a request of its bare ticker reads, and an entry without `pro_name` installs no such fact, as before (the chart's own `tickerid` and `pro_name` go to the engine too).
   Inside the request `syminfo.tickerid` is always the key and `syminfo.ticker`
-  the key after its last `:`. `mintick` and `pointvalue` take positive finite
-  numbers. Each reads NaN if omitted, even if the chart has a value.
+  the record's `ticker`, or without one what stands behind the first `:` of its
+  symbol. `mintick` and `pointvalue` take positive finite numbers. Every number
+  reads NaN if omitted, even if the chart has a value.
   Missing string facts read empty.
-- For a requested symbol, use `"session": "regular"` for the kind and
-  `"trading_hours": "1700-1600"` for the local hours. `24x7` means all day.
-  Without `trading_hours`, the clock reads `session` as before. A kind alone
-  starts the day at local midnight. A schedule in `session` still works.
+- As for the chart, `"session": "1700-1600"` gives the symbol's local hours, `24x7` for all day, and
+  `"session_kind": "regular"` or `"extended"` their kind. Any other text in either fails the run.
+  Without hours the symbol's day starts at local midnight, and a request of minutes or hours that
+  reads `session.ismarket` or another `session` flag fails the run: code `symbol_metadata_rejected`.
 - Merge rule (TradingView's): with `lookahead` off a chart bar reads the latest
   requested bar whose close is at or before the chart bar's close; with it on,
   the latest that opened at or before the chart bar's open. A missing requested
@@ -789,23 +868,23 @@ docker run --rm \
 - Symbol and total feed counts default to no limit. `--max-symbol-feeds N`
   (`PINEFORGE_MAX_SYMBOL_FEEDS`) applies N to both counts; unset or `0` means
   unlimited. `--max-inventory-bytes N` (`PINEFORGE_MAX_INVENTORY_BYTES`) applies
-  the same rule to inventory bytes in both the binder and runner. Empty,
-  negative and non-integer values are usage errors. `--tv-compat`
-  (`PINEFORGE_TV_COMPAT=1`) opts into defaults of 256 symbols/feeds and 8 MiB
-  inventory from the runner's one compatibility set; explicit limits,
-  including `0`, win. The chart must be its
-  own input (`PINEFORGE_SCRIPT_TF` unset or equal to the input timeframe), else
-  the run fails with `request.security of another symbol needs the chart's own
-  bars as input; input '<i>' aggregated to chart '<s>' is not supported`. The run
+  the same rule to inventory bytes in the binder; the runner reads none. Empty,
+  negative and non-integer values are usage errors. `PINEFORGE_TV_COMPAT` is
+  gone: the entrypoint refuses it (exit 2) and names
+  [the settings in its place](../docs/pages/public-contract.md#removed_options).
+  The chart can be its own input or be cut from finer bars
+  (`PINEFORGE_SCRIPT_TF` above the input timeframe): the merge goes by the chart
+  bar's own times either way. The run
   is historical only. Each feed is a full pass of its request's expression over
-  its bars. `request.security_lower_tf` on another symbol reads no feed.
+  its bars. `request.security_lower_tf` on another symbol reads its feed too: the
+  bars that close inside each chart bar.
 - A feed must be at the timeframe it serves. Nothing aggregates another
   symbol's bars: the engine looks a feed up by the exact symbol string and
   timeframe, and `strategy_set_symbol_feed` installs the bars as given. A `240`
   feed does not serve a `D` request, and a `1` feed serves only a request at
   `1`, so give each requested timeframe its own bars.
 - Series-length TA windows keep their full history by default. Set `PINEFORGE_LIMIT_TA_LOOKBACK` to cap
-  them at N bars back; a length of N + 1 fits. `PINEFORGE_TV_COMPAT=1` selects 15,000 when it is not set.
+  them at N bars back; a length of N + 1 fits. TradingView's cap is 15,000.
 - A script's arrays, matrices and maps end where TradingView's end. `PINEFORGE_LIMIT_ARRAY_ELEMENTS`,
   `PINEFORGE_LIMIT_MATRIX_ELEMENTS` and `PINEFORGE_LIMIT_MAP_PAIRS` set another end:
   [one table](../docs/pages/memory-management.md#memory_script_ends) has the three ends and settings.
@@ -814,7 +893,7 @@ docker run --rm \
 - An index or feed the harness cannot install (for example: not JSON, a bad
   timeframe spelling, two feeds at one timeframe, a CSV without `close`,
   timestamps that do not strictly increase, a close after the next bar's open,
-  a non-positive `mintick`, exceeding an explicit or compatibility feed limit,
+  a non-positive `mintick`, exceeding a feed limit that was set,
   a library without the setters,
   a feed the engine refuses)
   fails the run before it starts: one line
@@ -894,7 +973,7 @@ failure keeps the existing `fingerprint: null` behavior, including a recorded
 output block when recording succeeded; an invalid output manifest instead
 produces the structured failure line and no partial report.
 
-The engine catches run errors (TF mismatch, unsupported emulation flags,
+The engine catches run errors (TF mismatch, an unsupported request,
 unknown-input-TF, etc.) into `strategy_get_last_error()` and, with the
 1.4.0 runtime, its code/args getters. The failure line below describes both
 the coded form and the earlier text-only form. The container exits `4`
@@ -988,8 +1067,9 @@ of that API (`strategy_settings_api_version`, `strategy_create_checked`,
 of it is refused before any setter (`strategy_library_incompatible`, `reason`
 `settings_api_mismatch`). A library with none of it keeps the legacy setters,
 which accepted some settings, ignored others and already failed some with
-text-only errors. The six measured requests illustrate this change; they
-are not an exhaustive list of refusals.
+text-only errors; its report says for each setting that the library does not
+tell it (see [Backtest fingerprint](#backtest-fingerprint)). The six measured
+requests illustrate this change; they are not an exhaustive list of refusals.
 
 The checked setters enforce the declared settings before the run, so send
 values the strategy declares:
@@ -1188,116 +1268,50 @@ integers outside the product safe-integer domain, unpaired surrogates
 (invalid I-JSON / UTF-8), and object keys that collide after `str.__str__`
 normalization (duplicate normalized JSON names).
 
-Legacy declaration normalization runs before hashing and does not evaluate C++
-expressions or perform C++ name lookup. The source scanner certifies only the
-producer subset emitted from Pine during this run. The entrypoint records that
-internal fact as `codegen.transpiled_from_pine`; generated-looking C++, comments
-and caller assertions do not establish origin. A supplied C++ source requires
-a unique supported native receipt row that agrees on type, default and effective
-value without coercion before an input can be certified. Strategy settings also
-require a unique supported native row agreeing on type and effective value.
-Without that confirmation the row is `foreign_unverified_source`. Existing
-scanner refusals still apply, and native duplicate titles retain their reason
-and distinct-input count. The scanner is not a general C++ certification parser.
-For supplied C++, `strategy_get_effective_settings` belongs to the strategy
-translation unit, so its native receipt is self-attested rather than independent
-verification.
+`strategy` and `inputs` hold what the strategy library itself tells: the harness
+asks it with `strategy_get_effective_settings` (see
+[checked settings](../docs/checked-settings.md)). Of the C++ file only the digest
+is recorded; no setting is read from its text. The entrypoint records in
+`codegen.transpiled_from_pine` whether it translated the Pine script during this
+run; generated-looking C++, comments and caller assertions do not establish
+origin. For supplied C++, `strategy_get_effective_settings` belongs to the
+strategy translation unit, so its native receipt is self-attested rather than
+independent verification.
 
-The translation unit is read lexically: comments, ordinary and prefixed string
-and character literals and raw string literals (`R"delim(...)delim"`, with
-`u8R`/`uR`/`UR`/`LR`) are delimited exactly. Code context excludes preprocessor
-lines and every conditional group except the first branch of
-`#ifdef PF_SETTINGS_API_VERSION` after the `checked_settings.hpp` include
-(the macro is defined in `pineforge.h`, so this include order is a proxy for
-the producer's layout) and
-the `#ifdef` branch and the `#else` branch of
-`#ifdef PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1` (its request of another symbol).
-The recognized directives are
-`#include <pineforge/...hpp>` or a bare standard header, a `#define` line
-identical to one the producer emits (its replacement list included),
-`#error` and conditionals; the producer's leading-comma macros
-`PF_PINE_TIME_SESSION_DAY_ARGS` and `PF_VWAP_SESSION_ANCHOR_ARGS` are invoked
-only as `NAME(syminfo_.timezone, syminfo_.session)`;
-any other directive or invocation of those macros, mismatched brackets, a quote
-continuing a number (the producer emits no digit separators), a line splice anywhere, a backslash outside a literal
-(a universal-character name), a digraph, or a relied-on name used other than
-the producer does (`std` and `checked_settings` only qualifying, `pineforge`
-only qualifying or in `using namespace pineforge;`) leaves no row of that unit
-certified.
-
-| Relied-on token | Recognized form (anything else refuses) |
-|---|---|
-| Getter call | One of `get_input_int`, `_int64`, `_double`, `_bool`, `_string`, `_source`, in code context, after an expression token or a producer C-style cast `(int)`, `(double)`, `(int64_t)` (the cast is not part of the input), as `name("title", default)` with an unprefixed literal title and exactly one default argument, and not in a spelling that can declare a local of that name (after a
-statement-level comma or one inside `for`/`if`/`switch`/`while` parentheses,
-or wrapped only in parentheses after `>` or a statement-initial name). Every other `get_input_*` occurrence (other casts included) refuses the unit. A getter call inside a recognized macro invocation (the producer's macros and listed standard-library spellings such as `assert`; a replacement list may drop or repeat the argument) is never certified: its title is `macro_argument`. This list does not cover arbitrary toolchain macros. |
-| Title | The producer's narrow-literal escapes, decoded to the native first-NUL identity. When the getters of one title disagree on getter type or default, or a getter sits in a security-guard branch that the other branch does not repeat (a guard without its own `#else`, whose implicit empty branch runs no getter, counts as not repeating), the native receipt arbitrates: a supported row whose type and default (each parsed by its own type) match exactly one distinct pair certifies that pair; otherwise `ambiguous_binding` (`unsupported_default` when no getter's default is readable at all). Never first-wins. |
-| Numeric/bool/string default | A decimal literal (optional sign), `true`/`false`, or a plain or `std::string("...")` literal. |
-| Symbolic numeric default | Exactly one file-scope `[static] const\|constexpr int NAME = <decimal int32>;`, and every other occurrence in this closed list of pure reads: a whole getter default; the metadata default `{"title", "enum", ::pineforge::checked_settings::number(NAME),`; `auto _pna_l = (NAME);` or `auto _pna_r = (NAME);` (the na-aware relational temporaries); `(__switch_val_<n> == NAME) {` (the switch lowering). Any other occurrence, in any position, refuses. The value also needs a supported native receipt row that agrees. |
-| Source default | `_src_<selector>_` for a selector in the native vocabulary `open high low close volume hl2 hlc3 ohlc4 hlcc4`, recorded as the selector; that identifier may otherwise appear only before `.`. An override is certified only when it is such a selector; anything else (the native getter falls back) is refused, never echoed. |
-| Native receipt row | Compared independently, each side parsed by its own declared type: the receipt `type` must be the getter's (`int`/`enum`, `int`, `float`, `bool`, `string`, `source`), and a supported row's default and effective value must equal the certified ones exactly. |
-| strategy() default | One parameterless `GeneratedStrategy()` constructor whose top-level statements are, outside any conditional except the adapter hooks, one `pineforge::source::PineStrategyConfig cfg{};` declaration first, `cfg.<field> = <rhs>;` assignments to the producer's 13 members (`margin_long`,
-`margin_short` and `src_series_active` are recognized but not provenance), and
-one final `configure_pine_strategy(cfg);` (besides the producer's adapter
-hook calls, nothing else may stand in the constructor). Pre-R4-C `<field>_ = <rhs>;` member writes are refused: nothing establishes which member they reach. Numbers are decimal literals (integers within the native `int` width), booleans `true`/`false`, and enums `static_cast<int>(QtyType::NAME)`, `QtyType::NAME` (likewise `CommissionType`) or the index `0`-`2`, where every occurrence of `QtyType`/`CommissionType` in the unit is followed by `::` and a canonical member. |
-
-An input whose default cannot be proved stays in the fingerprint with its
-declared `type`, `default: null`, `value: null`, and this explicit refusal:
+A library without the checked settings API cannot be asked. Its run goes, and
+the fingerprint says for each setting that the library does not tell it. Each of
+the ten strategy() parameters is `null` in `strategy`, with its record under
+`strategy_resolution`, and `inputs` has one row for each input the run gave:
 
 ```json
-"resolution": {
-  "status": "unresolved",
-  "reason": "ambiguous_binding",
-  "raw_default": "Side__long_"
+"Fast Length": {
+  "type": "unknown",
+  "default": null,
+  "value": null,
+  "resolution": {
+    "status": "unresolved",
+    "reason": "foreign_unverified_source",
+    "raw_default": null
+  }
 }
 ```
 
-Here `null` means unresolved, not a claimed native value. The raw token is the
-actual declared default expression. Its applied input value remains the original
-wire string, even when an override was provided; the applied key set and top-level
-wire echoes are unchanged. Unknown inputs also remain strings. A strategy()
-default refused the same way is `null` in `strategy`, with its record under
-`strategy_resolution`, unless an applied override sets the field and satisfies
-the origin/receipt rule (the override is then the effective value). When a literal or comment context cannot be
-delimited at all, every applied input key is an `unknown` row with `value: null`
-and an `unsupported_binding` refusal (`raw_default: null`), and every strategy()
-default is refused. The refusal is part of the canonical token and digest, so
-these cases retain a fingerprint.
+Here `null` means not told, not a claimed native value. What the run gave stays
+under `applied` as the text it was given; the top-level wire echoes are
+unchanged. The records are part of the canonical token and digest, so these
+reports retain a fingerprint. Regenerate the strategy with the paired codegen
+and engine to obtain the values.
 
-| Reason | Refused class |
+| Reason | When a setting has it |
 |---|---|
-| `foreign_unverified_source` | Supplied C++ has no unique supported native receipt confirming the row; source appearance cannot establish producer origin. Applied values keep their wire strings. |
-| `ambiguous_binding` | An identifier with an occurrence outside its one recognized declaration and the closed read list (shadows, local declarators, other script-body uses); getters of one title (or security-guard branches) that disagree where the receipt does not pick exactly one; or disagreement with the native receipt's type, default or value, for inputs and for strategy() values alike. |
-| `duplicate_title` | On the legacy-settings path, the native receipt lists the title more than once with two or more distinct (type, default) pairs, compared as written: several inputs share it, so no single value belongs to the title. The record adds `"distinct_native_inputs"`, the number of distinct pairs. Takes precedence over every other input reason on that path. |
-| `macro_argument` | A getter of the title sits inside a macro argument (see "Getter call"). |
-| `unsupported_binding` | No recognized declaration, an unrecognized lexical or preprocessor context, an unrecognized getter-family token, an undelimitable literal or comment, or an unrecognized strategy() constructor flow. |
-| `unsupported_default` | Unrecognized default expressions, definitions, numeric spellings/ranges, source expressions, enum spellings outside the canonical vocabulary and non-`true`/`false` booleans; no expression is evaluated to guess a value. |
-| `unsupported_override` | A source override outside the native selector vocabulary. |
-| `receipt_unavailable` | A symbolic default without a usable, supported native settings receipt row. |
+| `foreign_unverified_source` | The library does not confirm the setting: it has no checked settings API, or it comes from supplied C++ and says itself that it cannot honour this input. `raw_default` holds the default it names, `null` where it names none; an applied value keeps its wire string. |
 
-Conservative refusal includes valid C++ forms outside the recognized producer
-subset. Every concrete scalar the resolver knows (a recognized literal, an
-emulated legacy override, or a numeric value in the native receipt) passes the
-unchanged numeric/Unicode domain checks above before any refusal (a receipt
-integer is parsed by its own type, leading zeros included): an
-out-of-domain value keeps its existing refusal (no fingerprint), and `null` never
-erases it. A malformed checked receipt or a non-canonical checked source selector
-also makes the complete fingerprint `null`. The checked-settings path
-rejects a receipt with any repeated title as ambiguous and likewise emits
-`fingerprint: null`, even if the backtest itself succeeds; it does not emit
-the legacy path's per-title duplicate record.
+A malformed checked receipt or a non-canonical checked source selector makes the
+complete fingerprint `null`. A receipt with any repeated title is ambiguous and
+likewise gives `fingerprint: null`, even if the backtest itself succeeds.
 For the demonstrated repeated-title script, giving the two inputs distinct
 titles is the source-derived remedy and is expected to restore the
-checked-path fingerprint. The retained sample did not execute the renamed
-variant. An unresolved legacy row can still belong to a non-null
-fingerprint; the two cases are different.
-
-`run_json_codes_test.py` retains six recorded pre-release fingerprints
-(`BASE_FINGERPRINTS`). These checks cover the specific certified values and
-resolution records in those examples; changed reasons or counts also change
-the fingerprint, because those fields are hashed.
-Those pins do not assert fingerprint equality with released 1.3.0: the
-release adds typed values and explicit uncertainty, and build/version inputs
-also differ.
+fingerprint. The retained sample did not execute the renamed variant.
 
 Decode the token to inspect the canonical provenance JSON:
 
@@ -1313,10 +1327,16 @@ directly (for example `base64 -d | shasum -a 256`).
 | Code | Meaning |
 | ---: | ------- |
 |  `0` | Success — JSON report, C++ in transpile-only mode, or empty stdout after a build-only run |
-|  `2` | Missing input mount, or a mounted `strategy.cpp` refused by attestation or the allowlist (one `run_request_invalid` line on stdout for either C++ refusal) |
+|  `2` | Missing input mount, a setting refused at the start (one auxiliary feed variable without the other, or `PINEFORGE_TV_COMPAT`), or a mounted `strategy.cpp` refused by attestation or the allowlist (one `run_request_invalid` line on stdout for either C++ refusal) |
 |  `3` | Copy of `strategy.cpp`, `g++` compile or selected inventory binding failed, including a stop by a limit the host applied (no cause is inferred) |
 |  `4` | Backtest aborted at runtime, a compile guard refused its settings or stopped compilation, or a build-only request or manifest failed |
 |  `5` | Transpile failed (unsupported Pine construct or syntax error) |
+
+When the C++ was written by the converter (from a `strategy.pine`) and the
+compiler names an error, the lines under `[pineforge] compile failed` say that
+this is a fault of PineForge, quote the compiler's first `error: ` line and say
+where to report it. A limit of the host that makes the compiler name an error
+gets the same lines. A mounted `strategy.cpp` gets none of them.
 
 ## Smoke test
 
@@ -1332,8 +1352,8 @@ docker run --rm \
 
 ## Notes
 
-- Linux-only image (Debian bookworm-slim). Run on macOS / Windows via
-  Docker Desktop or any other amd64/arm64 OCI runtime.
+- Linux-only image (Debian 13, trixie). Run on macOS / Windows via Docker Desktop
+  ([how](https://github.com/pineforge-4pass/pineforge-release#on-windows-and-on-a-mac)) or any other amd64/arm64 OCI runtime.
 - The image bundles `libeigen3-dev` for the matrix-typed PineScript
   surface, even when your strategy does not touch it; `<Eigen/...>`
   must resolve at compile time because `<pineforge/engine.hpp>`

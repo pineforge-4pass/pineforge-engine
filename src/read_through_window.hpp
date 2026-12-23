@@ -14,13 +14,6 @@ inline std::size_t window_payload_bytes(std::size_t rows, std::size_t width) noe
         ? rows * width : 0;
 }
 
-// The constructor seams still express payload bytes. Charge the shared
-// cache's complete lines as well, without shrinking the old payload default.
-inline ReadThroughCachePolicy window_cache_policy(std::size_t page_size,
-                                                  std::size_t payload_bytes) noexcept {
-    return CacheCapacity::from_payload(page_size, payload_bytes).for_page(page_size);
-}
-
 // Bridge a throwing positional reader to the shared status boundary. Keep
 // the original exception, including its typed code/arguments/errno. Contexts
 // have stable owner addresses; no cache pointer escapes this copy-out port.

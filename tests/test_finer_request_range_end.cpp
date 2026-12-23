@@ -22,7 +22,6 @@ public:
         configure_pine_strategy(config);
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
-        set_syminfo_metadata("series_end_ms", range_end);
     }
 
     void configure_security_evaluators() override {

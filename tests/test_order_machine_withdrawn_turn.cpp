@@ -29,7 +29,6 @@ Terms rich(bool fifo) { return {10000, 1, 1, 1, Terms::Percent, 0, fifo}; }
 // Asks for three units at its look and lets every order pass. Here only the
 // turns count, not the money.
 struct OneCall final : Money {
-    Allowed asked(const Asked& call) override { return {call.units}; }
     Due booked(const Booked&, Steps waiting) override { return {waiting}; }
     Due look(double, Steps) override {
         return {3, std::numeric_limits<double>::infinity(), true};
@@ -38,7 +37,7 @@ struct OneCall final : Money {
 
 // Long ten and five at 100, and the close is at 90.
 Machine two_longs(Money& money) {
-    Machine m({1, 1}, order_words::lot_rank, &money);
+    Machine m({1, 1}, &money);
     m.jump(100);
     m.start();
     m.order({"L", "L"}, Side::Buy, 10);
@@ -86,7 +85,7 @@ void cut_after_the_buy(Money& money, bool call) {
 // trades and takes it to zero. The bid takes its turn last and buys three.
 void short_opened_in_the_round(bool fifo, bool bid) {
     Account account({1, 1}, rich(fifo));
-    Machine m({1, 1}, order_words::lot_rank, &account);
+    Machine m({1, 1}, &account);
     m.jump(90);
     m.start();
     m.order({"S", "S"}, Side::Sell, 10);

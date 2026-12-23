@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_linefills_follow)
+pineforge_add_unit_test(test_linefills_follow)

@@ -1,5 +1,7 @@
-// A call must fit both the rounded cost and the price of its tick.
-// Cut a requested size by its decimal digits and keep all digits of equity.
+// A script's call must fit both the rounded cost and the price of its tick.
+// A program's order is asked at its fill, for its cost alone, and keeps every
+// digit of it. Cut a requested size by its decimal digits and keep all digits
+// of equity.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "native_current_fixture.hpp"
@@ -15,11 +17,11 @@ using namespace pineforge;
 namespace no = native_order;
 constexpr double none = std::numeric_limits<double>::quiet_NaN();
 
-enum class Route { Entry, Plain, Transaction, Cash, Undeclared };
+enum class Route { Entry, Plain, Transaction, Cash, Share, Undeclared };
 struct Row {
     const char* name;
     double tick, print, capital, margin;
-    double step, requested;
+    double step, requested; // A program declares no step of zero.
     double units, price; // Zero units means refusal: there must be no fill price.
     double fee = 0;
     Route route = Route::Entry;
@@ -89,16 +91,19 @@ private:
 };
 
 no::Request request(const Row& row) {
-    const double q = row.buy ? row.requested : -row.requested;
+    const auto side = row.buy ? no::Side::Long : no::Side::Short;
     if (row.route == Route::Cash)
-        return {no::Sized{no::Side::Long, no::CashValue{q}}, "probe", ""};
-    auto order = r4_test::tx(q, "probe");
+        return {no::Sized{side, no::CashValue{row.requested}, no::SizeTime::AtAcceptance}, "probe", ""};
+    if (row.route == Route::Share)
+        return {no::Sized{side, no::EquityFraction{1}, no::SizeTime::AtMatch}, "probe", ""};
+    auto order = r4_test::tx(row.buy ? row.requested : -row.requested, "probe");
     if (row.limit) order.trigger = no::Limit{row.print};
     return order;
 }
 
 template<class Host>
-bool compare(const std::string& name, const Row& row, const Host& host, const Observation& got) {
+bool compare(const std::string& name, const Row& row, const Host& host, const Observation& got,
+             int pending) {
     const int bars = row.call_bar() + 2;
     const int trades = row.fee ? 1 : 0;
     if (host.last_run_status() || !host.last_error().empty() || host.script_bars_processed() != bars
@@ -113,9 +118,9 @@ bool compare(const std::string& name, const Row& row, const Host& host, const Ob
     const int admitted = row.units != 0;
     const std::size_t count = 2 * trades + admitted;
     const double position = host.physical_position().signed_units;
-    if (got.pending != admitted || got.fills.size() != count || position != row.signed_units()) {
+    if (got.pending != pending || got.fills.size() != count || position != row.signed_units()) {
         std::fprintf(stderr, "%s FAIL: pending at call %d/%d fills %zu/%zu position %a/%a; "
-                     "fill details NOT COMPARED\n", name.c_str(), got.pending, admitted,
+                     "fill details NOT COMPARED\n", name.c_str(), got.pending, pending,
                      got.fills.size(), count, position, row.signed_units());
         return false;
     }
@@ -146,6 +151,7 @@ bool play(const Row& row, bool off_grid = false) {
     const char* route = row.route == Route::Plain ? "script plain" :
                         row.route == Route::Entry ? "script entry" :
                         row.route == Route::Cash ? "native cash" :
+                        row.route == Route::Share ? "native share" :
                         row.route == Route::Undeclared ? "native undeclared" : "native transaction";
     const std::string name = std::string(row.name) + " " + route
         + (row.buy ? " buy" : " sell") + (row.limit ? " limit " : " market ")
@@ -160,7 +166,7 @@ bool play(const Row& row, bool off_grid = false) {
     if (row.route == Route::Entry || row.route == Route::Plain) {
         Script host(row, got);
         host.run(bars.data(), count, "1", "1");
-        return compare(name, row, host, got);
+        return compare(name, row, host, got, row.units != 0);
     }
 
     r4_test::Host host;
@@ -168,7 +174,7 @@ bool play(const Row& row, bool off_grid = false) {
     spec.initial_capital = row.capital;
     spec.initial_margin_fraction = row.margin / 100;
     spec.price_tick = row.tick;
-    if (row.route != Route::Undeclared) spec.quantity_grid = row.step;
+    if (row.route != Route::Undeclared && row.step) spec.quantity_grid = row.step;
     spec.close_execution = NativeCloseExecution::NextEligiblePoint;
     const auto setup = host.configure_native(spec);
     if (setup.status != NativeSetupStatus::Applied) {
@@ -186,23 +192,38 @@ bool play(const Row& row, bool off_grid = false) {
         got.equity = h.native_marked_equity(row.print);
         const auto result = h.submit(request(row));
         got.pending = int(result.handle.has_value());
-        const auto status = row.units ? no::SubmitStatus::Accepted : no::SubmitStatus::Rejected;
-        const auto reason = off_grid ? no::RequestRejectReason::OffGrid
-                                     : no::RequestRejectReason::PlacementAdmission;
-        if (result.status != status || (!row.units && result.reason != reason)) {
+        // expectation corrected: an order beyond the money: refused at the call
+        // -> working, and refused at its fill, because a stated size is asked
+        // for its money there (docs/pages/native-engine.md, "Opening
+        // admission", and 1.16.0).
+        const auto status = off_grid ? no::SubmitStatus::Rejected : no::SubmitStatus::Accepted;
+        const int reason = off_grid ? int(no::RequestRejectReason::OffGrid) : -1;
+        const int given = result.reason ? int(*result.reason) : -1;
+        if (result.status != status || given != reason) {
             std::fprintf(stderr, "%s FAIL: submit %d/%d reason %d/%d (-1 means none)\n",
-                         name.c_str(), int(result.status), int(status),
-                         result.reason ? int(*result.reason) : -1, row.units ? -1 : int(reason));
+                         name.c_str(), int(result.status), int(status), given, reason);
             valid = false;
         }
     };
     host.run(bars.data(), count);
-    return compare(name, row, host, got) && valid;
+    const auto refused = r4_test::events<no::MatchRejectedEvent>(host);
+    const std::size_t beyond = !row.units && !off_grid;
+    if (refused.size() != beyond
+        || (beyond && refused.front().reason != no::MatchRejectReason::InitialMargin)) {
+        std::fprintf(stderr, "%s FAIL: refused fills %zu/%zu reason %d/%d\n", name.c_str(),
+                     refused.size(), beyond, refused.empty() ? -1 : int(refused.front().reason),
+                     int(no::MatchRejectReason::InitialMargin));
+        valid = false;
+    }
+    return compare(name, row, host, got, !off_grid) && valid;
 }
 
-bool both(Row row) {
+// The script's row, then the program's: one unit at the quote if it is paid.
+bool both(Row row, bool paid, double quote) {
     const bool script = play(row);
     row.route = Route::Transaction;
+    row.units = paid;
+    row.price = paid ? quote : none;
     return play(row) && script;
 }
 
@@ -214,10 +235,16 @@ struct Pair {
     bool fits_at_tie;
 };
 
-// One unit, no slippage. The market and the at-market limit quote the
-// same tick. Rounding its cost gives D at full margin, D/2 at half.
+// One unit, no slippage. The market and the at-market limit of a script quote
+// the same tick. A program without a grid quotes D itself.
+// expectation corrected: the program's price: the tick product -> D, because
+// `None` rounds nothing (docs/pages/native-engine.md, "Price grid"), as in 1.16.0.
+// The cost is D at full margin, D/2 at half, rounded or not.
 // One bit short fails cost. At equality and one bit over, rounding the
-// budget divided by the rate still gives D. Only a quote <= D fits.
+// budget divided by the rate still gives D. Only a quote <= D fits a script.
+// expectation corrected: the program's fill at equality and one bit over, for
+// the first three pairs: refused -> filled, because it is asked for its cost
+// only (docs/pages/native-engine.md, "Opening admission").
 constexpr Pair pairs[] = {
     // tick × count        D (written price)       quote (tick product)
     {"P1", .1,   3, 0x1.3333333333333p-2, 0x1.3333333333334p-2, false}, // .30
@@ -244,7 +271,8 @@ bool prices(const Pair& p) {
             for (bool buy : {true, false})
                 for (bool limit : {false, true})
                     ok &= both({name.c_str(), p.tick, p.decimal, capital, margin, 1, 1,
-                                fill ? 1. : 0., fill ? p.product : none, 0, Route::Entry, limit, buy});
+                                fill ? 1. : 0., fill ? p.product : none, 0, Route::Entry, limit, buy},
+                               bit >= 0, p.decimal);
         }
     }
     return ok;
@@ -296,6 +324,10 @@ bool sizes(const Cut& c) {
     }
     Row row{c.name, 1, 1, 10, 100, c.step, c.requested, c.hundred_millionths * 1e-8, 1};
     bool ok = play(row);
+    // expectation corrected: a program's units: the count times 1e-8 -> the count
+    // divided by 1e8, because without ten digits a size reads as the double next to
+    // its decimal (docs/pages/native-engine.md, "How the account reckons").
+    row.units = c.hundred_millionths / 1e8;
     if (c.step == 1e-8) {
         row.route = Route::Undeclared;
         ok &= play(row);
@@ -317,7 +349,7 @@ bool sizes(const Cut& c) {
 
 bool fees() {
     // Buy and sell one at 1. Only the two fees change equity. One unit
-    // at full margin costs the tick price, rounded to ten digits.
+    // at full margin costs the tick price, for a script rounded to ten digits.
     constexpr double tick = 1. / 512;
     bool ok = true;
     for (bool buy : {true, false}) {
@@ -336,6 +368,28 @@ bool fees() {
     }
     return ok;
 }
+
+// An order that uses up the whole account. 10123.456789012 at 100 a unit buys
+// 101.23456789, and they cost 10123.456789. A script rounds that to ten digits,
+// 10123.45679, and it is more than there is.
+//
+// 3.3 divided by 1.1 is 2.9999999999999996, a count of steps by all but its
+// last bits, so it is 3. Three units cost 3.3000000000000003. The money that
+// bought them still reaches; three units that the order names itself do not fit.
+bool everything() {
+    constexpr double all = 10123.456789012;
+    bool ok = true;
+    for (bool buy : {true, false}) {
+        for (auto route : {Route::Entry, Route::Plain})
+            ok &= play({"A1", .01, 100, all, 100, 1e-8, 101.23456789, 0, none, 0, route, false, buy});
+        for (auto route : {Route::Cash, Route::Share}) {
+            ok &= play({"A1", .01, 100, all, 100, 0, all, 101.23456789, 100, 0, route, false, buy});
+            ok &= play({"A2", .1, 1.1, 3.3, 100, 0, 3.3, 3, 1.1, 0, route, false, buy});
+        }
+        ok &= play({"A3", .1, 1.1, 3.3, 100, 1, 3, 0, none, 0, Route::Transaction, false, buy});
+    }
+    return ok;
+}
 } // namespace
 
 int main() {
@@ -343,5 +397,6 @@ int main() {
     for (const auto& pair : pairs) ok &= prices(pair);
     for (const auto& cut : cuts) ok &= sizes(cut);
     ok &= fees();
+    ok &= everything();
     return ok ? 0 : 1;
 }

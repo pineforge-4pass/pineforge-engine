@@ -2,13 +2,13 @@
 //
 // Every expected value below is derived by hand from the count's contract
 // (include/pineforge/selected_window_plan.hpp), the frozen planner semantics and
-// the native consumer's grouping and seal rules. Both counts skip a period
-// cut by T. The batch count reads the supplied rows regardless of the report end.
+// the native consumer's grouping and seal rules. A period cut by T opens before
+// it. The batch count reads the supplied rows regardless of the report end.
 //
 // Black box through the counting calls: rows in, count out. The count reads
 // timestamps only, so the prices are inert. Clocks are UTC 24x7 except where a
 // row says otherwise, so the expected groups are plain hour/minute arithmetic
-// from kBase. One fixture needs the host's tzdata (America/New_York) and says so.
+// from kBase. The fixtures that need the host's tzdata say so.
 //
 // The count is the groups that open before T (each is executed, a last pending
 // one by the completion at the accepted T) plus the window groups the consumer's
@@ -191,14 +191,14 @@ void fixture_full_six_hours() {
     expect_count(count_of(rows_at({kBase - kMin, kBase}), request), 2);
 }
 
-void fixture_all_eight_primary_tokens() {
-    // Input 1m over 00:00..15:59, T = 08:00, E = 16:00: every token's grid
+void fixture_minute_charts() {
+    // Input 1m over 00:00..15:59, T = 08:00, E = 16:00: every chart's grid
     // divides 480 minutes, so each side holds 480 / m groups, all sealed (a
     // window group by its own last minute reaching 16:00 or the next period open).
     static const struct {
         const char* token;
         std::int64_t minutes;
-    } kTokens[] = {{"1", 1}, {"3", 3},   {"5", 5},     {"15", 15},
+    } kTokens[] = {{"1", 1}, {"2", 2}, {"3", 3},   {"5", 5},     {"10", 10}, {"15", 15},
                    {"30", 30}, {"60", 60}, {"120", 120}, {"240", 240}};
     const std::vector<Bar> rows = span(kBase, kBase + 16 * kHour, kMin);  // 960 rows
     for (const bool tolerant : {true, false}) {
@@ -361,10 +361,10 @@ void fixture_empty_array() {
 
 void fixture_no_cap_on_retained_prehistory() {
     // 6000 hourly rows before T and three in the window, 60m input and script.
-    // The planner caps its pre-roll request at 5000 and keeps the last 5000
-    // groups; the count has no request and no cap, and what the planner keeps is
-    // counted to the planner's own fed_script_bars.
-    scenario = "no 5000 cap on a native caller's retained prehistory";
+    // The planner keeps as many groups as its request names; the count has no
+    // request, and what the planner keeps is counted to the planner's own
+    // fed_script_bars.
+    scenario = "a retained prehistory of any length";
     constexpr std::int64_t kBefore = 6000;
     std::vector<Bar> rows;
     rows.reserve(static_cast<std::size_t>(kBefore + 3));
@@ -377,6 +377,7 @@ void fixture_no_cap_on_retained_prehistory() {
         expect_equals_plan(rows, request, kBase, 0);
         expect_equals_plan(rows, request, kBase, 1);
         expect_equals_plan(rows, request, kBase, 5000);
+        expect_equals_plan(rows, request, kBase, 6000);
     }
 }
 
@@ -405,26 +406,31 @@ void fixture_same_non_utc_zone() {
     expect_count(count_of(full_six_hours(), request), 6);
 }
 
-void fixture_clock_refusals() {
-    scenario = "distinct clock identities refuse";
+void fixture_two_zones() {
+    // Needs the host's tzdata for America/New_York and Asia/Tokyo. Both are whole
+    // hours from UTC in January, so the count is the UTC fixture's.
+    // expectation corrected: CalendarUnsupported -> 6, because "engine_timezone, the
+    // market's zone, dates the bars" and chart_timezone "decides nothing here"
+    // (include/pineforge/selected_window_plan.hpp).
+    scenario = "the chart's zone decides nothing (needs tzdata)";
     struct Pair {
         const char* chart;
         const char* engine;
     };
-    // Refused at the identity comparison, before any tzdata is read.
-    static const Pair kMismatches[] = {
+    static const Pair kPairs[] = {
         {"UTC", "America/New_York"}, {"America/New_York", "UTC"},
         {"US/Eastern", "America/New_York"}, {"Etc/UTC", "Asia/Tokyo"},
         {" UTC", "UTC"}, {"utc", "UTC"}, {"UTC+0", "UTC"}, {"Etc/GMT+0", "UTC"}};
-    for (const Pair& pair : kMismatches) {
+    for (const Pair& pair : kPairs) {
         SelectedRetainedRequest request = six_hour_request();
         request.chart_timezone = pair.chart;
         request.engine_timezone = pair.engine;
-        expect_refused(count_of(full_six_hours(), request), SelectedPlanStatus::CalendarUnsupported,
-                       "timezone");
+        expect_count(count_of(full_six_hours(), request), 6);
     }
+}
 
-    scenario = "equal clock tokens do not excuse invalid grammar";
+void fixture_clock_refusals() {
+    scenario = "an unknown zone and an invalid session refuse";
     SelectedRetainedRequest zone = six_hour_request();
     zone.chart_timezone = "Not/AZone";
     zone.engine_timezone = "Not/AZone";
@@ -442,8 +448,9 @@ void fixture_clock_refusals() {
 
 void fixture_request_refusals() {
     scenario = "primary token and input timeframe";
-    const char* const bad_scripts[] = {"",   "D",  "1D", "W", "M",   "2",   "7",
-                                       "45", "1H", "5S", " 5", "05", "360", "15S"};
+    // expectation corrected: 14 -> 4 refused texts, because a range "works on every chart
+    // timeframe" (docs/pages/public-contract.md). These four are no timeframes.
+    const char* const bad_scripts[] = {"", "1H", " 5", "05"};
     for (const char* token : bad_scripts) {
         SelectedRetainedRequest request = six_hour_request();
         request.script_tf = token;
@@ -457,18 +464,27 @@ void fixture_request_refusals() {
         expect_refused(count_of(full_six_hours(), request), SelectedPlanStatus::RequestInvalid,
                        "input_tf");
     }
-    // Valid grammar, a pairing the consumer does not group.
-    const char* const bad_pairs[] = {"D", "7", "120"};
-    for (const char* token : bad_pairs) {
+    // Valid grammar, an input longer than the chart's bar.
+    static const struct {
+        const char* input;
+        const char* script;
+    } bad_pairs[] = {{"D", "60"}, {"120", "60"}, {"1", "15S"}};
+    for (const auto& pair : bad_pairs) {
         SelectedRetainedRequest request = six_hour_request();
-        request.input_tf = token;
+        request.input_tf = pair.input;
+        request.script_tf = pair.script;
         expect_refused(count_of(full_six_hours(), request), SelectedPlanStatus::CalendarUnsupported,
                        "timeframes");
     }
+    // expectation corrected: "7" into "60" counts six hours, because a run that walks sub-bars
+    // takes such a pair. The row of 05:57 trades past 06:00 and ends the sixth.
+    SelectedRetainedRequest request = six_hour_request();
+    request.input_tf = "7";
+    expect_count(count_of(span(kBase, kBase + 6 * kHour, 7 * kMin), request), 6);
 
     scenario = "i53 bounds, order and the row array";
     const std::int64_t over = kI53 + 1;
-    SelectedRetainedRequest request = six_hour_request();
+    request = six_hour_request();
     request.start_ms = over;
     expect_refused(count_of(full_six_hours(), request), SelectedPlanStatus::RequestInvalid,
                    "start_ms");
@@ -494,33 +510,39 @@ void fixture_request_refusals() {
                    SelectedPlanStatus::RequestInvalid, "rows");
 }
 
-void fixture_boundary_refusals() {
-    scenario = "the bounded count skips the period cut by T and validates E";
+void fixture_bounds_inside_a_period() {
+    scenario = "the bounded count includes the period cut by T and the one cut by E";
     const std::vector<Bar> rows = full_six_hours();
     SelectedRetainedRequest request = six_hour_request();
     request.start_ms = kBase + 3 * kHour + kMin;
-    // derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
-    expect_count(count_of(rows, request), 5);
+    // expectation corrected: 5 -> 6, because the hour cut at 03:01 is the last warm-up bar
+    // (docs/pages/public-contract.md, "Window reports and stability"): hours 0-3 and 4-5.
+    expect_count(count_of(rows, request), 6);
 
-    request = six_hour_request();
+    // expectation corrected in the cases with such an E: BoundaryUnaligned -> a count, because "a
+    // chart bar belongs to the range in which it opens" (docs/pages/public-contract.md).
     request.end_ms = kBase + 6 * kHour + 5 * kMin;
-    expect_refused(count_of(rows, request), SelectedPlanStatus::BoundaryUnaligned, "end_ms");
+    expect_count(count_of(rows, request), 6);
+    request.start_ms = kBase + 3 * kHour;
+    expect_count(count_of(rows, request), 6);
 
-    // An off-grid T does not mask a bad feed end.
-    request = six_hour_request();
-    request.start_ms = kBase + 3 * kHour + kMin;
-    request.end_ms = kBase + 6 * kHour + 5 * kMin;
-    // derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
-    expect_refused(count_of(rows, request), SelectedPlanStatus::BoundaryUnaligned, "end_ms");
+    // E = 05:30: the hour of 05:00 is the last one. It is whole with rows up to 05:59, and
+    // unfinished with rows up to 05:29. A row at 06:00 opens a later hour.
+    request.end_ms = kBase + 5 * kHour + 30 * kMin;
+    expect_count(count_of(rows, request), 6);
+    expect_count(count_of(span(kBase, request.end_ms, kMin), request), 5);
+    expect_refused(count_of(span(kBase, kBase + 6 * kHour + kMin, kMin), request),
+                   SelectedPlanStatus::FeedRangeInvalid, "rows");
 
     // 240m: 03:00 is on the hour grid but not on the 4-hour grid.
     request = make_request(kBase + 3 * kHour, kBase + 8 * kHour, "1", "240");
-    // derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
-    expect_count(count_of(rows, request), 0);  // The only later bucket is incomplete.
+    // expectation corrected: 0 -> 1, because the bar of 00:00 that 03:00 cuts warms up (same
+    // section). The only later bucket is incomplete.
+    expect_count(count_of(rows, request), 1);
 }
 
 void fixture_row_refusals() {
-    scenario = "rows must strictly increase and lie before E";
+    scenario = "rows must strictly increase, and none may open a bar at or after E";
     const SelectedRetainedRequest request = six_hour_request();
 
     expect_refused(count_of(rows_at({kBase + 3 * kHour, kBase + 3 * kHour + 2 * kMin,
@@ -547,11 +569,11 @@ void fixture_executed_count_ignores_e() {
     expect_count(count_of(rows, aligned), 6);
     expect_count(executed_of(rows, aligned), 6);
 
-    // An off-grid E is refused by the retained count. The batch walk
-    // still counts all six groups.
+    // Nor does an off-grid E part them: both count all six groups.
+    // expectation corrected: BoundaryUnaligned -> 6, because no bound has to be a chart open.
     SelectedRetainedRequest unaligned = aligned;
     unaligned.end_ms = kBase + 6 * kHour + 5 * kMin;
-    expect_refused(count_of(rows, unaligned), SelectedPlanStatus::BoundaryUnaligned, "end_ms");
+    expect_count(count_of(rows, unaligned), 6);
     expect_count(executed_of(rows, unaligned), 6);
 
     // E = 04:00 with rows through 05:59: rows at and after E are refused by the retained
@@ -574,12 +596,13 @@ void fixture_executed_count_ignores_e() {
     expect_refused(count_of(rows, unbounded), SelectedPlanStatus::RequestInvalid, "end_ms");
     expect_count(executed_of(rows, unbounded), 6);
 
-    // expectation corrected: 6 -> 5, because even the post-T minutes of
-    // the 03:00 hour belong to the cut period. Three earlier hours and two later ones run.
+    // expectation corrected: 5 -> 6 and 0 -> 1, because a run executes every row that it is
+    // given (docs/pages/public-contract.md, "Window reports and stability"). Three hours, the
+    // one cut at 03:01 and two later ones run; of the cut hour alone, its rest is one bar.
     SelectedRetainedRequest off_grid_t = unaligned;
     off_grid_t.start_ms = kBase + 3 * kHour + kMin;
-    expect_count(executed_of(rows, off_grid_t), 5);
-    expect_count(executed_of(span(off_grid_t.start_ms, kBase + 4 * kHour, kMin), off_grid_t), 0);
+    expect_count(executed_of(rows, off_grid_t), 6);
+    expect_count(executed_of(span(off_grid_t.start_ms, kBase + 4 * kHour, kMin), off_grid_t), 1);
     expect_count(executed_of(span(kBase + 4 * kHour, kBase + 5 * kHour, kMin), off_grid_t), 1);
 
     // The rows and array are checked exactly as by the retained count.
@@ -590,20 +613,21 @@ void fixture_executed_count_ignores_e() {
 }
 
 void fixture_unbounded_count_checks_start() {
-    scenario = "an explicitly unbounded batch also skips the period cut by T";
+    scenario = "an explicitly unbounded batch also includes the period cut by T";
     // expectation corrected: BoundaryUnaligned -> 5 bars, because an unbounded
     // end does not change which periods are whole at 03:01.
+    // expectation corrected: 5 -> 6, because the cut hour is the last warm-up bar (same section).
     auto request = six_hour_request();
     request.start_ms += kMin;
     request.end_ms = std::numeric_limits<std::int64_t>::max();
-    expect_count(executed_of(full_six_hours(), request), 5);
+    expect_count(executed_of(full_six_hours(), request), 6);
 }
 
 }  // namespace
 
 int main() {
     fixture_full_six_hours();
-    fixture_all_eight_primary_tokens();
+    fixture_minute_charts();
     fixture_passthrough();
     fixture_missing_last_pre_t_slot();
     fixture_no_window_pre_t_horizon();
@@ -614,9 +638,10 @@ int main() {
     fixture_no_cap_on_retained_prehistory();
     fixture_utc_aliases();
     fixture_same_non_utc_zone();
+    fixture_two_zones();
     fixture_clock_refusals();
     fixture_request_refusals();
-    fixture_boundary_refusals();
+    fixture_bounds_inside_a_period();
     fixture_row_refusals();
     fixture_executed_count_ignores_e();
     fixture_unbounded_count_checks_start();

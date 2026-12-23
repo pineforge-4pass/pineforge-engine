@@ -11,14 +11,14 @@
 //   * cancel_where(comment): bulk cancellation by comment.
 // L9, risk limits: NativeRunSpec::risk with max_fills_per_day = 2 and
 // action BlockOpenings. The entry and the trail exit are the day's two fills;
-// the re-entry submitted after them is refused at submit while the block
-// lasts (RequestRejectReason::PlacementAdmission), so it never reaches the
-// book. native_risk_state() reads the ledger back and the NativeRiskEvent
-// names the limit that tripped.
+// the re-entry submitted right after the exit is ACCEPTED at submit and then
+// refused at its matching candidate (MatchRejectReason::RiskLimit) while the
+// block lasts, so it never reaches the book. native_risk_state() reads the
+// ledger back and the NativeRiskEvent names the limit that tripped.
 //
 //   c++ -std=c++17 native_trail_risk_strategy.cpp -lpineforge_kernel -o trail_risk
 //
-// Nothing here is PineScript: no codegen, no `src/source`, no `src/compat`.
+// Nothing here is PineScript: no codegen, no `src/source`.
 
 #include <pineforge/native_host.hpp>
 
@@ -40,7 +40,8 @@ public:
     std::size_t working_after_trail = 0;
     std::size_t cancelled_by_comment = 0;
     std::optional<no::RequestHandle> trail;
-    std::optional<no::SubmitResult> re_entry;
+    std::optional<no::RequestHandle> re_entry;
+    bool re_entry_accepted_at_submit = false;
 
 private:
     int bars_ = 0;
@@ -93,9 +94,11 @@ private:
     void on_native_applied(const no::ExecutionAppliedEvent& event,
                            const pineforge::NativeDecisionContext&) override {
         if (trail && event.handle() == *trail) {
-            // The day's fill budget is spent: this opening is refused at
-            // submit while the block lasts.
-            re_entry = submit({no::Transact{1.0}, "re-entry", "trail-risk"});
+            // The day's fill budget is spent: this opening is accepted at
+            // submit and refused at every candidate while the block lasts.
+            const auto placed = submit({no::Transact{1.0}, "re-entry", "trail-risk"});
+            re_entry_accepted_at_submit = placed.status == no::SubmitStatus::Accepted;
+            re_entry = placed.handle;
         }
     }
 };
@@ -201,12 +204,16 @@ int main() {
     }
 
     // --- L9: the risk limit -----------------------------------------------------
-    const bool refused = host.re_entry && host.re_entry->status == no::SubmitStatus::Rejected
-        && !host.re_entry->handle
-        && host.re_entry->reason == no::RequestRejectReason::PlacementAdmission;
+    int refused_on_risk = 0;
     std::optional<no::NativeRiskEvent> tripped;
     for (const auto& event : host.native_events(0)) {
         if (!event.command) continue;
+        if (const auto* rejected = std::get_if<no::MatchRejectedEvent>(&*event.command)) {
+            if (host.re_entry && rejected->handle() == *host.re_entry
+                && rejected->reason == no::MatchRejectReason::RiskLimit) {
+                ++refused_on_risk;
+            }
+        }
         if (const auto* risk = std::get_if<no::NativeRiskEvent>(&*event.command)) {
             if (!tripped) tripped = *risk;
         }
@@ -219,12 +226,12 @@ int main() {
         std::printf("risk event: %s limit=%.0f observed=%.0f\n",
                     limit_name(tripped->kind), tripped->limit, tripped->observed);
     }
-    std::printf("re-entry: %s at submit, final position %.2f\n",
-                refused ? "refused on the risk block" : "not refused",
+    std::printf("re-entry: %s at submit, refused on the risk block at %d candidate(s), final position %.2f\n",
+                host.re_entry_accepted_at_submit ? "accepted" : "rejected", refused_on_risk,
                 host.physical_position().signed_units);
     if (!ledger.blocked || ledger.fills_today != 2 || !ledger.reason
         || *ledger.reason != no::RiskLimitKind::MaxFillsPerDay || !tripped
-        || !refused
+        || !host.re_entry_accepted_at_submit || refused_on_risk == 0
         || host.physical_position().signed_units != 0.0) {
         std::cerr << "expected max_fills_per_day to block the re-entry after two fills\n";
         return 1;

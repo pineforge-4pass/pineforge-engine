@@ -111,13 +111,13 @@ struct Hours final : Reader {
     }
 };
 
-// Measured on TradingView (2026-12-12): the first daily label sits in
-// the break. The first close includes 21 earlier hours and 23 new ones.
+// Measured on TradingView (2026-12-12): the first daily label sits an hour
+// before the first trade. The first close includes 21 earlier hours and 23 new ones.
 void hours_before_chart(bool long_history) {
     const std::string row = long_history ? "older requested history" : "hours before first label";
     Hours h;
     h.set_syminfo_timezone("Etc/GMT+4");
-    h.set_syminfo_session("1800-1700");
+    h.set_syminfo_session("1700-1700");
     const Time start = long_history ? april - 730 * day : april;
     if (long_history) h.set_syminfo_metadata("security_range_start_ms", start + 22 * hour);
     Bars chart, feed{candle(start - 2 * hour, 2000)};
@@ -131,7 +131,7 @@ void hours_before_chart(bool long_history) {
     expect(row, "hours at first close", first.count, 44 + (long_history ? 730 * 23 : 0));
     expect(row, "hours in the first array", first.elements, 23);
     expect(row, "previous hour at the first element", first.previous, april + 20 * hour);
-    expect("daily label in the break", "first daily open", first.label, chart.front().timestamp);
+    expect("daily label before the first trade", "first daily open", first.label, chart.front().timestamp);
     // Measured on TradingView (2026-12-12): both 200-hour averages
     // first appear on day eight, or at bar zero with a longer range.
     for (std::size_t i = 0; i < chart.size(); ++i) {
@@ -244,6 +244,58 @@ void midnight_open() {
     }
 }
 
+void daily_period_start() {
+    // Monday 1 February 2021 is day 0. Day d closes at 101 + d.
+    // The first two weeks end on days 6 and 13 (107 and 114). February
+    // ends on day 27 (128); March runs from day 28 to day 58 (159).
+    constexpr Time monday = native_calendar::native_civil_days(2021, 2, 1) * day;
+    enum class Finer { None, FromChart, TwoWeeksEarlier };
+    const auto check = [&](const char* tf, int start, Finer finer, int first, int last,
+                           bool monday_off = false) {
+        const auto row = std::string(tf) + (start ? " from Tuesday" : " from Monday")
+            + (monday_off ? ", Monday off" : "")
+            + (finer == Finer::None ? ", chart only" : finer == Finer::FromChart
+                ? ", 30 minutes from chart start" : ", 30 minutes from two weeks before");
+        Periods h(tf);
+        if (monday_off && !h.add_session_holiday(20210201)) {
+            std::cerr << "NOT COMPARED " << row << ": expected Monday's holiday to be accepted, got a refusal\n";
+            ++failures;
+            return;
+        }
+        Bars chart, feed;
+        for (int d = finer == Finer::TwoWeeksEarlier ? start - 14 : start; d <= last + 1; ++d) {
+            const Time open = monday + d * day;
+            if (d >= start) chart.push_back(candle(open, 100 + d));
+            if (finer != Finer::None)
+                for (Time t = open; t < open + day; t += 30 * minute)
+                    feed.push_back(candle(t, 100 + d));
+        }
+        if (finer != Finer::None && !h.installed(row, h.set_aux_security_feed(
+                feed.data(), static_cast<int>(feed.size()), "30"))) return;
+        if (!h.read(row, chart, "D")) return;
+        for (int ahead : {0, 1}) {
+            const auto name = row + (ahead ? ", lookahead on" : ", lookahead off");
+            const int at = (ahead ? first : last) - start;
+            for (int i = 0; i < at; ++i)
+                expect(name + ", bar " + std::to_string(i), "close", h.points[i][ahead].close[0], missing);
+            const auto& shown = h.points[at][ahead];
+            expect(name, "first close", shown.close[0], 101 + last);
+            expect(name, "previous close", shown.close[1], missing);
+        }
+    };
+
+    // Tuesday misses Monday, so wait for 8 February or 1 March.
+    for (auto finer : {Finer::FromChart, Finer::None, Finer::TwoWeeksEarlier}) {
+        check("W", 1, finer, 7, 13);
+        check("M", 1, finer, 28, 58);
+    }
+    for (auto finer : {Finer::FromChart, Finer::None}) {
+        check("W", 1, finer, 1, 6, true);  // Tuesday opens the week when Monday is off.
+        check("W", 0, finer, 0, 6);
+        check("M", 0, finer, 0, 27);
+    }
+}
+
 // Measured on TradingView (2026-12-12): the first trading date of
 // the year sets the eight-day grid, independent of the chart start.
 void eight_days() {
@@ -285,8 +337,9 @@ void holiday_open() {
         Time entry = -1;
     } h;
     h.set_syminfo_session("0900-1000:23456");
-    h.set_syminfo_metadata("security_range_start_na_warmup", april + 9 * hour);
-    Bars chart, feed;
+    h.set_syminfo_metadata("security_range_start_ms", april + 9 * hour);
+    // Friday's last minute and Tuesday's first bracket the Monday off.
+    Bars chart, feed{candle(april - 4 * day + 10 * hour - minute, 46)};
     for (int d = 0; d <= 14; ++d) {
         if ((d + 1) % 7 >= 5) continue;
         const Time open = april + d * day + 9 * hour;
@@ -301,11 +354,11 @@ void holiday_open() {
     expect(row, "first entry", h.entry, april + 14 * day + 9 * hour);
 }
 
-// Derived, not measured: the same shortened week, known only from the
-// official weekly bars. The feed given to a run does not change which
-// session opened the week. The full week before it stays out.
-void holiday_official_week() {
-    const std::string row = "holiday week from weekly bars";
+// Only an earlier weekly bar makes Tuesday's label evidence of a Monday off.
+// A finer feed starting on Tuesday leaves that question to the weekly bars.
+void holiday_official_week(bool previous, bool finer) {
+    const auto row = std::string(previous ? "weekly bars from last week" : "weekly bars from Tuesday")
+        + (finer ? ", finer bars from Tuesday" : "");
     Periods h("W");
     h.set_syminfo_session("0900-1000:23456");
     Bars chart;
@@ -316,12 +369,26 @@ void holiday_official_week() {
     }
     const Bars weeks{candle(april - 8 * day + 9 * hour, 60), candle(april + 9 * hour, 70),
                      candle(april + 6 * day + 9 * hour, 80), candle(april + 13 * day + 9 * hour, 90)};
-    if (!h.installed(row, h.set_native_security_feed("W", weeks.data(), static_cast<int>(weeks.size())))
+    Bars minutes;
+    if (finer) {
+        for (const auto& bar : chart)
+            for (int i = 0; i < 15; ++i)
+                minutes.push_back(candle(bar.timestamp + i * minute, bar.open));
+        if (!h.installed(row, h.set_aux_security_feed(minutes.data(), static_cast<int>(minutes.size()), "1")))
+            return;
+    }
+    const int skip = previous ? 0 : 1;
+    if (!h.installed(row, h.set_native_security_feed("W", weeks.data() + skip,
+                                                     static_cast<int>(weeks.size()) - skip))
         || !h.read(row, chart, "15")) return;
-    expect(row, "first week", h.points[15][0].close[0], 71);
+    // Four days of four bars end at index 15. The next five end at 35.
+    // The weekly candles close one above their opens of 70 and 80.
+    const double first = previous ? 71 : missing;
+    expect(row, "first week", h.points[15][0].close[0], first);
     expect(row, "nothing before it", h.points[15][0].close[1], missing);
-    expect(row, "next week close[1]", h.points[16][1].close[1], 71);
-    expect(row, "second Tuesday close[1]", h.points.back()[0].close[1], 71);
+    expect(row, "next week close[1]", h.points[16][1].close[1], first);
+    expect(row, "next week", h.points[35][0].close[0], 81);
+    expect(row, "second Tuesday close[1]", h.points.back()[0].close[1], first);
 }
 
 // Measured on TradingView (2026-12-12): the monthly series starts
@@ -332,7 +399,7 @@ void months(bool daily, bool break_label) {
         + (break_label ? " break label" : " opening label");
     Periods h("M");
     if (break_label) h.set_syminfo_timezone("Etc/GMT+4");
-    h.set_syminfo_session(break_label ? "1800-1700:23456" : "2200-2100:23456");
+    h.set_syminfo_session(break_label ? "1700-1700:23456" : "2200-2100:23456");
     const bool omit_april = daily && break_label;
     const Time start = omit_april ? april : april - day;
     h.set_syminfo_metadata("security_range_start_ms", start + 22 * hour);
@@ -660,21 +727,20 @@ void prior_official_hours() {
     }
 }
 
-// The chart origin keeps its exact hour. Both older request setters
-// supply a UTC date, with the last write winning.
-void legacy_start_order(bool origin_last) {
-    const std::string row = origin_last ? "series origin last" : "range origin last";
+// The chart origin keeps its exact hour. For requests it supplies a
+// UTC date unless security_range_start_ms gives one.
+void stated_start(bool stated) {
+    const std::string row = stated ? "series origin and request start" : "series origin alone";
     Periods h("60");
-    if (!origin_last) h.set_syminfo_metadata("series_origin_ms", april - 3 * hour);
-    h.set_syminfo_metadata("security_range_start_na_warmup", april + 18 * hour);
-    if (origin_last) h.set_syminfo_metadata("series_origin_ms", april - 3 * hour);
+    h.set_syminfo_metadata("series_origin_ms", april - 3 * hour);
+    if (stated) h.set_syminfo_metadata("security_range_start_ms", april + 18 * hour);
     Bars chart;
     for (int i = -12; i < 4; ++i)
         chart.push_back(candle(april + i * 15 * minute, 30 + i));
     if (!h.read(row, chart, "15")) return;
     for (const auto& series : h.points.back()) {
-        expect(row, "first hour", series.first, origin_last ? april - 3 * hour : april);
-        expect(row, "requested hours", series.count, origin_last ? 4 : 1);
+        expect(row, "first hour", series.first, stated ? april : april - 3 * hour);
+        expect(row, "requested hours", series.count, stated ? 1 : 4);
         expect(row, "last hour", series.close[0], 34);
     }
 }
@@ -713,9 +779,11 @@ int main() {
     for (bool daily : {true, false})
         for (bool lead : {true, false}) months(daily, lead);
     midnight_open();
+    daily_period_start();
     eight_days();
     holiday_open();
-    holiday_official_week();
+    for (bool previous : {true, false})
+        for (bool finer : {false, true}) holiday_official_week(previous, finer);
     other_symbol(0);
     other_symbol(april + 18 * hour);
     other_symbol(april + day);
@@ -726,8 +794,8 @@ int main() {
     }
     grouped_intrabar_history();
     prior_official_hours();
-    legacy_start_order(false);
-    legacy_start_order(true);
+    stated_start(false);
+    stated_start(true);
     installed_feeds(false);
     installed_feeds(true);
     per_bar_timeframe(false);

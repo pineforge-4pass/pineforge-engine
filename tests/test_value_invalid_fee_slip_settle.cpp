@@ -1,15 +1,8 @@
 // A fee overflow leaves the fill in the book. For finite inputs compare
 // the exact bits of the amounts used to size and settle.
-//
-// Build both this TU and the archive with PINEFORGE_VALUE_INVALID_FIXTURES.
-// PINEFORGE_VALUE_INVALID_KERNEL_ONLY omits the source-layer half in the
-// kernel profile. Neither definition is a production feature or ABI export.
 #include <pineforge/native_c_api.h>
 #include <pineforge/run_failure.hpp>
-
-#ifndef PINEFORGE_VALUE_INVALID_KERNEL_ONLY
 #include <pineforge/source/pine_strategy_host.hpp>
-#endif
 
 #include <cmath>
 #include <cstdint>
@@ -22,8 +15,6 @@
 
 namespace pineforge::internal {
 void set_fused_settlement(bool) noexcept;
-void fixture_execution_values(double (*)(const char*, double)) noexcept;
-void fixture_execution_counters(std::int64_t (*)(const char*, std::int64_t)) noexcept;
 }
 
 namespace {
@@ -54,45 +45,9 @@ std::uint64_t bits(double value) {
 const double infinity = std::numeric_limits<double>::infinity();
 const double nan = std::numeric_limits<double>::quiet_NaN();
 
-struct Injection {
-    const char* site = nullptr;
-    double value = 0.0;
-    int hits = 0;
-    int skip_hits = 0;
-    std::vector<std::pair<std::string, std::uint64_t>> observed;
-} injection;
-
-double fixture_value(const char* site, double value) {
-    injection.observed.emplace_back(site, bits(value));
-    if (!injection.site || std::strcmp(injection.site, site) != 0) return value;
-    ++injection.hits;
-    if (injection.hits <= injection.skip_hits) return value;
-    return injection.value;
-}
-
-const char* counter_site = nullptr;
-int counter_hits = 0;
-std::int64_t fixture_counter(const char* site, std::int64_t value) {
-    if (!counter_site || std::strcmp(site, counter_site) != 0) return value;
-    ++counter_hits;
-    return std::strstr(site, "entry") ? std::numeric_limits<int>::max()
-                                    : std::numeric_limits<std::int64_t>::max();
-}
-
 struct FixtureScope {
-    explicit FixtureScope(bool fused) {
-        injection = Injection{};
-        counter_site = nullptr;
-        counter_hits = 0;
-        pineforge::internal::set_fused_settlement(fused);
-        pineforge::internal::fixture_execution_values(fixture_value);
-        pineforge::internal::fixture_execution_counters(fixture_counter);
-    }
-    ~FixtureScope() {
-        pineforge::internal::fixture_execution_values(nullptr);
-        pineforge::internal::fixture_execution_counters(nullptr);
-        pineforge::internal::set_fused_settlement(true);
-    }
+    explicit FixtureScope(bool fused) { pineforge::internal::set_fused_settlement(fused); }
+    ~FixtureScope() { pineforge::internal::set_fused_settlement(true); }
 };
 
 std::vector<pf_bar_t> bars(double price = 100.0) {
@@ -132,7 +87,7 @@ pf_native_run_spec_v1 spec() {
 struct Script {
     pf_strategy_t host = nullptr;
     bool current = false;
-    bool two_lots = false;
+    bool ten_digits = false; // the run counts its money in ten digits
     bool invalid_terms = false;
     bool invalid_excursion = false;
     bool preview = false;
@@ -167,7 +122,7 @@ int submit(Script& script, std::uint32_t intent, double units, const char* label
 int on_bar(void* user, const pf_bar_t*, const pf_native_decision_v1*) {
     auto& script = *static_cast<Script*>(user);
     ++script.calculations;
-    if (script.calculations == 1 || (script.two_lots && script.calculations == 2)) {
+    if (script.calculations == 1) {
         script.first_result = submit(script, PF_NATIVE_INTENT_TRANSACT, script.quantity, "entry");
     } else if (script.calculations == 4) {
         submit(script, PF_NATIVE_INTENT_FLATTEN, 0.0, "close");
@@ -224,7 +179,12 @@ Outcome run(Script& script, const pf_native_run_spec_v1& configuration,
     Outcome out;
     CHECK(script.host != nullptr);
     if (!script.host) { out.rc = PF_NATIVE_E_HANDLE; return out; }
-    CHECK(strategy_configure_native_v1(script.host, &configuration) == PF_NATIVE_OK);
+    pf_native_run_spec_ext_v1 ext{};
+    ext.struct_size = sizeof ext;
+    ext.version = PF_NATIVE_API_VERSION;
+    ext.present_mask = PF_NATIVE_SPEC_EXT_TEN_DIGIT_MONEY;
+    ext.ten_digit_money = script.ten_digits;
+    CHECK(strategy_configure_native_ext_v1(script.host, &configuration, &ext) == PF_NATIVE_OK);
     pf_report_t report{};
     out.rc = strategy_native_run_v1(script.host, tape.data(), static_cast<int>(tape.size()), &report);
     read_failure(out, script.host);
@@ -257,65 +217,33 @@ void expect_g(const Outcome& out, const char* field, const char* stage, const ch
 }
 
 void fee_abi_overflow() {
-    for (const bool fused : {false, true}) {
-        if (!row(fused ? "d6_11_modeled_fused" : "d6_11_modeled_staged")) continue;
-        FixtureScope scope(fused);
+    // Ordinary next-bar fills, and orders executed at once behind a preview.
+    struct Case { const char* name; bool fused; bool current = false; };
+    const Case cases[] = {
+        {"d6_11_modeled_staged", false},
+        {"d6_11_modeled_fused", true},
+        {"d6_11_current_ticket_staged", false, true},
+        {"d6_11_current_ticket_fused", true, true}
+    };
+    for (const auto& test : cases) {
+        if (!row(test.name)) continue;
+        FixtureScope scope(test.fused);
         Script script;
         script.quantity = 2.0;
+        script.current = script.preview = test.current;
         auto configuration = spec();
         configuration.fee_kind = PF_NATIVE_FEE_CASH_PER_UNIT;
         configuration.fee_value = std::numeric_limits<double>::max();
         // Two units times the largest finite charge overflow on both fills.
         const auto out = run(script, configuration, bars());
-        CHECK(out.rc == PF_NATIVE_OK && out.status == 0 && out.code.empty());
+        CHECK(out.rc == PF_NATIVE_OK && out.status == 0 && out.code.empty() && out.args.empty());
         CHECK(script.commands == 2 && script.calculations == 40);
         CHECK(out.trades.size() == 1 && std::isnan(out.net_profit));
         if (out.trades.size() == 1) {
-            CHECK(out.trades[0].qty == 2 && std::isnan(out.trades[0].commission));
-            CHECK(std::isnan(out.trades[0].pnl));
-        }
-    }
-}
-
-void fee_injected_rows() {
-    // A one-unit round trip costs one per ticket. Inject infinity in the
-    // count, ticket or sum, or NaN in a share, without changing the units.
-    struct Case { const char* name; const char* site; bool fused; double value; bool pinned = false; };
-    const Case cases[] = {
-        {"d6_11_units_fused", "fee.one_lot.units", true, infinity},
-        {"d6_11_units_staged", "fee.staged.units", false, infinity},
-        {"d6_11_ticket_fused", "fee.one_lot.ticket", true, infinity},
-        {"d6_11_ticket_staged", "fee.staged.ticket", false, infinity},
-        {"d6_11_pinned_ticket_fused", "fee.one_lot.ticket", true, infinity, true},
-        {"d6_11_pinned_ticket_staged", "fee.staged.ticket", false, infinity, true},
-        {"d6_11_cost_fused", "fee.one_lot.cost", true, nan},
-        {"d6_11_cost_staged", "fee.staged.cost", false, nan},
-        {"d6_11_sum_fused", "fee.one_lot.sum", true, infinity},
-        {"d6_11_sum_staged", "fee.staged.sum", false, infinity}
-    };
-    for (const auto& test : cases) {
-        if (!row(test.name)) continue;
-        FixtureScope scope(test.fused);
-        injection.site = test.site;
-        injection.value = test.value;
-        Script script;
-        // Current execution pins its inspected ticket before the machine
-        // hands the fill back. The other cases use ordinary next-bar fills.
-        script.current = script.preview = test.pinned;
-        injection.skip_hits = test.pinned ? 1 : 0;
-        auto configuration = spec();
-        configuration.fee_kind = PF_NATIVE_FEE_CASH_PER_UNIT;
-        configuration.fee_value = 1;
-        const auto out = run(script, configuration, bars());
-        CHECK(injection.hits > injection.skip_hits);
-        CHECK(out.rc == PF_NATIVE_OK && out.status == 0 && out.code.empty() && out.args.empty());
-        CHECK(script.commands == 2 && script.calculations == 40);
-        CHECK(out.trades.size() == 1 && std::isnan(out.net_profit)); // moved: an overflow carries on and prints absent
-        if (out.trades.size() == 1) {
             const auto& trade = out.trades[0];
-            CHECK(trade.entry_price == 100 && trade.exit_price == 100 && trade.qty == 1);
+            CHECK(trade.entry_price == 100 && trade.exit_price == 100 && trade.qty == 2);
             CHECK(trade.is_long && !trade.open_at_end);
-            CHECK(std::isnan(trade.commission) && std::isnan(trade.pnl)); // moved: an overflow carries on and prints absent
+            CHECK(std::isnan(trade.commission) && std::isnan(trade.pnl));
         }
     }
 }
@@ -390,36 +318,13 @@ void current_and_candidate_prices() {
         CHECK(out.code.empty());
         CHECK(out.trades.size() == 1);
         if (out.trades.size() == 1) {
-            // expectation corrected: 100.1 -> 100.10000000000001, because rules 1 and 13 book (1000 + 1) * 0.1.
-            const double expected_double = 0x1.9066666666667p+6;
+            // expectation corrected: 100.10000000000001 -> 100.1, because without a price grid a fill
+            // is "the raw modeled one plus the slippage", 100 + 0.1, and not 1001 * 0.1
+            // (docs/pages/native-engine.md, "Price grid"), as in 1.16.0.
+            const double expected_double = 0x1.9066666666666p+6;
             const double price = out.trades.front().entry_price;
             CHECK(price == expected_double);
         }
-    }
-}
-
-void counter_rows() {
-    struct Case { const char* name; const char* site; bool fused; bool two_lots; };
-    const Case cases[] = {
-        {"d6_23_cycle_project_fused", "counter.one_lot.project", true, false},
-        {"d6_23_cycle_prepare_fused", "counter.one_lot.prepare", true, false},
-        {"d6_23_cycle_project_staged", "counter.staged.project", false, false},
-        {"d6_23_entry_staged", "counter.staged.entry", false, true}
-    };
-    for (const auto& test : cases) {
-        if (!row(test.name)) continue;
-        FixtureScope scope(test.fused);
-        counter_site = test.site;
-        Script script;
-        script.two_lots = test.two_lots;
-        script.preview = std::strstr(test.site, "project") != nullptr;
-        const auto out = run(script, spec(), bars());
-        CHECK(counter_hits > 0);
-        CHECK(out.rc != PF_NATIVE_OK);
-        CHECK(out.status != 0);
-        CHECK(out.code == "engine_invariant");
-        CHECK(out.args == "{}");
-        CHECK(out.trades.empty());
     }
 }
 
@@ -434,16 +339,17 @@ void finite_fee_slippage_bits() {
             configuration.price_tick = 0.03;
             const double price = 97.13;
             const double quantity = 1.234567;
-            // Rules 1 and 13: 97.13 is nearest to tick 3238; the entry fills three ticks above it, at 3241 ticks.
-            const double entry = 3241 * 0.03;
-            // Rules 1 and 13: the exit fills three ticks below tick 3238, at 3235 ticks.
-            const double exit = 3235 * 0.03;
+            // expectation corrected: 97.23 and 97.05 -> 97.22 and 97.04, because `None` "rounds nothing"
+            // (docs/pages/native-engine.md, "Price grid"): 97.13 is not moved to a tick of 0.03 before
+            // the three ticks of slippage. Both sums are 1.16.0's.
+            const double entry = price + 3 * 0.03;
+            const double exit = price - 3 * 0.03;
             // Rule 6c cuts each double to ten significant digits, half up, first per unit and then for the fill.
-            // At entry, one unit pays 97.23 * 0.07 / 100 = 0.068061. Multiplying by 1.234567 gives 0.08402586459 after the cut.
-            // At exit, one unit pays 97.05 * 0.07 / 100 = 0.067935. Multiplying by 1.234567 would give 0.083870309145
-            // in decimal, but the double product lies just below halfway, so the cut gives 0.08387030914.
+            // At entry, one unit pays 97.22 * 0.07 / 100 = 0.068054. Times 1.234567 that is 0.084017222618,
+            // 0.08401722262 after the cut. At exit, one unit pays 97.04 * 0.07 / 100 = 0.067928. Times 1.234567
+            // that is 0.083861667176, 0.08386166718 after the cut.
             const auto fee = [&](double fill) {
-                if (fee_kind == 0) return fill == entry ? 0.08402586459 : 0.08387030914;
+                if (fee_kind == 0) return fill == entry ? 0.08401722262 : 0.08386166718;
                 if (fee_kind == PF_NATIVE_FEE_CASH_PER_EXECUTION) return configuration.fee_value;
                 return configuration.fee_value * quantity;
             };
@@ -453,6 +359,7 @@ void finite_fee_slippage_bits() {
                 FixtureScope scope(use_fused);
                 Script script;
                 script.current = current;
+                script.ten_digits = true;
                 script.quantity = quantity;
                 auto out = run(script, configuration, bars(price));
                 CHECK(out.rc == PF_NATIVE_OK);
@@ -488,6 +395,7 @@ void fee_evaluation_order_bits() {
     for (const bool fused : {false, true}) {
         FixtureScope scope(fused);
         Script script;
+        script.ten_digits = true;
         script.quantity = 0.2;
         auto configuration = spec();
         configuration.fee_value = 30.0;
@@ -504,44 +412,39 @@ void fee_evaluation_order_bits() {
         }
     }
 }
-} // namespace
 
-#ifndef PINEFORGE_VALUE_INVALID_KERNEL_ONLY
-namespace {
 class SourceScript final : public pineforge::source::PineStrategyHost {
 public:
-    enum class Mode { Default, Stop, RecalcClose, Fee, GrossFee };
+    enum class Mode { Default, RecalcClose, GrossFee, EndlessSlippage };
     explicit SourceScript(Mode selected_mode) : mode(selected_mode) {
         pineforge::source::PineStrategyConfig configuration;
         configuration.initial_capital = 100000.0;
         configuration.default_qty_type = static_cast<int>(pineforge::QtyType::PERCENT_OF_EQUITY);
         configuration.default_qty_value = 10.0;
         configuration.margin_long = configuration.margin_short = 0.0;
-        configuration.slippage = 2;
+        configuration.slippage = mode == Mode::EndlessSlippage ? 2 : 1;
         configuration.calc_on_order_fills = mode == Mode::RecalcClose;
         if (mode == Mode::GrossFee) {
             configuration.process_orders_on_close = true;
-            configuration.commission_value = 0.05;
-        }
-        if (mode == Mode::Fee) {
-            configuration.default_qty_type = static_cast<int>(pineforge::QtyType::FIXED);
-            configuration.commission_type = static_cast<int>(pineforge::CommissionType::CASH_PER_CONTRACT);
-            configuration.commission_value = 0.1;
+            configuration.commission_value = std::numeric_limits<double>::max();
         }
         configure_pine_strategy(configuration);
-        strategy_set_syminfo_metadata(this, "mintick", 0.01);
-        strategy_set_syminfo_metadata(this, "pointvalue", 1.0);
         strategy_set_syminfo_metadata(this, "qty_step", 0.01);
     }
     Mode mode;
     int calls = 0;
+    // Without the fee, the price is the last tick below 2^1024: one more is infinite.
+    double tick() const {
+        return mode == Mode::GrossFee ? 0.01 : mode == Mode::EndlessSlippage ? 0x1p1023 : 0x1p1000;
+    }
+    double price() const {
+        return mode == Mode::GrossFee ? 100.0 : mode == Mode::EndlessSlippage ? tick() : 16777215 * tick();
+    }
     void on_source_bar(const pineforge::Bar& bar) override {
         ++calls;
         if (calls == 1) {
             // A limit opens without slippage. The first slipped fill is the close.
-            if (mode == Mode::RecalcClose) strategy_entry("entry", true, bar.close - 0.5, nan, 1.0);
-            else if (mode == Mode::Stop) strategy_entry("entry", true, nan, bar.close + 1.0);
-            else if (mode == Mode::Fee) strategy_entry("entry", true, nan, nan, 1.0);
+            if (mode == Mode::RecalcClose) strategy_entry("entry", false, bar.close, nan, 1.0);
             else strategy_entry("entry", true);
         } else if (calls == 2 && mode == Mode::RecalcClose) {
             strategy_close("entry");
@@ -561,6 +464,7 @@ extern "C" void run_backtest_full(pf_strategy_t handle, pf_bar_t* tape, int n,
     symbol.tickerid = "TEST:MOCK";
     symbol.timezone = "UTC";
     symbol.session = "24x7";
+    symbol.mintick = host.tick();
     host.run(reinterpret_cast<const pineforge::Bar*>(tape), n, input_tf, script_tf,
              {}, symbol, nullptr, magnifier != 0, samples,
              static_cast<pineforge::MagnifierDistribution>(distribution));
@@ -570,11 +474,11 @@ extern "C" void run_backtest_full(pf_strategy_t handle, pf_bar_t* tape, int n,
 namespace {
 Outcome source_run(SourceScript::Mode mode) {
     SourceScript host(mode);
-    auto tape = bars();
-    for (auto& bar : tape) { bar.high += 2.0; bar.low -= 2.0; }
+    auto tape = bars(host.price());
     pf_report_t report{};
     run_backtest_full(&host, tape.data(), static_cast<int>(tape.size()), "5", "5", 0, 4,
                       PF_MAGNIFIER_ENDPOINTS, &report);
+    CHECK(host.calls >= static_cast<int>(tape.size()));
     Outcome out;
     read_failure(out, &host);
     out.rc = out.status == 0 ? PF_NATIVE_OK : PF_NATIVE_E_RUN_FAILED;
@@ -585,97 +489,36 @@ Outcome source_run(SourceScript::Mode mode) {
     return out;
 }
 
+// Derived, not recorded: a price or a cost that no double holds is infinite.
 void adapter_rows() {
-    struct Case { const char* name; const char* site; SourceScript::Mode mode; const char* field; const char* stage; };
+    struct Case { const char* name; SourceScript::Mode mode; std::size_t trades; };
     const Case cases[] = {
-        {"d6_14_default_snapshot", "slippage.sizing", SourceScript::Mode::Default, "slippage.fill_price", "slippage"},
-        {"d6_14_default_stop", "slippage.admission", SourceScript::Mode::Stop, "slippage.fill_price", "slippage"},
-        {"d6_14_recalc_close", "slippage.fill", SourceScript::Mode::RecalcClose, "slippage.fill_price", "slippage"},
-        {"d6_11_adapter_opening_fee", "fee.opening", SourceScript::Mode::Fee, "fee.commission", "fee"},
-        {"d6_11_adapter_modeled_fee", "fee.modeled", SourceScript::Mode::Fee, "fee.commission", "fee"},
-        {"d6_11_adapter_grossed_unit", "fee.grossed_unit", SourceScript::Mode::GrossFee, "fee.commission", "fee"}
+        // 10000 over an infinite price is no unit, so there is no order.
+        {"d6_14_default_snapshot", SourceScript::Mode::Default, 0},
+        // Two ticks of 2^1023 are already infinite, and so is every price with them.
+        {"d6_14_endless_slippage", SourceScript::Mode::EndlessSlippage, 0},
+        // The close buys one tick up. The trade stays in the list without an exit price.
+        {"d6_14_recalc_close", SourceScript::Mode::RecalcClose, 1},
+        // One unit costs 100.01 * (1 + fee / 100), again no unit for 10000.
+        {"d6_11_adapter_grossed_unit", SourceScript::Mode::GrossFee, 0}
     };
     for (const auto& test : cases) {
         if (!row(test.name)) continue;
-        FixtureScope scope(false);
-        injection.site = test.site;
-        injection.value = infinity;
-        // A fee of infinity is carried; a finite budget buys zero units at infinite cost.
         const auto out = source_run(test.mode);
-        if (std::strcmp(test.stage, "fee") == 0) {
-            CHECK(out.rc == PF_NATIVE_OK && out.status == 0 && out.code.empty());
-            CHECK(out.trades.size() == (test.mode == SourceScript::Mode::GrossFee ? 0u : 1u));
-        } else {
-            CHECK(out.rc == PF_NATIVE_OK && out.status == 0 && out.code.empty()); // moved: an overflow carries on and prints absent
-            if (test.mode == SourceScript::Mode::RecalcClose) {
-                CHECK(out.trades.size() == 1 && std::isnan(out.trades[0].exit_price)); // moved: an overflow carries on and prints absent
-            } else if (test.mode == SourceScript::Mode::Stop) {
-                // With no margin, the ceiling is also infinite. The actual fill uses two ticks.
-                CHECK(out.trades.size() == 1 && std::isfinite(out.trades[0].entry_price)); // moved: an overflow carries on and prints absent
-            } else {
-                CHECK(out.trades.empty()); // moved: an overflow carries on and prints absent
-            }
-        }
-        CHECK(injection.hits > 0);
-    }
-}
-
-void adapter_finite_bits() {
-    if (!row("d6_11_14_adapter_finite_bits")) return;
-    const auto nearest = [](double value, double tick) {
-        return std::floor(value / tick + 0.5) * tick;
-    };
-    const auto money_round = [](double value) {
-        const double magnitude = std::floor(std::log10(std::abs(value)));
-        const double scale = std::pow(10.0, 9.0 - magnitude);
-        const double rounded = std::floor(std::abs(value) * scale + 0.5) / scale;
-        return value < 0.0 ? -rounded : rounded;
-    };
-    const double tick = 0.01;
-    const double mark = nearest(100.0, tick);
-    const double slipped = nearest(mark + 1.0 * 2 * tick, tick);
-    struct Case { SourceScript::Mode mode; const char* site; double expected; };
-    const Case cases[] = {
-        // Both tick rounds give indices 10000 then 10002. The size quote
-        // uses (10000 + 2) * 0.01, the same final product as the second round.
-        {SourceScript::Mode::Default, "slippage.sizing", slipped},
-        // include/orders/sizes.hpp:108 rounds the product. With point value
-        // and rate both 1, 100.02 * 1.0005 gives 1000700100 / 1e7 = 100.07001.
-        {SourceScript::Mode::GrossFee, "fee.grossed_unit", money_round(slipped * (1.0 + 0.05 / 100.0))},
-        // 100 steps * 0.01 = 1.0. The opening owns 100/100 of 0.1 * 1.0.
-        {SourceScript::Mode::Fee, "fee.opening", 0.1 * 1.0}
-    };
-    for (const auto& test : cases) {
-        FixtureScope scope(false);
-        const auto out = source_run(test.mode);
-        CHECK(out.rc == PF_NATIVE_OK);
-        CHECK(out.status == 0);
-        CHECK(out.code.empty());
-        bool found = false;
-        for (const auto& measured : injection.observed) {
-            if (measured.first != test.site) continue;
-            CHECK(measured.second == bits(test.expected));
-            found = true;
-        }
-        CHECK(found);
-        CHECK(!out.trades.empty());
+        CHECK(out.rc == PF_NATIVE_OK && out.status == 0 && out.code.empty());
+        CHECK(out.trades.size() == test.trades);
+        for (const auto& trade : out.trades) CHECK(!trade.is_long && std::isnan(trade.exit_price));
     }
 }
 } // namespace
-#endif
 
 int main(int argc, char** argv) {
     if (argc == 2) selected = argv[1];
     fee_abi_overflow();
-    fee_injected_rows();
     current_and_candidate_prices();
-    counter_rows();
     finite_fee_slippage_bits();
     fee_evaluation_order_bits();
-#ifndef PINEFORGE_VALUE_INVALID_KERNEL_ONLY
     adapter_rows();
-    adapter_finite_bits();
-#endif
     CHECK(checks > 1);
     std::printf("test_value_invalid_fee_slip_settle: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

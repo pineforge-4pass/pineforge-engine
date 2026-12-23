@@ -1,4 +1,4 @@
-// Derived from rule 25's looks and rule 17's commissions.
+// A program's sale at the next open: its account looks at the closes.
 #include <pineforge/native_host.hpp>
 #include <pineforge/native_toolkit.hpp>
 
@@ -44,8 +44,13 @@ int main() {
     ReportC report{};
     host.fill_report(&report);
     const auto e = report.metrics.equity;
+    // The entry's charge waits for the sale: 1000 behind the purchase, then
+    // 5 less two charges of 1 give 1003.
+    const bool closes = report.equity_curve_len == 3
+        && report.equity_curve[1].equity == 1000 && report.equity_curve[2].equity == 1003;
     BacktestEngine::free_report(&report);
-    return host.rise == 4 && host.drop == 1 && e.max_equity_runup == 4
-        // Entry leaves 999. The sale adds 5 less 1, a rise of 4 to 1003.
-        && e.max_equity_runup_pct == 4.0 / 1003 * 100 && e.max_equity_drawdown == 1 ? 0 : 1;
+    // expectation corrected: 4 and 1 -> 0 and 0, because no close lies below
+    // an earlier one and a new best close starts the rise anew.
+    return closes && host.rise == 0 && host.drop == 0 && e.max_equity_runup == 0
+        && e.max_equity_runup_pct == 0 && e.max_equity_drawdown == 0 ? 0 : 1;
 }

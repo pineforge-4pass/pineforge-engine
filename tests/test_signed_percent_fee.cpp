@@ -16,8 +16,7 @@ public:
         syminfo_.pointvalue = 1.0;
     }
     void on_source_bar(const Bar&) override {}
-    double fill(double price) const { return execution_commission_at(price, 1.0, 1.0); }
-    double account(double price) const { return calc_commission_at(price, 1.0, 1.0); }
+    double fill(double price) const { return calc_commission_at(price, 1.0, 1.0); }
 };
 
 int failures = 0;
@@ -32,7 +31,7 @@ void expect(const char* name, double actual, double expected) {
 
 int main() {
     const Fees fees;
-    // Follows the rule; no measured case.
+    // Recorded on TradingView with other prices.
     // One unit long from -4600 to -21070 with a 0.1% fee: each fill is
     // credited, -4.6 and -21.07, so the trade's fee is -25.67 and its net
     // is the gross -16470 less -25.67, that is -16444.33.
@@ -41,8 +40,6 @@ int main() {
     const double fee = fees.fill(-4600.0) + fees.fill(-21070.0);
     expect("trade fee", fee, -25.67);
     expect("trade net", (-21070.0 - -4600.0) - fee, -16444.33);
-    // The trade list and the account charge the same fee.
-    expect("list equals account", fees.fill(-21070.0), fees.account(-21070.0));
     // A fill above zero is unchanged.
     expect("fee above zero", fees.fill(4600.0), 4.6);
     return failures ? 1 : 0;

@@ -12,26 +12,6 @@
 
 namespace pineforge::session_grid_policy {
 
-// One declared window in minutes after local midnight; a close before its open runs over midnight.
-struct WindowMinutes {
-    int open = -1, close = -1;
-    bool wraps() const { return close < open; }
-    bool runs_overnight() const { return close > 0 && close <= open; }
-};
-
-// The first declared window sets the day's stamp, even before the first trade.
-inline WindowMinutes first_window(const native_calendar::SessionCalendar& calendar) {
-    if (calendar.windows().empty()) return {};
-    const auto& window = calendar.windows().front();
-    return {window.start_minutes(), window.end_minutes()};
-}
-
-inline WindowMinutes first_window(std::string_view session, std::string_view timezone,
-                                  std::int64_t ms) {
-    const auto* cal = native_calendar::kept_calendar(session, timezone);
-    return cal ? first_window(native_calendar::schedule_at(*cal, ms)) : WindowMinutes{};
-}
-
 // Offsets from the regular first open, in local minutes. A comma restarts
 // the count, U counts the break and S pauses until the next regular open.
 struct Grid {
@@ -40,29 +20,80 @@ struct Grid {
     int close = 1440;
     int extended = 1440;
     int next = 1440;
+    bool later_day = false;  // by the windows that open on a later day alone (grid_at)
 };
 
 inline int offset(const native_calendar::SessionCalendar& cal, int minute) {
     return (minute - cal.origin_minutes() + 1440) % 1440;
 }
 
-inline int duration(int start, int end) {
-    return end > start ? end - start : end + 1440 - start;
+// The minutes a window trades: from its first minute on the day it opens to its
+// last on the day it closes, both counted from its date. Where the two days
+// leave no time between them, as for "1700-0000", it closes at the next such
+// minute.
+inline std::int64_t window_minutes(int start, int end, int opens, int closes) {
+    const auto minutes = (std::int64_t{closes} - opens) * 1440 + end - start;
+    return minutes > 0 ? minutes : end > start ? end - start : end + 1440 - start;
 }
+
+inline std::int64_t window_minutes(const native_calendar::SessionWindow& w) {
+    return window_minutes(w.start_minutes(), w.end_minutes(), w.start_day_offset(), w.end_day_offset());
+}
+
+// The part of them on the grid, which starts again after 24 hours.
+inline int grid_minutes(const native_calendar::SessionWindow& w, int end) {
+    return static_cast<int>(std::min<std::int64_t>(1440,
+        window_minutes(w.start_minutes(), end, w.start_day_offset(), w.end_day_offset())));
+}
+
+inline int grid_minutes(const native_calendar::SessionWindow& w) { return grid_minutes(w, w.end_minutes()); }
 
 inline int regular_end(const native_calendar::SessionCalendar& cal) {
     int end = 0;
     for (const auto& w : cal.windows())
-        end = std::max(end, offset(cal, w.start_minutes()) + duration(w.start_minutes(), w.end_minutes()));
+        end = std::max(end, offset(cal, w.start_minutes()) + grid_minutes(w));
     return cal.all_day() ? 1440 : std::min(end, 1440);
 }
 
-inline Grid grid_at(const native_calendar::SessionCalendar& cal, int minute, std::int64_t bucket_ms) {
+// The day on which a window opens, counted from the one on which the first window does.
+// Only the hours of a single date can open on more than one. Below 0 before the first.
+inline int opens_on(const native_calendar::SessionCalendar& cal, const native_calendar::SessionWindow& w) {
+    const int night = native_calendar::night_from(cal);
+    const auto opening = [night](const native_calendar::SessionWindow& window) {
+        return native_calendar::opening_day(window.start_day_offset(), window.start_minutes(), night) * 1440
+            + window.start_minutes();
+    };
+    const int behind = opening(w) - opening(cal.windows().front());
+    return behind < 0 ? -1 : behind / 1440;
+}
+
+// `day` is the one that `minute` lies in, counted in the same way, where it is known. Two
+// nights can open at the same minute of different days: while windows of this day trade
+// and commas part them from the others, the others have no say.
+inline Grid grid_at(const native_calendar::SessionCalendar& cal, int minute, std::int64_t bucket_ms,
+                    int day = -1) {
     Grid result;
     const auto& windows = cal.windows();
     if (windows.empty()) return result;
-    std::size_t first = 0;
-    for (std::size_t i = 1; i < windows.size(); ++i) {
+    std::size_t first = 0, count = windows.size();
+    if (day >= 0) {
+        const auto today = [&](const auto& w) { return opens_on(cal, w) == day; };
+        const auto from = std::find_if(windows.begin(), windows.end(), today);
+        const auto to = std::find_if_not(from, windows.end(), today);
+        const auto apart = [&](auto at) {
+            return at == windows.begin() || at == windows.end() || at->separator_before() == ',';
+        };
+        if (apart(from) && apart(to) && std::any_of(from, to, [&](const auto& w) {
+                const int start = offset(cal, w.start_minutes());
+                return start <= minute && minute < start + grid_minutes(w, w.extended_end_minutes());
+            })) {
+            first = static_cast<std::size_t>(from - windows.begin());
+            count = static_cast<std::size_t>(to - windows.begin());
+            result.open = offset(cal, from->start_minutes());
+            result.later_day = day > 0;
+        }
+    }
+    for (std::size_t i = first + 1; i < count; ++i) {
         const auto& w = windows[i];
         if (w.separator_before() != ',') continue;
         const int start = offset(cal, w.start_minutes());
@@ -76,7 +107,7 @@ inline Grid grid_at(const native_calendar::SessionCalendar& cal, int minute, std
     result.anchor = result.open - (head.start_minutes() - head.anchor_minutes() + 1440) % 1440;
     result.close = result.extended = result.open;
     int paused = 0;
-    for (std::size_t i = first; i < windows.size(); ++i) {
+    for (std::size_t i = first; i < count; ++i) {
         const auto& w = windows[i];
         if (i != first && w.separator_before() == ',') break;
         const int start = offset(cal, w.start_minutes());
@@ -95,11 +126,11 @@ inline Grid grid_at(const native_calendar::SessionCalendar& cal, int minute, std
                 break;
             }
         }
-        const int end = start + duration(w.start_minutes(), w.end_minutes());
+        const int end = start + grid_minutes(w);
         if (end > result.close) {
             result.close = std::min(end, result.next);
             result.extended = std::min(result.next, std::max(result.close,
-                start + duration(w.start_minutes(), w.extended_end_minutes())));
+                start + grid_minutes(w, w.extended_end_minutes())));
         }
     }
     return result;
@@ -114,11 +145,26 @@ inline bool opens_in_break(std::string_view session, std::string_view timezone, 
     return calendar && !calendar->every_schedule([&](const native_calendar::SessionCalendar& cal) {
         return std::all_of(cal.windows().begin(), cal.windows().end(), [&](const auto& w) {
             const int start = offset(cal, w.start_minutes());
-            const int close = start + duration(w.start_minutes(), w.end_minutes());
-            const int extended = start + duration(w.start_minutes(), w.extended_end_minutes());
+            const int close = start + grid_minutes(w);
+            const int extended = start + grid_minutes(w, w.extended_end_minutes());
             return extended <= close || grid_at(cal, close, bucket_ms).close != extended;
         });
     });
+}
+
+// The next minute of the day behind `minute` at which grid_at can answer
+// otherwise or a pause of counted_cell begins or ends: they compare the
+// minute with the edges of the declared windows and with nothing else.
+inline int grid_until(const native_calendar::SessionCalendar& cal, int minute) {
+    int until = 1440;
+    const auto edge = [&](int at) { if (at > minute) until = std::min(until, at); };
+    for (const auto& w : cal.windows()) {
+        const int start = offset(cal, w.start_minutes());
+        edge(start);
+        edge(start + grid_minutes(w));
+        edge(start + grid_minutes(w, w.extended_end_minutes()));
+    }
+    return until;
 }
 
 // Remove stopped time before counting bars, then put it back on each edge.
@@ -149,7 +195,7 @@ inline std::optional<std::tuple<std::int64_t, std::int64_t, std::int64_t>> count
                 const auto from = std::max(origin, *stop);
                 if (*resume > from) visit(from, *resume);
             }
-            end = std::max(end, start + duration(w.start_minutes(), w.end_minutes()));
+            end = std::max(end, start + grid_minutes(w));
         }
         return true;
     };
@@ -171,28 +217,19 @@ inline bool has_restart(const native_calendar::SessionCalendar& cal) {
     return false;
 }
 
-// Day grouping also needs the order of the declared legs.
+// Whether U joins a night and a day to one session. Trading on a holiday then goes on
+// in the evening of the next trading date.
+inline bool joined_over_night(const native_calendar::SessionCalendar& cal) {
+    return cal.windows().size() > 1 && !has_restart(cal) && native_calendar::extends_past_midnight(cal);
+}
+
+// Whether a night stands apart from the day part behind it. Joined by U, both
+// are one trading day.
 inline bool night_leg_first(std::string_view session, std::string_view timezone, std::int64_t ms) {
     const auto* calendar = native_calendar::kept_calendar(session, timezone);
     if (!calendar) return false;
-    const auto& active = native_calendar::schedule_at(*calendar, ms);
-    return first_window(active).wraps() && has_restart(active);
-}
-
-// A given window list may have a day mask, but no additional window.
-inline bool has_windows(std::string_view session, std::string_view windows) {
-    return session.compare(0, windows.size(), windows) == 0 &&
-        (session.size() == windows.size() || session[windows.size()] == ':');
-}
-
-// Special case. A session whose only window is "1800-1700" starts its daily
-// bar stamp 60 minutes before the first trading open; every other session
-// starts at the open. It is here only to match the reference behaviour. The
-// general rule that replaces it takes the stamp lead from the session
-// calendar's own data, the same for every session, with no session named in
-// the code. To be removed after 2.0.0.
-inline int day_stamp_lead(const native_calendar::SessionCalendar& calendar) {
-    return has_windows(calendar.literal(), "1800-1700") ? 60 : 0;
+    const auto* day = native_calendar::first_day_part(native_calendar::schedule_at(*calendar, ms));
+    return day && !day->joins_previous();
 }
 
 }  // namespace pineforge::session_grid_policy

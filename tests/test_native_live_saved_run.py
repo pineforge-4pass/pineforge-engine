@@ -1,0 +1,385 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A live run that was stopped goes on from the state beside its ledger.
+
+Run A takes all its inputs in one process. Run B takes the same inputs in several. At the end
+both ledgers hold the same rows, both saved states are the same byte for byte, and both
+reports are the same.
+
+usage: test_native_live_saved_run.py pineforge-live STRATEGY [CASE]
+
+STRATEGY is the library of native_live_saved_run_strategy.cpp. It can be a converted script of
+data/saved_run instead: first.pine for the case first, market.pine for market and limited, and
+exits.pine for exits, ticks, order_events and ratios. TMPDIR, or else the working directory, has
+to lie on a disk.
+"""
+import contextlib
+import itertools
+import json
+import os
+from pathlib import Path
+import random
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+HOUR = 3_600_000
+START = 1_736_121_600_000  # 6 January 2025, a Monday
+WARMUP = 200
+# The orders of a case, its mode and its options.
+SCRIPTS = {"first": ("", "bars"), "market": ("market", "bars"), "exits": ("exits", "bars"),
+           "ticks": ("exits", "ticks"), "order_events": ("exits", "bars", "--order-events"),
+           "ratios": ("exits", "bars", "--ratio-interval", "7"),
+           "finer": ("market", "bars", "--input-tf", "15")}
+NOT_SAVED = "pineforge-live: notice: the state of this run is not saved, "
+NOT_USED = "pineforge-live: notice: the saved state is not used, and every input is played again: "
+
+
+def loaded(inputs, played):
+    return (f"pineforge-live: notice: loaded the state saved behind input {inputs} and played "
+            f"{played} recorded inputs after it\n")
+
+
+def history(count):
+    """A walk of the price, the same at every start."""
+    chance, cents, rows = random.Random(7), 10_000, []
+    for index in range(count):
+        prices = [cents]
+        for _ in range(4):
+            cents += chance.randint(-60, 60)
+            prices.append(cents)
+        opening, high, low, close = (value / 100 for value in
+                                     (prices[0], max(prices), min(prices), prices[-1]))
+        rows.append({"ts_open": START + index * HOUR, "o": opening, "h": high, "l": low, "c": close,
+                     "v": chance.randint(4, 12)})
+    return rows
+
+
+def quarters(bars):
+    """The same hours in bars of 15 minutes, from one of the four prices to the next."""
+    rows = []
+    for bar in bars:
+        prices = [bar[name] for name in "ohlcc"]
+        for place, (begin, end) in enumerate(zip(prices, prices[1:])):
+            rows.append({"ts_open": bar["ts_open"] + place * HOUR // 4, "o": begin, "h": max(begin, end),
+                         "l": min(begin, end), "c": end, "v": bar["v"] / 4})
+    return rows
+
+
+def bar_length(bars):
+    return min(after["ts_open"] - bar["ts_open"] for bar, after in zip(bars, bars[1:]))
+
+
+def ticks(bars, length):
+    """Four prices of every bar, and the time at which it ends."""
+    sequence = 0
+    for bar in bars:
+        for place, name in enumerate("ohlc"):
+            sequence += 1
+            yield {"type": "tick", "ts": bar["ts_open"] + place * length // 4, "seq": sequence,
+                   "price": bar[name], "qty": bar["v"] / 4}
+        yield {"type": "time", "ts": bar["ts_open"] + length}
+
+
+class Runner:
+    """A program and a library over the bars of one chart, the first `warmup` of them its history.
+    `orders` is empty for a strategy that sends none, and None where nobody knows."""
+
+    def __init__(self, program, library, work, bars, warmup, mode, options, orders=None):
+        self.program, self.library, self.work, self.orders = program, library, work, orders
+        self.options = ["--mode", mode, *options]
+        (work / "warmup.csv").write_text("timestamp,open,high,low,close,volume\n" + "".join(
+            ",".join(str(value) for value in bar.values()) + "\n" for bar in bars[:warmup]))
+        self.feed = (list(ticks(bars[warmup:], bar_length(bars))) if mode == "ticks" else
+                     [{"type": "bar", "bar": bar} for bar in bars[warmup:]])
+        (work / "feed.jsonl").write_text(self.lines(len(self.feed)))
+        self.calculations = work / "calculations"
+        self.environment = {**os.environ, "TEST_ORDERS": orders or "",
+                            "TEST_CALCULATIONS": str(self.calculations)}
+
+    def lines(self, count):
+        return "".join(json.dumps(event) + "\n" for event in self.feed[:count])
+
+    def command(self, ledger, *options, library=None, feed="feed.jsonl"):
+        return [self.program, "run", "--strategy", library or self.library, "--warmup", "warmup.csv",
+                "--feed", feed, "--ledger", self.work / ledger, *self.options, *options]
+
+    def run(self, ledger, *options, library=None, feed="feed.jsonl", code=0):
+        """What a run says that comes to its end, and how many calculations it made."""
+        self.calculations.write_bytes(b"")
+        result = subprocess.run(self.command(ledger, *options, library=library, feed=feed), cwd=self.work,
+                                env=self.environment, capture_output=True, text=True)
+        assert result.returncode == code, (ledger, options, result.returncode, result.stderr)
+        return result.stderr, self.calculations.stat().st_size
+
+    def rows(self, ledger):
+        with contextlib.closing(sqlite3.connect(self.work / ledger)) as store:
+            return {table: store.execute(f"SELECT {columns} FROM {table} ORDER BY 1").fetchall()
+                    for table, columns in (("inputs", "input_index, canonical_json, state_hash"),
+                                           ("events", "ordinal, input_index, event_id, payload"),
+                                           ("report_snapshots", "input_cursor, payload"))}
+
+    def state(self, ledger):
+        return (self.work / f"{ledger}.state").read_bytes()
+
+    def put_state(self, ledger, state):
+        (self.work / f"{ledger}.state").write_bytes(state)
+
+    def report(self, ledger):
+        return subprocess.run([self.program, "report", "--ledger", self.work / ledger],
+                              capture_output=True, check=True).stdout
+
+    def stops(self, ledger):
+        """Three inputs: behind the first and the third the run holds a position, if it ever does,
+        and behind the second it holds none. Among ticks the search begins inside a bar."""
+        held = ['"open_at_end":1' in payload for _, payload in self.rows(ledger)["report_snapshots"]]
+        found = []
+        for wanted in (True, False, True) if self.orders else (False, False, False):
+            begin = (found[-1] if found else 0) + len(held) // 10 + 2
+            stop = next((at for at in range(begin, len(self.feed)) if held[at] == wanted), None)
+            assert stop, f"NOT COMPARED: from input {begin} on no place with a position: {wanted}"
+            found.append(stop)
+        return found
+
+
+def same_end(runner, ledger, whole="a", saved=True):
+    one, other = runner.rows(whole), runner.rows(ledger)
+    assert len(one["inputs"]) == len(runner.feed), "NOT COMPARED: a short run"
+    assert runner.orders is None or bool(one["events"]) == bool(runner.orders), (
+        "NOT COMPARED: orders where none belong, or none")
+    for table in one:
+        differs = [row[0] for row, its in zip(one[table], other[table]) if row != its]
+        assert one[table] == other[table], (ledger, table, len(one[table]), len(other[table]), differs[:5])
+    if saved:
+        states = runner.state(whole), runner.state(ledger)
+        assert states[0] == states[1], (ledger, "another last state", *map(len, states), next(
+            (at for at, (a, b) in enumerate(zip(*states)) if a != b), "one is longer"))
+    assert runner.report(whole) == runner.report(ledger), (ledger, "another report")
+
+
+def in_pieces(runner, ledger, stops, options=itertools.repeat(())):
+    """One run in several processes, each of which goes on where the last one stopped. Gives the
+    first and the last input of each, what it said, and how many calculations it made."""
+    begin = 0
+    for stop, further in zip((*stops, len(runner.feed)), options):
+        yield (begin, stop, *runner.run(ledger, "--max-events", str(stop - begin), *further))
+        begin = stop
+
+
+def goes_on(runner, stops, options=itertools.repeat(()), inputs_in_a_bar=1):
+    """Run B stops more than once, so what a loaded run saves is loaded, too. Each of its processes
+    has further options."""
+    for begin, stop, said, calculations in in_pieces(runner, "b", stops, options):
+        print(f"inputs {begin} to {stop}: {calculations} calculations\n{said}", flush=True)
+        assert NOT_SAVED not in said and NOT_USED not in said, said
+        if begin:
+            assert loaded(begin, 0) in said, said
+            # One more is the first bar of the history, and another one can have begun ahead of
+            # its last input. A converted script doesn't count.
+            bars = sum(event["type"] != "tick" for event in runner.feed[begin:stop]) / inputs_in_a_bar
+            assert not calculations or abs(calculations - bars) <= min(inputs_in_a_bar, 2), (
+                begin, stop, calculations)
+    same_end(runner, "b")
+
+
+def stopped(runner):
+    said, _ = runner.run("a")
+    assert NOT_SAVED not in said, said
+    goes_on(runner, runner.stops("a"))
+
+
+def ratios(runner):
+    """With --ratio-interval the last input of a process gets new ratios. So run A stops where run B
+    does, and plays every input again each time."""
+    runner.run("whole")
+    stops = runner.stops("whole")
+    for _, stop, said, _ in in_pieces(runner, "a", stops):
+        assert "loaded the state" not in said, said
+        if stop < len(runner.feed):
+            (runner.work / "a.state").unlink()
+    goes_on(runner, stops)
+
+
+def limited(runner):
+    """A run with one limit for the memory of its process goes on from the state of a run without
+    one, and the other way round. Under a limit, too, a state of no use is passed over, and every
+    input is played again."""
+    limit = ("--process-memory-limit", "auto")
+    runner.run("a", *limit)
+    goes_on(runner, runner.stops("a"), ((), limit, (), limit))
+    runner.options += limit
+    played_again(runner, "c", runner.state("b")[:-7], ".*saved state")
+
+
+def started(runner):
+    """A run is saved before its first input. The next start goes on from there, and so does a run
+    with the same settings and a new ledger."""
+    runner.run("a")
+    (runner.work / "nothing.jsonl").write_text("")
+    runner.run("b", feed="nothing.jsonl")
+    runner.put_state("c", runner.state("b"))
+    for ledger in ("b", "c"):
+        said, calculations = runner.run(ledger)
+        assert loaded(0, 0) in said, said
+        assert calculations == len(runner.feed) + 1, calculations  # and the first bar of the history
+        same_end(runner, ledger)
+
+
+def quiet(runner):
+    """Nothing trades for three bars. Run B stops when it has been told so, and its next process
+    takes the bar behind the pause."""
+    runner.feed[40:43] = [{"type": "time", "ts": runner.feed[43]["bar"]["ts_open"]}]
+    (runner.work / "feed.jsonl").write_text(runner.lines(len(runner.feed)))
+    runner.run("a")
+    goes_on(runner, (41, 42))
+
+
+def finer(runner):
+    """The chart's bars are put together from quarters of an hour. The history, every process and
+    the feed end inside a bar, and the quarters in hand come back with the state."""
+    said, _ = runner.run("a")
+    assert NOT_SAVED not in said, said
+    goes_on(runner, (41, 43, 151), inputs_in_a_bar=4)
+
+
+def first_state(runner, further):
+    """Run A is whole. Run B stops behind input 50 and once more `further` inputs later. Gives
+    the state of its first stop."""
+    runner.run("a")
+    runner.run("b", "--max-events", "50")
+    state = runner.state("b")
+    runner.run("b", "--max-events", str(further))
+    return state
+
+
+def older(runner):
+    """The state is much older than the last input, as when no save came through for long. The
+    inputs behind it are played, over the whole report that the ledger keeps behind input 1024."""
+    runner.put_state("b", first_state(runner, 1050))
+    said, _ = runner.run("b")
+    assert loaded(50, 1050) in said, said
+    same_end(runner, "b")
+
+
+def killed(runner):
+    """A run that is killed in the middle leaves a ledger and a state with which the next goes on."""
+    runner.run("a")
+    given, inputs = 60, 0
+    with subprocess.Popen(runner.command("b", feed="-"), cwd=runner.work, env=runner.environment,
+                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as child:
+        child.stdin.write(runner.lines(given).encode())
+        child.stdin.flush()
+        while inputs < given:
+            assert child.poll() is None, "NOT COMPARED: the run has ended"
+            time.sleep(0.01)
+            with contextlib.suppress(sqlite3.OperationalError), contextlib.closing(
+                    sqlite3.connect(f"file:{runner.work / 'b'}?mode=ro", uri=True)) as store:
+                inputs, = store.execute("SELECT COUNT(*) FROM inputs").fetchone()
+        child.kill()
+    said, _ = runner.run("b")
+    print(said, flush=True)
+    found = re.search(r"loaded the state saved behind input (\d+) and played (\d+) recorded inputs", said)
+    assert found and sum(map(int, found.groups())) == given, said
+    same_end(runner, "b")
+
+
+def not_written(runner):
+    """A run that can't be saved says so once and before its first input, and goes on like one that
+    is saved."""
+    runner.run("a")
+    (runner.work / "b.state.new").mkdir()
+    said, _ = runner.run("b")
+    assert said.count(NOT_SAVED) == 1 and "b.state.new: Is a directory\n" in said, said
+    assert said.index(NOT_SAVED) < said.index("before the first new input the strategy holds"), said
+    assert not (runner.work / "b.state").exists()
+    same_end(runner, "b", saved=False)
+
+
+def played_again(runner, ledger, state, reason, *options):
+    """This state is refused for this reason, and the run plays every input again. With other
+    options than run A it saves another state."""
+    shutil.copy(runner.work / "b", runner.work / ledger)
+    runner.put_state(ledger, state)
+    said, calculations = runner.run(ledger, *options)
+    print(f"{ledger}: {calculations} calculations\n{said}", flush=True)
+    assert said.count(NOT_USED) == 1 and re.search(re.escape(NOT_USED) + reason, said), (reason, said)
+    assert calculations >= WARMUP + len(runner.feed), (ledger, calculations)
+    same_end(runner, ledger, saved=not options)
+
+
+def damaged(runner):
+    """A file that was cut off, that is too long, or in which one byte was turned round."""
+    good = first_state(runner, 5)
+    places = [len(good) * eighth // 8 + 3 for eighth in range(8)]
+    states = [good[:-7], good[:20], b"", good + b"\0", b"no state",
+              *(good[:at] + bytes([good[at] ^ 0xFF]) + good[at + 1:] for at in places)]
+    for index, state in enumerate(states):
+        played_again(runner, f"damaged{index}", state, ".*saved state")
+
+
+def foreign(runner):
+    """A state of another library, of other settings or of a later input is not used."""
+    first_state(runner, 5)
+    library = runner.work / "strategy.so"
+    library.write_bytes(Path(runner.library).read_bytes() + b"\0")
+    runner.run("build", "--max-events", "50", library=library)
+    runner.run("settings", "--max-events", "50", "--name", "other")
+    played_again(runner, "c", runner.state("build"), "the saved state belongs to another build of the script\n")
+    played_again(runner, "d", runner.state("settings"), "the saved state belongs to a run with other settings\n")
+    played_again(runner, "e", runner.state("a"), "the ledger does not hold this state behind input 100\n")
+
+
+def listed(runner):
+    """The list of days off gets one more day between two starts. The ledger takes the run, but its
+    state looks ahead by the old list, so it is not used."""
+    good = first_state(runner, 5)
+    played_again(runner, "c", good, "the run has other settings or other listed days than when it was saved\n",
+                 "--syminfo", "session_holidays=20250131")
+
+
+def changed(runner):
+    """With a script that was compiled anew, or with another setting, the ledger refuses the start,
+    as it does without a state. Then nothing is played again, and nothing says so. With the old
+    script and the old settings the run goes on from its state."""
+    first_state(runner, 5)
+    library = runner.work / "strategy.so"
+    library.write_bytes(Path(runner.library).read_bytes() + b"\0")
+    for options, other in (((), library), (("--name", "other"), None)):
+        said, _ = runner.run("b", *options, library=other, code=1)
+        print(said, flush=True)
+        assert "native ledger deployment identity or schema mismatch" in said, said
+        assert NOT_USED not in said, said
+    said, _ = runner.run("b")
+    assert loaded(55, 0) in said, said
+    same_end(runner, "b")
+
+
+def forgotten(runner):
+    """A strategy that forgets a member when it is loaded. The recorded inputs behind the state
+    show it: another order comes than the one in the ledger."""
+    good = first_state(runner, 40)
+    runner.environment["TEST_FORGETS"] = "1"
+    played_again(runner, "c", good, "native replay ")
+
+
+CASES = {**dict.fromkeys(SCRIPTS, stopped), "ratios": ratios, "limited": limited, "started": started,
+         "quiet": quiet, "finer": finer, "older": older, "killed": killed, "not_written": not_written,
+         "damaged": damaged, "foreign": foreign, "listed": listed, "changed": changed, "forgotten": forgotten}
+
+
+def main(program, library, case="first"):
+    orders, mode, *options = SCRIPTS.get(case, SCRIPTS["market"])
+    bars, warmup = history(WARMUP + (1200 if case == "older" else 100)), WARMUP
+    if case == "finer":
+        bars, warmup = quarters(bars)[:-1], 4 * WARMUP + 2
+    with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", Path.cwd())) as folder:
+        CASES[case](Runner(os.path.abspath(program), os.path.abspath(library), Path(folder), bars, warmup,
+                           mode, ["--symbol", "TEST:SAVED", "--script-tf", "60", *options], orders))
+    print(f"PASS {case}", flush=True)
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

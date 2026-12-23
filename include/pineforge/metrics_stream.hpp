@@ -29,16 +29,25 @@ PF_STATIC_ASSERT(offsetof(pf_equity_point_t, open_profit) == 16);
 /// Fold sealed rows first, then finish a COPY with the unsealed tail and the
 /// final, re-marked range-end rows (3.3:547-551). Copies preserve the prefix;
 /// finish() never consumes or mutates it, so repeated report reads agree.
-/// The implementations replace the old loop only in L7a; none are supplied
-/// here. Report state is added to the broker hash waiver list by that lane,
-/// not silently treated as new decision state (3.3:552-553).
+/// The implementations stand elsewhere; none are supplied
+/// here. Report state belongs on the waiver list of the broker hash
+/// and is not silently treated as new decision state.
+///
+/// The net profit is one sum of all rows. With TenDigits it is the wins less
+/// the losses, each added up by itself, which can end in another last digit.
+/// A report takes the way its run reckons.
 class TradeStatsAccumulator {
 public:
-    TradeStatsAccumulator(TradeFilter filter, double initial_capital);
+    TradeStatsAccumulator(TradeFilter filter, double initial_capital,
+                          order_action::Arithmetic how = order_action::Arithmetic::Plain);
     ~TradeStatsAccumulator();
     TradeStatsAccumulator(const TradeStatsAccumulator&);
     TradeStatsAccumulator& operator=(const TradeStatsAccumulator&);
 
+    /// Whether the row of a position still held (open_at_end) counts like a
+    /// close. It does without a call. With false it brings only its paid entry
+    /// fee. Call it before the first such row.
+    void count_open_rows(bool value) noexcept;
     void fold(const TradeC& trade);
     pf_trade_stats_t finish() const;
 
@@ -111,10 +120,10 @@ private:
 /// of points to walk (within source.size()), not an observation denominator.
 /// Ordinary calls use observation_count=n; the second overload states it.
 ///
-/// Five sequential walks, no growing vectors: mark validation, generated
-/// month-end returns twice, generated per-bar returns twice. Pass 1 sums and
-/// counts; pass 2 accumulates variance/downside in today's exact order, with
-/// today's final-n/span risk-free rate. Do not change grouping/rounding or
+/// Two sequential walks, no growing vectors. Walk 1 takes the extremes and
+/// sums and counts the month-end and the per-bar returns; walk 2 accumulates
+/// variance/downside of both in today's exact order, with today's
+/// final-n/span risk-free rate. Do not change grouping/rounding or
 /// -ffp-contract=off (3.3:518-543). A non-UTC chart holds ONE ScopedTimezone
 /// for the whole fill-time walk, never a nested lock (3.3:545-546).
 /// Only curve classes use these templates. Arrays, pointers and nullptr
@@ -158,8 +167,8 @@ pf_equity_stats_t compute_equity_stats(
     std::int64_t observation_count, const EquityExtremes* path,
     const double* closing_equity, const FirstFill* fill = nullptr);
 
-// O1 report-point provider overloads: declarations only, metrics-lane bodies.
-// FULL/STREAMED can reread captured final points in the same five ordered
+// Report-point provider overloads: declarations only.
+// FULL/STREAMED can reread captured final points in the same two ordered
 // walks through visit()/bounded pages. n counts points, observation_count
 // counts observations (selected M+1 points, M observations). Preserve every
 // formula, float operation grouping, calendar/NaN guard and presented value.

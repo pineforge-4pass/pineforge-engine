@@ -16,8 +16,8 @@
 //        changes anything (the journal then reads back as one that never
 //        failed).
 //   E04  resolving the chain allocates a transient that does not grow with the
-//        chain: the resolution is prepared and abandoned under a heap observer,
-//        and its peak is the same for a short and a very long chain.
+//        chain: the resolution runs under a heap observer, and its peak is the
+//        same for a short and a very long chain.
 //   E05  the group-effect keys of that pinned journal sit in an external log;
 //        the total, the retained window and every key read back unchanged.
 // The fixtures use the core's public API of the previous epoch only, so this
@@ -117,7 +117,6 @@ no::EvaluationContext evaluation_at(std::uint64_t point) {
     context.cursor.point.effective_time_ms = 1000;
     context.cursor.point.provenance = pineforge::NativePriceProvenance::ObservedPrint;
     context.driver_class = no::DriverEligibilityClass::ObservedPrint;
-    context.existing_matching_bit = true;
     return context;
 }
 
@@ -139,48 +138,32 @@ struct Book {
         return *result.handle;
     }
 
-    void install(no::Preparation<no::PreparedMutation> preparation) {
-        REQUIRE(std::holds_alternative<no::PreparedMutation>(preparation));
-        auto installed = core.install_mutation(
-                std::get<no::PreparedMutation>(std::move(preparation)));
-        REQUIRE(std::holds_alternative<no::Installed>(installed));
-        ord += std::get<no::Installed>(installed).events.count;
+    void install(const no::Preparation<no::Installed>& step) {
+        REQUIRE(std::holds_alternative<no::Installed>(step));
+        ord += std::get<no::Installed>(step).events.count;
     }
 
-    // Fills `target` for `units` at one print: evaluate, then execute with
-    // committed facts. Answers the applied event's id.
+    // Fills `target` for `units` at one print, with committed facts. Answers the
+    // applied event's id.
     no::EventId fill(const no::RequestHandle& target, double units,
-                     const no::PositionIdentity& before, const no::PositionIdentity& after) {
+                     const no::PositionIdentity& before) {
         // A driver point past every ordinal the core has committed: every
         // request already accepted is born before it.
-        const std::uint64_t at = ord + 1;
-        no::TargetObservation observation;
-        observation.current_position = before;
-        auto evaluated = core.prepare_evaluation(target, evaluation_at(at), observation, ord);
-        if (std::holds_alternative<no::PreparedMutation>(evaluated)) {
-            install(std::move(evaluated));
-        }
         no::ExecutionProposal proposal;
-        proposal.cursor.point.ordinal = at;
+        proposal.cursor.point.ordinal = ord + 1;
         proposal.cursor.point.effective_time_ms = 1000;
         proposal.raw_price = 100;
         proposal.resolved_price = 100;
         proposal.physical_action = no::Transact{units};
         proposal.pre_fill = before;
-        proposal.pre_target.current_position = before;
         proposal.inspected_opened_units = units;
         proposal.inspected_current_ticket = 1;
-        auto prepared = core.prepare_execution(target, proposal, ord);
-        REQUIRE(std::holds_alternative<no::PreparedExecution>(prepared));
         no::CommittedExecutionFacts facts;
         facts.result.status = pineforge::execution::Status::Applied;
         facts.result.opened_units = units;
         facts.result.current_ticket = 1;
         facts.cycle_after = 1;
-        facts.post_target.current_position = after;
-        facts.committed_action = no::Transact{units};
-        auto installed = core.install_execution(
-                std::get<no::PreparedExecution>(std::move(prepared)), facts);
+        const auto installed = core.apply_execution(target, proposal, facts, ord);
         REQUIRE(std::holds_alternative<no::Installed>(installed));
         ord += std::get<no::Installed>(installed).events.count;
         const auto* applied = std::get_if<no::ExecutionAppliedEvent>(&core.history().back());
@@ -188,16 +171,15 @@ struct Book {
         return no::EventId{run, applied->ordinal};
     }
 
-    // One recipient's group effect, staged (prepare, then install) or direct
-    // (apply): the same events at the same positions.
-    void effect(const no::EventId& cause, const no::RequestHandle& recipient, bool direct) {
-        if (direct) {
-            auto applied = core.apply_group_effect(cause, recipient, ord);
-            REQUIRE(std::holds_alternative<no::Installed>(applied));
-            ord += std::get<no::Installed>(applied).events.count;
-        } else {
-            install(core.prepare_group_effect(cause, recipient, ord));
-        }
+    // The parent's fill arms its child, which closes as many units as it opened.
+    void arm(const no::EventId& parent_fill, const no::RequestHandle& child) {
+        const auto opened = std::get<no::ExecutionAppliedEvent>(*core.event_at(parent_fill));
+        install(core.arm_child(opened, child, opened.opened_units, std::nullopt, ord));
+    }
+
+    // One recipient's group effect.
+    void effect(const no::EventId& cause, const no::RequestHandle& recipient) {
+        install(core.apply_group_effect(cause, recipient, ord));
     }
 };
 
@@ -212,15 +194,14 @@ constexpr double kParentUnits = 1000000.0;
 
 struct ChainResult {
     std::size_t retained = 0;       // heap the core holds once the chain stands
-    std::size_t prepare_peak = 0;   // transient heap of one abandoned resolution
+    std::size_t resolve_peak = 0;   // transient heap of the resolution
     std::size_t window = 0;         // journal events the pinned window retains
     std::size_t keys = 0;           // group-effect keys it retains
-    std::uint64_t digest = 0;       // fold of every committed event, in order
 };
 
-// N group effects pin the journal until the parent gets its size.
-// Prepare and abandon the resolution, then commit it and arm the child.
-ChainResult run_chain(std::size_t population, bool direct) {
+// N group effects pin the journal until the parent gets its size, then the
+// parent fills and arms the child.
+ChainResult run_chain(std::size_t population) {
     ChainResult result;
     // Oracles, reserved before the heap is watched so that they never count.
     std::vector<std::uint64_t> values;     // ff::value of each event, by absolute position
@@ -250,24 +231,29 @@ ChainResult run_chain(std::size_t population, bool direct) {
         const no::RequestHandle child = b.submit(child_request);
         sync();
 
-        double sum = 0.0;
-        no::EventId last_cause;
+        std::int64_t cuts = 0;     // in units of 0.00000001, as the book counts
         for (std::size_t i = 0; i != population; ++i) {
             const double delta = (i % 3 == 0 ? 0.1 : i % 3 == 1 ? 0.2 : 0.3);
             no::Request source = limit(delta, 60.0, "source");
             source.group = no::Member{7, 1, no::GroupEffect::Reduce};
             const no::RequestHandle filler = b.submit(source);
-            last_cause = b.fill(filler, delta, i == 0 ? flat : long_book, long_book);
-            b.effect(last_cause, parent, direct);
+            const auto cause = b.fill(filler, delta, i == 0 ? flat : long_book);
+            b.effect(cause, parent);
             links.push_back(b.core.last_ordinal());
-            causes.push_back(last_cause.ordinal);
-            sum += delta;
+            causes.push_back(cause.ordinal);
+            cuts += static_cast<std::int64_t>(i % 3 + 1) * 10'000'000;
             sync();
             // The consumer retires its window as it goes; the chain's head
             // pins it. Every 32nd link keeps the base's per-retirement walk of
             // the chain (quadratic there) short enough to measure.
             if (i % 32 == 0) (void) b.core.retire_history(b.core.last_ordinal());
         }
+
+        // expectation corrected: a running binary sum of 0.1, 0.2 and 0.3, and
+        // 1,000,000 less that sum -> counts times 1e-8, because "the book counts
+        // 1e-8 units" (docs/pages/native-engine.md), and so do a group's cuts.
+        const double sum = static_cast<double>(cuts) * 1e-8;
+        const double left = static_cast<double>(100'000'000'000'000 - cuts) * 1e-8;
 
         // The population: the chain, the pinned window, the keys.
         const no::LiveRequest* waiting = b.core.find_live(parent);
@@ -322,81 +308,43 @@ ChainResult run_chain(std::size_t population, bool direct) {
             }
         }
         CHECK(mismatches == 0);
-        // A replayed cause finds its key.
-        const auto replay = b.core.prepare_group_effect(last_cause, parent, b.ord);
-        REQUIRE(std::holds_alternative<no::NoChange>(replay));
-        CHECK(std::get<no::NoChange>(replay).reason == no::NoChangeReason::AlreadyApplied);
 
+        // E04: the whole resolution.
         const auto context = evaluation_at(b.ord + 1);
         const auto terms = terms_for(kParentUnits);
         const std::size_t before_end = b.core.history_end();
-        const std::size_t keys_before = b.core.group_effect_receipt_count();
         peak_bytes = global_allocation::live_bytes;
         const std::size_t baseline = peak_bytes;
         global_allocation::on_recorded = observe_peak;
-        {
-            // E04 and the rollback row: prepare the whole resolution, abandon it.
-            auto abandoned = b.core.prepare_terms(parent, context, terms, b.ord);
-            REQUIRE(std::holds_alternative<no::PreparedMutation>(abandoned));
-        }
+        const auto resolved = b.core.apply_terms(parent, context, terms, b.ord);
         global_allocation::on_recorded = nullptr;
-        result.prepare_peak = peak_bytes - baseline;
-        CHECK(b.core.history_end() == before_end);          // no partial journal row
-        CHECK(b.core.group_effect_receipt_count() == keys_before);
-        const no::LiveRequest* still_waiting = b.core.find_live(parent);
-        REQUIRE(still_waiting != nullptr);
-        CHECK(std::get<no::PendingDeferred>(still_waiting->pending).count == population);
-
-        if (direct) {
-            auto resolved = b.core.apply_terms(parent, context, terms, b.ord);
-            REQUIRE(std::holds_alternative<no::Installed>(resolved));
-            b.ord += std::get<no::Installed>(resolved).events.count;
-        } else {
-            b.install(b.core.prepare_terms(parent, context, terms, b.ord));
-        }
+        result.resolve_peak = peak_bytes - baseline;
+        b.install(resolved);
         const auto* sized = std::get_if<no::TermsResolvedEvent>(&b.core.history_at(before_end));
         REQUIRE(sized != nullptr);
         CHECK(sized->input.terms.units == kParentUnits);
         CHECK(sized->pending_total == sum);
         CHECK(sized->effective_deduction == sum);
-        CHECK(std::get<no::RemainingProjectionUnits>(sized->remaining_after).q == kParentUnits - sum);
-        const no::EventId parent_fill = b.fill(parent, kParentUnits - sum, long_book, long_book);
-        sync();
-        no::OpeningObservation opening;
-        opening.queried_opening = parent;
-        opening.queried_cycle = 1;
-        opening.current_position = long_book;
-        opening.has_live_matching_lot = true;
+        CHECK(std::get<no::RemainingProjectionUnits>(sized->remaining_after).q == left);
+        const no::EventId parent_fill = b.fill(parent, left, long_book);
         const auto arm_start = b.core.history_end();
-        if (direct) {
-            auto resolved = b.core.apply_owner_applied(parent_fill, child, opening, b.ord);
-            REQUIRE(std::holds_alternative<no::Installed>(resolved));
-            b.ord += std::get<no::Installed>(resolved).events.count;
-        } else {
-            b.install(b.core.prepare_owner_applied(parent_fill, child, opening, b.ord));
-        }
-        sync();
+        b.arm(parent_fill, child);
         const auto* bound = std::get_if<no::QuantityBoundEvent>(&b.core.history_at(arm_start));
         REQUIRE(bound != nullptr);
         // expectation corrected: sum -> 0, because a waiting exit has not joined the group.
-        CHECK(bound->source_units == kParentUnits - sum);
+        CHECK(bound->source_units == left);
         CHECK(bound->pending_total == 0);
         CHECK(bound->effective_deduction == 0);
-        CHECK(std::get<no::RemainingProjectionUnits>(bound->remaining).q == kParentUnits - sum);
+        CHECK(std::get<no::RemainingProjectionUnits>(bound->remaining).q == left);
         const no::LiveRequest* armed = b.core.find_live(child);
         REQUIRE(armed != nullptr);
         CHECK(std::holds_alternative<no::PendingNone>(armed->pending));
-        CHECK(std::get<no::RemainingUnits>(armed->remaining).q == kParentUnits - sum);
+        CHECK(std::get<no::RemainingUnits>(armed->remaining).q == left);
         // The chain is gone, so the pinned prefix retires.
         const std::size_t freed = b.core.retire_history(b.core.last_ordinal());
         CHECK(freed >= population);
-        sync();
-        ff::Fold digest;
-        for (const std::uint64_t value : values) digest.u(value);
-        result.digest = digest.h;
     } catch (const std::exception& error) {
-        std::fprintf(stderr, "o1-e2 chain fixture (N=%zu, %s): %s\n", population,
-                     direct ? "direct" : "staged", error.what());
+        std::fprintf(stderr, "o1-e2 chain fixture (N=%zu): %s\n", population, error.what());
         ++failures;
     }
     global_allocation::on_recorded = nullptr;
@@ -451,22 +399,24 @@ void kinds_round_trip() {
         CHECK(b.core.cancel(a, b.ord).status == no::CancelStatus::NotWorking);
         CHECK(b.core.cancel(stranger, b.ord).status == no::CancelStatus::InvalidHandle);
         // A fill, a kernel margin call and a risk event.
-        (void) b.fill(c, 2.0, i == 0 ? no::PositionIdentity{no::PositionFlat{}} : long_book,
-                      long_book);
-        no::MarginCallReceipt margin;
+        (void) b.fill(c, 2.0, i == 0 ? no::PositionIdentity{no::PositionFlat{}} : long_book);
+        no::MarginCallEvent margin;
         margin.definition = kernel;
         margin.applied = no::EventId{b.run, 1};
-        margin.call.equity = 1000.0;
-        margin.call.required = 500.0;
-        margin.call.fill_price = 99.0;
-        margin.call.units = 1.0;
-        b.install(b.core.prepare_margin_call(margin, b.ord));
+        margin.mark = 99.0;
+        margin.equity = 1000.0;
+        margin.required = 500.0;
+        margin.liquidation_price = 90.0;
+        margin.units = 1.0;
+        margin.position_before = 2.0;
+        margin.position_after = 1.0;
+        b.install(b.core.apply_margin_call(margin, b.ord));
         no::NativeRiskEvent risk;
         risk.kind = no::RiskLimitKind::MaxFillsPerDay;
         risk.limit = 100.0;
         risk.observed = 120.0;
         risk.day_ordinal = static_cast<std::int64_t>(i);
-        b.install(b.core.prepare_risk_event(risk, b.ord));
+        b.install(b.core.apply_risk_event(risk, b.ord));
         sync();
     }
     const std::size_t window = b.core.history_end() - b.core.history_base();
@@ -498,8 +448,8 @@ void kinds_round_trip() {
 // The group-effect keys sit in a log that closes its file once every key is
 // retired and starts a new one with the next key. Two chains, one after the
 // other on one core: each chain's keys (the second chain's at absolute indices
-// after the first's, which the drain retired) read back at those indices, a
-// replayed cause finds its key, and each drain empties the retained range.
+// after the first's, which the drain retired) read back at those indices, and
+// each drain empties the retained range.
 void receipt_log_survives_a_drain() {
     Book b;
     const no::PositionIdentity long_book = no::PositionNonflat{1, no::Side::Long};
@@ -511,14 +461,13 @@ void receipt_log_survives_a_drain() {
         no::Request child_request{no::Reduce{no::OwnerOpenedUnits{}}, "child", ""};
         child_request.owner = no::WaitForApplied{parent};
         const no::RequestHandle child = b.submit(child_request);
-        no::EventId last_cause;
         for (std::size_t i = 0; i != kLinks; ++i) {
             no::Request source = limit(0.5, 60.0, "source");
             source.group = no::Member{group, 1, no::GroupEffect::Reduce};
             const no::RequestHandle filler = b.submit(source);
-            last_cause = b.fill(filler, 0.5, long_book, long_book);
-            b.effect(last_cause, parent, false);
-            causes.push_back(last_cause.ordinal);
+            const auto cause = b.fill(filler, 0.5, long_book);
+            b.effect(cause, parent);
+            causes.push_back(cause.ordinal);
             outcomes.push_back(b.core.last_ordinal());
         }
         REQUIRE(b.core.group_effect_receipt_count() == causes.size());
@@ -534,18 +483,10 @@ void receipt_log_survives_a_drain() {
             }
         }
         CHECK(mismatches == 0);
-        const auto replay = b.core.prepare_group_effect(last_cause, parent, b.ord);
-        REQUIRE(std::holds_alternative<no::NoChange>(replay));
-        CHECK(std::get<no::NoChange>(replay).reason == no::NoChangeReason::AlreadyApplied);
         // Each source filled half a unit before the parent's size was known.
-        b.install(b.core.prepare_terms(parent, evaluation_at(b.ord + 1), terms_for(1000.0), b.ord));
-        const no::EventId parent_fill = b.fill(parent, 1000.0 - 0.5 * kLinks, long_book, long_book);
-        no::OpeningObservation opening;
-        opening.queried_opening = parent;
-        opening.queried_cycle = 1;
-        opening.current_position = long_book;
-        opening.has_live_matching_lot = true;
-        b.install(b.core.prepare_owner_applied(parent_fill, child, opening, b.ord));
+        b.install(b.core.apply_terms(parent, evaluation_at(b.ord + 1), terms_for(1000.0), b.ord));
+        const no::EventId parent_fill = b.fill(parent, 1000.0 - 0.5 * kLinks, long_book);
+        b.arm(parent_fill, child);
         CHECK(b.core.retire_history(b.core.last_ordinal()) > 0);
         CHECK(b.core.group_effect_receipt_base() == b.core.group_effect_receipt_count());
         CHECK(b.core.group_effect_receipt_count() == causes.size());
@@ -663,39 +604,31 @@ void unwritable_page_fails_before_commit() {
 
 // The resident-byte comparison of two populations, both well past every
 // resident bound of the new stores.
-void check_growth(const char* what, const ChainResult& small, const ChainResult& large) {
+void check_growth(const ChainResult& small, const ChainResult& large) {
     constexpr std::size_t kSlack = 1u << 20;  // 1 MiB: the stores' resident tails and caches
-    std::printf("%s: retained %zu -> %zu bytes, prepare peak %zu -> %zu bytes, window %zu -> %zu "
-                "events, keys %zu -> %zu\n", what, small.retained, large.retained,
-                small.prepare_peak, large.prepare_peak, small.window, large.window, small.keys,
+    std::printf("chain: retained %zu -> %zu bytes, resolve peak %zu -> %zu bytes, window %zu -> %zu "
+                "events, keys %zu -> %zu\n", small.retained, large.retained,
+                small.resolve_peak, large.resolve_peak, small.window, large.window, small.keys,
                 large.keys);
     CHECK(large.window > small.window && large.keys > small.keys);   // the populations differ
     CHECK(large.retained <= small.retained + kSlack);                // E03 + E05
-    CHECK(large.prepare_peak <= small.prepare_peak + (64u << 10));   // E04
+    CHECK(large.resolve_peak <= small.resolve_peak + (64u << 10));   // E04
 }
 }  // namespace
 
 int main() {
     try {
-        // Warm every cache the first run would otherwise charge to itself (the
-        // recycled prepared-token blocks, the interned session key).
-        (void) run_chain(8, false);
-        (void) run_chain(8, true);
-        for (const bool direct : {false, true}) {
-            // A short chain: a window of a few hundred events, wholly resident.
-            const ChainResult short_run = run_chain(48, direct);
-            CHECK(short_run.window >= 96);
-            // Long chains: N past every resident bound (the pinned window is a
-            // few events per link, so 8192 links are tens of thousands of events).
-            const ChainResult small = run_chain(8192, direct);
-            const ChainResult large = run_chain(24576, direct);
-            check_growth(direct ? "direct" : "staged", small, large);
-            if (direct) {
-                const ChainResult staged_large = run_chain(24576, false);
-                // The staged and the direct forms commit the same events.
-                CHECK(staged_large.digest == large.digest);
-            }
-        }
+        // Warm what the first run would otherwise charge to itself (the
+        // interned session key).
+        (void) run_chain(8);
+        // A short chain: a window of a few hundred events, wholly resident.
+        const ChainResult short_run = run_chain(48);
+        CHECK(short_run.window >= 96);
+        // Long chains: N past every resident bound (the pinned window is a
+        // few events per link, so 8192 links are tens of thousands of events).
+        const ChainResult small = run_chain(8192);
+        const ChainResult large = run_chain(24576);
+        check_growth(small, large);
         kinds_round_trip();
         receipt_log_survives_a_drain();
         windowed_run_never_touches_the_disk();

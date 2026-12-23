@@ -19,10 +19,8 @@ void refused_unchanged(ActivationHost& host, no::RequestHandle handle,
     CHECK(host.native_events(0).size() == count);
 }
 
-void current_activation(bool prepared, bool buy, NativePriceGrid grid,
-                        NativeGridRounding rounding) {
+void current_activation(bool buy, NativePriceGrid grid, NativeGridRounding rounding) {
     ActivationHost host;
-    host.consumer().set_direct_mutation(!prepared);
     auto settings = spec("current-activation");
     settings.price_grid = grid;
     settings.grid_rounding = rounding;
@@ -93,7 +91,9 @@ void current_activation(bool prepared, bool buy, NativePriceGrid grid,
     CHECK(host.notified.empty());
 }
 
-void ordinary_confirmed_close_stays_refused(bool prepared) {
+// docs/order-machine.md: "Fill the orders reached here" and "With
+// `process_orders_on_close`, run a second round at the close."
+void ordinary_confirmed_close_activates() {
     no::WorkingRequestCore core({"ordinary-close", 1});
     std::uint64_t incarnation = 1, ordinal = 1;
     auto request = tx(1);
@@ -109,38 +109,63 @@ void ordinary_confirmed_close_stays_refused(bool prepared) {
     const auto size = core.history().size();
     const auto next = ordinal;
     const no::ActivateStopLimit hit{cursor, 100};
-    if (prepared) {
-        const auto result = core.prepare_trigger(*accepted.handle, hit,
-            no::DriverEligibilityClass::ConfirmedAfterCalculationClose, ordinal);
-        REQUIRE(std::holds_alternative<no::NoChange>(result));
-        CHECK(std::get<no::NoChange>(result).reason == no::NoChangeReason::NotEligible);
-    } else {
-        const auto result = core.apply_trigger(*accepted.handle, hit,
-            no::DriverEligibilityClass::ConfirmedAfterCalculationClose, ordinal);
-        REQUIRE(std::holds_alternative<no::NoChange>(result));
-        CHECK(std::get<no::NoChange>(result).reason == no::NoChangeReason::NotEligible);
-    }
-    CHECK(core.history().size() == size);
-    CHECK(ordinal == next);
-    CHECK(std::holds_alternative<no::StopLimitPending>(
+    // expectation corrected: NoChange (NotEligible) -> Installed, because the
+    // round at a confirmed close turns a reached stop-limit into a limit too.
+    const auto result = core.apply_trigger(*accepted.handle, hit, ordinal);
+    REQUIRE(std::holds_alternative<no::Installed>(result));
+    // expectation corrected: no event -> one, because the order became a limit.
+    REQUIRE(core.history().size() == size + 1);
+    const auto* activated = std::get_if<no::ActivatedEvent>(&core.history().back());
+    REQUIRE(activated);
+    CHECK(activated->kind == no::ActivationKind::StopLimit && activated->ordinal == next);
+    // expectation corrected: StopLimitPending -> StopLimitLive, for the same reason.
+    CHECK(std::holds_alternative<no::StopLimitLive>(
         core.find_live(*accepted.handle)->trigger_state));
 }
 
-// "A stop-limit whose stop is reached becomes a limit at the back of the queue, each time the round collects."
-void activation_joins_the_limit_queue(bool prepared, bool standing) {
+// docs/pages/native-engine.md, "Native requests": "Behind a bar's closing calculation only
+// market orders trade: an order at a price has its first turn at the next opening".
+void priced_orders_wait_behind_the_closing_calculation() {
     ActivationHost host;
-    host.consumer().set_direct_mutation(!prepared);
+    host.calculation = [](Host& h) {
+        if (h.calculations != 1) return;
+        auto request = tx(1, "limit");
+        request.trigger = no::Limit{101};
+        put(h, request);
+        request.label = "stop";
+        request.trigger = no::Stop{99};
+        put(h, request);
+    };
+    // The close is 100: below the buy limit and above the buy stop.
+    run(host, spec("closing-round"), {100, 100});
+    completed(host);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 2);
+    for (const auto& fill : fills) {
+        // expectation corrected: AfterCalculationClose -> the opening of the next bar, because
+        // of the page's sentence above. Version 1.16.0 did the same.
+        CHECK(fill.cursor.point.provenance == NativePriceProvenance::ModeledOHLCOpen);
+        CHECK(fill.interval_index() == 1);
+        CHECK(fill.resolved_price == 100);
+    }
+}
+
+// docs/pages/native-engine.md, "Native requests": "In every round a program's orders go one at a
+// time: of those that can trade there, the one that was sent first, whatever its kind".
+// A stop-limit that has met its stop keeps the number of its call.
+void activation_keeps_its_place(bool standing) {
+    ActivationHost host;
     const auto place_limit = [standing](Host& h) {
         auto request = tx(1, standing ? "standing" : "later");
         request.trigger = no::Limit{99};
-        request.fill_priority = no::fill_point_priority(request.trigger, true);
+        request.fill_priority = {5, 5};
         if (standing) request.call_ordinal = 1001;
         put(h, request);
     };
     host.beginning = [=](Host& h) {
         auto request = tx(1, "armed");
         request.trigger = no::StopLimit{100, 99};
-        request.fill_priority = no::fill_point_priority(request.trigger, true);
+        request.fill_priority = {5, 5};
         if (standing) request.call_ordinal = 1000;
         put(h, request);
         if (standing) place_limit(h);
@@ -154,66 +179,109 @@ void activation_joins_the_limit_queue(bool prepared, bool standing) {
     completed(host);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(fills.size() == 2);
-    CHECK(fills.front().request().label == (standing ? "standing" : "armed"));
-    CHECK(fills.back().request().label == (standing ? "armed" : "later"));
-    CHECK(fills[standing ? 1 : 0].request().call_ordinal == (standing ? 1000u : 0u));
+    // expectation corrected: "standing", then "armed" -> "armed", then "standing", because the
+    // stop-limit was sent first, as in 1.16.0.
+    CHECK(fills.front().request().label == "armed");
+    CHECK(fills.back().request().label == (standing ? "standing" : "later"));
+    CHECK(fills.front().request().call_ordinal == (standing ? 1000u : 0u));
 }
 
-void activation_keeps_other_limits_cancellable(bool prepared) {
+// include/pineforge/native_order.hpp, RequestDefinition::priority: "the number its command
+// took". Meeting a stop is no command. The order keeps its handle, its number and its place
+// in the program's list, and the next order's handle counts on from the last command.
+void only_a_command_takes_a_number() {
     ActivationHost host;
-    host.consumer().set_direct_mutation(!prepared);
+    std::vector<no::RequestHandle> sent;
+    host.beginning = [&](Host& h) {
+        auto request = tx(1, "stop-limit");
+        request.trigger = no::StopLimit{100, 99};
+        sent.push_back(put(h, request));
+        request = tx(1, "limit");
+        request.trigger = no::Limit{90};
+        sent.push_back(put(h, request));
+    };
+    host.calculation = [&](Host& h) {
+        if (h.calculations != 1) return;
+        REQUIRE(events<no::ActivatedEvent>(h).size() == 1);
+        const auto working = h.native_working_requests();
+        REQUIRE(working.size() == 2);
+        CHECK(working[0].definition->handle == sent[0] && working[0].definition->priority == 0);
+        CHECK(working[1].definition->handle == sent[1]);
+        auto next = tx(1, "next");
+        next.trigger = no::Limit{50};
+        CHECK(put(h, next).incarnation == sent[1].incarnation + 1);
+    };
+    // 100 meets the stop. The opening at 89 reaches both limits.
+    run(host, spec("stop-met"), {100, 89});
+    completed(host);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 2);
+    CHECK(fills[0].handle() == sent[0]);
+    CHECK(fills[1].handle() == sent[1]);
+}
+
+// An order that got a new price under its own handle stands behind newer handles. When the
+// numbers of orders that have left are dropped, it has to stay known.
+void repricing_keeps_other_limits_cancellable() {
+    ActivationHost host;
     host.calculation = [](Host& h) {
         if (h.calculations != 1) return;
-        auto order = tx(1);
-        order.trigger = no::StopLimit{100, 98};
-        const auto y = put(h, order);
-        order.trigger = no::StopLimit{100, 99};
-        const auto x = put(h, order);
-        auto resting = tx(1);
-        resting.trigger = no::Limit{97};
-        const auto ahead = put(h, resting);
-        REQUIRE(!h.activate_current_stop_limit(x));
+        const auto limit = [](double price) {
+            auto order = tx(1);
+            order.trigger = no::Limit{price};
+            return order;
+        };
+        const auto reprice = [&](const no::RequestHandle& order, double price) {
+            no::ReplaceOptions options;
+            options.keep_handle = true;
+            REQUIRE(h.replace(order, limit(price), options).status == no::ReplaceStatus::Replaced);
+        };
+        const auto y = put(h, limit(97));
+        const auto x = put(h, limit(97));
+        const auto ahead = put(h, limit(97));
+        reprice(x, 99);
 
         // Keep X behind a newer handle in the first half of a 17-row book.
-        for (int i = 0; i < 14; ++i) put(h, resting);
+        for (int i = 0; i < 14; ++i) put(h, limit(97));
         // X and 41 cancelled limits leave 42 entries. Y makes 43, over 2*17 + 8.
         for (int i = 0; i < 41; ++i) {
-            const auto temporary = put(h, order);
-            REQUIRE(!h.activate_current_stop_limit(temporary));
+            const auto temporary = put(h, limit(97));
+            reprice(temporary, 99);
             REQUIRE(h.cancel(temporary).status == no::CancelStatus::Cancelled);
         }
-        REQUIRE(!h.activate_current_stop_limit(y));
+        reprice(y, 98);
         CHECK(h.cancel(x).status == no::CancelStatus::Cancelled);
         // If X survived the cancel, it now stands first when its limit trades.
         REQUIRE(h.cancel(ahead).status == no::CancelStatus::Cancelled);
     };
-    run(host, spec("cancel-after-activation"), {100, 99});
+    run(host, spec("cancel-after-reprice"), {100, 99});
     completed(host);
     CHECK(host.calculations == 2);
     CHECK(events<no::ExecutionAppliedEvent>(host).empty());
 }
 
-// "The buys fill, one after the other, then the sells."
-void collect_before_trading(bool prepared) {
+// The orders trade as they were sent (docs/pages/native-engine.md, "Native requests"). Only the
+// sale at market lets the later buy at market go first: "Among market orders a lower
+// `fill_priority` goes first."
+void one_opening_reaches_every_kind() {
     ActivationHost host;
-    host.consumer().set_direct_mutation(!prepared);
     host.beginning = [](Host& h) {
         auto sell = tx(-1, "sell");
-        sell.fill_priority = no::fill_point_priority(sell.trigger, false);
+        sell.fill_priority = {3, 3};
         put(h, sell);
         auto buy = tx(1, "easy");
         buy.trigger = no::Stop{98};
-        buy.fill_priority = no::fill_point_priority(buy.trigger, true);
+        buy.fill_priority = {2, 2};
         put(h, buy);
         buy.label = "hard";
         buy.trigger = no::Stop{99};
         put(h, buy);
         buy.label = "limit";
         buy.trigger = no::StopLimit{100, 100};
-        buy.fill_priority = no::fill_point_priority(buy.trigger, true);
+        buy.fill_priority = {5, 5};
         put(h, buy);
         auto first = tx(1, "buy");
-        first.fill_priority = no::fill_point_priority(first.trigger, true);
+        first.fill_priority = {1, 1};
         put(h, first);
     };
     run(host, spec("collect-first"), {100});
@@ -222,20 +290,26 @@ void collect_before_trading(bool prepared) {
     REQUIRE(fills.size() == 5);
     const auto activations = events<no::ActivatedEvent>(host);
     REQUIRE(activations.size() == 3);
-    CHECK(activations.front().kind == no::ActivationKind::StopLimit);
-    CHECK(activations.front().ordinal < fills.front().ordinal);
-    const char* order[] = {"buy", "hard", "easy", "sell", "limit"};
+    // expectation corrected: the stop-limit meets its stop before the first fill -> behind the
+    // fourth, because "A turn that only starts a trail or meets the stop of a stop-limit is a
+    // turn like any other" (the same page), and both stops were sent before it.
+    CHECK(activations.back().kind == no::ActivationKind::StopLimit);
+    CHECK(activations.back().ordinal > fills[3].ordinal);
+    CHECK(activations.back().ordinal < fills[4].ordinal);
+    // expectation corrected: buy, hard, easy, sell, limit -> buy, sell, easy, hard, limit, because
+    // neither the side nor the distance of a price counts, as in 1.16.0.
+    const char* order[] = {"buy", "sell", "easy", "hard", "limit"};
     for (std::size_t i = 0; i < fills.size(); ++i) {
         CHECK(fills[i].request().label == order[i]);
         CHECK(fills[i].resolved_price == 100 && fills[i].filled_working == 1);
     }
 }
 
-// "When nothing is left, ONE limit that's reached fills, buys first, then the one that's harder to reach, then the queue, with the units it has now; and everything starts again."
-void queue_uses_one_clock(bool prepared) {
+// Without a grid a print is compared with each limit as it was written: 10.6 reaches only
+// the first one, 10 reaches both. The one sent first fills and ends the other.
+void queue_uses_one_clock(double reached) {
     ActivationHost host;
     host.set_syminfo_metadata("pricescale", 1);
-    host.consumer().set_direct_mutation(!prepared);
     host.calculation = [](Host& h) {
         if (h.calculations != 1) return;
         auto r = tx(1, "first");
@@ -250,14 +324,15 @@ void queue_uses_one_clock(bool prepared) {
     };
     auto setup = spec("equal-levels");
     setup.price_tick = 1;
-    run(host, setup, {12, 10.6, 10});
+    run(host, setup, {12, reached});
     completed(host);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(fills.size() == 1);
     CHECK(fills[0].request().label == "first");
-    // derived from the declared-tick rule: both limits wait for 10, then queue order wins.
-    CHECK(fills[0].cursor.point.interval_index == 2);
-    CHECK(fills[0].resolved_price == 10);
+    // expectation corrected: no fill at 10.6 -> a fill there, because under `None` "the raw
+    // print has to reach the level itself" (docs/pages/native-engine.md, "Price grid").
+    CHECK(fills[0].cursor.point.interval_index == 1);
+    CHECK(fills[0].resolved_price == reached);
 }
 
 // The main line uses the live queue to break a price tie.
@@ -266,7 +341,7 @@ void equal_limits_keep_queue_order() {
     host.beginning = [](Host& h) {
         auto order = tx(1, "older");
         order.trigger = no::Limit{99};
-        order.fill_priority = no::fill_point_priority(order.trigger, true);
+        order.fill_priority = {5, 5};
         order.call_ordinal = 2;
         put(h, order);
         order.label = "newer";
@@ -307,15 +382,15 @@ void signal_keeps_its_tick() {
     CHECK(fills[0].opened_units == 1);
 }
 
-void quantized_reachedness(bool prepared, bool buy, NativePriceGrid grid,
-                          NativeGridRounding rounding) {
+void quantized_reachedness(bool buy, NativePriceGrid grid, NativeGridRounding rounding) {
     ActivationHost host;
-    host.consumer().set_direct_mutation(!prepared);
     auto settings = spec("quantized-current-activation");
     settings.price_grid = grid;
     settings.grid_rounding = rounding;
     const double sign = buy ? 1 : -1;
-    // The print is six tenths of a tick toward the stop.
+    // Raw C=100+sign*.006 misses stop=100+sign*.01 by .004.
+    // Its tick is the stop's under both roundings.
+    // Only the trigger-quantizing mode may activate.
     const double quote = 100 + sign*settings.price_tick*0.6;
     const double stop = (100/settings.price_tick + sign)*settings.price_tick;
     host.calculation = [&](Host& base) {
@@ -323,11 +398,41 @@ void quantized_reachedness(bool prepared, bool buy, NativePriceGrid grid,
         auto request = tx(sign);
         request.trigger = no::StopLimit{stop, 100 - sign*settings.price_tick*2};
         const auto target = put(h, request);
-        // derived from the declared-tick rule: every setting reaches the stop tick.
-        REQUIRE(!h.consumer().activate_current_stop_limit(h, target));
-        const auto row = h.consumer().request_core().hold_live(target);
-        REQUIRE(row);
-        CHECK(std::holds_alternative<no::StopLimitLive>(row->trigger_state));
+        if (grid == NativePriceGrid::QuantizeFillsAndTriggers) {
+            REQUIRE(!h.consumer().activate_current_stop_limit(h, target));
+            const auto row = h.consumer().request_core().hold_live(target);
+            REQUIRE(row);
+            CHECK(std::holds_alternative<no::StopLimitLive>(row->trigger_state));
+            CHECK(events<no::ActivatedEvent>(h).size() == 1);
+        } else {
+            refused_unchanged(h, target, NativeCurrentRefusal::UnsupportedRequest);
+            const auto row = h.consumer().request_core().hold_live(target);
+            REQUIRE(row);
+            CHECK(std::holds_alternative<no::StopLimitPending>(row->trigger_state));
+            CHECK(events<no::ActivatedEvent>(h).empty());
+        }
+        h.cancel(target);
+    };
+    run(host, settings, {quote});
+    completed(host);
+}
+
+// A stop at the very price of the call, 0.4 of a tick past a tick. With HalfUp a price counts for
+// it from half a tick on, so this one alone would not reach it. It is reached all the same, as in
+// version 1.16.0: "Reached: the level itself always is" (native_matching.hpp).
+void own_level_is_reached(bool buy, NativePriceGrid grid, NativeGridRounding rounding) {
+    ActivationHost host;
+    auto settings = spec("own-level");
+    settings.price_grid = grid;
+    settings.grid_rounding = rounding;
+    const double sign = buy ? 1 : -1;
+    const double quote = 100 + sign*settings.price_tick*0.4;
+    host.calculation = [&](Host& base) {
+        auto& h = static_cast<ActivationHost&>(base);
+        auto request = tx(sign);
+        request.trigger = no::StopLimit{quote, 100 - sign*settings.price_tick*2};
+        const auto target = put(h, request);
+        CHECK(!h.consumer().activate_current_stop_limit(h, target));
         CHECK(events<no::ActivatedEvent>(h).size() == 1);
         h.cancel(target);
     };
@@ -335,12 +440,10 @@ void quantized_reachedness(bool prepared, bool buy, NativePriceGrid grid,
     completed(host);
 }
 
-void trail_arm_uses_the_run_grid(bool prepared, bool buy, NativePriceGrid grid,
-                                 NativeGridRounding rounding) {
+void trail_arm_uses_the_run_grid(bool buy, NativePriceGrid grid, NativeGridRounding rounding) {
     ActivationHost host;
     host.set_syminfo_metadata("pricescale", 4);
     host.set_syminfo_metadata("minmove", 1);
-    host.consumer().set_direct_mutation(!prepared);
     auto setup = spec("trail-arm-grid");
     setup.price_tick = 0.25;
     setup.price_grid = grid;
@@ -358,12 +461,14 @@ void trail_arm_uses_the_run_grid(bool prepared, bool buy, NativePriceGrid grid,
         }
         if (h.calculations == 3 && leg) state = h.trail_state(*leg);
     };
-    // derived from the declared-tick rule: the last print reaches the start
-    // tick without jumping past it, so the start tick is the first best.
+    // expectation corrected: started under every grid -> only where levels are on the grid,
+    // because the last print is short of the start and only its tick is there
+    // (docs/pages/native-engine.md, "Price grid"). That tick is the first best.
     run(host, setup, {100, 100, 100 + side * 0.40});
     completed(host);
     REQUIRE(state);
-    REQUIRE(state->activated);
+    CHECK(state->activated == (grid == NativePriceGrid::QuantizeFillsAndTriggers));
+    if (!state->activated) return;
     CHECK(state->best_price == arm);
     CHECK(state->current_level == arm - side);
 }
@@ -381,9 +486,8 @@ void unknown_grid_refuses_activation(NativeGridRounding rounding) {
     CHECK(events<no::ActivatedEvent>(host).empty());
 }
 
-void bound_levels(bool prepared, bool buy) {
+void bound_levels(bool buy) {
     ActivationHost host;
-    host.consumer().set_direct_mutation(!prepared);
     auto settings = spec("bound-levels");
     settings.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
     settings.price_tick = 0.25;
@@ -417,39 +521,35 @@ int main() {
     test("signal keeps its tick", signal_keeps_its_tick);
     for (const auto rounding : {NativeGridRounding::HalfUp, NativeGridRounding::Directional})
         test("unknown grid is refused before activation", [&] { unknown_grid_refuses_activation(rounding); });
-    for (const bool prepared : {false, true}) {
-        test("ungridded limits keep their levels", [&] { queue_uses_one_clock(prepared); });
-        for (const bool buy : {false, true})
-            test("bound close keeps both trigger levels", [&] { bound_levels(prepared, buy); });
-        for (const bool buy : {false, true})
-            for (const auto grid : {NativePriceGrid::None, NativePriceGrid::QuantizeFills,
-                                    NativePriceGrid::QuantizeFillsAndTriggers})
-                for (const auto rounding : {NativeGridRounding::HalfUp, NativeGridRounding::Directional}) {
-                    test("current stop-limit activation", [&] {
-                        current_activation(prepared, buy, grid, rounding);
-                    });
-                    test("trail arm uses the run grid", [&] {
-                        trail_arm_uses_the_run_grid(prepared, buy, grid, rounding);
-                    });
-                    test("current stop-limit grid reachedness", [&] {
-                        quantized_reachedness(prepared, buy, grid, rounding);
-                    });
-                }
-        test("ordinary confirmed close refuses activation", [&] {
-            ordinary_confirmed_close_stays_refused(prepared);
-        });
-        test("a standing limit precedes the armed limit", [&] {
-            activation_joins_the_limit_queue(prepared, true);
-        });
-        test("an armed limit precedes a later limit", [&] {
-            activation_joins_the_limit_queue(prepared, false);
-        });
-        test("activating a stop-limit keeps other limits cancellable", [&] {
-            activation_keeps_other_limits_cancellable(prepared);
-        });
-        test("collect before trading", [&] {
-            collect_before_trading(prepared);
-        });
-    }
+    for (const double reached : {10.6, 10.0})
+        test("ungridded limits keep their levels", [&] { queue_uses_one_clock(reached); });
+    for (const bool buy : {false, true})
+        test("bound close keeps both trigger levels", [&] { bound_levels(buy); });
+    for (const bool buy : {false, true})
+        for (const auto grid : {NativePriceGrid::None, NativePriceGrid::QuantizeFills,
+                                NativePriceGrid::QuantizeFillsAndTriggers})
+            for (const auto rounding : {NativeGridRounding::HalfUp, NativeGridRounding::Directional}) {
+                test("current stop-limit activation", [&] {
+                    current_activation(buy, grid, rounding);
+                });
+                test("trail arm uses the run grid", [&] {
+                    trail_arm_uses_the_run_grid(buy, grid, rounding);
+                });
+                test("current stop-limit grid reachedness", [&] {
+                    quantized_reachedness(buy, grid, rounding);
+                });
+                test("a stop is reached at its own level", [&] {
+                    own_level_is_reached(buy, grid, rounding);
+                });
+            }
+    test("ordinary confirmed close activates a stop-limit", ordinary_confirmed_close_activates);
+    test("priced orders wait behind the closing calculation",
+         priced_orders_wait_behind_the_closing_calculation);
+    test("an armed limit precedes a limit sent behind it", [] { activation_keeps_its_place(true); });
+    test("an armed limit precedes a later limit", [] { activation_keeps_its_place(false); });
+    test("only a command takes a number", only_a_command_takes_a_number);
+    test("re-pricing an order keeps other limits cancellable",
+         repricing_keeps_other_limits_cancellable);
+    test("one opening reaches every kind", one_opening_reaches_every_kind);
     return failures ? 1 : 0;
 }

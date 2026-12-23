@@ -21,6 +21,10 @@
 // Wednesday's from Wed 15:00 (Thursday's first night bar), Thursday's from
 // Thu 13:30, Friday's from Fri 13:30. Before the fix the native partition
 // of a futures symbol completes Wednesday on its 13:15 bar, one bar early.
+//
+// The run gets the chart as its bars, as bars of one minute that make them
+// up, or as both. TradingView's chart is the same one each time, and the last
+// slot is the chart's, so the expected values are the same, too.
 
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
@@ -87,7 +91,12 @@ private:
     std::vector<double> req_seen_;
 };
 
-void row(const char* name, const Chart& chart, const char* session) {
+enum class Way { Bars, Minutes, Both };
+
+void row(const std::string& row_name, const Chart& chart, const char* session, Way way) {
+    const std::string full = row_name
+        + (way == Way::Bars ? "" : way == Way::Minutes ? "_from_minutes" : "_beside_minutes");
+    const char* name = full.c_str();
     DailyHost host;
     host.set_syminfo_timezone(kZone);
     host.set_syminfo_session(session);
@@ -95,6 +104,16 @@ void row(const char* name, const Chart& chart, const char* session) {
     // a native partition alone would close the day on its last bar. The
     // default type (crypto) already waits for the scheduled close.
     host.set_syminfo_type("futures");
+    std::vector<Bar> minutes;
+    for (Bar bar : chart.bars)
+        for (int i = 0; i < 15; ++i, bar.timestamp += kMinute) minutes.push_back(bar);
+    const int count = static_cast<int>(minutes.size());
+    if (way == Way::Both && !host.set_aux_security_feed(minutes.data(), count, "1")) {
+        ++failures;
+        std::printf("ROW %s FAIL \"minutes install\" \"NOT COMPARED: %s\"\n", name,
+                    host.last_error().c_str());
+        return;
+    }
     if (strategy_set_native_security_feed(static_cast<pf_strategy_t>(&host), "D",
             reinterpret_cast<const pf_bar_t*>(chart.daily.data()),
             static_cast<int>(chart.daily.size())) != 0) {
@@ -102,7 +121,8 @@ void row(const char* name, const Chart& chart, const char* session) {
         std::printf("ROW %s FAIL \"native feed installs\" \"NOT COMPARED: refused\"\n", name);
         return;
     }
-    host.run(chart.bars.data(), static_cast<int>(chart.bars.size()), "15", "15");
+    if (way == Way::Minutes) host.run(minutes.data(), count, "1", "15");
+    else host.run(chart.bars.data(), static_cast<int>(chart.bars.size()), "15", "15");
     if (!host.last_error().empty()) {
         ++failures;
         std::printf("ROW %s FAIL \"run succeeds\" \"%s\"\n", name, host.last_error().c_str());
@@ -169,7 +189,8 @@ int main() {
         expect_from(chart, taipei_ms(2025, 3, 5, 15, 0), 1001.0);
         expect_from(chart, taipei_ms(2025, 3, 6, 13, 30), 1002.0);
         expect_from(chart, taipei_ms(2025, 3, 7, 13, 30), 1003.0);
-        row("native_daily_close_waits_for_the_last_slot", chart, "1500-0500,0845-1346");
+        for (const Way way : {Way::Bars, Way::Minutes, Way::Both})
+            row("native_daily_close_waits_for_the_last_slot", chart, "1500-0500,0845-1346", way);
     }
     std::printf("test_issue_1421_native_daily_last_slot: %s\n", failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;

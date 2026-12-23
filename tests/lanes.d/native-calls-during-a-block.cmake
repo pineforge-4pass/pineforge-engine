@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_native_calls_during_a_block)
+pineforge_add_unit_test(test_native_calls_during_a_block)

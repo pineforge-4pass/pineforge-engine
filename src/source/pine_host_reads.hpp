@@ -15,11 +15,12 @@
 // (tests/test_adapter_in_place_reads.cpp holds them to the accessors at every
 // callback). One fact derived from the spec -- whether the chart aggregates
 // its input bars -- is taken once per run and kept with the consumer for the
-// host (run_aggregates_input_bars, the host cache of the host bookkeeping index cache).
+// host (run_aggregates_input_bars).
 // N-day partitions are cached in the consumer's host-state slot.
 // Not installed API.
 
 #include "../native_execution_consumer.hpp"
+#include "../setting_edits.hpp"
 #include "pine_intent_state.hpp"
 #include "multi_day_periods.hpp"
 
@@ -27,9 +28,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -48,30 +52,21 @@ inline NativeExecutionConsumer& run_consumer(const NativeStrategyHost& host) {
     return NativeExecutionConsumer::bound(host);
 }
 
-// native_state()'s kind, spec and phase: the view's fields the source layer
-// reads, filled as view() fills them.
-struct RunState {
-    NativeLifecycleKind kind = NativeLifecycleKind::Unconfigured;
-    const NativeRunSpec* spec = nullptr;
-    NativeRunPhase phase = NativeRunPhase::Batch;
-};
-inline RunState run_state(const NativeStrategyHost& host) {
-    const NativeExecutionConsumer& consumer = NativeExecutionConsumer::bound(host);
-    if (consumer.running())
-        return {NativeLifecycleKind::Running, consumer.state_spec(), consumer.state_phase()};
-    const NativeStateView view = consumer.view();
-    return {view.kind, view.spec, view.phase};
+// The same consumer for a read that a quiet bar can't change. A calculation
+// that makes no others leaves the driver's stretch of quiet bars going.
+inline NativeExecutionConsumer::Unmoved quiet_reads(const NativeStrategyHost& host) {
+    return NativeExecutionConsumer::Unmoved(host);
 }
 
 // native_state().kind / .spec / .phase alone.
 inline NativeLifecycleKind run_kind(const NativeStrategyHost& host) {
-    return run_consumer(host).state_kind();
+    return quiet_reads(host).state_kind();
 }
 inline const NativeRunSpec* run_spec(const NativeStrategyHost& host) {
-    return run_consumer(host).state_spec();
+    return quiet_reads(host).state_spec();
 }
 inline NativeRunPhase run_phase(const NativeStrategyHost& host) {
-    return run_consumer(host).state_phase();
+    return quiet_reads(host).state_phase();
 }
 
 // physical_position().
@@ -82,11 +77,44 @@ inline NativePhysicalPosition run_position(const NativeStrategyHost& host) {
 // current_execution_point(), by reference: null where it answers nullopt.
 // Valid inside the callback that asked.
 inline const NativeCurrentPointView* live_callback_point(const NativeStrategyHost& host) {
-    return run_consumer(host).current_point();
+    return quiet_reads(host).current_point();
 }
 
 inline const NativeCurrentPointView* callback_point(const NativeStrategyHost& host) {
     return live_callback_point(host);
+}
+
+// The latest open that a chart bar of this run can have, from the symbol's
+// "series_end_ms". A live run and a run over a range have an end of their own.
+inline std::int64_t last_chart_open(double series_end_ms, bool own_end) {
+    return !own_end && series_end_ms > 0.0 && series_end_ms < 0x1p63
+        ? static_cast<std::int64_t>(std::llround(series_end_ms)) : std::numeric_limits<std::int64_t>::max();
+}
+
+// The timeframe of bars that came without one, for a chart of `chart_tf`. They
+// are the chart's own when more of their first 100 distances are as long as its
+// bars than shorter. Otherwise the distance between them is their timeframe.
+inline std::string timeframe_of_rows(const Bar* bars, int n, const std::string& chart_tf) {
+    using Unit = native_calendar::TimeframeUnit;
+    constexpr std::uint64_t second = 1'000, minute = 60 * second, hour = 60 * minute, day = 24 * hour;
+    const auto chart = native_calendar::parse_timeframe(chart_tf);
+    if (!chart) return detect_timeframe(bars, n);
+    const auto unit = chart->unit();
+    const auto length = static_cast<std::uint64_t>(chart->count())
+        * (unit == Unit::Second ? second : unit == Unit::Minute ? minute : unit == Unit::Day ? day
+           : unit == Unit::Week ? 7 * day : 28 * day);
+    // A clock change moves the open of a day by an hour. Days without trading put
+    // bars of days, weeks or months further apart, though not twice as far.
+    const auto shortest = chart->is_fixed() ? length : length - hour;
+    const auto longest = chart->is_fixed() ? length : 2 * length - 1;
+    int own = 0;
+    for (int i = 1; i < n && i <= 100; ++i) {
+        const auto earlier = bars[i - 1].timestamp, later = bars[i].timestamp;
+        if (later <= earlier) continue;
+        const auto distance = static_cast<std::uint64_t>(later) - static_cast<std::uint64_t>(earlier);
+        if (distance <= longest) own += distance < shortest ? -1 : 1;
+    }
+    return own > 0 ? chart_tf : detect_timeframe(bars, n);
 }
 
 // A null source is also a cacheable answer.
@@ -138,17 +166,32 @@ struct TimeframeChangeState : NativeHostState {
     };
     std::array<CountedAnswer, 8> answers;
     std::size_t next_answer = 0;
+    // The input shared by requests and time() beyond a stream's warmup.
+    multi_day_detail::SessionReader live_reader;
+    multi_day_detail::LiveDays live_days;
+    // The last period of each call that wrote its hours itself, up to where
+    // the next one opens, and whether the call shows it. The bars before it
+    // decide that, so the next period asks here first.
+    struct TextPeriod {
+        std::size_t series = 0;
+        std::string chart, timeframe, session, zone;
+        SessionPeriod period{};
+        bool shown = false;
+    };
+    static constexpr std::size_t kTextPeriods = 32;
+    std::vector<TextPeriod> text_periods;
+    std::size_t next_text_period = 0;  // the row to replace once all are in use
     // What the chart's bars tell about openings that the hours leave open.
     std::optional<internal::EarlyOpenings> openings;
-    std::optional<PineReplayRiskConfig> initial_limits;
     // Reapplying a clamped order term on a declaration emits a warning.
     bool pending_clamp = false;
     SettingEdits next;
 };
 
-// The outer exit still owns the slot after the running spec has gone.
+// The outer exit still owns the slot after the running spec has gone. No quiet bar
+// changes it.
 inline TimeframeChangeState* held_host_run(const NativeStrategyHost& host) noexcept {
-    auto* held = run_consumer(host).host_state();
+    auto* held = quiet_reads(host).host_state();
     if (held && held->kind() == &kPineIntentStateKind)
         held = static_cast<PineIntentState*>(held)->timeframe_change.get();
     if (!held || held->kind() != &kTimeframeChangeStateKind) return nullptr;
@@ -165,7 +208,7 @@ inline TimeframeChangeState* held_host_run(const NativeStrategyHost& host) noexc
 // allocated before it is parked (parking cannot fail), so an allocation
 // failure propagates to the caller and nothing is dropped silently.
 inline TimeframeChangeState* timeframe_change_state(const NativeStrategyHost& host) {
-    NativeExecutionConsumer& consumer = run_consumer(host);
+    const auto consumer = quiet_reads(host);
     const NativeRunSpec* const spec = consumer.running() ? consumer.state_spec() : nullptr;
     if (spec == nullptr) return nullptr;
     const std::uint64_t run = spec->identity.run_number;
@@ -244,9 +287,8 @@ std::shared_ptr<TimeframeAggregator::PeriodSource> timeframe_change_periods(
     return periods;
 }
 
-// The source layer's state parked with the consumer for one run (the
-// host bookkeeping index cache's NativeHostCache: the adapter's lookup index derives from this,
-// pine_adapter.cpp). The consumer drops it at every run begin and never reads
+// The source layer's state parked with the consumer for one run. The consumer
+// drops it at every run begin and never reads
 // it. `owner` and `run` are the adapter and run counter it was adopted for;
 // the facts below are the running spec's, taken once at the run's begin
 // (take_run_facts) and fixed with the spec for the run.
@@ -256,8 +298,7 @@ struct PineRunCache : NativeHostCache {
     const void* owner = nullptr;
     std::uint64_t run = 0;
     std::optional<bool> aggregates_input_bars;
-    // Reads the facts answered (the witness's probe), apart from the
-    // lookups the index answers.
+    // How many reads the facts have answered. Only a test asks.
     std::uint64_t fact_answers = 0;
 };
 
@@ -305,6 +346,10 @@ extern thread_local bool force_static_delivery_setter_for_test;
 // Ordered site lookups made by security_lower_tf_sub_bar_index.
 extern thread_local std::uint64_t lower_tf_index_lookups_for_test;
 extern thread_local bool force_lower_tf_index_lookup_for_test;
+// Bars that a request took with a whole step.
+extern thread_local std::uint64_t request_steps_for_test;
+// How often the finer bars of a chart bar went round its requests, one or several at a time.
+extern thread_local std::uint64_t request_rounds_for_test;
 #endif
 
 // The chart's native day partition around one requested evaluation of the

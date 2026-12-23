@@ -87,7 +87,7 @@ static void test_time_session_ny_outside() {
 
 static void test_time_weekday_filter_mon_fri_only() {
     std::printf("test_time_weekday_filter_mon_fri_only\n");
-    // Saturday 2026-04-12 — session hours in NY but :23456 excludes Sat/Sun
+    // Sunday 2026-04-12 — session hours in NY but :23456 excludes Sat/Sun
     int64_t bar_sat = 1776009600000LL;  // 2026-04-12 16:00 UTC
     int64_t t = pine_time(bar_sat, "60", "0800-1600:23456", "America/New_York", "60");
     CHECK(is_na(t));
@@ -564,6 +564,11 @@ static void test_session_kind_as_argument() {
             CHECK(pine_time_close(bar, tf, "extended", "", "15", zone, hours)
                   == pine_time_close(bar, tf, "", "", "15", zone, hours));
         }
+        // "24x7" stands for every hour of every day, whatever hours the symbol has. Its day opens at
+        // New York's midnight, as recorded on TradingView, 570 minutes before 09:30, and lasts 1,440.
+        CHECK(start(bar, "", "24x7", hours) == bar);
+        CHECK(start(bar, "D", "24x7", hours) == open - 570 * minute);
+        CHECK(pine_time_close(bar, "D", "24x7", "", "15", zone, hours) == open + 870 * minute);
     }
     // Derived, not measured: a symbol without hours trades around the clock.
     CHECK(start(open - 90 * minute, "15", "regular", "") == open - 90 * minute);
@@ -580,6 +585,31 @@ static void test_marked_session_clocks() {
     CHECK(pineforge::detail::symbol_session_time_close(open, "60", joined, "UTC", "60") == end);
     CHECK(pine_time_close(open, "60", joined, "UTC", "60") == end);
     CHECK(pine_time(open, "60", joined, "UTC", "60") == open);
+
+    // A chart bar can open in a break that counts in the grid and trade only behind it. It ends
+    // where its cell ends, or at the extended close where that still reaches into it. Recorded on
+    // TradingView on three markets, 14 of 14 bars; the hours here are made up. 0 stands for na.
+    const auto closes = [&](const char* hours, const char* tf, int at, int until) {
+        const auto got = pineforge::detail::symbol_session_time_close(first + at * minute, tf, hours, "UTC", tf);
+        CHECK(until == 0 ? is_na(got) : got == first + until * minute);
+    };
+    constexpr char counted[] = "1000-1200U1245-1500";
+    constexpr char extended[] = "1000-1200E1000-1205U1245-1500";
+    closes(counted, "60", 660, 720);
+    closes(counted, "60", 720, 780);
+    closes(counted, "60", 780, 840);
+    closes(counted, "45", 735, 780);
+    closes(extended, "60", 660, 725);
+    closes(extended, "60", 720, 725);
+    closes(extended, "30", 750, 780);
+    closes("1000-1200U1245-1500:4", "60", 720, 780);  // a Wednesday
+    // No bar opens there: before the day, behind it, in a break that doesn't count, on a day off.
+    closes(counted, "60", 570, 0);
+    closes(counted, "60", 900, 0);
+    closes("1000-1200A1000,1245-1500", "60", 720, 0);
+    closes("1000-1200U1245-1500:23", "60", 720, 0);
+    // The hours that a script hands over have no bar in a break.
+    CHECK(is_na(pine_time_close(first + 720 * minute, "60", counted, "UTC", "60")));
 
     const std::string dates = "0800-1100#20200101/" + joined + "#20200102/1030-1700";
     CHECK(pine_session_ismarket(dates, "UTC", first - day + 500 * minute));

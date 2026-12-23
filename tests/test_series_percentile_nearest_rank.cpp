@@ -50,12 +50,13 @@ double model_percentile(const std::vector<double>& appended, std::size_t length,
     for (std::size_t i = first; i != appended.size(); ++i) {
         const double value = appended[i];
         const auto at = std::find_if(ranked.begin(), ranked.end(),
-                                     [&](double held) { return held > value; });
+                                     [&](double held) { return held >= value; });
         ranked.insert(at, value);
     }
 
     const double rank = std::ceil(percentage / 100.0 * ranked.size());
-    if (std::isnan(rank)) return na<double>();
+    // expectation corrected: na -> the first rank, as for {2,8,5} at a missing percentage.
+    if (std::isnan(rank)) return ranked.front();
     const double bounded = std::min(std::max(rank, 1.0),
                                     static_cast<double>(ranked.size()));
     return ranked[static_cast<std::size_t>(bounded) - 1];
@@ -256,6 +257,28 @@ void recompute_replaces_last_append() {
                  "the next append follows the recomputed history");
 }
 
+// A length that changes on every bar, worked out by hand: at 50 percent the lower
+// one of two closes, the middle one of three and the second one of four.
+void length_as_the_last_argument() {
+    const double none = na<double>();
+    const std::vector<double> closes{10, 12, 11, 15, 14, 18, 13, 17, 20,
+                                     16, 22, 19, 25, 21, 24, 28, 23, 27};
+    const std::vector<double> expected{none, none, none, 11, 14, 14, 13, 17, 17,
+                                       16, 20, 19, 19, 21, 21, 24, 24, 24};
+    source::SeriesPercentileNearest last;
+    source::SeriesPercentileNearestRank middle;
+    for (std::size_t bar = 0; bar != closes.size(); ++bar) {
+        const double length = static_cast<double>(2 + bar % 3);
+        require_same(last.compute(closes[bar], 50.0, length), expected[bar],
+                     "the length as the last argument");
+        require_same(middle.compute(closes[bar], length, 50.0), expected[bar],
+                     "the length in the middle");
+    }
+    // The last bar once more, with another close: 23 and 100.
+    require_same(last.recompute(100.0, 50.0, 2.0), 23.0,
+                 "a second calculation of the last bar");
+}
+
 OwnedStorageUsage observed(const source::SeriesPercentileNearestRank& value) {
     OwnedStorage out;
     value.observe_owned_storage(out);
@@ -298,6 +321,7 @@ int main() {
     changing_lengths();
     errors();
     recompute_replaces_last_append();
+    length_as_the_last_argument();
     memory_is_bounded();
     return 0;
 }

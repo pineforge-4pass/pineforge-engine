@@ -64,12 +64,6 @@ void command_boundaries() {
     CommandContext ctx;
     const auto seed = b.accepted("seed", b.core.apply_submit(b.request, ctx, b.inc, b.ord),
                                  ctx.surface, RequestOrigin::Host, b.request);
-    // One pending command is the witness that none of the invalid calls sealed a plan.
-    ctx.surface = CommandSurface::MarketOnly;
-    const Request next{Flatten{}, "risk flatten", ""};
-    auto pending = b.core.prepare_submit(next, ctx, b.inc, b.ord, RequestOrigin::KernelRisk);
-    compare(setup, "pending token", bool(pending), true);
-    compare(setup, "pending status", int(pending.predicted().status), int(SubmitStatus::Accepted));
 
     auto refuse = [&](const std::string& row, auto command) {
         try {
@@ -99,40 +93,32 @@ void command_boundaries() {
 
     ctx.surface = bad_surface;
     refuse("apply_submit(7,9)", [&] { b.core.apply_submit(b.request, ctx, b.inc, b.ord, bad_origin); });
-    for (bool direct : {false, true}) {
-        const std::string submit = direct ? "apply_submit" : "prepare_submit";
-        const std::string replace = direct ? "apply_replace" : "prepare_replace";
-        auto request = b.request;
-        request.trigger = Limit{100}; // valid on General, refused on MarketOnly
-        ctx.surface = bad_surface;
-        refuse(submit + "(7,Host)", [&] {
-            if (direct) b.core.apply_submit(request, ctx, b.inc, b.ord);
-            else b.core.prepare_submit(request, ctx, b.inc, b.ord);
+    auto request = b.request;
+    request.trigger = Limit{100}; // valid on General, refused on MarketOnly
+    refuse("apply_submit(7,Host)", [&] { b.core.apply_submit(request, ctx, b.inc, b.ord); });
+    auto bad_replace = [&](const RequestHandle& target, bool keep) {
+        ReplaceOptions options;
+        options.keep_handle = keep;
+        refuse(std::string("apply_replace") + (keep ? "(7,keep) target=" : "(7) target=") +
+               std::to_string(target.incarnation), [&] {
+            b.core.apply_replace(target, request, ctx, b.inc, b.ord, options);
         });
-        auto bad_replace = [&](const RequestHandle& target, bool keep) {
-            ReplaceOptions options;
-            options.keep_handle = keep;
-            refuse(replace + (keep ? "(7,keep) target=" : "(7) target=") +
-                   std::to_string(target.incarnation), [&] {
-                if (direct) b.core.apply_replace(target, request, ctx, b.inc, b.ord, options);
-                else b.core.prepare_replace(target, request, ctx, b.inc, b.ord, options);
-            });
-        };
-        bad_replace(seed->handle, false);
-        bad_replace(seed->handle, true);
-        bad_replace({b.core.identity(), 99}, false);
-        bad_replace({}, false);
-        ctx.surface = CommandSurface::General;
-        refuse(submit + "(General,9)", [&] {
-            if (direct) b.core.apply_submit(request, ctx, b.inc, b.ord, bad_origin);
-            else b.core.prepare_submit(request, ctx, b.inc, b.ord, bad_origin);
-        });
-    }
+    };
+    bad_replace(seed->handle, false);
+    bad_replace(seed->handle, true);
+    bad_replace({b.core.identity(), 99}, false);
+    bad_replace({}, false);
+    ctx.surface = CommandSurface::General;
+    refuse("apply_submit(General,9)", [&] {
+        b.core.apply_submit(request, ctx, b.inc, b.ord, bad_origin);
+    });
 
-    auto installed = b.core.install_submit(std::move(pending));
-    const auto* ok = std::get_if<CommandInstalled<SubmitResult>>(&installed);
-    compare(fail, "pending command installed", ok != nullptr, true);
-    b.accepted("pending command", *ok, CommandSurface::MarketOnly, RequestOrigin::KernelRisk, next);
+    // A valid command after the refused ones takes the next numbers.
+    ctx.surface = CommandSurface::MarketOnly;
+    const Request next{Flatten{}, "risk flatten", ""};
+    b.accepted("next command",
+               b.core.apply_submit(next, ctx, b.inc, b.ord, RequestOrigin::KernelRisk),
+               CommandSurface::MarketOnly, RequestOrigin::KernelRisk, next);
 }
 
 void margin_receipt_origin() {
@@ -149,10 +135,8 @@ void margin_receipt_origin() {
     point.cursor.point.effective_time_ms = 1000;
     point.cursor.point.provenance = pineforge::NativePriceProvenance::ObservedPrint;
     point.driver_class = DriverEligibilityClass::ObservedPrint;
-    point.existing_matching_bit = true;
-    TargetObservation book;
-    book.current_position = PositionNonflat{1, Side::Long};
-    const auto bound = b.core.apply_evaluation(def->handle, point, book, b.ord);
+    const PositionNonflat held{1, Side::Long};
+    const auto bound = b.core.apply_book_binding(def->handle, point, held, b.ord);
     compare(setup, "liquidation bound", std::holds_alternative<Installed>(bound), true);
     compare(setup, "bound event count", std::get<Installed>(bound).events.count, 1u);
     ++b.ord;
@@ -160,20 +144,15 @@ void margin_receipt_origin() {
     proposal.cursor = point.cursor;
     proposal.raw_price = proposal.resolved_price = 100;
     proposal.physical_action = pineforge::order_action::Reduce{2};
-    proposal.pre_target = book;
-    proposal.pre_fill = book.current_position;
+    proposal.pre_fill = held;
     proposal.inspected_closed_units = 2;
     proposal.inspected_current_ticket = 1;
-    auto fill = b.core.prepare_execution(def->handle, proposal, b.ord);
-    compare(setup, "prepared fill", std::holds_alternative<PreparedExecution>(fill), true);
     CommittedExecutionFacts facts;
     facts.result.status = pineforge::execution::Status::Applied;
     facts.result.closed_units = 2;
     facts.result.current_ticket = 1;
     facts.cycle_before = 1;
-    facts.post_target.current_position = PositionFlat{};
-    facts.committed_action = proposal.physical_action;
-    const auto filled = b.core.install_execution(std::get<PreparedExecution>(std::move(fill)), facts);
+    const auto filled = b.core.apply_execution(def->handle, proposal, facts, b.ord);
     compare(setup, "installed fill", std::holds_alternative<Installed>(filled), true);
     compare(setup, "fill event count", std::get<Installed>(filled).events.count, 1u);
     const auto* applied = std::get_if<ExecutionAppliedEvent>(b.core.event_at({b.core.identity(), b.ord}));
@@ -183,11 +162,11 @@ void margin_receipt_origin() {
     compare(setup, "filled units", applied->closed_units, 2.0);
     ++b.ord;
 
-    MarginCallReceipt receipt;
+    MarginCallEvent receipt;
     receipt.applied = {b.core.identity(), applied->ordinal};
     receipt.cursor = applied->cursor;
-    receipt.call.fill_price = applied->resolved_price;
-    receipt.call.units = applied->closed_units;
+    receipt.mark = applied->resolved_price;
+    receipt.units = receipt.position_before = applied->closed_units;
     const auto before = b.core.history_end();
     for (auto wrong : {bad_origin, RequestOrigin::KernelRisk, RequestOrigin::Host}) {
         auto copy = std::make_shared<RequestDefinition>(*def);
@@ -203,18 +182,17 @@ void margin_receipt_origin() {
             compare(fail, row + " history", b.core.history_end(), before);
             compare(fail, row + " ordinal", b.core.last_ordinal(), receipt.applied.ordinal);
         };
-        refused("prepare_margin_call", b.core.prepare_margin_call(receipt, b.ord));
         refused("apply_margin_call", b.core.apply_margin_call(receipt, b.ord));
     }
     receipt.definition = def;
     const auto result = b.core.apply_margin_call(receipt, b.ord);
     compare(fail, "liquidation receipt installed", std::holds_alternative<Installed>(result), true);
     compare(fail, "receipt count", std::get<Installed>(result).events.count, 1u);
-    const auto* event = std::get_if<MarginCallReceipt>(b.core.event_at({b.core.identity(), b.ord}));
+    const auto* event = std::get_if<MarginCallEvent>(b.core.event_at({b.core.identity(), b.ord}));
     compare(fail, "margin event", event != nullptr, true);
     compare(fail, "margin definition", event->definition == def, true);
     compare(fail, "margin cause", event->applied == receipt.applied, true);
-    compare(fail, "margin units", event->call.units, 2.0);
+    compare(fail, "margin units", event->units, 2.0);
 }
 } // namespace
 

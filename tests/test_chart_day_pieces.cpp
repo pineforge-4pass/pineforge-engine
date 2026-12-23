@@ -1,9 +1,12 @@
 #include <pineforge/pineforge.h>
 #include <pineforge/na.hpp>
+#include <pineforge/native_calendar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <array>
 #include <cstdint>
 #include <iostream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -100,14 +103,110 @@ bool missing_day() {
         static_cast<BacktestEngine*>(&chart), 20300103, "0800-0900");
     if (!read(chart, result, {start, start + 5 * step, start + day, start + day + step,
                               start + day + 2 * step, start + 2 * day})) return false;
-    // Rule: an unowned bar has no daily open or change and cannot start the next comparison; made-up dates and prices
+    // Rule: an unowned bar has no daily open or change; made-up dates and prices.
+    // Behind it the next day begins all the same: recorded on TradingView with early and
+    // late bars, timeframe.change(tf) is true exactly where time(tf) opens.
+    // expectation corrected: 0 -> 1, because that day was compared with the unowned bar.
     const auto& rows = chart.rows;
-    if (is_na(rows[4].open) && !rows[4].change && !rows[5].change
+    if (is_na(rows[4].open) && !rows[4].change && rows[5].change
         && rows[3].confirmed == 43 && rows[4].confirmed == 43) return true;
-    std::cerr << "FAIL: expected missing open, changes 0/0, confirmed 43/43; got "
+    std::cerr << "FAIL: expected missing open, changes 0/1, confirmed 43/43; got "
               << rows[4].open << ", " << rows[4].change << '/' << rows[5].change << ", "
               << rows[3].confirmed << '/' << rows[4].confirmed << '\n';
     return false;
+}
+
+constexpr std::array<const char*, 5> periods{"D", "2D", "3D", "4D", "5D"};
+
+struct DayChanges final : source::PineStrategyHost {
+    struct Row {
+        Stamp at, open;
+        std::array<bool, periods.size()> changed;
+    };
+    std::vector<Row> rows;
+
+    void on_source_bar(const Bar& bar) override {
+        const auto& tz = syminfo_.timezone;
+        const auto& hours = syminfo_.session;
+        Row row{bar.timestamp, pine_time(bar.timestamp, "D", "", "", session_timeframe(), tz, hours), {}};
+        for (std::size_t i = 0; i < periods.size(); ++i)
+            row.changed[i] = tf_change(prev_bar_timestamp_, bar.timestamp, periods[i], tz, hours);
+        rows.push_back(row);
+    }
+};
+
+enum class Gap { None, AfterClose, BeforeOpen, Overnight };
+
+bool short_friday(const std::string& scenario, Gap gap, int days_off) {
+    // 1 January was a Friday. Through 26 November there are 47 full weeks and one Friday.
+    const std::size_t before = 47 * 5 + 1 - days_off;
+    const auto name = scenario + " (" + std::to_string(before) + " trading days through Friday)";
+    DayChanges chart;
+    const bool night = gap == Gap::Overnight;
+    chart.set_syminfo_timezone("America/New_York");
+    chart.set_syminfo_session(night ? "1700-1600" : "0930-1600");
+    chart.set_syminfo_type("stock");
+    bool ready = chart.add_session_correction(20211126, night ? "1700-1300" : "0930-1300");
+    // November starts on Monday. Take earlier weekdays off to move the period boundaries.
+    for (int i = 0; i < days_off; ++i)
+        ready &= chart.add_session_holiday(20211101 + i + 2 * (i / 5));
+    if (!ready) {
+        std::cerr << name << " NOT COMPARED: expected accepted dates, got a rejection\n";
+        return false;
+    }
+
+    // Local midnight is 05:00 UTC. An overnight day starts at 17:00 the evening before.
+    constexpr Stamp hour = 3'600'000, quarter = hour / 4;
+    constexpr Stamp friday = native_calendar::native_civil_days(2021, 11, 26) * day + 5 * hour;
+    constexpr Stamp close = friday + 13 * hour;
+    const Stamp open = friday + (night ? -7 * hour : 9 * hour + 2 * quarter);
+    const Stamp monday = open + 3 * day;
+    std::vector<Bar> bars;
+    const auto add = [&](Stamp at) { bars.push_back({40, 40, 40, 40, 1, at}); };
+    add(open);
+    add(close - quarter);
+    if (gap == Gap::AfterClose || night) {
+        add(close);
+        add(close + quarter);
+    }
+    if (gap == Gap::BeforeOpen) add(monday - quarter);
+    add(monday);
+    add(monday + quarter);
+    chart.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    if (chart.last_run_status() || !chart.last_error().empty() || chart.rows.size() != bars.size()) {
+        std::cerr << name << " NOT COMPARED: expected status 0, no error and " << bars.size()
+                  << " bars, got " << chart.last_run_status() << ", '" << chart.last_error()
+                  << "' and " << chart.rows.size() << " bars\n";
+        return false;
+    }
+    for (std::size_t i = 0; i < bars.size(); ++i) {
+        if (chart.rows[i].at != bars[i].timestamp) {
+            std::cerr << name << " NOT COMPARED: expected bar " << bars[i].timestamp
+                      << ", got " << chart.rows[i].at << '\n';
+            return false;
+        }
+    }
+
+    bool ok = true;
+    for (const auto& row : chart.rows) {
+        // Outside hours there is no daily open, but the longer periods continue.
+        const Stamp daily = row.at < close ? open : row.at < monday ? na<Stamp>() : monday;
+        if (row.open != daily) {
+            std::cerr << name << " FAIL at " << row.at << ": expected daily open " << daily
+                      << ", got " << row.open << '\n';
+            ok = false;
+        }
+        // Monday starts a new day behind every gap: timeframe.change() is true where time()
+        // opens. It starts a new group only after a whole number of groups.
+        for (std::size_t i = 0; i < periods.size(); ++i) {
+            const bool want = row.at == monday && before % (i + 1) == 0;
+            if (row.changed[i] == want) continue;
+            std::cerr << name << " FAIL at " << row.at << ": expected " << periods[i]
+                      << " change " << want << ", got " << row.changed[i] << '\n';
+            ok = false;
+        }
+    }
+    return ok;
 }
 }  // namespace
 
@@ -115,5 +214,13 @@ int main() {
     bool ok = piece_edges();
     ok &= piece_day();
     ok &= missing_day();
+    // Trading dates through Friday: 236 starts 2D and 4D on Monday, 235 starts
+    // 5D, 234 starts 2D and 3D, and 228 starts 2D, 3D and 4D together.
+    for (const int off : {0, 1, 2, 8}) {
+        ok &= short_friday("after Friday's close", Gap::AfterClose, off);
+        ok &= short_friday("regular bars only", Gap::None, off);
+    }
+    ok &= short_friday("before Monday's open", Gap::BeforeOpen, 8);
+    ok &= short_friday("overnight session", Gap::Overnight, 8);
     return ok ? 0 : 1;
 }

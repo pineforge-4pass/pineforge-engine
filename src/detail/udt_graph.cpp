@@ -59,13 +59,13 @@ void UdtGraph::check_range(std::uint64_t size, std::uint64_t off, std::size_t by
 void UdtGraph::read_exact(Id object, std::uint64_t off, void* dst, std::uint64_t bytes) const {
     if (bytes > std::numeric_limits<std::size_t>::max()) fail("UDT read exceeds the address space");
     const auto count = static_cast<std::size_t>(bytes);
-    if (store_.read(object, off, dst, count) != count) fail("UDT short record read");
+    if (store_.load(object, off, dst, count) != count) fail("UDT short record read");
 }
 
 void UdtGraph::write_exact(Id object, std::uint64_t off, const void* src, std::uint64_t bytes) {
     if (bytes > std::numeric_limits<std::size_t>::max()) fail("UDT write exceeds the address space");
     const auto count = static_cast<std::size_t>(bytes);
-    if (store_.write(object, off, src, count) != count) fail("UDT short record write");
+    if (store_.save(object, off, src, count) != count) fail("UDT short record write");
 }
 
 void UdtGraph::move_bytes(Id object, std::uint64_t from, std::uint64_t to, std::uint64_t bytes) {
@@ -133,7 +133,7 @@ void UdtGraph::close() {
 bool UdtGraph::read_node(Id id, Node& out) const {
     // A shorter Store object answers a short count; any other object of
     // this or another graph fails the self/owner identity.
-    if (store_.read(id, 0, &out, sizeof(Node)) != sizeof(Node)) return false;
+    if (store_.load(id, 0, &out, sizeof(Node)) != sizeof(Node)) return false;
     return out.self == id && out.owner == control_;
 }
 
@@ -314,7 +314,7 @@ void UdtGraph::read_object(Id id, const UdtType& type, void* payload, Id* childr
     const std::uint64_t total = object_bytes(type.payload_bytes, type.edge_count);
     std::array<unsigned char, kStageBytes> stage{};
     const auto staged = static_cast<std::size_t>(std::min<std::uint64_t>(total, stage.size()));
-    const auto received = store_.read(id, 0, stage.data(), staged);
+    const auto received = store_.load(id, 0, stage.data(), staged);
     // A short body can still contain the complete header of another schema.
     if (received < sizeof(Node)) fail("UDT short record read");
     Node n;

@@ -127,10 +127,9 @@ public:
     Phase phase = Phase::None;
     int bar = -1;
     double fraction = missing;
-    bool destination_kept = false;
+    bool batch_kept = false;
 
 private:
-    const native_order::PathPoint destination_{1, 0, 2};
     native_order::RequestHandle handle_{};
     std::uint64_t acceptance_ = 0;
 
@@ -143,7 +142,7 @@ private:
         for (int i = 0; i < 4095; ++i)
             if (!submit(filler).handle) return;
         native_order::Request order{native_order::Transact{1.0}, "later", ""};
-        order.destination = destination_;
+        order.batch = 5;
         const auto placed = submit(order);
         if (!placed.handle || !submit(filler).handle) return;
         handle_ = *placed.handle;
@@ -154,7 +153,7 @@ private:
     void on_native_bar_open(const Bar&, const NativeDecisionContext& context) override {
         if (context.coordinate.interval_index != 1 || !accepted) return;
         // Without the original journal definition the book must supply the
-        // destination from the spilled bytes, even if the prices all agree.
+        // batch from the spilled bytes, even if the prices all agree.
         acceptance_retired = native_event_window_start() > acceptance_;
         const auto& book = as_native_consumer(execution_consumer()).request_core();
         const auto before = book.book_lookup_reads().rows;
@@ -169,8 +168,7 @@ private:
         phase = fill.cursor.point.path_phase;
         bar = fill.interval_index();
         fraction = fill.cursor.t;
-        destination_kept = fill.request().label == "later" && fill.request().destination
-            && *fill.request().destination == destination_;
+        batch_kept = fill.request().label == "later" && fill.request().batch == 5;
     }
 };
 
@@ -201,12 +199,12 @@ bool spill_round_trip() {
                      walk.fills, walk.last_error().c_str());
         return false;
     }
-    // The request retains its destination but trades at the first eligible open.
-    const bool ok = walk.destination_kept && walk.bar == 1 && walk.phase == Phase::Open
-        && walk.fraction == 0.0;
-    std::printf("%s [spill]: expected same destination at bar 1 phase %d t=0; "
+    // The request keeps its batch and trades at the first eligible open.
+    const bool ok = walk.batch_kept && walk.bar == 1
+        && walk.phase == Phase::Open && walk.fraction == 0.0;
+    std::printf("%s [spill]: expected same batch at bar 1 phase %d t=0; "
                 "got kept=%d bar %d phase %d t=%g\n", ok ? "PASS" : "FAIL",
-                static_cast<int>(Phase::Open), walk.destination_kept, walk.bar,
+                static_cast<int>(Phase::Open), walk.batch_kept, walk.bar,
                 static_cast<int>(walk.phase), walk.fraction);
     return ok;
 }

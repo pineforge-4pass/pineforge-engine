@@ -1,5 +1,6 @@
 // Reference sampler and the bars its witnesses sample. The original
-// arithmetic is retained with exact equality for coincident turns.
+// arithmetic is retained, with exact equality for coincident turns; an
+// evenly spaced time drops when it lies within 1e-12 of a turn.
 //
 // The lane rewrites the sampler twice over -- it keeps no scratch between
 // calls and is handed its leg order (tests/test_magnifier_ordered_sampler.cpp),
@@ -87,7 +88,7 @@ inline void endpoints(std::vector<double>& t_values, int N, double len0, double 
         double t = static_cast<double>(i) / (remaining + 1);
         bool dup = false;
         for (double m : mandatory) {
-            if (t == m) { dup = true; break; }
+            if (std::fabs(t - m) < 1e-12) { dup = true; break; }
         }
         if (!dup) all_t.push_back(t);
     }

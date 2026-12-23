@@ -64,7 +64,6 @@ public:
         set_syminfo_metadata("qty_step", kWholeLot.qty_step);
         commission_type_ = CommissionType::PERCENT;
         commission_value_ = 0.0;
-        slippage_ = 0;
     }
 
     void on_source_bar(const Bar&) override {
@@ -164,7 +163,6 @@ public:
         // No timestamped FX series is installed.
         commission_type_ = row.type;
         commission_value_ = row.value;
-        slippage_ = 0;
     }
 
     void on_source_bar(const Bar&) override {

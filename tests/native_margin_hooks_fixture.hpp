@@ -41,10 +41,10 @@ inline NativeRunSpec margin_spec(const char* key) {
 }
 
 // The kernel's own liquidation fills: the applied events its margin call
-// notices are about. on_margin_call hands a host the `call` of a journaled
-// MarginCallReceipt, and the receipt names the applied event.
+// notices are about. on_native_margin_call hands a host the journaled
+// MarginCallEvent, and that event names the applied event.
 inline std::vector<no::ExecutionAppliedEvent> liquidations(const Host& host) {
-    const auto notices = events<no::MarginCallReceipt>(host);
+    const auto notices = events<no::MarginCallEvent>(host);
     std::vector<no::ExecutionAppliedEvent> out;
     for (const auto& row : events<no::ExecutionAppliedEvent>(host)) {
         for (const auto& notice : notices) {

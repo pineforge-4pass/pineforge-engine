@@ -28,41 +28,43 @@ void numbered_calls() {
     CHECK(fills[2].closed_units == 5 && fills[2].resolved_price == 60);
 }
 
-NativeRunSpec waiting_call_setup() {
-    auto setup = spec("cancel waiting call");
+NativeRunSpec cancel_setup() {
+    auto setup = spec("cancel beside a call");
     setup.initial_capital = 950;
     setup.quantity_grid = 1;
     setup.margin = NativeMarginModel{0, 0, .5, .5, 4};
     return setup;
 }
 
-void cancel_before_issue() {
-    auto setup = waiting_call_setup();
+void cancel_before_the_look() {
+    auto setup = cancel_setup();
     setup.close_execution = NativeCloseExecution::NextEligiblePoint;
     Host host;
     host.calculation = [](Host& h) {
         if (h.calculations != 1) return;
-        // Rule 21: the fill needs 20 * 100 / 2 = 1000 against 950.
-        // The call for 4 * floor(50 / 50) = 4 waits for its turn.
+        // The fill needs 20 * 100 / 2 = 1000 against 950. The account looks behind
+        // this calculation and sells 4 * 50 / 50 = 4 there. No call waits before it.
         apply(h, put(h, tx(20)));
         h.cancel_all();
     };
     run(host, setup, {100, 100});
     completed(host);
-    // Rule 8 spends 0. The same shortage at the closing look sends 1;
-    // only this replacement trades, at the next minute's open (rule 3a).
-    const auto calls = events<no::MarginCallReceipt>(host);
+    // Source: docs/pages/native-engine.md: "A margin call trades at once, at the
+    // price at which the account's look finds the shortage: ... a close".
+    // expectation corrected: call 1 at the next open -> call 0 at this close,
+    // because there is no waiting call that the cancel could end.
+    const auto calls = events<no::MarginCallEvent>(host);
     if (calls.size() != 1) {
         std::fprintf(stderr, "NOT COMPARED: expected 1 margin receipt, got %zu\n", calls.size());
         ++failures;
         return;
     }
-    const auto& call = calls.front().call;
-    CHECK(call.units == 4 && call.bar_time_ms == T + 60000);
-    CHECK(call.id == "Margin call 1");
+    const auto& call = calls.front();
+    CHECK(call.units == 4 && call.bar_time_ms == T);
+    CHECK(call.id == "Margin call 0");
 }
 
-void cancel_after_collection() {
+void cancel_between_two_calls() {
     struct RankedSale final : Host {
         void on_native_bar_open(const Bar&, const NativeDecisionContext& ctx) override {
             if (ctx.coordinate.interval_index != 1) return;
@@ -77,24 +79,24 @@ void cancel_after_collection() {
     double at_cancel = 0;
     host.notification = [&](Host& h, const no::ExecutionAppliedEvent& fill) {
         if (fill.request().label != "first") return;
-        // The opening round sells two and the four already collected for
-        // call 0. The first reply sees 20 - 2 - 4 = 14 covered units.
+        // Call 0 has sold four at the close that opened, this order two:
+        // 20 - 4 - 2 = 14.
         at_cancel = h.physical_position().signed_units;
         h.cancel_all();
     };
-    run(host, waiting_call_setup(), {100, 100, 60});
+    run(host, cancel_setup(), {100, 100, 60});
     completed(host);
-    // Rule 21 keeps the collected sale. At 60 the 18 - 4 = 14 left
-    // need 420 against 950 - 14 * 40 = 390. Call 1 sells 4 * (30 / 30).
-    const auto calls = events<no::MarginCallReceipt>(host);
+    // The cancel takes no number. At 60 the 14 left need 420 against
+    // 950 - 14 * 40 = 390. Call 1 sells 4 * 30 / 30.
+    const auto calls = events<no::MarginCallEvent>(host);
     if (at_cancel != 14 || calls.size() != 2) {
         std::fprintf(stderr, "NOT COMPARED: units at cancel %g/14, margin receipts %zu/2\n",
                      at_cancel, calls.size());
         ++failures;
         return;
     }
-    CHECK(calls[0].call.id == "Margin call 0" && calls[0].call.units == 4);
-    CHECK(calls[1].call.id == "Margin call 1" && calls[1].call.units == 4);
+    CHECK(calls[0].id == "Margin call 0" && calls[0].units == 4);
+    CHECK(calls[1].id == "Margin call 1" && calls[1].units == 4);
 }
 
 NativeRunSpec sizing_setup() {
@@ -107,15 +109,19 @@ NativeRunSpec sizing_setup() {
 }
 
 no::Request stop_entry() {
-    return {no::Sized{no::Side::Long, no::EquityFraction{.25}}, "entry", "", no::Stop{125}};
+    no::Sized quarter{no::Side::Long, no::EquityFraction{.25}, no::SizeTime::AtAcceptance};
+    quarter.reserve_percent_fee = true;
+    return {quarter, "entry", "", no::Stop{125}};
 }
 
-void pending(const Host& h, double units) {
+// The size waits with the order. expectation corrected: its units -> none on the working row, because the
+// host can still answer others at the fill (docs/pages/native-engine.md, "Sizing without a host
+// override", and 1.16.0).
+void pending(const Host& h) {
     const auto rows = h.native_working_requests();
     REQUIRE(rows.size() == 1);
     CHECK(rows.front().definition->request.label == "entry");
-    const auto* size = std::get_if<no::RemainingProjectionUnits>(&rows.front().remaining);
-    CHECK(size && size->q == units);
+    CHECK(std::holds_alternative<no::RemainingProjectionDeferred>(rows.front().remaining));
 }
 
 void size_at_call() {
@@ -123,16 +129,17 @@ void size_at_call() {
     host.calculation = [](Host& h) {
         if (h.calculations == 1) put(h, tx(10));
         if (h.calculations == 2) put(h, stop_entry());
-        // expectation corrected: 20 -> 19, because the first fee leaves
-        // 10000 and the stop reserves 1%: floor(2500 / 126.25) = 19.
-        if (h.calculations == 2 || h.calculations == 3) pending(h, 19);
+        if (h.calculations == 2 || h.calculations == 3) pending(h);
     };
     run(host, sizing_setup(), {100, 100, 120, 140});
     completed(host);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(fills.size() == 2);
     CHECK(fills.back().resolved_price == 140);
-    CHECK(fills.back().opened_units == 19);
+    // The first fee leaves 10000, and one percent of the quarter is kept back.
+    // expectation corrected: 19 -> 24, because the price of the call sizes the order, not its stop:
+    // floor(2500 / 1.01 / 100) (docs/pages/native-engine.md, "The sizing price", and 1.16.0).
+    CHECK(fills.back().opened_units == 24);
 }
 
 void size_at_recall() {
@@ -148,17 +155,18 @@ void size_at_recall() {
             REQUIRE(result.status == no::ReplaceStatus::Replaced);
             CHECK(result.successor == entry);
         }
-        // expectation corrected: 20, 20, 19 -> 19, 20, 19, because each call
-        // divides 2500, 2550 or 2475 by 125 * 1.01 before cutting to whole units.
-        if (h.calculations >= 2 && h.calculations <= 4)
-            pending(h, h.calculations == 3 ? 20 : 19);
+        if (h.calculations >= 2 && h.calculations <= 4) pending(h);
     };
     run(host, sizing_setup(), {100, 100, 120, 90, 140});
     completed(host);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(fills.size() == 2);
     CHECK(fills.back().handle() == entry);
-    CHECK(fills.back().opened_units == 19);
+    // Each call sizes the order anew: 2500 / 1.01 / 100, 2550 / 1.01 / 120 and 2475 / 1.01 / 90, cut to
+    // 24, 21 and 27 whole units. The last call counts.
+    // expectation corrected: 19 -> 27, because the stop plays no part in the size
+    // (docs/pages/native-engine.md, "The sizing price", and 1.16.0).
+    CHECK(fills.back().opened_units == 27);
 }
 
 void cut_only() {
@@ -169,60 +177,24 @@ void cut_only() {
     host.calculation = [](Host& h) {
         if (h.calculations == 1) put(h, tx(20));
         // At 80 equity is 600. The nineteen left would still need 760.
-        if (h.calculations == 2) expect_placement_refusal(h, tx(-1, "cut"));
+        if (h.calculations == 2) put(h, tx(-1, "cut"));
     };
     run(host, setup, {100, 80});
     completed(host);
-    CHECK(host.physical_position().signed_units == 20);
-}
-
-void spent_cohort() {
-    struct Book final : Host {
-        no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
-            auto terms = Host::resolve_execution_terms(facts);
-            if (std::holds_alternative<no::BindCohort>(facts.definition->request.owner))
-                terms.units = 2;
-            return terms;
-        }
-    } host;
-    auto setup = spec("spent close");
-    setup.quantity_grid = 1;
-    no::CohortHandle roster{};
-    host.calculation = [&](Host& h) {
-        if (h.calculations == 1) {
-            roster = h.cohort_open();
-            h.cohort_add(roster, put(h, tx(1)));
-        }
-        if (h.calculations == 2) {
-            no::Request close{no::HostSized{no::HostSizedKind::Close, std::nullopt}, "cut", ""};
-            close.owner = no::BindCohort{roster};
-            put(h, close);
-        }
-        // Own first spends the close when the last enrolled lot goes.
-        if (h.calculations == 3) {
-            CHECK(h.native_working_requests().empty());
-            h.cohort_add(roster, put(h, tx(1, "later")));
-        }
-    };
-    run(host, setup, {100, 100, 100, 100});
-    completed(host);
-    const auto fills = events<no::ExecutionAppliedEvent>(host);
-    REQUIRE(fills.size() >= 2);
-    CHECK(fills[1].closed_units == 1 && fills[1].terminal);
-    CHECK(fills.size() == 3);
-    CHECK(host.native_working_requests().empty());
-    CHECK(host.physical_position().signed_units == 1);
+    // expectation corrected: 20 -> 19, because an order that only makes the
+    // position smaller is never asked for money (docs/pages/native-engine.md,
+    // "Opening admission", and 1.16.0).
+    CHECK(host.physical_position().signed_units == 19);
 }
 
 } // namespace
 
 int main() {
     test("margin fills share a run counter", numbered_calls);
-    test("cancel all spends an unissued call's number", cancel_before_issue);
-    test("cancel all leaves a collected call its number", cancel_after_collection);
+    test("cancel all before the look ends no call", cancel_before_the_look);
+    test("cancel all between two calls takes no number", cancel_between_two_calls);
     test("a stop keeps the units bought at the call", size_at_call);
     test("a repeat call buys units again", size_at_recall);
     test("a cut must fund the remaining book", cut_only);
-    test("an empty roster spends its close", spent_cohort);
     return failures == 0 ? 0 : 1;
 }

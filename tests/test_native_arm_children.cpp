@@ -110,10 +110,66 @@ void first_print(bool later) {
             CHECK(fills[1].resolved_price == 52);
             CHECK(fills[1].cursor == fills[0].cursor);
         } else {
-            // No recrossing: the next print is the high, already past 52.
+            // No recrossing on this way. The next one begins at the high, already past 52, and
+            // there the child "is an order like any other" (native_order.hpp). It trades at the
+            // beginning of that way, the place 0, as in 1.16.0.
             CHECK(fills[1].resolved_price == 58);
-            CHECK(fills[1].cursor.t > fills[0].cursor.t);
+            CHECK(fills[1].cursor.point.ordinal > fills[0].cursor.point.ordinal);
+            CHECK(fills[1].cursor.t == 0);
         }
+    }
+}
+
+// The hook runs after the fills at each price, before the move goes on.
+struct PrintHook final : Host {
+    std::function<void(Host&, double)> print_end;
+    void on_native_print_end(const NativeDecisionContext&) override {
+        const auto point = current_execution_point();
+        REQUIRE(point);
+        print_end(*this, point->price);
+    }
+};
+
+// On 50 -> 58 the parent fills at 54, and the child sells one tick below
+// that. Derived from the page's rule on first matches, not measured: sent at
+// 52 and armed at 54, the child trades there, or at the next print if it
+// must wait for one. Sent at 54 itself, it comes after that print.
+void sent_on_the_way(std::optional<First> armed) {
+    PrintHook host;
+    Handle parent, child;
+    host.beginning = [&](Host& h) {
+        auto early = tx(1, "early");
+        early.trigger = no::Stop{52};
+        put(h, early);
+        auto entry = tx(2, "entry");
+        entry.trigger = no::Stop{54};
+        parent = put(h, entry);
+    };
+    host.print_end = [&](Host& h, double price) {
+        if (child.incarnation || price != (armed ? 52 : 54)) return;
+        auto offer = leg(no::Limit{}, -1, "offer");
+        if (armed) {
+            offer.owner = no::WaitForApplied{parent, no::NativeArmVisibility::Working, *armed};
+        } else {
+            offer = reduce(2, "offer");
+            offer.trigger = no::Limit{53.75};
+            offer.owner = no::BindOpening{parent, h.cycle()};
+        }
+        child = put(h, offer);
+    };
+    const auto fills = play(host, {bar(0, 50, 58, 50, 58)});
+    REQUIRE(fills.size() == 3);
+    CHECK(fills[0].resolved_price == 52);
+    CHECK(fills[1].handle() == parent && fills[1].resolved_price == 54);
+    CHECK(fills[2].handle() == child && fills[2].closed_units == 2);
+    if (armed == First::AtArmPrint) {
+        CHECK(fills[2].resolved_price == 54);
+        CHECK(fills[2].cursor == fills[1].cursor);
+    } else {
+        // At the beginning of the next way, as in first_print.
+        CHECK(fills[2].resolved_price == 58);
+        CHECK(fills[2].cursor.point.ordinal > fills[1].cursor.point.ordinal);
+        CHECK(fills[2].cursor.t == 0);
     }
 }
 
@@ -210,6 +266,9 @@ int main() {
     test("restated stop", [] { hook_price(true); });
     test("reached at the arm", [] { first_print(false); });
     test("reached later on the same leg", [] { first_print(true); });
+    test("sent before its parent on the same leg", [] { sent_on_the_way(First::AtArmPrint); });
+    test("sent before its parent, next print", [] { sent_on_the_way(First::AfterArmPrint); });
+    test("sent as its parent fills", [] { sent_on_the_way(std::nullopt); });
     test("two half brackets", two_halves);
     test("trail from the opening", [] { third_leg(false); });
     test("trail from a later start", [] { third_leg(true); });

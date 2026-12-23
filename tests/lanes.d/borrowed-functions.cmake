@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_borrowed_functions)
+pineforge_add_unit_test(test_borrowed_functions)

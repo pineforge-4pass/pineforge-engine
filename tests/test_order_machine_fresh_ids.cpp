@@ -2,7 +2,7 @@
 
 #include <pineforge/order_run.hpp>
 
-#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -77,6 +77,39 @@ struct NameReads {
         byte(3 * unit - 1, 2);
         return rows_ok && bytes_ok;
     }
+
+    // A row is the same wherever it lies: in one piece of the memory, across two of them, or
+    // half of it on disk.
+    static bool rows_apart() {
+        using Row = std::array<std::uint64_t, 3>;
+        constexpr auto unit = Pool::first_piece;
+        Pool pieces(4 * unit), small(1024);
+        pieces.allocate(3 * unit);
+        small.allocate(4096);
+        if (pieces.pieces_ != 3 || pieces.usage().spilled || !small.usage().spilled
+            || small.resident_prefix() != 768) {
+            std::cerr << "NOT COMPARED: expected 3 pieces in memory and 768 bytes in front of a file, got "
+                      << pieces.pieces_ << " pieces and " << small.resident_prefix() << " bytes\n";
+            return false;
+        }
+        bool ok = true;
+        const auto same = [&](Pool& pool, std::size_t offset) {
+            const Row in{offset + 1, ~std::uint64_t{offset}, 7};
+            Row whole{}, words{};
+            pool.write(offset, in.data(), sizeof(Row));
+            pool.read(offset, whole.data(), sizeof(Row));
+            for (std::size_t i = 0; i < words.size(); ++i)
+                pool.read(offset + i * sizeof(words[i]), &words[i], sizeof(words[i]));
+            if (whole == in && words == in) return;
+            std::cerr << "FAIL: a row at " << offset << " comes back changed\n";
+            ok = false;
+        };
+        for (const std::size_t at : {std::size_t{0}, unit - 24, unit - 16, unit - 8, unit,
+                                     2 * unit - 16, 3 * unit - 24}) same(pieces, at);
+        for (const std::size_t at : {std::size_t{0}, std::size_t{744}, std::size_t{752}, std::size_t{760},
+                                     std::size_t{768}, std::size_t{4072}}) same(small, at);
+        return ok;
+    }
 };
 } // namespace pineforge::order_machine::storage
 
@@ -87,7 +120,7 @@ using pineforge::QuantityIntent;
 using Milliseconds = std::chrono::duration<double, std::milli>;
 
 struct FreshIds final : Host {
-    Machine machine{{1, 1}, order_words::lot_rank};
+    Machine machine{{1, 1}};
     Run run{machine, {}, *this};
     std::size_t entries = 0, opened = 0, closed = 0;
 
@@ -150,7 +183,7 @@ bool tree_reads() {
     // No read-ahead or shared pages: one row fetch costs one backing read.
     using pineforge::detail::ScratchRun;
     ScratchRun::Scope scope(std::make_shared<ScratchRun>(0));
-    Machine machine({1, 1}, order_words::lot_rank);
+    Machine machine({1, 1});
     const auto& state = machine.state();
     const auto& pool = state.seen.pool();
     pool->configure(0);
@@ -228,12 +261,7 @@ bool tree_reads() {
 bool two_ranks() {
     const std::vector<std::string> ids{
         "A", "Q", "B", "C", "D", "E", "F", "G", "H", "I", "J", "q", "K", "L"};
-    std::vector<std::size_t> ranks;
-    Machine machine({1, 1}, [&](const std::string& id, std::size_t count, std::size_t younger) {
-        const auto rank = order_words::lot_rank(id, count, younger);
-        ranks.push_back(rank);
-        return rank;
-    });
+    Machine machine({1, 1});
     for (const auto& id : ids) order_words::remember(machine, id, 1);
     machine.start();
     machine.order({"Q", "Q"}, Side::Buy, 1);
@@ -249,20 +277,35 @@ bool two_ranks() {
     machine.exit({"exit", "exit"}, {}, QuantityIntent::all(), {{Price::Limit, 105}});
 
     // Q and q both land in slot 17 with the wider mask.
-    const auto old_rank = [&](const std::string& id) -> std::size_t {
-        const auto younger = std::find(ids.rbegin(), ids.rend(), id) - ids.rbegin();
-        return 17 * 14 + younger;
-    };
-    if (ranks != std::vector<std::size_t>{old_rank("Q"), old_rank("q")}) {
-        std::cerr << "expected one rank per lot in opening order: 250, 240\n";
-        return false;
-    }
     const auto fills = machine.jump(105);
     if (fills.size() != 2 || fills[0].owner != opened[1].lot || fills[1].owner != opened[0].lot) {
         std::cerr << "the younger id should trade first in the shared slot\n";
         return false;
     }
     return true;
+}
+
+// An exit for all lots goes through them by the slots of their ids, whichever opened first.
+// Thirteen ids widen the table to 32 slots: "20" has slot 1598 & 31 = 30 and "22" has slot
+// 1600 & 31 = 0.
+bool lots_by_slot() {
+    Machine machine({1, 1});
+    for (char id = 'a'; id <= 'm'; ++id) order_words::remember(machine, std::string(1, id), 1);
+    machine.start();
+    machine.order({"20", "20"}, Side::Buy, 1);
+    machine.order({"22", "22"}, Side::Buy, 1);
+    const auto opened = machine.jump(100);
+    if (opened.size() != 2 || machine.state().name_places != 32) {
+        std::cerr << "NOT COMPARED: expected 2 openings and 32 slots, got " << opened.size()
+                  << " and " << machine.state().name_places << '\n';
+        return false;
+    }
+    machine.start();
+    machine.exit({"exit", "exit"}, {}, QuantityIntent::all(), {{Price::Limit, 105}});
+    const auto fills = machine.jump(105);
+    if (fills.size() == 2 && fills[0].owner == opened[1].lot) return true;
+    std::cerr << "FAIL: expected 2 fills, lot " << opened[1].lot << " first, got " << fills.size() << '\n';
+    return false;
 }
 } // namespace
 
@@ -289,5 +332,6 @@ bool copied_rows() {
 }
 
 int main() {
-    return copied_rows() && tree_reads() && fresh_ids() && two_ranks() ? 0 : 1;
+    return copied_rows() && storage::NameReads::rows_apart() && tree_reads() && fresh_ids() && two_ranks()
+        && lots_by_slot() ? 0 : 1;
 }

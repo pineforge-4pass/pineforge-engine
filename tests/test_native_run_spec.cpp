@@ -86,7 +86,7 @@ std::string snapshot(const NativeRunSpec& s) {
     append(out, s.session_kind);
     append(out, s.regular_hours);
     append(out, s.extended_hours);
-    append(out, s.initial_capital); append(out, s.point_value);
+    append(out, s.initial_capital); append(out, s.allow_zero_capital); append(out, s.point_value);
     append(out, s.account_fx); append(out, s.price_tick);
     append(out, s.price_grid); append(out, s.grid_rounding);
     append(out, s.slippage_ticks); append(out, s.fee_kind); append(out, s.fee_value);
@@ -203,15 +203,18 @@ void financial_values_and_options() {
         -std::numeric_limits<double>::infinity(), std::nan("1234")};
     const double positive[] = {std::numeric_limits<double>::denorm_min(), 0.125,
         1.0, std::numeric_limits<double>::max()};
+    // A run that allows it can start with no money, but not with less.
     for (double value : {-1.0, std::numeric_limits<double>::infinity(),
                          -std::numeric_limits<double>::infinity(), std::nan("1234")}) {
         auto spec = complete_spec();
+        spec.allow_zero_capital = true;
         spec.fee_value = -0.0;
         spec.initial_capital = value;
         expect_refusal(spec, Error::NotFinitePositive, Field::InitialCapital);
     }
     for (double value : {0.0, -0.0}) {
         auto spec = complete_spec();
+        spec.allow_zero_capital = true;
         spec.initial_capital = value;
         const auto before = snapshot(spec);
         check(validate_native_run_spec(spec).ok() && snapshot(spec) == before,
@@ -219,17 +222,12 @@ void financial_values_and_options() {
         check(normalize_native_run_spec(spec).ok() && spec.initial_capital == 0.0
               && !std::signbit(spec.initial_capital), "normalized zero capital is positive zero");
     }
-    for (double value : positive) {
-        auto spec = complete_spec();
-        spec.initial_capital = value;
-        expect_acceptance(spec);
-        if (value == 0.0) {
-            check(normalize_native_run_spec(spec).ok(), "signed zero capital normalized");
-            check(spec.initial_capital == 0.0 && !std::signbit(spec.initial_capital),
-                  "normalized zero capital is positive zero");
-        }
-    }
+    // expectation corrected: a capital of 0 accepted -> refused, because a run says now whether
+    // it may start with no money. Source: 1.16.0 had the capital in this list, and
+    // docs/pages/native-engine.md: "`initial_capital`, `point_value`, `account_fx`: finite,
+    // strictly positive."
     const struct { double NativeRunSpec::* member; Field field; } fields[] = {
+        {&NativeRunSpec::initial_capital, Field::InitialCapital},
         {&NativeRunSpec::point_value, Field::PointValue},
         {&NativeRunSpec::account_fx, Field::AccountFx},
     };
@@ -385,6 +383,9 @@ void financial_values_and_options() {
 
 void complete_clock_contract() {
     const std::pair<const char*, const char*> allowed[] = {
+        // expectation corrected: "S" refused -> accepted, because a letter without a number
+        // means one of its unit (Pine's manual, "Timeframe string specifications").
+        {"S", "1S"}, {"1S", "S"},
         {"1S", "1S"}, {"15S", "1"}, {"1", "60S"}, {"1", "5"},
         {"1", "D"}, {"1", "W"}, {"1", "3M"},
         {"D", "D"}, {"D", "1D"}, {"1D", "D"}, {"2D", "2D"},
@@ -396,7 +397,7 @@ void complete_clock_contract() {
         auto spec = complete_spec(); spec.input_tf = pair.first; spec.script_tf = pair.second;
         expect_acceptance(spec); // Monthly is batch-valid; no stream guard here.
     }
-    for (const char* literal : {"", "0", "01", "01D", "S", "0S", "1H", "1m",
+    for (const char* literal : {"", "0", "01", "01D", "0S", "1H", "1m",
             " 1", "1 ", "1\t", "1.0", "+1", "-1", "1DD", "2147483648",
             "999999999999999999999999999999999999999999999999999999999999999"}) {
         auto spec = complete_spec(); spec.input_tf = literal;

@@ -45,7 +45,7 @@ public:
         if (many_ && bar == 2) strategy_close("seed", "", market, 50, false, 1);
         if (bar == 3) {
             before_ = signed_position_size();
-            while (open_ <= lots && !std::isnan(open_trade_size(open_))) ++open_;
+            open_ = static_cast<int>(physical_position().lot_count);
             closed_ = trade_count();
             if (action_ == Action::Match)
                 strategy_order("match", !buy_, std::abs(before_));

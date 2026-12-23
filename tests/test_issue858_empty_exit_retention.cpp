@@ -1,7 +1,6 @@
 // Under rule 9 an absent parent must cost no order place, instruction,
 // name or payload. With a resting parent the two levels must both survive.
 #include <pineforge/source/pine_strategy_host.hpp>
-#include "../src/source/exit_scratch_versions_production.hpp"
 #include "../src/source/order_link_run.hpp"
 
 #include <cmath>
@@ -280,59 +279,12 @@ void trading_controls() {
     }
 }
 
-void version_only_scratch_control() {
-    namespace pd = pineforge::detail;
-    namespace sd = pineforge::source::detail;
-    constexpr std::size_t page_size = 512;
-    std::vector<std::byte> bytes(128 * page_size);
-    pd::FixedMemoryScratchBacking backing{{bytes.data(), bytes.size()}, page_size};
-    pd::CommandScratchStore store{
-        {2, page_size, 1, 1, sd::exit_scratch_key_order(), pd::ScratchOpenMode::create_empty},
-        &backing};
-    require(store.status() == pd::ScratchStatus::ok, "scratch control setup failed");
-    sd::ExitScratchVersionsProduction versions{store};
-    sd::ExitScratchContext context{store, {}};
-    context.versions = &versions;
-    std::uint64_t version = 0;
-    {
-        // A version can own payload without any selected row. Moving an
-        // empty selection must transfer that independent cleanup obligation.
-        sd::ExitScratchRows<std::uint64_t> rows(context);
-        native_order::Request request;
-        request.label = "frozen";
-        request.comment = "original";
-        request.trigger = native_order::Limit{137.0};
-        version = versions.request(rows.scope(), request);
-        request.comment = "changed";
-        request.trigger = native_order::Stop{41.0};
-        require(rows.empty() && store.record_count() > 0,
-                "version-only scope has no frozen payload");
-        auto moved = std::move(rows);
-        {
-            sd::ExitScratchRows<std::string> nested(context);
-            require(!nested.contains("missing"), "empty nested selection found a row");
-            nested.push_back("nested");
-            const auto frozen = versions.request(version);
-            const auto* limit = std::get_if<native_order::Limit>(&frozen.trigger);
-            require(moved.empty() && nested.size() == 1
-                    && frozen.label == "frozen" && frozen.comment == "original"
-                    && limit && limit->price == 137.0,
-                    "nested or moved scope changed an independently frozen request");
-        }
-        require(versions.request(version).comment == "original",
-                "nested teardown released the outer version");
-    }
-    pd::ScratchRecordInfo info{};
-    require(store.point(version, info) == pd::ScratchStatus::not_found
-            && store.record_count() == 0, "moved version-only scope leaked its payload");
-}
 } // namespace
 
 int main() {
     try {
         // Nonempty semantic controls run before the expected base work failure.
         trading_controls();
-        version_only_scratch_control();
         empty_exit_work(1, 17);
         empty_exit_work(1, 1);
         empty_exit_work(2, 2);

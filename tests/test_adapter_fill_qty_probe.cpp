@@ -12,8 +12,8 @@
  * source's: they are not a units conversion but TradingView's ten-significant-
  * digit whole-drop PRICE (445 famr3 tapes, test_tv_money_band_l4b; 202 famr
  * tapes, test_tv_money_precision_l4b). Section 2 measures why no kernel query
- * can stand in for them: on a seven-digit decimal tie plain binary64 refuses
- * the lot the source's rule admits.
+ * can stand in for them: on a seven-digit decimal tie the kernel's conversion
+ * and plain binary64 both refuse the lot the source's rule admits.
  */
 
 #include <algorithm>
@@ -32,7 +32,7 @@
 #include <pineforge/native_host.hpp>
 #include <pineforge/native_order.hpp>
 #include <pineforge/native_run_spec.hpp>
-#include <pineforge/source/pine_policy_support.hpp>
+#include <pineforge/order_action.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "oracle_fixture_config_shim.hpp"
@@ -184,9 +184,10 @@ public:
 // tick(close) = 0.9999 with a sizing equity of 9 998.99999996. The source's
 // rule rounds the money to ten significant digits first: sig10(E) = 9 999,
 // P = sig10(9 999 / 10 000) = 0.9999, which is not below the price -- the
-// order stands. The kernel uses the same rounded budget and buys all 10 000
-// lots, even though the unrounded E / Q falls short of the tick.
-void the_money_band_and_kernel_use_the_same_budget() {
+// order stands. The kernel's conversion of the same money at the same price
+// buys 9 999.99999996 lots, fewer than 10 000, and so does plain binary64
+// (E / Q = 0.999899999996 < 0.9999): neither can answer the source's decision.
+void the_money_band_price_is_not_the_kernel_conversion() {
     NativeRunSpec spec;
     spec.identity.session_key = "b-adapter-sz10";
     spec.identity.run_number = 1;
@@ -211,7 +212,7 @@ void the_money_band_and_kernel_use_the_same_budget() {
     const double lots = 10000.0;
     const double price = 9999.0 * 0.0001;
     const double band_price =
-        source::tv_money_round(source::tv_money_round(equity) / lots);
+        order_action::money_round(order_action::money_round(equity) / lots);
     native_order::Sized sized;
     sized.basis = native_order::CashValue{equity};
     sized.grid_policy = native_order::ExecutionGridPolicy::ExplicitUnits;
@@ -223,10 +224,9 @@ void the_money_band_and_kernel_use_the_same_budget() {
                 band_price, price, band_price < price ? "drop" : "admit", *kernel_lots, lots,
                 equity / lots);
     CHECK(!(band_price < price));
-    // derived: rule 18c (docs/order-machine.md:625)
-    // expectation corrected: 9999.99999995 -> 10000, because the budget rounds before the cut.
-    CHECK(*kernel_lots == 9999.0 / price);
-    CHECK(*kernel_lots == lots);
+    // expectation corrected: 10000 -> 9999.99999996, because the money is not rounded before it is
+    // divided (docs/design/native-feature-parity.md, SZ10a, and 1.16.0).
+    CHECK(*kernel_lots == 999'999'999'996 * 1e-8);
     CHECK(equity / lots < price);
 }
 
@@ -1663,8 +1663,7 @@ private:
                 // be in this chart minute, so it cannot supply the next chart open.
                 const int input = e.cursor.point.input_interval_index;
                 path_fills &= !scheduler_.retained_input_is_chart() && !scheduler_.bar_magnifier_enabled()
-                    && input >= 0 && static_cast<std::size_t>(input) + 1 < scheduler_.retained_input().size()
-                    && !scheduler_.next_source_bar(input);
+                    && input >= 0 && static_cast<std::size_t>(input) + 1 < scheduler_.retained_input().size();
             }
         } else if (named_close_fill(id) && targets.empty()
                    && closes.size() == (std::isfinite(second) ? 2U : 1U)) {
@@ -1807,8 +1806,8 @@ void pending_reports_at_the_close_boundary() {
 int main() {
     std::printf("-- a default entry's fill-quantity probe answers its booked quantity\n");
     a_default_entry_probe_answers_its_booked_quantity();
-    std::printf("-- the money band and kernel use the same budget (SZ10)\n");
-    the_money_band_and_kernel_use_the_same_budget();
+    std::printf("-- the money band's price is not the kernel's conversion (SZ10)\n");
+    the_money_band_price_is_not_the_kernel_conversion();
     std::printf("-- a priced entry after a same-bar opposite market reverses; without one it closes only\n");
     test_same_bar_predecessor(true);
     // Derived, not measured: a sell stop placed from flat closes a later long of the same size and opens nothing. Its mirror, a buy stop against a short, was measured on TradingView (2026-12-12).

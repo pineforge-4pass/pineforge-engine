@@ -245,12 +245,9 @@ void pending_rows(const source::PineStrategyHost& host, Read read) {
 class MarginObserver : public source::PineStrategyHost {
 protected:
     // Rule 21:716–719,767. Count issues, including calls that never trade.
-    std::string margin_call_id(std::uint64_t number) const override {
-        ++issued;
-        return source::PineStrategyHost::margin_call_id(number);
-    }
+    void margin_call_issued(std::uint64_t) override { ++issued; }
 
-    mutable int issued = 0;
+    int issued = 0;
 };
 
 struct StopEntry {

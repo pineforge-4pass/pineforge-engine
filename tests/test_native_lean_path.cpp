@@ -89,7 +89,7 @@ constexpr const char* kHookNames[] = {
     "prepare_native_begin", "on_native_run_begin", "on_native_input", "on_native_tick",
     "on_native_timeframe_bar", "on_native_bar_open", "on_native_bar", "on_native_recalculate",
     "on_native_sub_bar", "on_native_applied", "resolve_execution_terms",
-    "validate_execution_precommit", "on_margin_call", "resolve_anchored_level",
+    "validate_execution_precommit", "on_native_margin_call", "resolve_anchored_level",
     "owns_lot_excursions", "closed_lot_excursion", "hash_host_extension"};
 static_assert(sizeof(kHookNames) / sizeof(kHookNames[0]) == HookCount, "one name per hook");
 
@@ -277,7 +277,7 @@ struct LeanHost final : NativeStrategyHost {
         observe(Precommit);
         return NativeStrategyHost::validate_execution_precommit(view);
     }
-    void on_margin_call(const no::MarginCallEvent& event) override {
+    void on_native_margin_call(const no::MarginCallEvent& event) override {
         observe(MarginCall);
         fold.v(event.units);
     }

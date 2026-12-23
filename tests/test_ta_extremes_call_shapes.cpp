@@ -40,7 +40,7 @@ bool sparse_calls(const char* type) {
     // Each row checks high and low [W] and series high and low [S]; a gap row also checks [E].
     const Call calls[] = {
         {gap, none, none, 2, none, none}, // [W S E] No present value after chart warmup: test_ta_extremes_call_window.cpp:7.
-        {9,   9,    9,    1, 9,    9},    // [W S] One present call suffices: src/ta_extremes_volume.cpp:250.
+        {9,   9,    9,    1, 9,    9},    // [W S] One present call suffices: src/ta_extremes_volume.cpp:252.
         {4,   9,    4,    1, 4,    4},    // [W S] Skipped bars occupy no slot: test_ta_extremes_call_window.cpp:5.
         {gap, 9,    4,    2, 9,    4},    // [W S E] A gap keeps 9 and 4; growth reads both: pine_ta_length.hpp:354.
         {7,   7,    4,    3, 9,    4},    // [W S] The last two are 4 and 7; length three includes 9: pine_ta_length.hpp:354.

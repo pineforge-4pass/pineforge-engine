@@ -878,14 +878,14 @@ bool check_b_pending(Probe& probe, const std::vector<Bar>& bars) {
 //         the fixed reservation without sizing it again.
 //   R6  A closing order closes no more than is held and never opens a
 //       position.
-//       - docs/pages/fill-model.md:91-92: a reduction is capped at the held
-//         exposure and never opens or flips; :214: it never creates new
-//         exposure.
+//       - docs/pages/fill-model.md, "From the call to the trade": a close for
+//         more than is held takes what is held. It opens only where another
+//         fill of its round has taken its lot, and none has here.
 //       - reconcile_deferred_exit_reservations caps an exit at what is held
 //         less earlier reservations, with zero as the lower bound.
 //   R7  An order that has filled is not filled again.
-//       - docs/pages/fill-model.md:176: a retired object is not dispatched
-//         again.
+//       - docs/pages/fill-model.md, "From the call to the trade": an order
+//         trades all its units at once.
 //       - on_applied removes a waiting reissue when its exit has filled on
 //         that opening, so it cannot fill there again.
 bool check_held_entry(Probe& probe, Mode mode, const std::vector<Bar>& bars) {

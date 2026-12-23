@@ -45,6 +45,7 @@ void gap(bool replay) {
     GapHost host;
     auto run = spec("quiet-slots");
     run.close_execution = NativeCloseExecution::NextEligiblePoint;
+    run.quiet_interval_bars = false;
     run.initial_capital = 900;
     NativeMarginModel margin;
     margin.initial_long = margin.initial_short = .25;
@@ -87,7 +88,7 @@ void gap(bool replay) {
     }
     // Source: derived: rules :224, warmup + O; N's first delivery closes O before N trades.
     CHECK(host.calculations_at_next == 2);
-    // Source: derived: rules :224, one waiting call against one lot trades at O's close.
+    // Source: derived: rules :224, one call against one lot trades at O's close.
     CHECK(host.trades_at_next == 1);
     // Source: derived: rules :224, warmup + O, no intervening bar; N is still open.
     CHECK(host.labels == std::vector<std::int64_t>({T, old_open}));
@@ -98,11 +99,11 @@ void gap(bool replay) {
         const auto label = row.driver->coordinate.open_ms;
         return label > old_open && label < next_open;
     }));
-    const auto calls = events<no::MarginCallReceipt>(host);
-    // Source: derived: rules :224, one waiting call, no quiet print to trigger another.
+    const auto calls = events<no::MarginCallEvent>(host);
+    // Source: derived: rules :224, one call, no quiet print to trigger another.
     REQUIRE(calls.size() == 1);
     // Source: derived: rules :224, O's last print is 90, N opens at 105.
-    CHECK(calls.front().call.fill_price == 90);
+    CHECK(calls.front().fill_price == 90);
     // Source: derived: rules :224, the closing print belongs to O.
     CHECK(calls.front().cursor.point.open_ms == old_open
           && calls.front().cursor.point.path_phase == NativePathPhase::Close);
@@ -164,11 +165,33 @@ void served_zero_volume() {
     // Source: derived: rules :80, two units with no costs: 2 * (103 - 97) = 12.
     CHECK(host.closed_trade(0).pnl == 12);
 }
+
+// Source: docs/pages/native-engine.md, "Lifecycle and run identity": two specs
+// with equal digests drive identical continuation identities. Only a run fed
+// by prints can have a minute without one, so only there the setting counts.
+void setting_in_the_digest() {
+    const auto yes = spec("quiet-slots-digest");
+    auto no = yes;
+    no.quiet_interval_bars = false;
+    CHECK(native_run_spec_digest(yes) != native_run_spec_digest(no));
+    for (const bool prints : {true, false}) {
+        Host with, without;
+        REQUIRE(with.configure_native(yes).status == NativeSetupStatus::Applied);
+        REQUIRE(without.configure_native(no).status == NativeSetupStatus::Applied);
+        for (Host* host : {&with, &without}) REQUIRE(host->stream_begin(&warmup, 1, "1", "1"));
+        CHECK(with.native_continuation_hash() == without.native_continuation_hash());
+        const Bar bar{100, 100, 100, 100, 1, old_open};
+        for (Host* host : {&with, &without})
+            REQUIRE(prints ? host->stream_push_tick(old_prints[0]) : host->stream_push_bar(bar));
+        CHECK((with.native_continuation_hash() != without.native_continuation_hash()) == prints);
+    }
+}
 }  // namespace
 
 int main() {
     r4_test::test("live prints across quiet slots", [] { gap(false); });
     r4_test::test("replayed prints across quiet slots", [] { gap(true); });
     r4_test::test("served zero-volume bar", served_zero_volume);
+    r4_test::test("the setting in the digest", setting_in_the_digest);
     return r4_test::failures == 0 ? 0 : 1;
 }

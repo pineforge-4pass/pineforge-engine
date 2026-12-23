@@ -142,7 +142,7 @@ struct Result {
 };
 
 class Player : public Host {
-    using Action = std::function<void(const pine::orders::Moment&)>;
+    using Action = std::function<void()>;
     struct Sent {
         std::string name;
         Price::Kind price;
@@ -166,10 +166,10 @@ class Player : public Host {
         auto w = split(word, ':');
         if (std::find(w.begin(), w.end(), "") != w.end())
             recording_fault("the call has an empty field", word);
-        if (word == "cancel_all") return [this](const auto&) { machine_.cancel_all(); };
+        if (word == "cancel_all") return [this] { machine_.cancel_all(); };
         if (w.size() == 2 && (w[0] == "cancel" || w[0] == "cancel_close")) {
             const auto id = w[0] == "cancel" ? lot_id(w[1]) : close_key(w[1]);
-            return [this, id](const auto&) { machine_.cancel(id); };
+            return [this, id] { machine_.cancel(id); };
         }
 
         const auto ref = sent_.size();
@@ -181,15 +181,11 @@ class Player : public Host {
             call.immediately = immediate;
             call.text = text;
             call.ref = ref;
-            if (all) return [this, call](const auto& now) {
-                pine::orders::close_all(machine_, settings_, now, call);
-            };
+            if (all) return [this, call] { pine::orders::close_all(machine_, settings_, call); };
             call.entry_id = lot_id(w[1]);
             call.number = close_index(w[3]);
             read_size(call, w[2]);
-            return [this, call](const auto& now) {
-                pine::orders::close(machine_, settings_, now, call);
-            };
+            return [this, call] { pine::orders::close(machine_, settings_, call); };
         }
         const bool exit = w[0] == "exit";
         Group group;
@@ -214,7 +210,7 @@ class Player : public Host {
             call.group = group.name;
             call.limit_text = call.stop_text = call.trail_text = text;
             call.ref = ref;
-            return [this, call](const auto&) { pineforge::source::submit_exit(machine_, settings_, call); };
+            return [this, call] { pineforge::source::submit_exit(machine_, settings_, call); };
         }
         const bool entry = w[0] == "entry";
         if ((!entry && w[0] != "order") || w.size() != 5) invalid("entry, order, exit or close", word);
@@ -228,7 +224,7 @@ class Player : public Host {
             at = pine::orders::terms(levels.limit, levels.stop);
         }
         sent_.back().price = at.kind;
-        return [this, entry, call, side, units, at](const auto&) {
+        return [this, entry, call, side, units, at] {
             if (entry) machine_.entry(call, side, units, settings_.entries, at);
             else machine_.order(call, side, units, at);
         };
@@ -251,7 +247,7 @@ class Player : public Host {
         }
         const auto list = calls_.find(at);
         if (list != calls_.end())
-            for (const auto& send : list->second) send({price, balance, 1, closing});
+            for (const auto& send : list->second) send();
     }
 
     void filled(const Fill& fill) override {
@@ -270,8 +266,7 @@ class Player : public Host {
     }
 
     void restore(const Program& p, double close) {
-        Machine::Snapshot saved;
-        auto& state = saved.broker;
+        pineforge::order_machine::State state;
         Account::State money;
         state.here = close;
         const auto see = [&](const std::string& id) {
@@ -301,13 +296,13 @@ class Player : public Host {
                 money.lots.push_back({lot_number, steps, opened, 0});
             }
         }
-        machine_.restore(std::move(saved));
+        machine_.restore(std::move(state));
         setup_.account->restore(std::move(money));
     }
 
 public:
     explicit Player(Setup& setup)
-        : setup_(setup), machine_(setup.market, lot_rank, setup.account ? &*setup.account : nullptr),
+        : setup_(setup), machine_(setup.market, setup.account ? &*setup.account : nullptr),
           settings_{setup.market.step, setup.market.tick, 1} {}
 
     Result play(const Program& p, const Words& bars, trade_print::Row& print) {

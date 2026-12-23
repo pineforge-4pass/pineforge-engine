@@ -24,14 +24,6 @@ struct Orders final : source::PineStrategyHost {
     double held = 0;
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0) {
-            no::Request parent{no::Transact{1}, "parent"};
-            parent.trigger = no::Limit{90};
-            const auto placed = submit(parent);
-            if (!placed.handle) return;
-            no::Request child{no::Reduce{no::ExplicitUnits{1}}, "child"};
-            child.owner = no::WaitForApplied{*placed.handle};
-            submit(child);
-            cancel(*placed.handle);
             strategy_order("held", true, 1);
             return;
         }
@@ -95,7 +87,5 @@ int main() {
     // Rules 5d and 7: FIFO sells the one held unit under the limit's id.
     // The host's close replaces the ungrouped limit before it can trade.
     ok &= check("Close position order", no::CancelReason::User);
-    // Only the parent was cancelled. Its waiting child can no longer arm.
-    ok &= check("child", no::CancelReason::OwnerGone);
     return ok ? 0 : 1;
 }

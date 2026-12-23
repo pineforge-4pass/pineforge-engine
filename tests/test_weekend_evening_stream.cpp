@@ -20,7 +20,7 @@ using Stamp = std::int64_t;
 constexpr Stamp minute = 60'000;
 
 // UTC, days from Friday 2001-01-12.
-enum Date { Fri12, Sat13, Sun14, Mon15 };
+enum Date { Thu11 = -1, Fri12, Sat13, Sun14, Mon15 };
 constexpr Stamp friday = native_calendar::native_civil_days(2001, 1, 12);
 
 constexpr Stamp at(int date, int hhmm) {
@@ -35,6 +35,7 @@ struct Row {
     std::vector<std::pair<Stamp, Stamp>> pieces;
     // The bar after a missing one: the run refuses it.
     Stamp refused = 0;
+    const char* timeframe = "15";
 };
 
 // The later pieces are history as well, or arrive live, bar by bar.
@@ -51,8 +52,8 @@ class Host final : public NativeStrategyHost {
 NativeRunSpec spec_of(const Row& row, const Way& way) {
     NativeRunSpec spec;
     spec.identity = {"weekend-evening-stream", 1};
-    spec.input_tf = "15";
-    spec.script_tf = "15";
+    spec.input_tf = row.timeframe;
+    spec.script_tf = row.timeframe;
     spec.ticker = "EVENING";
     spec.tickerid = "TEST:EVENING";
     spec.type = "futures";
@@ -81,7 +82,7 @@ bool check(const Row& row, const Way& way) {
     }
     Host host;
     const bool begun = host.configure_native(spec_of(row, way)).status == NativeSetupStatus::Applied
-        && host.stream_begin(bars.data(), static_cast<int>(history), "15", "15");
+        && host.stream_begin(bars.data(), static_cast<int>(history), row.timeframe, row.timeframe);
     auto taken = begun ? history : 0;
     while (begun && taken < bars.size() && host.stream_push_bar(bars[taken])) ++taken;
 
@@ -109,6 +110,9 @@ int main() {
         {"a bar missing on Sunday's evening", sunday_market,
          {friday_by_day, {at(Sun14, 1900), at(Sun14, 1915)}, {at(Sun14, 1945), at(Mon15, 730)}},
          at(Sun14, 1945)},
+        // Friday's bar and Monday's. Each has the time of the evening that it opened on.
+        {"bars of a day, none on Friday's evening", sunday_market,
+         {{at(Thu11, 1900), at(Thu11, 1900)}, {at(Sun14, 1900), at(Sun14, 1900)}}, 0, "1D"},
         {"no bars on Sunday's evening", friday_market,
          {friday_before_evening, {at(Fri12, 1500), at(Sat13, 445)}, monday_by_day}},
         {"a bar missing on Friday's evening", friday_market,

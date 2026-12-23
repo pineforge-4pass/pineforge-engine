@@ -97,11 +97,13 @@ void rollback_failure_detaches() {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (!plain_row::read(argc, argv)) return 2;
     try {
         outer_abandon();
         joined_abandon();
-        rollback_failure_detaches();
+        // In plain memory a rollback writes nothing that could fail.
+        if (!plain_row::on) rollback_failure_detaches();
         array_test::StoreFixture fixture(3);
         auto& store = *fixture.store;
         ScriptArray<double> values(store);

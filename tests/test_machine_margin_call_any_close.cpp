@@ -14,7 +14,7 @@ using pineforge::QuantityIntent;
 struct Book final : Host {
     Market market{0.0001, 1};
     Account account{market, {999.975, 1, 1, 1, Terms::Percent, 0, false}};
-    pine::orders::Desk machine{market, order_words::lot_rank, &account};
+    pine::orders::Desk machine{market, &account};
     std::vector<Fill> fills;
     int closes = 0;
     bool ready = false;
@@ -27,9 +27,11 @@ struct Book final : Host {
         } else if (closes == 2) {
             // At 100 the short needs 1000 against 989.975. The deficit
             // buys 1002 whole steps before the multiplier of four.
+            // expectation corrected: 0 -> Margin call 0, because the machine gives a call its
+            // whole name. docs/order-machine.md, rule 21: "Number calls from `Margin call 0`".
             const auto& orders = machine.orders();
-            if (orders.size() != 1 || !orders.front().margin || orders.front().terms.lot_id != "0"
-                || orders.front().steps != 4008) {
+            if (orders.size() != 1 || !orders.front().margin
+                || orders.front().terms.lot_id != "Margin call 0" || orders.front().steps != 4008) {
                 std::cerr << "NOT COMPARED: expected one margin call 0 for 4008 steps, got "
                           << orders.size() << " orders";
                 if (!orders.empty())
@@ -88,7 +90,7 @@ bool play() {
         fills.clear();
         return true;
     };
-    if (!buy(98, "1", true, 4008, -95992)) return false;
+    if (!buy(98, "Margin call 1", true, 4008, -95992)) return false;
     run.close(98);
     // U sleeps but still claims 2004 of the remaining 95992 steps.
     if (!buy(97, "all", false, 93988, -2004)) return false;

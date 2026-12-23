@@ -32,8 +32,7 @@ def test_published_page_keeps_hand_derived_reservations_and_honest_scope():
     assert "not measured bounds" in page
     assert "**planned**" in page
     for term in ("PINEFORGE_RUN_JSON_PROFILE", "scratch_capacity_exceeded", "scratch_io_failed",
-                 "SIGXFSZ", "SIG_IGN", "RLIMIT_FSIZE", "sink-ON", "position-tail spill (L18)",
-                 "durable runner"):
+                 "SIGXFSZ", "SIG_IGN", "RLIMIT_FSIZE", "sink-ON", "durable runner"):
         assert term in page
     assert ("Scratch tables use a single allocation before the run, with enforced count and byte "
             "capacities and typed failure on exhaustion. Historical distinct IDs, ID pairs, "

@@ -55,37 +55,25 @@ double RSI::compute(double src) {
     rma_up.save();
     rma_down.save();
 
-    if (is_na(src)) {
-        return na<double>();
-    }
+    // A gap breaks both adjacent changes, but leaves the averages intact.
+    prev_src = src;
+    if (is_na(src)) return na<double>();
+    detail::advance_observation_count(bar_count);
+    if (is_na(saved_prev_src_)) return na<double>();
 
-    if (bar_count == 0) {
-        prev_src = src;
-        bar_count = 1;
-        return na<double>();
-    }
-
-    double change = src - prev_src;
+    double change = src - saved_prev_src_;
     double up = std::max(change, 0.0);
     double down = std::max(-change, 0.0);
 
     double rma_up_val = rma_up.compute(up);
     double rma_down_val = rma_down.compute(down);
 
-    prev_src = src;
-    detail::advance_observation_count(bar_count);
-
     if (is_na(rma_up_val) || is_na(rma_down_val)) {
         return na<double>();
     }
 
-    // Test each average against 1e-10, loss first.
-    constexpr double kRsiAverageLimit = 1e-10;
-    if (rma_down_val <= kRsiAverageLimit) {
+    if (rma_down_val == 0.0) {
         return 100.0;
-    }
-    if (rma_up_val <= kRsiAverageLimit) {
-        return 0.0;
     }
 
     double rs = rma_up_val / rma_down_val;
@@ -108,22 +96,22 @@ Crossover::Crossover()
 bool Crossover::compute(double a, double b) {
     saved_prev_a_ = prev_a;
     saved_prev_b_ = prev_b;
-    // A na input is transparent: no cross on this bar, and the remembered
-    // pair is NOT overwritten, so the next bar with two values compares
-    // against the last bar that had two values. TradingView bridges a na
-    // gap of any length, on either or both sides, var or plain series, with
-    // that pair (lab tv vwap-cross-gap-shapes 4b4fba1f, BINANCE:ETHUSDT.P
-    // 15m 2025-04-08..11, 2026-09-05: seven gap shapes, each crossing on the
-    // first two-value bar iff the pre-gap pair was <=), and it is the PAIR,
-    // not each side's own last value (vwap-cross-pair-vs-series 8c674996:
-    // t4/t5/t6 fire, t1/t2/t3 never). A series that never had a value
-    // before is no edge (cross-na-edge-btc1d f54e24aa, 2026-09-05: neither
-    // crossover(v, 0) nor crossunder(v, 100) on na -> 53.24 at the range
-    // start), nor is a bar whose own value is na (vwap-cross-na-current
-    // 7423ad14). Storing the na here (bcf4436) made every na -> value edge
-    // dead: the VWAP-deviation probe resets its z-score to na
-    // at each session start and crosses +/-2 on the first valid bar of the
-    // session on 58 of its 148 ETH trades (vwap-cross-var-na-edge fa60d948).
+    // As recorded on TradingView, a bar with na on either side cannot
+    // cross. Keep both values from the last bar that had a complete pair.
+    // Updating just the side that has a value would compare two readings
+    // from different bars.
+    //
+    // On the first complete bar after a gap, a crossover requires a > b
+    // now and a <= b on the last complete bar before the gap. This holds
+    // for gaps of any length, on either or both sides, for var and plain
+    // series alike (15-minute bars, 2025-04-08..11).
+    //
+    // With no earlier pair there is nothing to cross. At the start of
+    // the range, na -> 53.24 triggers neither crossover(v, 0) nor
+    // crossunder(v, 100).
+    //
+    // A z-score that resets to na at each session open can still cross
+    // +/-2 on the first valid bar by comparison with the previous session.
     if (is_na(a) || is_na(b)) {
         return false;
     }
@@ -166,8 +154,7 @@ bool Crossunder::compute(double a, double b) {
 
 // --- Stoch ---
 
-Stoch::Stoch(int length)
-    : Stoch(length, ExtremeWindow::CallWindow) {}
+Stoch::Stoch(int length) : highest(length), lowest(length) {}
 
 double Stoch::compute(double src, double high, double low) {
     return sample(src, high, low, true);
@@ -194,6 +181,10 @@ void Change::ensure_room(std::size_t keep) {
 }
 
 double Change::compute(double src, int length) {
+    return sample(src, length, true);
+}
+
+double Change::sample(double src, int length, bool advance) {
     // Keep only enough history: we need at most max_length_ + 1 entries
     const auto keep = static_cast<std::size_t>(std::max(max_length_, length)) + 1;
     ensure_room(keep); // No state changes if allocation fails.
@@ -203,10 +194,20 @@ double Change::compute(double src, int length) {
     if (history_.empty()) {
         return na<double>();
     }
-    const auto next = head_ ? head_ - 1 : history_.size() - 1;
-    history_.write(next, src);
-    head_ = next;
-    size_ = std::min(size_ + 1, keep);
+    const auto push = [&](double value) {
+        const auto next = head_ ? head_ - 1 : history_.size() - 1;
+        history_.write(next, value);
+        head_ = next;
+        size_ = std::min(size_ + 1, keep);
+    };
+    const long long bars = bar_.step(advance);
+    // The bars that skipped the call hold the value before it.
+    for (auto held = std::min(bars - 1, static_cast<long long>(keep)); held > 0; --held) {
+        push(history_[head_]);
+        ensure_room(keep);
+    }
+    if (bars || !size_) push(src);
+    else history_.write(head_, src);
 
     if (size_ <= static_cast<std::size_t>(length)) {
         return na<double>();
@@ -234,10 +235,10 @@ bool Cross::compute(double a, double b) {
     saved_prev_a_ = prev_a;
     saved_prev_b_ = prev_b;
     saved_last_nonzero_sign_ = last_nonzero_sign_;
-    // A na input is transparent, exactly like a tied bar: no cross, and the
-    // remembered sign is the last two-value non-tied bar's (lab tv
-    // vwap-cross-pair-vs-series 8c674996 t5 / vwap-cross-na-current
-    // 7423ad14 cX, cY, 2026-09-05; see Crossover::compute).
+    // As recorded on TradingView, a bar with an na input behaves like
+    // a tie here. It cannot trigger a cross or replace the sign from
+    // the last bar with two distinct values. As in Crossover::compute,
+    // both values must come from the same bar.
     if (is_na(a) || is_na(b)) {
         return false;
     }
@@ -250,11 +251,11 @@ bool Cross::compute(double a, double b) {
     // `ta.crossover`/`ta.crossunder`, which use the simpler immediate-
     // prev <=/>= rule (and so DO fire on a tied → non-tied transition).
     //
-    // Caught by the TA correctness sweep on the (close, open) pair: 5
-    // bars where engine fired but TV didn't (prev tied, last non-tied
-    // bar SAME side as current), and 3 bars where engine didn't fire
-    // but TV did (prev tied, last non-tied bar OPPOSITE side). The
-    // skip-tie rule eliminates both error classes.
+    // For example, suppose close is above open, then equal to open.
+    // The tied bar leaves the positive sign in place. If the next bar
+    // closes above open, there is no cross. If it closes below open,
+    // the sign changes and ta.cross fires. Any number of intervening
+    // ties gives the same result.
     int curr_sign = (a > b) ? 1 : ((a < b) ? -1 : 0);
     bool result = false;
     if (curr_sign != 0 && last_nonzero_sign_ != 0 &&
@@ -318,26 +319,33 @@ double Falling::compute(double src) {
 
 // --- CCI (Commodity Channel Index) ---
 
-CCI::CCI(int length) : length_(length) {}
+CCI::CCI(int length) : length_(length), samples_(length) {}
 
 double CCI::compute(double src) {
-    if (!bar_.push(buffer_, src, length_) || (int)buffer_.size() < length_) {
+    return sample(src, true);
+}
+
+double CCI::sample(double src, bool advance) {
+    mean_deviation_ = na<double>();
+    samples_.give(src, advance);
+    if (!samples_.full()) {
         return na<double>();
     }
 
     // Calculate SMA
     double sum = 0.0;
-    for (double v : buffer_) {
+    for (double v : samples_.numbers()) {
         sum += v;
     }
     double mean = sum / length_;
 
-    // Calculate mean deviation
+    // Calculate mean deviation. A missing value among the last bars makes it missing.
     double md_sum = 0.0;
-    for (double v : buffer_) {
+    for (double v : samples_.bars()) {
         md_sum += std::abs(v - mean);
     }
     double mean_dev = md_sum / length_;
+    mean_deviation_ = mean_dev;
 
     if (mean_dev == 0.0) {
         return 0.0;
@@ -350,6 +358,7 @@ double CCI::compute(double src) {
 
 RCI::RCI(int length)
     : length_(length),
+      buffer_(length, detail::ta_share(3, 0)),
       order_(ta_window_capacity(length), detail::ta_share(3, 1)),
       price_rank_(ta_window_capacity(length), detail::ta_share(3, 2)) {}
 
@@ -359,8 +368,7 @@ double RCI::calculate() {
 #endif
     const int n = static_cast<int>(buffer_.size());
     // Rank the live window directly. The legacy prices_ member stays empty:
-    // there is no second price allocation or full-window copy. The separate
-    // bar_ member records what to undo on a recalculation.
+    // there is no second price allocation or full-window copy.
     for (int i = 0; i < n; i++) {
         order_.write(i, i);
     }
@@ -422,14 +430,20 @@ double RCI::calculate() {
     return rho * 100.0;
 }
 
-double RCI::compute(double src) {
-    if (!bar_.push(buffer_, src, length_)) return na<double>();
-    const int n = (int)buffer_.size();
-    if (n < length_ || n < 2) {
+double RCI::sample(double src, bool advance) {
+    // A single value has no order to rank.
+    if (length_ < 2) return na<double>();
+    buffer_.give(src, advance);
+    if (is_na(src)) {
+        // A missing source writes nothing into the place of its bar.
+        buffer_.take_back();
         return na<double>();
     }
+    return static_cast<int>(buffer_.size()) < length_ ? na<double>() : calculate();
+}
 
-    return calculate();
+double RCI::compute(double src) {
+    return sample(src, true);
 }
 
 // ============================================================================
@@ -452,31 +466,32 @@ MFI::MFI(int length)
 double MFI::compute(double src, double vol) {
     saved_prev_src_ = prev_src_;
     saved_bar_count_ = bar_count_;
-    save_leaving(pos_buffer_, saved_pos_buffer_);
-    save_leaving(neg_buffer_, saved_neg_buffer_);
+    prev_src_ = is_na(src) ? na<double>() : src;
     detail::advance_observation_count(bar_count_);
-    double pos = 0, neg = 0;
-    if (!is_na(prev_src_)) {
-        double mf = src * vol;
-        // Equal-decimal source values can differ by binary64 residue. MFI
-        // classifies direction with the absolute comparison band as well.
-        if (float_band_gt(src, prev_src_)) pos = mf;
-        else if (float_band_lt(src, prev_src_)) neg = mf;
+    if (!is_na(src)) {
+        save_leaving(pos_buffer_, saved_pos_buffer_);
+        save_leaving(neg_buffer_, saved_neg_buffer_);
+        // With no previous price neither comparison excludes the flow.
+        const double flow = src * vol;
+        pos_buffer_.push_front(float_band_le(src, saved_prev_src_) ? 0.0 : flow);
+        neg_buffer_.push_front(float_band_ge(src, saved_prev_src_) ? 0.0 : flow);
     }
-    prev_src_ = src;
-    pos_buffer_.push_front(pos);
-    neg_buffer_.push_front(neg);
-    if (saved_bar_count_ < length_) return na<double>();
+    // The native call requires a preceding bar as well as a full window.
+    if (saved_bar_count_ < length_ || pos_buffer_.size() < pos_buffer_.capacity())
+        return na<double>();
 #ifdef PINEFORGE_READ_COUNTERS
     const detail::read_counters::Scan scan("mfi.sum");
 #endif
     double pos_sum = 0, neg_sum = 0;
-    for (std::size_t i = pos_buffer_.size(); i > 0; --i) {
-        pos_sum += pos_buffer_[i - 1];
-        neg_sum += neg_buffer_[i - 1];
+    auto pos_value = pos_buffer_.oldest(), neg_value = neg_buffer_.oldest();
+    for (std::size_t i = pos_buffer_.size(); i > 0; --i, ++pos_value, ++neg_value) {
+        pos_sum += *pos_value;
+        neg_sum += *neg_value;
     }
     // Zero negative flow gives 100 even when positive flow is also zero.
     if (neg_sum == 0) return 100.0;
+    // A sum too large for a double is a missing one.
+    if (is_na(pos_sum) || is_na(neg_sum)) return na<double>();
     return 100.0 - 100.0 / (1.0 + pos_sum / neg_sum);
 }
 
@@ -501,22 +516,23 @@ double CMO::compute(double src) {
     saved_prev_src_ = prev_src_;
     saved_bar_count_ = bar_count_;
     save_leaving(up_buffer_, saved_up_buffer_);
-    save_leaving(down_buffer_, saved_down_buffer_);
     detail::advance_observation_count(bar_count_);
-    double up = 0, down = 0;
-    if (!is_na(prev_src_)) {
-        double diff = src - prev_src_;
+    // A missing change contributes zero to rises but takes no place in falls.
+    double up = 0;
+    if (!is_na(src) && !is_na(prev_src_)) {
+        const double diff = src - prev_src_;
         if (diff > 0) up = diff;
-        else down = -diff;
+        save_leaving(down_buffer_, saved_down_buffer_);
+        down_buffer_.push_front(diff > 0 ? 0.0 : -diff);
     }
     prev_src_ = src;
     up_buffer_.push_front(up);
-    down_buffer_.push_front(down);
-    if (saved_bar_count_ < length_) return na<double>();
+    if (static_cast<int>(down_buffer_.size()) < length_) return na<double>();
     double up_sum = 0, down_sum = 0;
-    for (std::size_t i = up_buffer_.size(); i > 0; --i) {
-        up_sum += up_buffer_[i - 1];
-        down_sum += down_buffer_[i - 1];
+    auto up_value = up_buffer_.oldest(), down_value = down_buffer_.oldest();
+    for (std::size_t i = up_buffer_.size(); i > 0; --i, ++up_value, ++down_value) {
+        up_sum += *up_value;
+        down_sum += *down_value;
     }
     double denom = up_sum + down_sum;
     // Degenerate window (no price movement at all): TradingView does NOT guard
@@ -587,18 +603,25 @@ double WPR::compute(double close, double high, double low) {
 // COG (Center of Gravity)
 // ============================================================================
 
-COG::COG(int length) : length_(length) {}
+COG::COG(int length) : length_(length), samples_(length) {}
 
 double COG::compute(double src) {
-    detail::append_window_sample(buffer_, src, ta_window_capacity(length_));
-    if ((int)buffer_.size() < length_) return na<double>();
-    // Weight the newest value by one and the oldest by the length.
+    return sample(src, true);
+}
+
+double COG::sample(double src, bool advance) {
+    samples_.give(src, advance);
+    if (!samples_.full()) return na<double>();
+    // Weight the newest bar by one and the oldest by the length. A missing
+    // value among these bars makes the sum missing.
     // Sum the denominator in the opposite order to preserve rounding.
+    const auto& bars = samples_.bars();
+    const auto& numbers = samples_.numbers();
     double num = 0, den = 0;
-    int n = (int)buffer_.size();
-    for (int i = 0; i < n; i++) {
-        num += buffer_[n - 1 - i] * (i + 1);
-        den += buffer_[i];
+    auto newest = bars.end(), oldest = numbers.begin();
+    for (int i = 0; i < length_; ++i, ++oldest) {
+        num += *--newest * (i + 1);
+        den += *oldest;
     }
     // Degenerate denominator: the window sum is exactly 0. Structurally
     // unreachable for positive prices, so the oracle's zero-sum construction
@@ -647,19 +670,7 @@ double Stoch::recompute(double src, double high, double low) {
 
 // --- Change ---
 double Change::recompute(double src, int length) {
-    if (size_ == 0) return compute(src, length);
-    history_.write(head_, src);
-
-    if (size_ <= static_cast<std::size_t>(length)) {
-        return na<double>();
-    }
-
-    double prev = history_[index(static_cast<std::size_t>(length))];
-    if (is_na(src) || is_na(prev)) {
-        return na<double>();
-    }
-
-    return src - prev;
+    return sample(src, length, false);
 }
 
 // --- Mom ---
@@ -686,31 +697,32 @@ double Falling::recompute(double src) {
 
 // --- CCI ---
 double CCI::recompute(double src) {
-    bar_.undo(buffer_);
-    return compute(src);
+    return sample(src, false);
 }
 
 // --- RCI ---
 double RCI::recompute(double src) {
-    bar_.undo(buffer_);
-    return compute(src);
+    return sample(src, false);
 }
 
 // --- MFI ---
 double MFI::recompute(double src, double vol) {
+    if (!is_na(prev_src_)) {
+        undo_sample(pos_buffer_, saved_pos_buffer_);
+        undo_sample(neg_buffer_, saved_neg_buffer_);
+    }
     prev_src_ = saved_prev_src_;
     bar_count_ = saved_bar_count_;
-    undo_sample(pos_buffer_, saved_pos_buffer_);
-    undo_sample(neg_buffer_, saved_neg_buffer_);
     return compute(src, vol);
 }
 
 // --- CMO ---
 double CMO::recompute(double src) {
+    undo_sample(up_buffer_, saved_up_buffer_);
+    if (!is_na(prev_src_) && !is_na(saved_prev_src_))
+        undo_sample(down_buffer_, saved_down_buffer_);
     prev_src_ = saved_prev_src_;
     bar_count_ = saved_bar_count_;
-    undo_sample(up_buffer_, saved_up_buffer_);
-    undo_sample(down_buffer_, saved_down_buffer_);
     return compute(src);
 }
 
@@ -736,22 +748,7 @@ double WPR::recompute(double close, double high, double low) {
 
 // --- COG ---
 double COG::recompute(double src) {
-    if (buffer_.empty()) return compute(src);
-    buffer_.replace_back(src);
-    if ((int)buffer_.size() < length_) return na<double>();
-    // Mirror of compute(): see that function's comment for the
-    // newest-to-oldest weighting rationale.
-    double num = 0, den = 0;
-    int n = (int)buffer_.size();
-    for (int i = 0; i < n; i++) {
-        num += buffer_[n - 1 - i] * (i + 1);
-        den += buffer_[i];
-    }
-    // Mirror of compute()'s degenerate arm — see that function for the oracle
-    // citation. Kept in lock-step deliberately: this is an independent copy of
-    // the guard, not a delegation.
-    if (den == 0) return na<double>();
-    return -num / den;
+    return sample(src, false);
 }
 
 } // namespace ta

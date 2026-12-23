@@ -97,12 +97,11 @@ VALUE(BindOpening, x.opening, x.cycle)
 VALUE(BindOpenings, x.openings, x.cycle, x.external_openings)
 VALUE(BindCohort, x.cohort)
 VALUE(Member, x.group, x.cohort, x.effect)
-VALUE(PathPoint, x.interval_index, x.sub_index, x.slot)
 // The anchor tag describes this request alone, even when an event carries two.
-constexpr std::uint64_t destination_bit = std::uint64_t{1} << 63;
+constexpr std::uint64_t batch_bit = std::uint64_t{1} << 62;
 template<class A> void fields(A& a, Request& x) {
     a(x.intent, x.label, x.comment, x.trigger, x.capacity, x.owner, x.group);
-    a.anchor_and_destination(x);
+    a.anchor_and_batch(x);
     a(x.fill_priority.open, x.fill_priority.path);
 }
 VALUE(NativeCoordinate, x.ordinal, x.interval_index, x.input_interval_index,
@@ -172,8 +171,9 @@ VALUE(ArmedEvent, x.ordinal, x.definition, x.before, x.after, x.enrollment, x.qu
 VALUE(TermsResolvedEvent, x.ordinal, x.definition, x.cursor, x.input,
       x.prior_adjustment_ids, x.pending_total, x.effective_deduction,
       x.remaining_before, x.remaining_after, x.allowance_after)
-VALUE(MarginCallEvent, x.id, x.bar_time_ms, x.units, x.fill_price, x.equity, x.required, x.ticket)
-VALUE(MarginCallReceipt, x.ordinal, x.definition, x.applied, x.cursor, x.call)
+VALUE(MarginCallEvent, x.ordinal, x.definition, x.applied, x.cursor, x.side,
+      x.mark, x.equity, x.required, x.liquidation_price, x.units, x.position_before,
+      x.position_after, x.id, x.bar_time_ms, x.fill_price, x.ticket)
 VALUE(NativeRiskEvent, x.ordinal, x.kind, x.limit, x.observed, x.day_ordinal, x.cursor)
 #undef EMPTY
 #undef VALUE
@@ -182,10 +182,10 @@ struct Save {
     jc::Writer& out;
     template<class... T> void operator()(const T&... values) { (value(values), ...); }
     template<class T> void attempt(const T& x) { value(x); }
-    void anchor_and_destination(const Request& request) {
-        out.word(request.anchor.index() | (request.destination ? destination_bit : 0));
+    void anchor_and_batch(const Request& request) {
+        out.word(request.anchor.index() | (request.batch ? batch_bit : 0));
         std::visit([&](const auto& anchor) { value(anchor); }, request.anchor);
-        if (request.destination) value(*request.destination);
+        if (request.batch) value(request.batch);
     }
     template<class T> void value(const T& x) {
         if (out.status != Status::ok) return;
@@ -276,14 +276,12 @@ template<bool Owning> struct Load {
             if (in.status == Status::ok) payload->emit({kind, i, count, {}, run, id});
         }
     }
-    void anchor_and_destination(Request& request) {
+    void anchor_and_batch(Request& request) {
         const auto tag = in.word();
         if (in.status != Status::ok) return;
-        variant(request.anchor, tag & ~destination_bit);
-        if (tag & destination_bit) {
-            request.destination = PathPoint{};
-            value(*request.destination);
-        } else request.destination.reset();
+        variant(request.anchor, tag & ~batch_bit);
+        request.batch = 0;
+        if (tag & batch_bit) value(request.batch);
     }
     template<class... T> void operator()(T&... values) { (value(values), ...); }
     template<class T> void attempt(T& x) {

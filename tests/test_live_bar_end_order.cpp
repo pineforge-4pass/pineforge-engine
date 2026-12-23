@@ -79,6 +79,7 @@ struct Native final : Host {
         auto setup = spec("bar end market");
         setup.price_tick = 1;
         setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+        setup.quiet_interval_bars = false;
         if (every) setup.calculation = NativeCalculationTrigger::EveryModeledPoint;
         expect("NOT COMPARED: native setup", int(NativeSetupStatus::Applied),
                int(configure_native(setup).status));
@@ -195,14 +196,19 @@ void exercise(Row order, bool every, Feed feed) {
     }
     // The first read is at 110 on every trade, or 110 + 10 = 120 at bar end.
     // The single new lot still costs 110; a full exit leaves no lot.
+    // expectation corrected: a program that calculates on every trade reads once more,
+    // because native_run_spec.hpp has EveryModeledPoint calculate behind a fill, too:
+    // first behind the fill at the open, then at the trade itself. A script does not.
+    const std::size_t behind = every && std::is_same_v<H, Native>;
     mark(110, first);
-    expect("NOT COMPARED: reads at open", running + 1 + every, host.reads.size());
+    expect("NOT COMPARED: reads at open", running + 1 + behind + every, host.reads.size());
     check_read(host.reads[running], 2, true, 95, order.before, 100);
+    if (behind) check_read(host.reads[running + 2], 3, false, 110, order.after, 110);
     input(host.stream_push_tick({open + 2000, 4, 120, 1}), "next last trade");
     mark(120, open + 2000);
-    expect("NOT COMPARED: reads before second bar end", running + 1 + running, host.reads.size());
+    expect("NOT COMPARED: reads before second bar end", running + 1 + behind + running, host.reads.size());
     input(host.stream_advance_time(open + minute), "second bar end");
-    expect("NOT COMPARED: reads for two bars", 2 * (running + 1), host.reads.size());
+    expect("NOT COMPARED: reads for two bars", 2 * (running + 1) + behind, host.reads.size());
     check_read(host.reads[running + 1], 3, !every, every ? 110 : 120, order.after, 110);
     input(host.stream_end(false), "end");
 }

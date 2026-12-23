@@ -1,7 +1,8 @@
-// A request of several weeks counts them as time() does: each year from its first
-// Monday, and the days before that Monday belong to December's last period, which
-// can hold fewer weeks. time() reads the same opening inside and outside the
-// request. Prices and closed days are made up.
+// A request of several weeks or months counts them as time() does: weeks in each
+// year from its first Monday, and the days before that Monday belong to December's
+// last period, which can hold fewer weeks; months in each year from January. time()
+// reads the same opening inside and outside the request, also for a single week or
+// month. Prices and closed days are made up.
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/pineforge.h>
 #include <pineforge/session_time.hpp>
@@ -32,7 +33,7 @@ Stamp on(int year, int month, int date) {
 struct Case {
     const char* name;
     const char* timeframe;
-    std::vector<Stamp> firsts;  // The Monday of each period. The last one ends the chart.
+    std::vector<Stamp> firsts;  // The first date of each period. The last one ends the chart.
     std::vector<Stamp> closed;  // Weekdays without a session, unless all days trade.
 };
 
@@ -230,6 +231,15 @@ int main() {
         // week is left before 1 January.
         {"a first Monday on the 1st", "3W", {on(2023, 12, 4), on(2023, 12, 25), on(2024, 1, 1), on(2024, 1, 22)},
          {on(2023, 12, 25), on(2024, 1, 1)}},
+        // A quarter that begins on a Sunday, and one whose first day can be closed.
+        {"quarters", "3M", {on(2023, 10, 1), on(2024, 1, 1), on(2024, 4, 1)}, {on(2023, 12, 25), on(2024, 1, 1)}},
+        // Two months are left before 1 January.
+        {"five months", "5M", {on(2023, 6, 1), on(2023, 11, 1), on(2024, 1, 1), on(2024, 6, 1)},
+         {on(2023, 12, 25), on(2024, 1, 1)}},
+        // Two weeks and a month whose first day can be closed.
+        {"single weeks", "W", {on(2023, 12, 18), on(2023, 12, 25), on(2024, 1, 1), on(2024, 1, 8)},
+         {on(2023, 12, 25), on(2024, 1, 1)}},
+        {"single months", "M", {on(2023, 12, 1), on(2024, 1, 1), on(2024, 2, 1)}, {on(2024, 1, 1)}},
     };
     // The second hours open on the evening before the trading date.
     const Hours sessions[] = {{"0930-1600", 9 * hour + hour / 2, 16 * hour}, {"1700-1600", -7 * hour, 16 * hour}};

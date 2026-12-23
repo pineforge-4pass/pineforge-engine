@@ -150,6 +150,32 @@ void test_two_half_exits_flat_exactly() {
     CHECK_NEAR(closed_qty, 1.0, 0.0);
 }
 
+// The size of a script's close is cut by its digits. It never means the whole position
+// because it lies near it, as the number of a program does.
+class CloseBelowElevenProbe : public TwoHalfExitProbe {
+public:
+    CloseBelowElevenProbe() { qty_step_ = 1.0; }
+
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0) strategy_entry("L", true, kNaN, kNaN, 11.0);
+        if (bar_index_ == 1) strategy_close("L", "", 10.9999999999);
+    }
+};
+
+void test_close_just_below_the_position() {
+    std::printf("test_close_just_below_the_position\n");
+    CloseBelowElevenProbe probe;
+    std::vector<Bar> bars = {
+        bar(1'000, 100.0, 100.0, 100.0, 100.0),
+        bar(2'000, 100.0, 101.0,  99.0, 100.0),
+        bar(3'000, 100.0, 101.0,  99.0, 100.0),
+    };
+    probe.run(bars.data(), static_cast<int>(bars.size()));
+
+    CHECK(probe.trade_count() == 1 && probe.get_trade(0).qty == 10.0);
+    CHECK(probe.position_qty() == 1.0);
+}
+
 }  // namespace
 
 int main() {
@@ -157,6 +183,7 @@ int main() {
     test_binary_residue_snaps_without_broad_rounding();
     test_integer_and_fractional_controls();
     test_two_half_exits_flat_exactly();
+    test_close_just_below_the_position();
     std::printf("\n=== Results: %d passed, %d failed ===\n",
                 tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;

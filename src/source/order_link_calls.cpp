@@ -4,7 +4,7 @@
 #include "pine_value_admission.hpp"
 #include "pine_value_admit_doors.hpp"
 #include "pine_value_admit_risk.hpp"
-#include "../engine_value_invalid.hpp"
+#include "../canonical_json.hpp"
 #include "../native_execution_consumer.hpp"
 
 #include <orders/closes.hpp>
@@ -22,26 +22,6 @@
 #include <string_view>
 #include <unordered_set>
 #include <utility>
-
-double pine::orders::detail::checked_size_price(double price) {
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    price = pineforge::internal::fixture_execution_value("slippage.sizing", price);
-#endif
-    return price;
-}
-
-double pine::orders::detail::checked_grossed_unit(double unit) {
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    unit = pineforge::internal::fixture_execution_value("fee.grossed_unit", unit);
-#endif
-    return unit;
-}
-
-double pine::orders::LossLimit::threshold(double basis) const {
-    const auto [cash, percent] = amounts;
-    const double relative = bounded(percent) ? basis * percent / 100 : infinity;
-    return std::min(bounded(cash) ? cash : infinity, relative);
-}
 
 namespace pineforge::source {
 namespace {
@@ -63,8 +43,17 @@ template<class Label>
 order_machine::Outcome::Why submit_entry(pine::orders::Desk& machine,
                                         const pine::orders::Settings& settings,
                                         const pine::orders::Moment& moment,
-                                        const pine::orders::OrderCall& call, double margin, Label label) {
-    const auto size = pine::orders::entry_size(machine, settings, moment, call, margin);
+                                        const pine::orders::OrderCall& call, Label label) {
+    const auto size = pine::orders::entry_size(machine, settings, moment, call);
+    // The position has all its openings, and no order of this ID is there to
+    // correct or take away. Whatever its size and price, the call makes no order.
+    if (size.steps && std::isfinite(moment.equity) && machine.full(call.side, settings.entries)
+        && !machine.waiting_place(call.id)) {
+        constexpr auto why = order_machine::Outcome::Why::EntryLimit;
+        pine::orders::Sender words;
+        label(words, why, size.units);
+        return why;
+    }
     // Keep the sizing price. A barred entry has no units of its own and asks
     // no limit, but can still close the opposite position or withdraw an
     // older order.
@@ -107,17 +96,19 @@ double finite_amount(double value, double absent = pine::orders::none) {
 
 // Read the original terms: a declared distance can have no usable price.
 // A trailing offset alone does not declare a start.
-bool declares_leg(const OrderLink::Exit& call) {
+template<class Exit>
+bool declares_leg(const Exit& call) {
     return !std::isnan(call.limit) || !std::isnan(call.stop)
         || !std::isnan(call.profit) || !std::isnan(call.loss)
         || !std::isnan(call.trail_price) || !std::isnan(call.trail_points);
 }
 
-} // namespace
-
-order_machine::ExitLevel OrderLink::Run::exit_level() const {
-    return counted_exit_level;
+// Where this one is cancelled the others of its group are cancelled too.
+bool ends_its_group(const order_machine::Order* order) {
+    return order && order->team && order->terms.group.kind == order_machine::Group::Cancel;
 }
+
+} // namespace
 
 void OrderLink::Run::withdrawn(order_machine::Ticket place, native_order::CancelReason reason) {
     auto& consumer = NativeExecutionConsumer::bound(host);
@@ -131,30 +122,39 @@ void OrderLink::Run::withdrawn(order_machine::Ticket place, native_order::Cancel
     if (older) consumer.publish_cancelled_order(host, std::move(older), reason);
 }
 
+void OrderLink::Run::warn_uncounted(const char* function, const std::string& id) const noexcept {
+    try {
+        auto& consumer = NativeExecutionConsumer::bound(host);
+        if (!consumer.running()) return;
+        std::string args = std::string("{\"function\":\"") + function + "\",\"id\":";
+        internal::canonical_json::append_json_string(args, id);
+        args += ",\"time_ms\":" + std::to_string(bar.time_ms) + '}';
+        consumer.record_live_run_warning(-1, "order_size_not_counted", std::move(args));
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(host);
+    }
+}
+
 template<class Command>
 void OrderLink::Run::call_order(const std::string& id, Command send) {
     const auto before = machine.waiting_place(id);
-    // A call can also withdraw cancel peers, including placements still
-    // awaiting publication in this calculation.
-    struct Peer { order_machine::storage::Text id; order_machine::Ticket place; };
-    order_machine::storage::Rows<Peer> peers(order_pool);
-    if (before) {
-        const auto& orders = machine.orders();
-        const auto target = std::find_if(orders.begin(), orders.end(),
-            [before](const auto& order) { return order.place == before; });
-        if (target != orders.end() && target->team && target->terms.group.kind == order_machine::Group::Cancel) {
-            for (const auto& order : orders)
-                if (order.place != before && order.team && order.terms.group == target->terms.group)
-                    peers.push_back({order_pool->save(order.terms.key), order.place});
-        }
-    }
+    const bool grouped = before && ends_its_group(machine.order_at(before));
+    const auto left = machine.departed();
     send();
     const auto after = machine.waiting_place(id);
-    if (after == before) return;
+    if (after == before) {
+        // Each call is an order of its own for what waits behind it, also with the same words.
+        if (before) requests.let_go(machine.incarnation(before));
+        return;
+    }
     if (before) withdrawn(before, native_order::CancelReason::User);
-    for (const auto& [key, place] : peers)
-        if (!machine.waiting_place(order_pool->load(key)))
+    // A call can also withdraw cancel peers, including placements still
+    // awaiting publication in this calculation. The machine has told who left.
+    for (auto i = left; grouped && i < machine.departed(); ++i) {
+        order_action::count_work(&order_action::TradeWork::asked);
+        if (const auto place = machine.departed_order(i); place && place != before)
             withdrawn(place, native_order::CancelReason::Group);
+    }
 
     // A fresh placement goes to the back. FIFO closes share the id
     // namespace but have no staged acceptance of their own.
@@ -166,19 +166,20 @@ void OrderLink::Run::call_order(const std::string& id, Command send) {
     }
 }
 
-void OrderLink::Run::require_live_id(const std::string& id) const {
+std::uint64_t OrderLink::Run::live_id_limit() const {
     const auto& slab = host.scratch_tables_for_run();
-    if (!slab) return;
-    const auto limit = slab->live_order_ids_limit();
-    if (!limit) return;
-    check_live_id(id, limit);
+    return slab ? slab->live_order_ids_limit() : 0;
+}
+
+void OrderLink::Run::require_live_id(const std::string& id) const {
+    if (const auto limit = live_id_limit()) check_live_id(id, limit);
 }
 
 std::size_t OrderLink::Run::check_live_id(const std::string& id, std::uint64_t limit) const {
     // A key can be queued, held on several lots or working on several legs.
     // Skip the set only when even the upper bound fits another ID.
-    auto possible = machine.orders().size() + machine.cover().size() + machine.lots().size();
-    for (const auto& lot : machine.lots()) possible += lot.exits.size();
+    const auto possible = machine.orders().size() + machine.cover().size() + machine.lots().size()
+                        + machine.exit_count();
     if (possible < limit) return 0;
 
     std::unordered_set<std::string_view> live;
@@ -189,14 +190,14 @@ std::size_t OrderLink::Run::check_live_id(const std::string& id, std::uint64_t l
     };
     const auto collect = [&](const auto& items, auto active) {
         for (const auto& item : items)
-            if (active(item)) observe(item.terms.key);
+            if (active(item)) observe(item.terms.key.letters());
     };
     // Use the standing orders, including covers still waiting for a lot.
-    // A waiting margin call has no order ID.
-    collect(machine.orders(), [](const auto& order) { return !order.margin; });
+    // A waiting margin call has no order ID, and a request of the host has a number.
+    collect(machine.orders(), [](const auto& order) { return !order.margin && !requested(order.terms); });
     collect(machine.cover(), [](const auto& cover) { return cover.waiting; });
     for (const auto& lot : machine.lots()) {
-        observe(lot.id);
+        if (!lot.id.number()) observe(lot.id.letters());
         collect(lot.exits, [](const auto& exit) {
             return !order_machine::is_account_call(exit.terms) && !exit.asleep && std::any_of(exit.work.begin(), exit.work.end(),
                 [](const auto& leg) { return leg.steps != 0; });
@@ -214,46 +215,56 @@ std::size_t OrderLink::Run::check_live_id(const std::string& id, std::uint64_t l
 std::size_t OrderLink::Run::note(Note::Kind kind, const std::string& id,
                                  const std::string& comment, pf_fill_qty_partition_t partition,
                                  RiskReason reason, double requested) {
+    const auto same = [&](const Notes::Record& r) {
+        return r.kind == kind && r.partition == partition && r.reason == reason
+            && r.requested == requested && borrowed.get(r.id) == id
+            && borrowed.get(r.comment) == comment;
+    };
+    auto& behind = note_behind[last_note % note_behind.size()];
+    borrowed.release_pages();
+    if (behind && same(notes.records[behind - 1])) return (last_note = behind) - 1;
     // Hashes select a chain, never decide equality. In particular, zero
     // and negative zero must still share one number.
-    const order_machine::storage::Key key{
-        std::hash<std::string>{}(id) ^ std::hash<double>{}(requested),
-        std::hash<std::string>{}(comment)};
-    const auto head = note_numbers.find(key).value_or(0);
-    for (auto at = head; at;) {
+    const auto key = note_key(id, comment, requested);
+    for (auto at = note_numbers.find(key).value_or(0); at;) {
         borrowed.release_pages();
         const auto r = notes.records[at - 1];
-        if (r.kind == kind && r.partition == partition && r.reason == reason
-            && r.requested == requested && borrowed.get(r.id) == id
-            && borrowed.get(r.comment) == comment) return at - 1;
+        if (same(r)) return (last_note = behind = at) - 1;
         at = r.previous;
     }
-    const auto ref = notes.size();
-    const auto wish = partition == PF_FILL_QTY_PARTITION_EXPLICIT
-        ? QuantityIntent::units(requested) : QuantityIntent::all();
-    notes.records.push_back({kind, borrowed.save(id), borrowed.save(comment),
-        kind == Note::Order ? borrowed.save(wish) : order_machine::storage::Text{},
-        partition, reason, requested, head});
-    note_numbers.set(key, ref + 1);
+    // A number that nothing names any more goes first, the lowest before
+    // the others.
+    const auto ref = free_note ? free_note - 1 : notes.size();
+    if (free_note) {
+        free_note = notes.records[ref].previous;
+    } else {
+        notes.records.push_back({});
+    }
+    put_note(ref, {kind, id, comment, partition, reason}, requested);
+    ++notes_made;
+    last_note = behind = ref + 1;
     return ref;
 }
 
-std::size_t OrderLink::Run::text(const std::string& comment, const std::string& alert) {
-    const auto number = text_numbers.intern(borrowed, comment);
-    if (alert.empty()) return number;
+std::size_t OrderLink::Run::text(const std::string& comment) {
+    return text_numbers.intern(borrowed, comment);
+}
+
+std::size_t OrderLink::Run::alert_number(const std::string& alert) {
+    if (alert.empty()) return 0;
     // Many alert texts change on every bar, so none is kept. The next call
     // only has to see that its own is another one.
     BrokerStateHashSink hash;
     hash.bytes(alert.data(), alert.size());
     const auto check = std::max<std::uint32_t>(static_cast<std::uint32_t>(hash.h), 1);
-    return number | (std::uint64_t{check} << 32);
+    return std::uint64_t{check} << 32;
 }
 
 void OrderLink::entry(const std::string& id, bool is_long, double limit, double stop, double qty,
                       const std::string& comment, const std::string& group, int group_kind,
                       int qty_kind) {
     require_order_id(id, "strategy.entry", "RE10131");
-    auto& run = *run_;
+    auto& run = run_->taking(id, comment, group);
     auto settings = run.settings;
     // Use the same signed book as Machine::quote, before this entry plays.
     const auto source = sizing_source(qty, settings.size_kind,
@@ -265,35 +276,37 @@ void OrderLink::entry(const std::string& id, bool is_long, double limit, double 
         qty = std::numeric_limits<double>::quiet_NaN();
     }
     const auto side = order_side(is_long);
-    const pine::orders::OrderCall call{id, side, qty, limit, stop, pine::orders::oca_group(group, group_kind)};
-    const auto moment = run.moment();
+    const pine::orders::OrderCall call{id, side, qty, limit, stop,
+                                       pine::orders::oca_group(group, group_kind, settings.lowers)};
+    const Run::CallPoint point(run);
     const auto label = label_order(run, call, [&](pine::orders::Sender& event) {
         event.text = run.text(comment);
         event.ref = run.note(Run::Note::Entry, id, comment, source);
     });
-    const auto margin = is_long ? run.terms.long_margin : run.terms.short_margin;
     run.call_order(id, [&] {
-        check_direction(submit_entry(run.machine, settings, moment, call, margin, label),
-                        call, "strategy.entry");
+        const auto why = submit_entry(run.machine, settings, point.moment, call, label);
+        check_direction(why, call, "strategy.entry");
+        if (why == order_machine::Outcome::Why::UnrepresentableQuantity) run.warn_uncounted("strategy.entry", id);
     });
 }
 
 void OrderLink::order(const std::string& id, bool is_long, double limit, double stop, double qty,
                       const std::string& comment, const std::string& group, int group_kind) {
     require_order_id(id, "strategy.order", "RE10129");
-    auto& run = *run_;
+    auto& run = run_->taking(id, comment, group);
     const auto side = order_side(is_long);
-    const pine::orders::OrderCall call{id, side, qty, limit, stop, pine::orders::oca_group(group, group_kind)};
-    const auto moment = run.moment();
+    const pine::orders::OrderCall call{id, side, qty, limit, stop,
+                                       pine::orders::oca_group(group, group_kind, run.settings.lowers)};
+    const Run::CallPoint point(run);
     const auto label = label_order(run, call, [&](pine::orders::Sender& event) {
         event.text = run.text(comment);
         event.ref = run.note(Run::Note::Order, id, comment, sizing_source(qty, run.settings.size_kind),
                              Run::RiskReason::None, finite_amount(qty, 0.0));
     });
-    const auto margin = is_long ? run.terms.long_margin : run.terms.short_margin;
     run.call_order(id, [&] {
-        check_direction(pine::orders::order(run.machine, run.settings, moment, call, margin, label),
-                        call, "strategy.order");
+        const auto why = pine::orders::order(run.machine, run.settings, point.moment, call, label);
+        check_direction(why, call, "strategy.order");
+        if (why == order_machine::Outcome::Why::UnrepresentableQuantity) run.warn_uncounted("strategy.order", id);
     });
 }
 
@@ -303,25 +316,27 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
 }
 
 pine::orders::Call OrderLink::Run::admit_close(const pine::orders::CloseCall& call) const {
-    auto event = pine::orders::close_event(call, closing);
+    auto event = pine::orders::close_event(call);
     // The internal check on the close key produces no visible output.
     require_live_id(event.key);
     return event;
 }
 
+bool OrderLink::Run::nothing_to_close(const std::string& entry_id) const {
+    // Even a close that makes no order needs a free ID under a limit.
+    return !machine.has_named(entry_id) && !live_id_limit();
+}
+
 void OrderLink::close(const std::string& entry_id, const std::string& comment, double qty,
                       double percent, bool immediately, std::uint64_t place) {
     auto& run = *run_;
+    if (run.nothing_to_close(entry_id)) return;
     const std::size_t number = place ? place - 1 : 0;
     const pine::orders::CloseCall call{
         entry_id, number, finite_amount(qty), finite_amount(percent), immediately};
-    // The generator writes strategy.close_all as a close with no place and no target.
-    // That close keeps the position order's id (docs/order-machine.md :91).
-    auto event = !place && entry_id.empty()
-        ? pine::orders::close_all_event(call, run.closing)
-        : pine::orders::close_event(call, run.closing);
-    // The internal check on the close key produces no visible output.
-    run.require_live_id(event.key);
+    auto event = run.admit_close(call);
+    // Where every lot is closed by itself, this long id stands on each of them.
+    if (run.settings.close_by_id) run.taking(event.key);
     event.text = run.text(comment);
     event.ref = run.note(Run::Note::Close, entry_id, comment);
     run.call_order(event.key, [&] { pine::orders::send_close(run.machine, run.settings, call, event); });
@@ -329,10 +344,12 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
 
 void OrderLink::close_all(const std::string& comment, bool immediately) {
     auto& run = *run_;
+    if (run.nothing_to_close({})) return;
     pine::orders::CloseCall call{};
     call.immediately = immediately;
-    auto event = pine::orders::close_all_event(call, run.closing);
+    auto event = pine::orders::close_all_event(call);
     run.require_live_id(event.key);
+    if (run.settings.close_by_id) run.taking(event.key); // as in close
     event.text = run.text(comment);
     event.ref = run.note(Run::Note::CloseAll, "", comment);
     run.call_order(event.key, [&] { pine::orders::send_close(run.machine, run.settings, call, event); });
@@ -346,9 +363,8 @@ void admit_exit_leg_comments(const std::optional<std::string>& profit,
         if (leg->has_value()) admit_comment(leg->value(), value_field::exit_comment);
 }
 
-void admit_exit_alert_texts(const std::string& message, const std::string& profit,
-                            const std::string& loss, const std::string& trailing) {
-    for (const auto* text : {&message, &profit, &loss, &trailing})
+void admit_exit_alert_texts(const ExitAlertTexts& alerts) {
+    for (const auto* text : {&alerts.message, &alerts.profit, &alerts.loss, &alerts.trailing})
         admit_comment(*text, value_field::exit_comment);
 }
 
@@ -357,40 +373,61 @@ bool OrderLink::has_exit_target(const std::string& from_entry) const {
 }
 
 void OrderLink::exit(const Exit& call) {
-    if (has_exit_target(call.from_entry)) exit_on_target(call);
+    if (!has_exit_target(call.from_entry)) return;
+    exit_on_target({call.id, call.from_entry, call.qty, call.percent, call.limit, call.stop, call.trail_price,
+                    call.profit, call.loss, call.trail_points, call.trail_offset, call.group, call.comment,
+                    call.comment_profit, call.comment_loss, call.comment_trailing});
 }
 
-void OrderLink::exit_on_target(const Exit& call) {
-    auto& run = *run_;
+void OrderLink::exit_on_target(const ExitWords& call, const ExitAlertTexts* alerts) {
+    auto& run = run_->taking(call.id, call.from_entry, call.group);
+    // TradingView looks at the id first, then at the share.
     require_order_id(call.id, "strategy.exit", "RE10130");
+    pine::orders::check_share(call.percent, call.qty, run.settings.step, "strategy.exit");
     run.require_live_id(call.id);
     // A reservation alone has no order note. Zero is reserved at run start.
     const auto ref = declares_leg(call) ? run.note(Run::Note::Exit, call.id, call.comment) : 0;
-    // Choose a label separately for each exit leg.
-    const auto leg_text = [&](const std::optional<std::string>& leg, const std::string& alert) {
-        // A nonempty leg comment takes priority.
-        return run.text(leg && !leg->empty() ? *leg
-                        // Use the exit comment if nonempty, otherwise the exit ID.
-                        : !call.comment.empty() ? call.comment
-                        : call.id,
-                        // The leg's own alert text, otherwise that of the exit.
-                        alert.empty() ? call.alert_message : alert);
+    // Choose a label separately for each exit leg. The exit's own texts are
+    // read once for all legs, its comment when the first leg needs it: texts
+    // are numbered in the order of their first use.
+    const auto exit_alert = alerts ? Run::alert_number(alerts->message) : 0;
+    std::optional<std::size_t> exit_comment;
+    const auto leg_text = [&](const std::optional<std::string>& leg, std::string ExitAlertTexts::*own) {
+        std::size_t comment;
+        if (leg && !leg->empty()) {
+            // A nonempty leg comment takes priority.
+            comment = run.text(*leg);
+        } else {
+            // Use the exit comment if nonempty, otherwise the exit ID.
+            if (!exit_comment) exit_comment = run.text(!call.comment.empty() ? call.comment : call.id);
+            comment = *exit_comment;
+        }
+        // The leg's own alert text, otherwise that of the exit.
+        return comment | (alerts && !(alerts->*own).empty() ? Run::alert_number(alerts->*own) : exit_alert);
     };
     const pine::orders::ExitCall exit_call{
         call.id, call.from_entry, finite_amount(call.qty), finite_amount(call.percent),
         call.limit, call.stop, call.trail_price,
         call.profit, call.loss, call.trail_points, call.trail_offset, call.group,
-        leg_text(call.comment_profit, call.alert_profit), leg_text(call.comment_loss, call.alert_loss),
-        leg_text(call.comment_trailing, call.alert_trailing), ref};
+        leg_text(call.comment_profit, &ExitAlertTexts::profit),
+        leg_text(call.comment_loss, &ExitAlertTexts::loss),
+        leg_text(call.comment_trailing, &ExitAlertTexts::trailing), ref};
     submit_exit(run.machine, run.settings, exit_call);
 }
 
 void OrderLink::cancel(const std::string& id) {
     auto& run = *run_;
-    run.call_order(id, [&] {
-        pine::orders::cancel(run.machine, id);
-        run.machine.accepted_orders.cancelled();
-    });
+    const auto place = run.machine.waiting_place(id);
+    // The others of its cancel group go with it, in their queue order.
+    order_machine::storage::Rows<order_machine::Ticket> peers(run.order_pool);
+    if (const auto* target = place ? run.machine.order_at(place) : nullptr; ends_its_group(target))
+        for (const auto& order : run.machine.orders())
+            if (order.place != place && order.team && order.terms.group == target->terms.group)
+                peers.push_back(order.place);
+    pine::orders::cancel(run.machine, id);
+    run.machine.accepted_orders.cancelled();
+    if (place) run.withdrawn(place, native_order::CancelReason::User);
+    for (const auto peer : peers) run.withdrawn(peer, native_order::CancelReason::Group);
 }
 
 void OrderLink::cancel_all() {
@@ -398,7 +435,7 @@ void OrderLink::cancel_all() {
     // The accepted orders waiting before the cancel, in their queue order.
     order_machine::storage::Rows<order_machine::Ticket> waited(run.order_pool);
     for (const auto& order : run.machine.orders())
-        if (!order.margin && !order.close)
+        if (!order.margin && !order.close && !Run::requested(order.terms))
             waited.push_back(order.place);
     pine::orders::cancel_all(run.machine);
     run.machine.accepted_orders.cancelled();
@@ -406,9 +443,9 @@ void OrderLink::cancel_all() {
 }
 
 void OrderLink::allow(bool longs, bool shorts) {
-    auto& run = *run_;
-    run.settings.longs = longs;
-    run.settings.shorts = shorts;
+    auto& settings = run_->settings;
+    settings.longs = settings.longs && longs;
+    settings.shorts = settings.shorts && shorts;
 }
 
 void OrderLink::most_units(double units) {
@@ -417,15 +454,21 @@ void OrderLink::most_units(double units) {
 
 void OrderLink::most_loss_per_day(double loss, bool percent) {
     admit_pine_risk_max_intraday_loss(loss, percent);
-    pine::orders::tighten(run_->risk.limits.loss_per_day.amounts[percent], loss);
+    auto limits = run_->risk.limits();
+    pine::orders::tighten(limits.loss_per_day.amounts[percent], loss);
+    run_->risk.declare(limits);
 }
 
 void OrderLink::most_drawdown(double loss, bool percent) {
-    pine::orders::tighten(run_->risk.limits.drawdown.amounts[percent], loss);
+    auto limits = run_->risk.limits();
+    pine::orders::tighten(limits.drawdown.amounts[percent], loss);
+    run_->risk.declare(limits);
 }
 
 void OrderLink::most_fills_per_day(int fills) {
-    pine::orders::tighten(run_->risk.limits.fills_per_day, fills);
+    auto limits = run_->risk.limits();
+    pine::orders::tighten(limits.fills_per_day, fills);
+    run_->risk.declare(limits);
 }
 
 int OrderLink::losing_day_count(double days) {
@@ -439,8 +482,22 @@ void OrderLink::most_losing_days(int days) {
     // Even zero losses cannot be below an undefined count. Its allowance
     // is zero, while an undeclared count allows any streak.
     const double limit = days == 0 ? pine::orders::infinity : ta_number(days);
-    pine::orders::tighten(run_->risk.limits.losing_days, limit,
-                          [](double n) { return std::fmax(0.0, n); });
+    auto limits = run_->risk.limits();
+    pine::orders::tighten(limits.losing_days, limit, [](double n) { return std::fmax(0.0, n); });
+    run_->risk.declare(limits);
+}
+
+void OrderLink::Run::put_note(std::size_t ref, const Note& words, double requested) {
+    const bool units = words.kind == Note::Order && words.partition == PF_FILL_QTY_PARTITION_EXPLICIT;
+    BrokerStateHashSink digest;
+    digest.i(words.kind); digest.s(words.id); digest.s(words.comment); digest.i(words.partition);
+    if (units) digest.d(requested);
+    const auto key = note_key(words.id, words.comment, requested);
+    const auto wish = units ? QuantityIntent::units(requested) : QuantityIntent::all();
+    notes.records.set(ref, {words.kind, borrowed.save(words.id), borrowed.save(words.comment),
+        words.kind == Note::Order ? borrowed.save(wish) : order_machine::storage::Text{},
+        words.partition, words.reason, requested, note_numbers.find(key).value_or(0), digest.h});
+    note_numbers.set(key, ref + 1);
 }
 
 } // namespace pineforge::source

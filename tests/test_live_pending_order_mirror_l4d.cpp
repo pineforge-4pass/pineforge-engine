@@ -1,5 +1,4 @@
-// Read the working stop through the public mirror. The queue has no
-// placement history, even for a stop protecting an open position.
+// Read the working stop and its placement through the public mirror.
 #include "l4d_native_route_guard.hpp"
 #include "oracle_fixture_config_shim.hpp"
 #define PineStrategyHost L4dPineHost
@@ -109,7 +108,9 @@ int main() {
     // Derived: created_position_cycle_seq is the live position's cycle id when the order was placed
     // (pineforge.h :1559-:1562, strategy_position_cycle_seq). The exit was placed on bar 1
     // inside the long's cycle, read there as s.cycle.
-    CHECK(m.incarnation == 0 && m.created_position_cycle_seq == s.cycle);
+    // expectation corrected: 0 -> the ticket of the stop placed against the open long.
+    CHECK(m.incarnation == s.place && m.created_position_cycle_seq == s.cycle);
+    CHECK(m.created_while_in_position == 1 && m.birth_bar == s.placed_bar);
     CHECK(m.created_position_side == (int32_t)PositionSide::LONG);
     CHECK(m.short_seed_collision_role == (int32_t)ShortSeedCollisionRole::NONE);
     CHECK(m.coof_cascade_seg_i == -1);                        // int8_t widened to int32_t
@@ -132,27 +133,6 @@ int main() {
         std::memset(&m2, 0x5C, sizeof m2);
         if (strategy_pending_order_get(&s, 0, &m2, sizeof m2) != 0) return 1;
         CHECK(std::memcmp(&m, &m2, sizeof m) == 0);
-    }
-    {
-        // The pending mirror includes cancellation fields for pending rows.
-        // Once a cancelled request leaves that view, there is no row to read.
-        // This block checks the standalone receipt's values through its
-        // public accessors; the layout check above covers field placement.
-        OrderCancellationReceipt cancelled;
-        const CancellationTarget target{7002, 3, 1};
-        CHECK(cancelled.bind_close_claim(2.5, 0.25));
-        CHECK(cancelled.cancel(CancellationCause::Dependency,
-              7001, 4, target, target) == CancellationResult::Applied);
-        CHECK(cancelled.cause() == CancellationCause::Dependency);
-        CHECK(cancelled.state() == CancellationState::Cancelled);
-        CHECK(cancelled.close_claim_release() == CloseClaimRelease::Pending);
-        CHECK(cancelled.source_incarnation() == 7001);
-        CHECK(cancelled.source_sequence() == 4);
-        CHECK(cancelled.target_incarnation() == target.incarnation);
-        CHECK(cancelled.target_owner() == target.owner);
-        CHECK(cancelled.target_revision() == target.revision);
-        CHECK(cancelled.close_claim_consumed() == 2.5);
-        CHECK(cancelled.close_claim_retired() == 0.25);
     }
 
     // --- pending_order_layout: self-describing, ordered, in-bounds ----------

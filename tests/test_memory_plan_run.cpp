@@ -1,17 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // What a run holds outside its stores stays within the parts of its plan. The
 // stores get their smallest total, so every other byte is outside them. What a
-// script makes up while it runs is counted up to a fixed number: a run that can
-// go above it has a bit, and its plan is no larger.
+// script or a program makes up while it runs is counted up to a fixed number: a
+// run that can go above it has a bit, and its plan is no larger.
 #define PINEFORGE_TEST_ALLOCATION_BYTES
 #include "global_allocation_replacement.hpp"
 
 #include <pineforge/detail/list_limits.hpp>
 #include <pineforge/detail/store_memory.hpp>
+#include <pineforge/drawing.hpp>
 #include <pineforge/matrix.hpp>
 #include <pineforge/memory_plan.h>
+#include <pineforge/native_host.hpp>
+#include <pineforge/order_machine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/str_utils.hpp>
+#include <pineforge/trade_ledger.hpp>
+
+#include <orders/call.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -19,13 +25,16 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
 using namespace pineforge;
 namespace heap = global_allocation;
+namespace om = pineforge::order_machine;
 
 constexpr double none = std::numeric_limits<double>::quiet_NaN();
 constexpr std::size_t kIdBytes = 40; // longer than a string object holds itself
@@ -35,6 +44,7 @@ constexpr int kListRows = 100000;    // a list of a script ends here
 struct Module {
     std::string orders, requests, ids, sites;
 } module_text;
+bool reads_closed_trades = true;
 
 int answer(const std::string& text, char* json, std::size_t capacity, std::size_t* required) {
     *required = text.size() + 1;
@@ -55,10 +65,14 @@ std::string made(char letter, int i) {
 struct Script : source::PineStrategyHost {
     std::shared_ptr<detail::StoreMemory> stores;
     int bar = 0;
-    explicit Script(int pyramiding = 1) {
+    explicit Script(int pyramiding = 1, std::uint64_t limit = om::kDefaultMaxUnfilledOrders,
+                    bool each_lot = false, double margin = none) {
         source::PineStrategyConfig config;
         config.initial_capital = 1e9;
         config.pyramiding = pyramiding;
+        config.max_unfilled_orders = limit;
+        config.close_entries_rule_any = each_lot;
+        config.margin_long = config.margin_short = margin;
         configure_pine_strategy(config);
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
@@ -83,6 +97,19 @@ struct Lots final : Script {
                 strategy_exit(std::string(kIdBytes - 1, 'X') + std::to_string(i), "", 1000 + i, none,
                               none, none, none, exits == 1 ? none : 30);
         if (bar == lots + 2) strategy_close_all();
+    }
+};
+
+// Every lot is closed by itself. Each close takes a part of all lots, so it puts an exit on every
+// one of them, and all still wait when the run ends.
+struct Closes final : Script {
+    int lots, closes;
+    Closes(int count, int calls)
+        : Script(count, om::kDefaultMaxUnfilledOrders, true), lots(count), closes(calls) {}
+    void calculate() override {
+        if (bar < lots) strategy_entry(std::string(kIdBytes, 'L'), true, none, none, 100);
+        for (int i = 1; bar == lots && i <= closes; ++i)
+            strategy_close(std::string(kIdBytes, 'L'), "", none, 5, false, static_cast<std::uint64_t>(i));
     }
 };
 
@@ -116,6 +143,44 @@ struct Adds final : Script {
     void calculate() override {
         if (bar < bars - 2) strategy_order(std::string(kIdBytes, 'O'), true, 10);
         if (bar == bars - 2) strategy_close_all();
+    }
+};
+
+// A native program with one open lot. Its orders wait for a price that never comes, and so do
+// its trails on the lot. When the orders are due, each takes a part of the lot at the same price.
+struct Program final : NativeStrategyHost {
+    std::shared_ptr<detail::StoreMemory> stores;
+    int bar = 0, orders, trails;
+    bool due = false;
+    Program(int waiting, int behind, std::uint64_t limit = 100000, std::optional<std::uint64_t> lots = 1)
+        : orders(waiting), trails(behind) {
+        NativeRunSpec spec;
+        spec.identity = {"program", 1};
+        spec.input_tf = spec.script_tf = "1";
+        spec.tickerid = "TEST:PLAN";
+        spec.timezone = "UTC";
+        spec.session = "24x7";
+        spec.initial_capital = 1e9;
+        spec.point_value = spec.account_fx = spec.price_tick = 1;
+        spec.max_unfilled_orders = limit;
+        spec.max_open_lots = lots;
+        require(configure_native(spec).status == NativeSetupStatus::Applied, "NOT COMPARED setup refused");
+    }
+    void send(int i, const native_order::OrderIntent& intent, const native_order::Trigger& trigger) {
+        native_order::Request request{intent, made('N', i), made('C', i)};
+        request.trigger = trigger;
+        require(submit(request).status == native_order::SubmitStatus::Accepted, "NOT COMPARED order refused");
+    }
+    void on_native_bar(const Bar&, const NativeDecisionContext&) override {
+        stores = detail::StoreMemory::current();
+        if (bar == 0) send(0, native_order::Transact{1000}, native_order::Market{});
+        for (int i = 0; bar == 1 && i < orders; ++i) {
+            if (due) send(i, native_order::Reduce{native_order::ExplicitUnits{1}}, native_order::Limit{101});
+            else send(i, native_order::Transact{1}, native_order::Limit{1});
+        }
+        for (int i = 0; bar == 1 && i < trails; ++i)
+            send(i, native_order::Reduce{native_order::ExplicitUnits{1}}, native_order::Trail{50, std::nullopt});
+        ++bar;
     }
 };
 
@@ -186,7 +251,8 @@ struct Row {
 
 // `open`: the bits of the plan. `scripted`: the run makes a call whose work
 // space script_bytes counts. The other runs must stay within the other parts.
-Row measured(const std::string& name, Script& host, std::size_t count, int trades,
+template<class Host>
+Row measured(const std::string& name, Host& host, std::size_t count, int trades,
              std::uint32_t open, bool scripted = false) {
     std::vector<Bar> bars;
     for (std::size_t i = 0; i < count; ++i)
@@ -237,6 +303,8 @@ const std::string kOrder = R"({"call":"order","comment":"absent","context":"stra
 const std::string kExit = R"({"call":"exit","from_entry":"absent","id":"literal"})";
 const std::string kMadeExit = R"({"call":"exit","from_entry":"absent","id":"series"})";
 const std::string kClose = R"({"call":"close_all"})";
+const std::string kNamedClose = R"({"call":"close","id":"literal"})";
+const std::string kMadeClose = R"({"call":"close","id":"series"})";
 
 // `label`: the longest id or comment. Without it the ids state their own length.
 void state(const std::string& calls, const std::string& label = "null",
@@ -273,6 +341,7 @@ extern "C" int strategy_id_sites_receipt(pf_strategy_t, char* json, std::size_t 
                                          std::size_t* required, char*, std::size_t) {
     return answer(module_text.ids, json, capacity, required);
 }
+extern "C" int strategy_reads_trade_history() { return reads_closed_trades; }
 extern "C" std::uint32_t strategy_memory_sites_api_version() { return module_text.sites.empty() ? 0 : 1; }
 extern "C" int strategy_memory_sites_receipt(pf_strategy_t, char* json, std::size_t capacity,
                                              std::size_t* required, char*, std::size_t) {
@@ -291,6 +360,15 @@ int main() try {
             ok &= measured(std::to_string(lots) + " lots, " + std::to_string(exits) + " exits", host,
                            static_cast<std::size_t>(lots) + 5, lots, 0).within();
         }
+    {
+        // The ninth close doubles the room for the exits of every lot once more. The lots are still
+        // open at the end, and the report has a row for each.
+        auto calls = kEntry;
+        for (int i = 0; i < 9; ++i) calls += "," + kNamedClose;
+        state(calls);
+        Closes host(1000, 9);
+        ok &= measured("1000 lots, each with 9 closes", host, 1001, 1000, 0).within();
+    }
     {
         // A host without work files: the order tables are one block in memory.
         state(kEntry + "," + kExit + "," + kClose);
@@ -327,6 +405,172 @@ int main() try {
     state(kOrder + "," + kClose);
     const auto most_adds = adds(999, 0);
     ok &= counted_up_to(most_adds, adds(1000, 16));
+
+    const auto check = [&](bool right, const std::string& what) {
+        if (!right) std::cerr << "FAIL " << what << '\n';
+        ok &= right;
+    };
+    const auto asked = [](int pyramiding = 1, std::uint64_t limit = om::kDefaultMaxUnfilledOrders) {
+        Script host(pyramiding, limit);
+        return planned(host, 2);
+    };
+    {
+        // A limit for waiting orders that was set for the run counts whole, for orders and for the
+        // names of exits. Without one the names that the script makes count up to 1,000.
+        state(kMadeEntry + "," + kMadeExit, label);
+        const auto few = asked(1, 1), usual = asked(), many = asked(10000, 10000);
+        check(usual.open_places == (1u | 2u | 128u) && few.open_places == 2 && many.open_places == 2,
+              "a limit that was set closes the places of orders and of exit names");
+        check(many.order_bytes - few.order_bytes > 9 * (usual.order_bytes - few.order_bytes),
+              "10,000 waiting orders count whole");
+        check(few.open_lots == 1 + 1 && many.open_lots == 10000 + 10000,
+              "every waiting entry can open a lot above pyramiding");
+        check(few.live_file_bytes < usual.live_file_bytes && usual.live_file_bytes < many.live_file_bytes,
+              "work files follow the orders, lots and exits");
+        // Each has at least its row in the list of calls.
+        check(many.live_file_bytes - few.live_file_bytes > (10000 - 1) * pine::orders::Desk::call_slot_bytes,
+              "10,000 waiting orders count whole in work files");
+    }
+    {
+        // Where every lot is closed by itself, a close and the account's own call put an exit on each
+        // of them. With the oldest lot first each of the two is one order.
+        constexpr std::uint64_t lots = 1000 + 1; // pyramiding, and the entry that waits
+        const auto closed = [](bool each_lot, double margin) {
+            Script host(1000, om::kDefaultMaxUnfilledOrders, each_lot, margin);
+            return planned(host, 2);
+        };
+        state(kEntry + "," + kClose, label);
+        const auto oldest = closed(false, none), close = closed(true, 0), both = closed(true, none);
+        check(oldest.open_lots == lots
+                  && close.position_bytes >= oldest.position_bytes + lots * sizeof(om::Exit)
+                  && both.position_bytes >= close.position_bytes + lots * sizeof(om::Exit),
+              "a close and a margin call have an exit on every lot");
+        using pine::orders::Desk;
+        check(close.live_file_bytes >= oldest.live_file_bytes + lots * Desk::exit_slot_bytes
+                  && both.live_file_bytes >= close.live_file_bytes + lots * Desk::exit_slot_bytes,
+              "and each has its row in work files");
+        // Under a name that the script makes up the close is a call of its own for each lot.
+        state(kEntry + "," + kMadeClose, label);
+        const auto made = closed(true, 0);
+        check(made.position_bytes >= close.position_bytes + lots * sizeof(om::Cover)
+                  && made.live_file_bytes >= close.live_file_bytes + lots * Desk::call_slot_bytes,
+              "a close by a made-up name has a call for every lot");
+    }
+    // The generator's words for a written from_entry, for an open one and for one that the script makes.
+    for (const std::string from : {"named", "global", "dynamic"}) {
+        state(kEntry + R"(,{"call":"exit","from_entry":")" + from + R"(","id":"literal"})");
+        check(asked().open_places == (from == "dynamic" ? 1u | 2u : 0u), "an exit whose from_entry is " + from);
+    }
+    {
+        // The names of a closed trade: short ones have room in its row, twelve texts are the long
+        // ones, and of a lot whose name the script makes the machine keeps that too.
+        const auto names = [&](const std::string& call, std::size_t longest) {
+            state(call, std::to_string(longest));
+            return asked().trade_name_bytes;
+        };
+        const auto written = names(kEntry, kIdBytes);
+        check(names(kEntry, 8) == 0 && written == 12 * (kIdBytes + 1) && names(kMadeEntry, kIdBytes) > written,
+              "the names of a closed trade");
+        // A program says nothing of their length, so they count with 64 characters.
+        Program host(0, 0, 1000, 2);
+        const auto plan = planned(host, 2);
+        check(plan.trade_name_bytes == 12 * (64 + 1) && plan.open_lots == 2 && plan.trade_returned_bytes == 0,
+              "the names of a program's closed trade");
+        Program larger(0, 0, 10000, 2);
+        check(planned(larger, 2).live_file_bytes > plan.live_file_bytes, "work files follow a program's orders");
+    }
+    {
+        // A run with a report sink gives the row of a closed trade back, with the four names in it,
+        // but only for a script that never reads its closed trades.
+        const auto returned = [&](bool streamable, bool reads, std::size_t longest) {
+            state(kEntry, std::to_string(longest));
+            reads_closed_trades = reads;
+            Script host;
+            host.set_trade_history_streamable(streamable);
+            const auto bytes = planned(host, 2).trade_returned_bytes;
+            reads_closed_trades = true;
+            return bytes;
+        };
+        check(returned(true, false, 8) == TradeLedger::kRecordBytes
+                  && returned(true, false, kIdBytes) == TradeLedger::kRecordBytes + 4 * (kIdBytes + 1)
+                  && returned(true, true, 8) == 0 && returned(false, false, 8) == 0,
+              "what goes back of a closed trade");
+    }
+
+    {
+        // What more orders add to the run of a program lies within the two parts that count
+        // them. Against the whole plan the fixed work space could hide one that is left out.
+        // Orders that are due at one price all have their turn there, each with a copy of its row.
+        const auto program = [](int waiting, int trails, bool due = false) {
+            Program host(waiting, trails);
+            host.due = due;
+            const auto name = "a program with " + std::to_string(waiting) + (due ? " due orders and " : " orders and ")
+                + std::to_string(trails) + " trails";
+            const auto plan = planned(host, 4);
+            return Row{name, plan.position_bytes + plan.order_bytes,
+                       measured(name, host, 4, due ? waiting : 0, plan.open_places).used};
+        };
+        const auto one = program(1, 1).used;
+        for (auto row : {program(1000, 1), program(1, 1000), program(1000, 1, true)}) {
+            row.name += ", beside one of each";
+            row.used -= std::min(row.used, one);
+            row.print();
+            ok &= row.within();
+        }
+        // expectation corrected: 1 | 2 | 16 | 64 | 128 -> 16 | 64 | 128 and 2 | 64 -> 64, because a
+        // program has no exits any more. docs/order-machine.md: "A program's trail is one order for
+        // all the lots it closes."
+        const struct { std::uint64_t limit; std::optional<std::uint64_t> lots; std::uint32_t open; }
+            rows[] = {{100000, {}, 16 | 64 | 128}, {1000, 2, 64}, {1000, 1, 64}};
+        for (const auto& row : rows) {
+            Program host(0, 0, row.limit, row.lots);
+            const auto open = planned(host, 4).open_places;
+            if (open == row.open) continue;
+            std::cerr << "FAIL a program with at most " << row.limit << " orders: open_places=" << open
+                      << " expected " << row.open << '\n';
+            ok = false;
+        }
+    }
+    {
+        // Each member of a group has a row in a list of the order machine. The machine runs alone
+        // here, with one order more than a power of two, where the list of its orders is fullest.
+        // So no room that the plan has for something else can hide the rows of the group.
+        // `children`: as many waited for one another to open before, under numbers that lie far
+        // apart. Their links have gone, but the room of the links stays.
+        const auto waiting = [](std::uint64_t orders, bool children) {
+            heap::live_bytes = heap::peak_bytes = 0;
+            heap::recording = true;
+            om::Machine machine({1, 1});
+            machine.start_calculation(100);
+            for (std::uint64_t i = 1; children && i <= orders; ++i) machine.wait_for_parent(64 * (i + 1), 64 * i);
+            for (std::uint64_t i = 1; children && i <= orders; ++i) machine.leave_parent(64 * (i + 1));
+            for (std::uint64_t i = 1; i <= orders; ++i)
+                machine.place(machine.quote({om::Name(i), om::Name(i), om::From::NextPoint,
+                                             {om::Group::Cancel, "group"}},
+                                            om::Side::Buy, 1, {om::Price::Limit, 1}));
+            heap::recording = false;
+            require(machine.orders().size() == orders, "NOT COMPARED order refused");
+            return heap::peak_bytes;
+        };
+        const auto used = waiting(513, false) - waiting(1, false);
+        // From the one limit to the other the plan grows by what each order adds: the list of all
+        // turns keeps its size, and so does the number of a program's requests in memory. In a
+        // script each order has its request beside it, which is no room for these rows.
+        const auto compare = [&](const char* name, BacktestEngine& one, BacktestEngine& more,
+                                 std::uint64_t requests, std::uint64_t taken) {
+            const Row row{name, planned(more, 4).order_bytes - planned(one, 4).order_bytes - requests, taken};
+            row.print();
+            ok &= row.within();
+        };
+        Program program(0, 0, 5000), larger_program(0, 0, 5512);
+        compare("512 more orders of one group in a program", program, larger_program, 0, used);
+        compare("512 more orders of one group in a program, which waited for one another before", program,
+                larger_program, 0, waiting(513, true) - waiting(1, true));
+        state(kMadeEntry, "10");
+        Script script(1, 5000), larger_script(1, 5512);
+        compare("512 more orders of one group in a script", script, larger_script,
+                512 * (sizeof(native_order::RequestDefinition) + 20 * sizeof(void*)), used);
+    }
 
     {
         state(kEntry, "null", R"({"feed":"chart","function":"request.security","gaps":"barmerge.gaps_off",)"
@@ -395,6 +639,27 @@ int main() try {
         if (larger <= usual || endless != usual) {
             std::cerr << "FAIL the work space of a matrix: " << usual << " by default, " << larger
                       << " with 400,000 cells, " << endless << " without an end\n";
+            ok = false;
+        }
+    }
+    {
+        // An arena of standing drawings has room for what stands. Both other kinds keep each drawing
+        // that the script removes, and no plan can know how many that will be.
+        struct Labels final : Script {
+            DrawingArena<LabelRec> labels;
+            explicit Labels(DrawingArena<LabelRec> arena) : labels(std::move(arena)) {}
+        };
+        state(kEntry);
+        const auto open = [](auto kind) {
+            detail::keeps_removed_drawings = false; // as in a program that has made no arena yet
+            Labels host{DrawingArena<LabelRec>{kind}};
+            return planned(host, 2).open_places;
+        };
+        const std::uint32_t standing = open(StandingDrawings{}), counted = open(1000),
+                            slots = open(drawing_bound(10));
+        if (standing != 0 || counted != 512 || slots != 512) {
+            std::cerr << "FAIL drawings: open_places=" << standing << " for standing ones, " << counted
+                      << " with a count, " << slots << " in slots, expected 0, 512 and 512\n";
             ok = false;
         }
     }

@@ -44,29 +44,37 @@ class NativeVersions(unittest.TestCase):
 
     def test_activation_grid_is_pinned_and_handed_to_the_core(self):
         # The activation grid is a native_order_v9 value struct with
-        # inactive defaults, prepare_trigger (and, since R5 L3, its direct form
-        # apply_trigger) takes it defaulted last, and the consumer hands it to
-        # both trigger sites from the matcher's symbol prices.
+        # inactive defaults, apply_trigger takes it defaulted last, and the
+        # consumer hands it to its one trigger step from the run's own words. The
+        # link gives its machine the same grid, and the machine compares raw prices.
         for before, after in (
             ('struct ActivationGrid {\n    double price_tick = 0.0;',
              'struct ActivationGrid {\n    double price_tick = 1.0;'),
-            ('    bool half_up = true;\n',
+            ('    bool half_up = true;      // nearest tick, ties away from zero; else directional\n',
              '    bool half_up = false;\n'),
             ('const ActivationGrid& grid = {});', 'const ActivationGrid& grid);'),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[0], before, after)
         for before, after in (
-            ('const native_order::ActivationGrid trigger_grid = activation_grid(requests_.instance_->prices);',
+            ('const native_order::ActivationGrid trigger_grid = activation_grid(*spec_ptr());',
              'const native_order::ActivationGrid trigger_grid = {};'),
-            ('requests_.instance_->prices = symbol.prices.grid(symbol.tick);',
-             'requests_.instance_->prices = {};'),
+            ('return {counted.tick, counted.half_up, spec.price_tick};',
+             'return {counted.tick, counted.half_up};'),
+            ('requests_.instance_->prices = prices;', 'requests_.instance_->prices = {};'),
+            ('prices.unit = std::exchange(prices.tick, 0.0);', 'prices.unit = prices.tick;'),
+            ('grid = {0.0, grid.step, {spec.price_tick}};', ''),
             ('order_machine::fill_run_grid(symbol.tick,', 'order_machine::fill_run_grid(0,'),
             ('symbol.prices.scale, symbol.prices.move);', 'symbol.prices.scale, 0);'),
-            ('grid.price_tick = prices.tick;', 'grid.price_tick = 0.0;'),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[10], before, after)
+        for before, after in (
+            ('return {counted.tick, counted.half_up};', 'return {spec.price_tick, counted.half_up};'),
+            ('level_grid(spec)}, smaller_bars)', 'fill_grid(spec)}, smaller_bars)'),
+        ):
+            with self.subTest(before=before, after=after):
+                self.reject('src/native_order_link.cpp', before, after)
 
     def test_current_command_and_preview_have_one_authority(self):
         self.reject(
@@ -211,6 +219,16 @@ class NativeVersions(unittest.TestCase):
         self.reject(FILES[10], 'path_uses_high_first(sub, spec->path_order)',
                     'path_uses_high_first(sub, NativePathOrder::Auto)')
 
+    def test_order_rules_are_bools_that_are_off_by_default(self):
+        for before, after in (
+            ('struct NativeOrderRules {', 'struct MissingNativeOrderRules {'),
+            ('bool zero_level_unseen = false;', 'bool zero_level_unseen = true;'),
+            ('bool zero_level_unseen = false;', 'int zero_level_unseen = 0;'),
+            ('NativeOrderRules order_rules;', ''),
+        ):
+            with self.subTest(before=before, after=after):
+                self.reject(FILES[4], before, after)
+
     def test_hook_declarations_are_the_host_calling_the_kernel(self):
         # Never virtual, and defined in the live epoch.
         name = 'declare_native_bar_open_hook'
@@ -221,15 +239,13 @@ class NativeVersions(unittest.TestCase):
 
     def test_anchored_leg_rounding_is_pinned_and_folded_when_set(self):
         # The per-anchor rounding is a native_order_v9 member appended
-        # last with a Raw default, its enumerators are pinned, the arm reads
-        # the tick through ArmContext, and the fold is conditional.
+        # last with a Raw default, its enumerators are pinned, the arm takes
+        # the run's tick, and the fold is conditional.
         for before, after in (
             ('enum class NativeAnchorRounding : std::uint8_t {',
              'enum class MissingAnchorRounding : std::uint8_t {'),
             ('    NativeAnchorRounding rounding = NativeAnchorRounding::Raw;\n', ''),
             ('    HalfUp = 1,\n    Directional = 2,', '    Directional = 1,\n    HalfUp = 2,'),
-            ('struct ArmContext {\n    std::optional<double> price_tick;',
-             'struct ArmContext {\n    std::optional<double> tick;'),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[0], before, after)
@@ -237,15 +253,14 @@ class NativeVersions(unittest.TestCase):
             ('if (anchor->rounding != native_order::NativeAnchorRounding::Raw) {',
              'if (true) {'),
             ('f.u(static_cast<uint64_t>(anchor->rounding));', ''),
-            ('arm.price_tick = requests_.instance_->prices.tick;', ''),
+            ('fill, spec_ptr()->price_tick)', 'fill, 0.0)'),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[10], before, after)
 
     def test_anchored_level_hook_is_pinned_and_consulted(self):
         # The arm hook is a live host answering virtual over an exact
-        # read-only view, the core carries the resolver as a value, and the
-        # consumer consults it at the arm.
+        # read-only view, and the consumer consults it at the arm.
         for before, after in (
             ('struct NativeAnchoredLevelView {', 'struct MissingAnchoredLevelView {'),
             ('    double kernel_level = 0.0;\n};', '};'),
@@ -254,10 +269,9 @@ class NativeVersions(unittest.TestCase):
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[8], before, after)
-        self.reject(FILES[0], '    AnchoredLevelResolver resolve_level;\n', '')
         for before, after in (
-            ('return host->resolve_anchored_level(view);', 'return std::nullopt;'),
-            ('next_timeline_ordinal_, arm);', 'next_timeline_ordinal_);'),
+            ('return engine.resolve_anchored_level(view).value_or(level);', 'return level;'),
+            ('arm->units, arm->level,', 'arm->units, std::nullopt,'),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[10], before, after)
@@ -305,27 +319,22 @@ class NativeVersions(unittest.TestCase):
             ('f.u(static_cast<uint64_t>(value.first_match));', ''),
             ('if (value.scope != native_order::NativeArmScope::OwnerLot) {', 'if (true) {'),
             ('f.u(static_cast<uint64_t>(value.scope));', ''),
-            ('place_installed(engine, request, *ok.result.handle, 0, std::move(quoted));', ''),
-            ('place_installed(engine, request, *ok.result.successor, target.incarnation, std::move(quoted));',
-             'place_installed(engine, request, *ok.result.successor, 0, std::move(quoted));'),
-            ('orders_->place(*live, previous, std::move(quoted),\n'
-             '                               [this](auto peer) { queue_group_member(peer); });', ''),
-            (' && !NativeOrderLink::after_arm_print(armed->request())', ''),
-            ('if (!arm || !NativeOrderLink::after_arm_print(arm->definition->request)) continue;',
-             'if (!arm) continue;'),
-            ('if (!from || from->cause.ordinal != applied.ordinal) continue;', ''),
-            (' && live->birth().acceptance_ordinal == child->birth.acceptance_ordinal', ''),
-            ('orders_->place(*live);', ''),
+            ('place_installed(engine, *ok.result.handle, 0, std::move(quoted));', ''),
+            ('place_installed(engine, *ok.result.successor, target.incarnation, std::move(quoted));',
+             'place_installed(engine, *ok.result.successor, 0, std::move(quoted));'),
+            ('orders_->place(requests_.live_.back(), previous, quoted);', ''),
+            ('                orders_->place(*armed);\n', ''),
+            ('                orders_->show_opening(child.incarnation, traded_at);\n', ''),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[10], before, after)
         for before, after in (
             ('wait->first_match == no::NativeArmFirstMatch::AfterArmPrint', 'false'),
             ('&& !std::holds_alternative<no::Market>(request.trigger);', ';'),
-            (' && !after_arm_print(r)', ''),
-            ('if (previous) cancel(previous, terms.group, withdrawn);\n'
-             '        if (std::holds_alternative<no::Wait>(live.authority)) return;',
-             'if (std::holds_alternative<no::Wait>(live.authority)) return;'),
+            ('(child && !after_arm_print(r))', 'child'),
+            ('if (previous) cancel(previous);\n'
+             '        machine_.wait_for_parent(',
+             'machine_.wait_for_parent('),
         ):
             with self.subTest(before=before, after=after):
                 self.reject('src/native_order_link.cpp', before, after)
@@ -386,16 +395,16 @@ class NativeVersions(unittest.TestCase):
         self.reject(FILES[8],
                     'on_native_input(const Bar&, const NativeInputContext&)',
                     'on_native_input_missing(const Bar&, const NativeInputContext&)')
-        self.reject(FILES[10], 'input_callback_context_', 'removed_input_context_')
-        self.reject(FILES[10], 'input_callback_bar_', 'removed_input_bar_')
+        self.reject(FILES[10], 'f.b(input_callback_context_.has_value());', '')
+        self.reject(FILES[10], 'f.b(input_callback_bar_.has_value());', '')
 
     def test_tick_hook_is_explicit_and_hashed(self):
         self.reject(FILES[8], 'struct NativeTickContext {', 'struct MissingNativeTickContext {')
         self.reject(FILES[8],
                     'on_native_tick(const Bar&, const NativeTickContext&)',
                     'on_native_tick_missing(const Bar&, const NativeTickContext&)')
-        self.reject(FILES[10], 'tick_callback_context_', 'removed_tick_context_')
-        self.reject(FILES[10], 'tick_callback_bar_', 'removed_tick_bar_')
+        self.reject(FILES[10], 'f.b(tick_callback_context_.has_value());', '')
+        self.reject(FILES[10], 'f.b(tick_callback_bar_.has_value());', '')
         self.reject(FILES[10], 'invoke_tick_callback(engine, tick_bar, tick_context)',
                     'invoke_tick_callback_missing(engine, tick_bar, tick_context)')
 
@@ -420,17 +429,13 @@ class NativeVersions(unittest.TestCase):
                     'const bool opening = distribution_samples || sample_index == 0;')
         self.reject(FILES[10], 'if (distribution_samples || opening) {\n                note_partial_point(',
                     'if (opening) {\n                note_partial_point(')
-        sample_match = (
-            '                // Each distribution sample is its own print. There are no\n'
-            '                // tradable prices between it and the preceding sample.\n'
-            '                match_point(engine, point);')
-        self.reject(FILES[10], 'if (distribution_samples || opening) {\n' + sample_match,
-                    'if (opening) {\n' + sample_match)
-        self.reject(FILES[10], 'last = match_segment(engine, point, previous, reply);',
-                    'match_segment(engine, point, previous, reply);')
+        self.reject(FILES[10], 'if (distribution_samples || opening) path.print(',
+                    'if (opening) path.print(')
+        self.reject(FILES[10], 'const bool replied = at.ordinal != before.ordinal + 1',
+                    'const bool replied = false')
         self.reject(FILES[10], 'driver_statistics_.sample_ticks_processed',
                     'driver_statistics_.removed_sample_ticks_processed')
-        self.reject(FILES[10], 'f.b(staged_ingress_fx_);', '')
+        self.reject(FILES[10], 'd.b(at.staged_ingress_fx_);', '')
         self.reject(FILES[10], 'if (failed() && !recoverable_abort())',
                     'if (failed() && !removed_recoverable_abort())')
 
@@ -651,7 +656,7 @@ class NativeVersions(unittest.TestCase):
             "")
         self.reject(
             FILES[6],
-            'kNativeConsumerSemanticVersion = "native-consumer/v13"',
+            'kNativeConsumerSemanticVersion = "native-consumer/v14"',
             'kNativeConsumerSemanticVersion = "native-consumer/v3"')
 
     def test_terms_ownership_and_alias_shapes_are_exact(self):
@@ -671,11 +676,9 @@ class NativeVersions(unittest.TestCase):
             (FILES[0], "struct TermsResolvedInput {", "struct MissingTermsResolvedInput {"),
             (FILES[0], "struct TermsResolvedEvent {", "struct MissingTermsResolvedEvent {"),
             (FILES[0], "enum class NativeCandidatePriceKind", "enum class MissingNativeCandidatePriceKind"),
-            (FILES[0], "prepare_terms(const RequestHandle& target,", "prepare_terms_missing(const RequestHandle& target,"),
+            (FILES[0], "apply_terms(const RequestHandle& target,", "apply_terms_missing(const RequestHandle& target,"),
             (FILES[0], "evaluated_allowance(const LiveRequest& live, uint64_t point)",
              "evaluated_allowance_missing(const LiveRequest& live, uint64_t point)"),
-            (FILES[0], "effective_host_units(const PendingAdjustments& pending,",
-             "effective_host_units_missing(const PendingAdjustments& pending,"),
             (FILES[8], "struct NativeExecutionTermsFacts {", "struct MissingNativeExecutionTermsFacts {"),
             (FILES[8], "struct NativePrecommitView {", "struct MissingNativePrecommitView {"),
             (FILES[8], "struct NativeTrailState {", "struct MissingNativeTrailState {"),

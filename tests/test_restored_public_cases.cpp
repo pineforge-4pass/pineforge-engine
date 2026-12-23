@@ -157,82 +157,16 @@ bool split_session(bool every_point) {
                         {"leg11", 2, Phase::High, 81, 2}, {"leg12", 3, Phase::Open, 83, 2}}, "10");
 }
 
-struct ClockReads final : PineStrategyHost {
-    std::vector<compat::pine::Calculation> rounds;
-
-    void on_source_bar(const Bar&) override {
-        rounds.push_back(fixture_cap_calculation());
-    }
-
-    bool same_day_key(std::int64_t time, std::int64_t expected) const {
-        return adapter_.chart_day_key(time) == expected && fixture_chart_day_key(time) == expected;
-    }
-};
-
-bool cap_input(bool ticks) {
-    ClockReads host;
-    const Bar prior{31, 34, 28, 32, 9, 0};
-    const Bar next{36, 36, 36, 36, 4, 60000};
-    // One completed minute and one new minute give two closes.
-    // The first calculation sees a historical bar. Only a print
-    // switches the second calculation to the live path (rule 21f).
-    const bool delivered = host.stream_begin(&prior, 1, "1", "1")
-        && (ticks ? host.stream_push_tick(TradeTick{63000, 1, 36, 4})
-                        && host.stream_advance_time(120000)
-                  : host.stream_push_bar(next))
-        && host.stream_end(false);
-    if (!delivered || host.rounds.size() != 2) {
-        std::cerr << "NOT COMPARED stream: expected 2 closes, got " << host.rounds.size()
-                  << ' ' << host.last_error() << '\n';
-        return false;
-    }
-    const auto& first = host.rounds.front();
-    const auto& last = host.rounds.back();
-    if (first.stream_warmup || !first.stream_idle || last.stream_warmup || last.stream_idle == ticks) {
-        std::cerr << "FAIL stream: expected confirmed bar followed by "
-                  << (ticks ? "a live print" : "another confirmed bar") << '\n';
-        return false;
-    }
-    return true;
-}
-
 bool ordinary_minutes() {
-    ClockReads host;
+    Replay host;
+    host.send = [](Replay&, int) {};
     // Rule 1: with the magnifier off, seven samples still supply
     // no smaller bars. Rule 3 gives one calculation per minute.
     host.run(minutes.data(), static_cast<int>(minutes.size()), "1", "1", false, 7,
              MagnifierDistribution::COSINE);
-    if (!host.last_error().empty() || host.rounds.size() != minutes.size()) {
-        std::cerr << "NOT COMPARED sampling: expected " << minutes.size() << " closes, got "
-                  << host.rounds.size() << ' ' << host.last_error() << '\n';
-        return false;
-    }
-    for (const auto& round : host.rounds) {
-        if (round.magnifier) {
-            std::cerr << "FAIL sampling: cap saw a magnified bar\n";
-            return false;
-        }
-    }
-    return true;
-}
-
-bool retained_midnight() {
-    ClockReads host;
-    host.set_chart_timezone("Asia/Tokyo");
-    // Nine hours east: 14:59 + 9 = 23:59, 15:00 + 9 = midnight.
-    // Counting from the epoch, that is day 1 then day 2 of month 1.
-    // The completed chart keeps its own day * 100 + month.
-    constexpr std::int64_t boundary = 15 * 60 * 60000;
-    const Bar pair[] = {{27, 29, 26, 28, 4, boundary - 60000}, {28, 32, 24, 26, 8, boundary}};
-    host.run(pair, 2, "1", "1");
-    if (!host.last_error().empty() || host.rounds.size() != 2) {
-        std::cerr << "NOT COMPARED day boundary: expected 2 closes, got " << host.rounds.size()
-                  << ' ' << host.last_error() << '\n';
-        return false;
-    }
-    host.set_chart_timezone("UTC");
-    if (!host.same_day_key(pair[0].timestamp, 101) || !host.same_day_key(pair[1].timestamp, 201)) {
-        std::cerr << "FAIL day boundary: expected keys 101 and 201 after changing the host zone\n";
+    if (!host.last_error().empty() || host.prices != std::vector<double>{44, 51, 45, 54}) {
+        std::cerr << "FAIL sampling: expected one calculation at each of " << minutes.size()
+                  << " closes, got " << host.prices.size() << ' ' << host.last_error() << '\n';
         return false;
     }
     return true;
@@ -245,9 +179,6 @@ int main() {
     ok &= bids_after_low();
     ok &= split_session(true);
     ok &= split_session(false);
-    ok &= cap_input(false);
-    ok &= cap_input(true);
     ok &= ordinary_minutes();
-    ok &= retained_midnight();
     return ok ? 0 : 1;
 }

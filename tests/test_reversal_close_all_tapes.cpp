@@ -228,7 +228,7 @@ public:
     }
 
 private:
-    void close_all(const char* comment) { strategy_close("", comment, kNaN, kNaN, false); }
+    void close_all(const char* comment) { strategy_close_all(comment); }
 
     Probe probe_;
 };

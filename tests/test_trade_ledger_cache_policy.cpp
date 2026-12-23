@@ -83,8 +83,8 @@ void emit(std::FILE* out, Size index, const Trade& value) {
     emit(out, value.exit_id);
     emit(out, value.max_runup);
     emit(out, value.max_drawdown);
-    emit(out, value.sampled_max_runup);
-    emit(out, value.sampled_max_drawdown);
+    emit(out, value.sampled_max_runup_pct);
+    emit(out, value.sampled_max_drawdown_pct);
     emit(out, value.commission);
     emit(out, value.entry_incarnation);
     emit(out, value.cumulative_pnl);
@@ -99,8 +99,8 @@ void emit(std::FILE* out, Size index, const Trade& value) {
 Trade original(Size index) {
     Trade value = row(static_cast<int>(index));
     value.open_at_end = index % 5 == 0;
-    if (index % 2) value.sampled_max_runup = 0.5 * index;
-    if (index % 3) value.sampled_max_drawdown = 0.125 * index;
+    if (index % 2) value.sampled_max_runup_pct = 0.5 * index;
+    if (index % 3) value.sampled_max_drawdown_pct = 0.125 * index;
     value.cumulative_pnl = -0.25 * index;
     value.closes_before_entry = index / 2;
     // A directed close and a plain order can share the same stored id.

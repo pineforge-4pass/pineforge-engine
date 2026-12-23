@@ -7,6 +7,7 @@
 
 #include <exception>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -17,31 +18,19 @@ using pineforge::QuantityIntent;
 #define CHECK(test) \
     do { if (!(test)) throw std::runtime_error(std::to_string(__LINE__) + ": " #test); } while (false)
 
-struct ScriptMoney final : Money {
-    Account account;
-
-    ScriptMoney(const Market& market, const Terms& terms) : account(market, terms) {}
-    Allowed asked(const Asked& call) override { return account.asked(call); }
-    Due booked(const Booked& lot, Steps waiting) override { return account.booked(lot, waiting); }
-    Due look(double price, Steps waiting) override { return account.look(price, waiting); }
-    std::string margin_call_id(Ticket number) const override {
-        return "Margin call " + std::to_string(number);
-    }
-};
-
 // One lot, opened at 100. Half of its value is margin, and that takes all the
 // money. The prices and sizes here are our own.
 struct Desk {
     bool is_long;
     Side against;
     Market market{1, 1};
-    ScriptMoney money;
+    Account money;
     pine::orders::Desk machine;
 
     Desk(Side side, int units, bool fifo)
         : is_long(side == Side::Buy), against(is_long ? Side::Sell : Side::Buy),
           money(market, {50.0 * units, 1, 0.5, 0.5, Terms::Percent, 0, fifo}),
-          machine(market, order_words::lot_rank, &money) {
+          machine(market, &money) {
         machine.jump(100);
         machine.start();
         machine.order({"L", "L"}, side, units);
@@ -189,6 +178,93 @@ void exits_sleep_again(Side side, bool fifo) {
     CHECK(d.script_exit().asleep == fifo);
     if (!fifo) CHECK(d.exit_units() == 8 && d.script_exit().work.front().steps == 10);
 }
+
+// The machine by itself, with two lots of ten opened at 100. The order for 7 goes first and
+// leaves 3 of the first lot. The call was collected with ten on each lot, so its exit on the
+// first takes 7 of the second, too. The call has then had its units there: when the turn of
+// its exit on the second comes, that exit has left the lot.
+void takes_from_a_lot_once(Side side) {
+    const bool is_long = side == Side::Buy;
+    const Market market{1, 1};
+    Account account(market, {1000, 1, 0.5, 0.5, Terms::Percent, 0, false});
+    Machine m(market, &account);
+    m.jump(100);
+    for (const char* id : {"A", "B"}) {
+        m.start();
+        m.place(m.quote({id, id}, side, 10, {}));
+        CHECK(m.jump(100).size() == 1);
+    }
+    // Twenty at 80 need 800 against 600, and one needs 40: 4 * 5 = 20. Twenty short at 108
+    // need 1080 against 840, and one needs 54: 4 * floor(240 / 54) = 16.
+    const double price = is_long ? 80 : 108;
+    m.point(price);
+    m.start();
+    m.place(m.quote({"J", "J"}, is_long ? Side::Sell : Side::Buy, 7, {}));
+    m.look(price);
+    int turns = 0;
+    m.jump(price, [&](const Order& order, double raw, double at, const auto& first,
+                      const auto& take, std::size_t pending) {
+        if (++turns == 3) {
+            CHECK(m.lots().size() == 1 && m.held() == (is_long ? 3 : -3));
+            CHECK(m.lots().front().exits.empty());
+        }
+        Machine::as_placed(order, raw, at, first, take, pending);
+    });
+    CHECK(turns == 3);
+}
+
+// The machine by itself. The key of a call is its name, so an exit without a key is not the
+// call's own (Instruction::counts_as_one_with). It is sent while the call for 8 of the ten waits,
+// or after the call has traded. Either way the call trades its 8, and the exit trades the 2 that
+// are left at its own price. The counts are those of Desk::short_of_money.
+void exit_without_a_key(Side side, bool call_waits) {
+    const bool is_long = side == Side::Buy;
+    const double price = is_long ? 80 : 108, limit = is_long ? 120 : 80;
+    const Market market{1, 1};
+    Account account(market, {500, 1, 0.5, 0.5, Terms::Percent, 0, false});
+    Machine m(market, &account);
+    m.jump(100);
+    m.start();
+    m.place(m.quote({"A", "A"}, side, 10, {}));
+    CHECK(m.jump(100).size() == 1);
+    m.point(price);
+    m.look(price);
+    const auto trade_call = [&] {
+        const auto call = m.margin_call(price);
+        CHECK(call.size() == 1 && call.front().steps == 8);
+    };
+    if (!call_waits) trade_call();
+    m.start();
+    Instruction keyless;
+    keyless.once_per_lot = true;
+    m.protect({keyless, {}, QuantityIntent::units(10), {{Price::Limit, limit}}});
+    if (call_waits) trade_call();
+    const auto last = m.jump(limit);
+    CHECK(last.size() == 1 && last.front().steps == 2 && last.front().price == limit);
+    CHECK(m.lots().empty());
+}
+
+// The machine by itself, with an account that calls for all but one step. A size of 2^53 + 1 has
+// no double of its own, so the exits get the count of the call and not a size to divide again.
+void keeps_every_step(Side side) {
+    constexpr Steps called = (Steps{1} << 53) + 1;
+    struct ShortMoney final : Money {
+        Steps missing = 0;
+        Due booked(const Booked&, Steps) override { return {}; }
+        Due look(double, Steps) override { return {missing, std::nullopt, missing != 0}; }
+    } money;
+    Machine m({1, 1}, &money);
+    m.jump(100);
+    m.start();
+    m.place(m.quote({"A", "A"}, side, called + 1, {}));
+    CHECK(m.jump(100).size() == 1);
+    money.missing = called;
+    m.look(100);
+    const auto call = m.margin_call(100);
+    CHECK(call.size() == 1 && call.front().steps == called);
+    CHECK(m.held() == (side == Side::Buy ? 1 : -1));
+}
+
 } // namespace
 
 int main() {
@@ -200,6 +276,10 @@ int main() {
         {"counted anew before its turn, FIFO", [](Side side) { counted_anew(side, true); }},
         {"the exits sleep again, ANY", [](Side side) { exits_sleep_again(side, false); }},
         {"the exits sleep again, FIFO", [](Side side) { exits_sleep_again(side, true); }},
+        {"from a lot once, ANY", takes_from_a_lot_once},
+        {"an exit without a key, the call waits", [](Side side) { exit_without_a_key(side, true); }},
+        {"an exit without a key, the call has traded", [](Side side) { exit_without_a_key(side, false); }},
+        {"every step of a large call", keeps_every_step},
     };
     bool good = true;
     for (const auto& test : cases) {

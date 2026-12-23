@@ -13,6 +13,7 @@
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <type_traits>
 #include <variant>
 
 namespace pineforge {
@@ -23,15 +24,64 @@ namespace pineforge::order_action {
 
 // A borrowed counter for one thread. No order or book owns a sample.
 struct TradeWork {
-    std::uint64_t quotients = 0, replacements = 0, label_walks = 0, texts = 0;
+    std::uint64_t quotients = 0, replacements = 0, texts = 0;
+    std::uint64_t member_rows = 0; // read to find the members of a group
     std::uint64_t lookups = 0, indexed = 0; // tickets a cancel looked up, orders put on their tick
-    std::uint64_t lot_looks = 0; // a lot counted at a price
+    // A lot counted at a price, one whose size and fee are worked out, one added
+    // up again with the others, and a row of the projected book read, written or moved.
+    std::uint64_t lot_looks = 0, lot_sizes = 0, lot_sums = 0, played_rows = 0;
     std::uint64_t marks = 0, rounds = 0; // prices put on their tick, rounds opened
-    std::uint64_t asked = 0; // lots and ended calls gone over
+    std::uint64_t round_rows = 0; // rows of a round's lists that had their turn
+    std::uint64_t queue_rows = 0; // waiting orders gone over to find those with a turn at a price
+    std::uint64_t close_prices = 0; // times a close got its price on the side of its lots
+    std::uint64_t fees = 0; // times an account worked out the fee of a whole fill
+    std::uint64_t balances = 0; // times it worked out what it is worth with its open lots
+    std::uint64_t extremes = 0; // cuts whose best and worst result an account worked out
+    std::uint64_t wide_units = 0; // counts turned into units in whole numbers of 128 bits
+    std::uint64_t quotes = 0; // times the lots of an order were named before it traded
+    std::uint64_t row_text_writes = 0; // times the text that closed rows waited with went to its file
+    std::uint64_t counts = 0; // sizes counted in steps
+    std::uint64_t shares = 0; // fees divided by the units of their order
+    std::uint64_t lot_counts = 0; // lots counted into the sum of a book
+    std::uint64_t step_counts = 0; // lots counted in the step that their run declares
+    std::uint64_t lot_rows = 0; // lots put into the table that finds them by their opening
+    std::uint64_t row_writes = 0; // times closed rows went to their files
+    std::uint64_t asked = 0; // lots, calls, ended calls and the orders of a name gone over
+    std::uint64_t rechecked = 0; // repeated calls that asked each lot whether its exit stands
     std::uint64_t listed = 0; // rows of the host's list of open lots gone over
+    std::uint64_t queued = 0; // waiting orders gone over to find the one with a ticket
+    std::uint64_t ranked = 0; // lots put in the order of the table of names
+    std::uint64_t leg_looks = 0; // accepted orders of exits looked up again in the book
+    std::uint64_t moved_rows = 0; // rows of a list of lots or calls that moved when others left it
+    std::uint64_t stages = 0; // times lots were read into rows for the settlement of a fill
+    std::uint64_t scopes = 0; // times it was read which lots an order can take
+    std::uint64_t scope_looks = 0; // lots held against what a close names
+    std::uint64_t measures = 0; // orders whose size was worked out against the lots at their turn
+    std::uint64_t limits = 0; // openings held against each limit of their run
+    std::uint64_t loose_rows = 0; // sizes worked out in a row that came with no turn
+    std::uint64_t sale_prices = 0; // looks of an account that needed the price of a sale
+    std::uint64_t fill_texts = 0; // fills that took a copy of their order's label and comment
+    std::uint64_t exit_rows = 0; // exits gone over to find those that have a turn at a price
+    std::uint64_t exits_made = 0; // times an exit was made anew from its legs
+    std::uint64_t trail_looks = 0; // times a trail was asked whether a price moves it
+    std::uint64_t spent_rows = 0; // lots come to while the units of an order were spent
+    // Rows that walks of the whole waiting book have come to, and waiting
+    // closes that a fill has asked whether their lot is gone.
+    std::uint64_t book_rows = 0, close_looks = 0;
+    // Times one of the values a run has for whoever asks was moved: its extremes and
+    // its counts of won, lost and even trades.
+    std::uint64_t running_values = 0;
+    std::uint64_t lot_values = 0; // times the best and the worst of an open lot were worked out
+    // Events made in the journal, and read back from it; times its window had rows to let
+    // go, and times the run took over what the journal has added up.
+    std::uint64_t events_made = 0, events_read = 0, windows_closed = 0, sums_taken = 0;
+    std::uint64_t journal_steps = 0; // changes the journal has finished, each with all its events
+    std::uint64_t points = 0; // prices of a bar behind its opening that were made a point
+    std::uint64_t whole_questions = 0; // bars held against each order and all the money, to go by with others
+    std::uint64_t word_looks = 0; // orders, exits, notes and texts gone over to free unused words
+    std::uint64_t inputs = 0; // inputs that went into the script's bar with others
+    std::uint64_t order_bars = 0; // bars that went by with others and had orders alone in their call
     inline static thread_local TradeWork* active = nullptr;
-    // Looks at a lot while the waiting closes of ended lots are put to sleep.
-    std::uint64_t spent_looks = 0;
 };
 
 // Builds with assertions count their work for the tests that bound it.
@@ -71,48 +121,58 @@ private:
         return result;
     }
 
+    __extension__ typedef unsigned __int128 Wide;
+    static constexpr std::uint64_t tens[] = {
+        1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000,
+        10000000000, 100000000000, 1000000000000, 10000000000000, 100000000000000,
+        1000000000000000, 10000000000000000, 100000000000000000, 1000000000000000000,
+        10000000000000000000ULL
+    };
+
 public:
-    // Divide before appending each zero. Only the remainder needs to
-    // fit in an integer, even for the largest amount and smallest step.
+    // Append up to nineteen zeros before each division, so an ordinary
+    // amount takes one. No product needs more than 128 bits.
     template<class Count>
     constexpr std::optional<Count> whole(const SizeDecimal& grid, double* overflow = nullptr,
                                          double* covering = nullptr) const noexcept {
-        auto dividend = digits;
-        for (int p = power; p < grid.power; ++p) dividend /= 10;
         constexpr auto maximum = static_cast<std::uint64_t>(std::numeric_limits<Count>::max());
-        auto count = dividend / grid.digits;
-        auto remainder = dividend % grid.digits;
-        int p = grid.power;
-        for (; p < power && count <= maximum; ++p) {
-            const auto next = remainder * 10;
-            const auto digit = next / grid.digits;
-            if (count > (maximum - digit) / 10) break;
-            count = count * 10 + digit;
-            remainder = next % grid.digits;
-        }
-        if (p >= power && count <= maximum) {
-            // A shortest decimal has no trailing zero. Cutting any of its
-            // digits leaves a fraction even if the remaining digits divide evenly.
-            if (covering) *covering = static_cast<double>(count + (power < grid.power || remainder));
-            return static_cast<Count>(count);
-        }
-        if (overflow) finish_quotient(count, remainder, grid.digits, p, *overflow);
-        return std::nullopt;
+        int zeros = power - grid.power;
+        const auto dividend = zeros >= 0 ? digits : zeros > -20 ? digits / tens[-zeros] : 0;
+        std::uint64_t count = 0;
+        auto remainder = dividend;
+        do {
+            const int block = std::clamp(zeros, 0, 19);
+            const Wide next = Wide{remainder} * tens[block];
+            const Wide part = next >> 64 ? next / grid.digits
+                                         : static_cast<std::uint64_t>(next) / grid.digits;
+            const Wide total = Wide{count} * tens[block] + part;
+            if (total > maximum) {
+                if (overflow) finish_quotient(dividend, grid, *overflow);
+                return std::nullopt;
+            }
+            count = static_cast<std::uint64_t>(total);
+            remainder = static_cast<std::uint64_t>(next - part * grid.digits);
+            zeros -= block;
+        } while (zeros > 0);
+        // A shortest decimal has no trailing zero. Cutting any of its
+        // digits leaves a fraction even if the remaining digits divide evenly.
+        if (covering) *covering = static_cast<double>(count + (power < grid.power || remainder));
+        return static_cast<Count>(count);
     }
 
 private:
-    // Only an oversized order needs a floating quotient. Append all the
-    // remaining digits before the one conversion, including the digit
-    // that would have overflowed the count.
-    void finish_quotient(std::uint64_t count, std::uint64_t remainder, std::uint64_t divisor,
-                         int p, double& overflow) const noexcept {
+    // Only an oversized order needs a floating quotient. Append all of
+    // its digits before the one conversion.
+    void finish_quotient(std::uint64_t dividend, const SizeDecimal& grid,
+                         double& overflow) const noexcept {
         if (TradeWork::active) ++TradeWork::active->quotients;
         char text[634];
-        auto end = std::to_chars(text, text + sizeof text, count).ptr;
-        for (; p < power; ++p) {
+        auto end = std::to_chars(text, text + sizeof text, dividend / grid.digits).ptr;
+        auto remainder = dividend % grid.digits;
+        for (int p = grid.power; p < power; ++p) {
             remainder *= 10;
-            *end++ = static_cast<char>('0' + remainder / divisor);
-            remainder %= divisor;
+            *end++ = static_cast<char>('0' + remainder / grid.digits);
+            remainder %= grid.digits;
         }
         std::from_chars(text, end, overflow);
     }
@@ -249,42 +309,34 @@ inline double rounded_fraction(double amount, int precision) noexcept {
     return std::ldexp(static_cast<double>(nearest_even(result)), unit);
 }
 
-inline double round_amount(double value, double amount, double digits) noexcept {
-    const int precision = static_cast<int>(std::max(-1.0, digits));
+// Powers through 10^22 are exact.
+inline constexpr std::array powers{
+    1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22
+};
 
-    // Powers through 10^22 are exact. With at most fourteen digits the
-    // spacing of doubles is less than a tenth of the rounding step.
-    if (precision > 0 && precision <= 14) {
-        static constexpr std::array powers{
-            1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
-            1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22
-        };
-        const double first = powers[static_cast<std::size_t>(precision - 1)];
-        if (amount >= first) return std::round(value);
-        // Keep the product that selected the upper bound. At the end of
-        // the search it is the amount in units of the chosen scale.
-        auto low = powers.begin() + 1;
-        auto scale = powers.end();
-        double scaled = 0;
-        while (low != scale) {
-            const auto mid = low + (scale - low) / 2;
-            const double product = amount * *mid;
-            if (product < first) low = mid + 1;
-            else {
-                scale = mid;
-                scaled = product;
-            }
-        }
-        if (scale != powers.end()) {
-            const double factor = *scale;
-            const double units = std::floor(scaled);
-            // Compare in the original units. If the decimal half reads
-            // back as this double, it is the shortest decimal at the cut.
-            const double up = amount >= (units + 0.5) / factor;
-            return std::copysign((units + up) / factor, value);
-        }
-    }
-    return std::copysign(rounded_fraction(amount, precision), value);
+// std::round worked out in place: halves go away from zero, whatever the
+// rounding mode. From 2^52 on every double is whole.
+inline double nearest_whole(double value) noexcept {
+    const double size = std::abs(value);
+    if (!(size < 0x1p52)) return value;
+    const double whole = static_cast<double>(static_cast<std::int64_t>(size));
+    return std::copysign(size - whole >= 0.5 ? whole + 1 : whole, value);
+}
+
+// From a number to the next double above it.
+inline double gap_above(double value) noexcept {
+    std::uint64_t word;
+    std::memcpy(&word, &value, sizeof word);
+    const std::uint64_t exponent = word >> 52;
+    // The gap is the number's leading bit over 2^52. Ask the library where
+    // that is no ordinary double, below zero, and for the largest numbers,
+    // whose next one can be infinite.
+    if (exponent - 53 > 1992)
+        return std::nextafter(value, std::numeric_limits<double>::infinity()) - value;
+    word = (exponent - 52) << 52;
+    std::memcpy(&value, &word, sizeof value);
+    return value;
 }
 
 } // namespace money_detail
@@ -293,23 +345,69 @@ inline SizeDecimal::SizeDecimal(double value) noexcept
     : SizeDecimal(money_detail::sizes.get({value}, [value] { return split(value); })) {}
 
 inline double rounded_money(double value, double digits = 10) noexcept {
-    if (!std::isfinite(value) || value == 0.0 || !(digits < 17)) return value;
     const double amount = std::abs(value);
-    if (amount >= 0x1p52) return value;
+    if (!(amount < 0x1p52) || value == 0.0 || !(digits < 17)) return value;
+    const int precision = static_cast<int>(std::max(-1.0, digits));
+
+    // With at most fourteen digits the spacing of doubles is less than a
+    // tenth of the rounding step.
+    if (precision > 0 && precision <= 14) {
+        using money_detail::powers;
+        const double first = powers[static_cast<std::size_t>(precision - 1)];
+        if (amount >= first) return std::round(value);
+        // Take the first scale at which the amount has all of its digits,
+        // starting from a single unit. These comparisons are mostly foreseen,
+        // so the division below doesn't wait for them.
+        auto scale = static_cast<std::size_t>(precision - 1);
+        double scaled = amount * powers[scale];
+        if (scaled < first) {
+            while (++scale < powers.size() && (scaled = amount * powers[scale]) < first) {}
+        } else {
+            for (double less; (less = amount * powers[scale - 1]) >= first; --scale) scaled = less;
+        }
+        if (scale < powers.size()) {
+            const double factor = powers[scale];
+            // Away from a half the nearest whole number is the cut. In another
+            // rounding mode this sum can give the farther one.
+            double units = (scaled + 0x1p52) - 0x1p52;
+            // The product is off by at most one part in 2^52. So close to the
+            // half, compare in the original units: if the decimal half reads
+            // back as this double, it is the shortest decimal at the cut.
+            if (0.5 - std::abs(scaled - units) <= scaled * 0x1p-50) {
+                units = static_cast<double>(static_cast<std::int64_t>(scaled));
+                if (amount >= (units + 0.5) / factor) units += 1;
+            }
+            return std::copysign(units / factor, value);
+        }
+    }
     return money_detail::amounts.get({value, digits, static_cast<double>(std::fegetround())},
-        [=] { return money_detail::round_amount(value, amount, digits); });
+        [=] { return std::copysign(money_detail::rounded_fraction(amount, precision), value); });
 }
 
-// A percentage fee first prices one unit in account currency. Every kind
-// is booked once, here: a fixed fee per order with more digits than the
-// booking keeps is booked like the other two.
-inline double fill_commission(CommissionType kind, double value, double price,
-                              double point_value, double rate, double units) noexcept {
+// How a run works with its money and its sizes.
+enum class Arithmetic : std::uint8_t {
+    Plain,     // No money is rounded. A size is the double next to its decimal.
+    TenDigits, // Money is rounded to ten significant digits, never coarser than one unit of it.
+               // A size is its count times 0.00000001.
+};
+
+inline double rounded_by(double value, Arithmetic how) noexcept {
+    return how == Arithmetic::Plain ? value : rounded_money(value);
+}
+
+// A rounded percentage fee first prices one unit in account currency, a plain
+// one is a part of the whole value. A fee in percent or per unit is booked
+// here, for the whole order. A fixed fee per order counts as it is declared;
+// only the share of each lot is rounded.
+inline double fill_commission(CommissionType kind, double value, double price, double point_value,
+                              double rate, double units,
+                              Arithmetic how = Arithmetic::TenDigits) noexcept {
     switch (kind) {
     case CommissionType::PERCENT:
+        if (how == Arithmetic::Plain) return price * units * point_value * rate * (value / 100.0);
         return rounded_money(rounded_money(price * point_value * rate * (value / 100.0)) * units);
-    case CommissionType::CASH_PER_ORDER: return rounded_money(value);
-    case CommissionType::CASH_PER_CONTRACT: return rounded_money(units * value);
+    case CommissionType::CASH_PER_ORDER: return value;
+    case CommissionType::CASH_PER_CONTRACT: return rounded_by(units * value, how);
     }
     // Internal fallback: no visible output.
     return std::numeric_limits<double>::quiet_NaN();
@@ -317,31 +415,38 @@ inline double fill_commission(CommissionType kind, double value, double price,
 
 // Divide quantities as whole counts of 0.00000001 units.
 inline constexpr double quantity_unit = 0.00000001;
+inline constexpr std::int64_t counts_in_unit = 100'000'000;
 
-// A step travels with its shortest decimal. The unit grids are exact
-// constants; leave an invalid declaration for the caller to diagnose.
+// A step travels with its shortest decimal and with what its counts read as.
+// The unit grids are exact constants; leave an invalid declaration for the
+// caller to diagnose.
 class SizeStep {
     double value_;
     SizeDecimal decimal_;
+    double smallest_;
+    Arithmetic how_;
+
+    static constexpr double whole_units(const SizeDecimal& step) noexcept {
+        return step.digits && step.power >= -8 && step.power <= 14
+            ? static_cast<double>(step.digits) * money_detail::powers[static_cast<std::size_t>(step.power + 8)]
+            : std::numeric_limits<double>::infinity();
+    }
 
 public:
-    constexpr SizeStep(double value = 0) noexcept
+    constexpr SizeStep(double value = 0, Arithmetic how = Arithmetic::TenDigits) noexcept
         : value_(value),
           decimal_(value == 1 ? SizeDecimal{1, 0}
                  : value == quantity_unit ? SizeDecimal{1, -8}
-                 : value > 0 && std::isfinite(value) ? SizeDecimal(value) : SizeDecimal{0, 0}) {}
+                 : value > 0 && std::isfinite(value) ? SizeDecimal(value) : SizeDecimal{0, 0}),
+          smallest_(whole_units(decimal_)),
+          how_(how) {}
 
     constexpr operator double() const noexcept { return value_; }
     const SizeDecimal& decimal() const noexcept { return decimal_; }
+    // How many units of 1e-8 it is, or infinity where that is no whole number.
+    double smallest() const noexcept { return smallest_; }
+    constexpr Arithmetic arithmetic() const noexcept { return how_; }
 };
-
-// The quote and admission must cut the same magnitude. Tolerance can
-// reach only the nearest unit, and cannot promote a sub-unit request.
-inline double quantity_before_cut(double value, double tolerance) noexcept {
-    if (!(tolerance > 0.0 && std::abs(value) >= quantity_unit)) return value;
-    const double nearest = std::round(value / quantity_unit) * quantity_unit;
-    return std::abs(nearest - value) <= tolerance ? nearest : value;
-}
 
 // A finite native size can overflow when divided by 1e-8. Count in blocks
 // of 2^27 units (a block is larger than one), rounding only the remainder.
@@ -352,39 +457,67 @@ inline double scaled_quantity_count(double size) noexcept {
     // A power-of-two scale moves the binary point without moving a tie.
     // Keep the block split where the unscaled count could overflow.
     if (std::abs(size) <= 0x1p990)
-        return std::round(size / quantity_unit) / quantity_block;
+        return money_detail::nearest_whole(size / quantity_unit) / quantity_block;
     double blocks;
     const double tail = std::modf(size / (quantity_block * quantity_unit), &blocks);
     return blocks + std::round(tail * quantity_block) / quantity_block;
-}
-
-inline double quantity_count(double size) noexcept {
-    return scaled_quantity_count(size) * quantity_block;
 }
 
 // Keep both operands: dividing the fee first can move a share off a decimal tie.
 struct CommissionBasis {
     double amount = 0.0;
     double count = 0.0;
+    // The amount is rounded already, so rounding it again gives it back.
+    bool rounded = false;
+    Arithmetic how = Arithmetic::TenDigits; // of its shares
+    // The size that pays all of a booked amount. It equals no number where nobody has said it.
+    double whole_size = std::numeric_limits<double>::quiet_NaN();
+
+    // A fee as it is booked, and the size it is for, with the count of that size. A size
+    // too small to be counted pays nothing, and one too big has no share, so neither pays
+    // all of it.
+    static CommissionBasis booked(double fee, double size, double units, Arithmetic how) noexcept {
+        CommissionBasis basis{fee, units, true, how};
+        if (units != 0.0 && std::isfinite(units)) basis.whole_size = size;
+        return basis;
+    }
 
     // Both counts use the same binary scale, even below one quantity unit.
     // An order of units below zero counts them so, and its lots add up to it.
-    double share_for_count(double units) const noexcept {
+    double whole() const noexcept {
         constexpr double least = 1.0 / quantity_block;
-        const double whole = count < 0 ? std::min(-least, count) : std::max(least, count);
-        return rounded_money((units / whole) * amount);
+        return count < 0 ? std::min(-least, count) : std::max(least, count);
     }
 
-    // Each lot gets a rounded share of the order. For an opening this
-    // share and its original count are the basis for every later cut.
-    CommissionBasis portion(double size) const noexcept {
+    double share_for_count(double units) const noexcept {
+        count_work(&TradeWork::shares);
+        const double part = units / whole();
+        if (rounded && part == 1) return amount;
+        return rounded_by(part * amount, how);
+    }
+
+    // Each lot gets a share of the order. For an opening this share and its
+    // original count are the basis for every later cut. A share that is not
+    // rounded goes by the sizes: the quotient of their counts can end in
+    // another last bit. The whole keeps the amount. Most orders are one lot, and
+    // most lots close whole: nothing is divided then, and nothing is called.
+    [[gnu::always_inline]] CommissionBasis portion(double size) const noexcept {
+        return size == whole_size ? *this : divided(size);
+    }
+
+    // The share of a size that doesn't pay all of it.
+    [[gnu::noinline]] CommissionBasis divided(double size) const noexcept {
         const double units = scaled_quantity_count(size);
-        return {share_for_count(units), units};
+        if (how != Arithmetic::Plain || units == count)
+            return booked(share_for_count(units), size, units, how);
+        count_work(&TradeWork::shares);
+        return booked(amount * (size / (whole() * quantity_block / counts_in_unit)), size, units, how);
     }
 };
 
-inline CommissionBasis commission_basis(double whole, double all) noexcept {
-    return {whole, scaled_quantity_count(all)};
+inline CommissionBasis commission_basis(double whole, double all,
+                                        Arithmetic how = Arithmetic::TenDigits) noexcept {
+    return {whole, scaled_quantity_count(all), false, how};
 }
 
 inline double commission_share(CommissionBasis basis, double part) noexcept {
@@ -392,6 +525,8 @@ inline double commission_share(CommissionBasis basis, double part) noexcept {
     // A positive sign on the ratio preserves either sign of a zero fee.
     if (basis.amount == 0.0 && !std::signbit(part) && part <= 0x1p990)
         return basis.amount;
+    // No units pay nothing. The sign is that of the division.
+    if (part == 0.0) return (basis.count < 0 ? -part : part) * basis.amount;
     return basis.portion(part).amount;
 }
 
@@ -402,21 +537,28 @@ inline double released_entry_fee(CommissionBasis basis, double before, double af
     return commission_share(basis, before) - commission_share(basis, after);
 }
 
-inline double after_fees(double gross, double entry, double exit) noexcept {
-    return gross - entry - exit;
+// Two rounded fees leave the result one by one. Plain ones are one sum, the
+// one that the trade shows as its fee.
+inline double after_fees(double gross, double entry, double exit,
+                         Arithmetic how = Arithmetic::TenDigits) noexcept {
+    return how == Arithmetic::Plain ? gross - (entry + exit) : gross - entry - exit;
 }
 
 struct Reduce { double units; };
-struct BookSteps;
 
 // Excursions are nonnegative magnitudes. The opening fee was paid before
 // either extreme; the closing fee belongs only to the realized result.
-inline double runup_after_fee(double gain, double unit_fee, double units) noexcept {
-    return std::max(rounded_money((gain - unit_fee) * units), 0.0);
+// `gain` and `loss` are those of one unit. The result is worked out for `each`
+// units, which bear `fee`, and taken as often as the trade holds them. The
+// size of `each` decides on which side of a half the last digit falls.
+inline double runup_after_fee(double gain, double fee, double units,
+                              Arithmetic how = Arithmetic::TenDigits, double each = 1) noexcept {
+    return std::max(rounded_by((gain * each - fee) * (units / each), how), 0.0);
 }
 
-inline double drawdown_after_fee(double loss, double unit_fee, double units) noexcept {
-    return std::max(rounded_money((loss + unit_fee) * units), 0.0);
+inline double drawdown_after_fee(double loss, double fee, double units,
+                                 Arithmetic how = Arithmetic::TenDigits, double each = 1) noexcept {
+    return std::max(rounded_by((loss * each + fee) * (units / each), how), 0.0);
 }
 
 // One signed amount. Keep the rounding error of an addition so that closing
@@ -436,29 +578,6 @@ struct Transact {
     double opening_magnitude(double remaining) const noexcept {
         return std::max(0.0, remaining + (signed_units < 0.0 ? -roundoff : roundoff));
     }
-};
-
-// A pure quantity transition. The plan has no identity, queue lifetime,
-// accounting, policy or validity promise; callers apply it synchronously to
-// the authoritative position after their own preconditions pass.
-class Plan {
-public:
-    double before() const noexcept { return before_; }
-    double after() const noexcept { return after_; }
-    double close_units() const noexcept { return close_units_; }
-    double open_units() const noexcept { return open_units_; }
-    bool no_effect() const noexcept { return before_ == after_; }
-
-private:
-    friend std::optional<Plan> plan(double, Reduce, BookSteps) noexcept;
-    friend std::optional<Plan> plan(double, Transact, BookSteps) noexcept;
-    Plan(double before, double after, double close_units, double open_units) noexcept
-        : before_(before), after_(after), close_units_(close_units),
-          open_units_(open_units) {}
-    const double before_;
-    const double after_;
-    const double close_units_;
-    const double open_units_;
 };
 
 inline bool finite(double value) noexcept { return std::isfinite(value); }
@@ -489,16 +608,6 @@ struct UnitCost {
     double units(double budget) const noexcept { return bare == 0.0 ? 0.0 : budget / total; }
 };
 
-inline std::optional<Plan> plan(double position, Reduce request, double step = 0.0) noexcept;
-inline std::optional<Plan> plan(double position, Transact request, double step = 0.0) noexcept;
-
-// Admission and maintenance read the price selected for settlement. A fill
-// observation already includes any price improvement or market slippage.
-template<class Fill>
-inline double booked_fill_price(const Fill& fill) noexcept {
-    return fill.resolved_price;
-}
-
 // Build both prices from one half-up tick index. Adding a floating-point
 // price offset to the mark can put the quote on the wrong side of a tie.
 struct TickQuote {
@@ -510,9 +619,26 @@ inline double tick_index(double value, double tick) noexcept {
     return tick == 0.0 ? value : std::floor(value / tick + 0.5);
 }
 
-// The price a tick index stands for; the inverse of tick_index.
-inline double tick_price(double index, double tick) noexcept {
-    return tick == 0.0 ? index : index * tick;
+// The tick on which a price of the chart counts. The price goes to its nearest unit first, a half
+// away from zero, and that unit to its nearest tick, a half up. Without a unit it goes to its
+// tick at once, a half up.
+inline double print_index(double price, double tick, double unit) noexcept {
+    if (!(unit > 0.0 && unit <= tick)) return tick_index(price, tick);
+    const double units = std::round(price / unit) + 0.0; // clears the minus sign of a zero
+    return unit == tick ? units : std::floor(units / std::round(tick / unit) + 0.5);
+}
+
+// The farthest that a price of the chart lies from its tick.
+inline double print_reach(double tick, double unit) noexcept {
+    return (unit > 0.0 && unit < tick ? tick + unit : tick) / 2;
+}
+
+// The price a tick index stands for; the inverse of tick_index. The chart counts a price in its
+// units, so with a unit a tick of several is written as they are: 2,001 ticks of 0.05 are 10,005
+// times 0.01. The two products can differ in the last bit.
+inline double tick_price(double index, double tick, double unit = 0.0) noexcept {
+    if (tick == 0.0) return index;
+    return unit > 0.0 && unit < tick ? index * std::round(tick / unit) * unit : index * tick;
 }
 
 // A buy needs a lower tick, a sale a higher one. Equality is enough.
@@ -520,106 +646,32 @@ inline double limit_tick(double level, double direction, double depth) noexcept 
     return level - direction * depth;
 }
 
-// Mark-only callers can discard the slipped price, including its addition.
-[[gnu::always_inline]] inline TickQuote nearest_tick(double value, double tick, double signed_slippage) noexcept {
+// Mark-only callers can discard the slipped price, including its addition. The unit is the
+// price step that the symbol declares, 0 if it declares none.
+[[gnu::always_inline]] inline TickQuote nearest_tick(double value, double tick, double signed_slippage,
+                                                     double unit = 0.0) noexcept {
     if (!finite(value) || !finite(tick) || !(tick > 0.0)) return {value, value};
-    const double ticks = tick_index(value, tick);
-    return {ticks * tick, (ticks + signed_slippage) * tick};
+    const double ticks = print_index(value, tick, unit);
+    return {tick_price(ticks, tick, unit), tick_price(ticks + signed_slippage, tick, unit)};
 }
 
 // Openings and margin calls use the same price limit. The quantity has already
-// been chosen; a step cannot change either money round.
-inline double opening_price_limit(double funds, double units, double rate) noexcept {
-    return money_round(money_round(funds / rate) / units);
+// been chosen; a step cannot change either money round. A limit below zero is
+// none, so a price above zero passes as well.
+inline double opening_price_limit(double funds, double units, double rate,
+                                  Arithmetic how = Arithmetic::TenDigits) noexcept {
+    const double limit = rounded_by(rounded_by(funds / rate, how) / units, how);
+    return limit < 0.0 ? std::numeric_limits<double>::infinity() : limit;
 }
-
-inline double money_short(double available, double need, std::optional<double>) noexcept {
-    return need - available;
-}
-
-// Round the requirement, then the difference. The equity
-// itself is the same unrounded mark used at admission.
-inline double margin_shortfall(double required, double equity) noexcept {
-    return money_round(money_round(required) - equity);
-}
-
-// Only a positive difference can trigger a call. Rounding preserves sign,
-// so a surplus never needs the second round when sizing a call.
-inline double positive_margin_shortfall(double required, double equity) noexcept {
-    const double difference = money_round(required) - equity;
-    return difference > 0.0 ? money_round(difference) : 0.0;
-}
-
-// Price one unit in account money before applying the margin fraction.
-inline double margin_per_unit(double price, double point_value, double fx, double fraction) noexcept {
-    return price * point_value * fx * fraction;
-}
-
-inline bool price_fits(double equity, double units, double rate, double price,
-                       std::optional<double> step) noexcept {
-    if (!(rate > 0.0) || !finite(units) || !(units > 0.0) || !finite(price)) return true;
-    return !(money_short(opening_price_limit(equity, units, rate), price, step) > 0.0);
-}
-
-template<class Money>
-inline bool opening_fits(double units, double price, double point_value, double fx,
-                         double rate, double send_close_equity, Money money) noexcept {
-    return !(rate > 0.0) || money(std::abs(units) * price * point_value * fx * rate)
-        <= money(send_close_equity);
-}
-
-inline bool opening_fits(double units, double price, double point_value, double fx,
-                         double rate, double send_close_equity) noexcept {
-    return opening_fits(units, price, point_value, fx, rate, send_close_equity,
-                        [](double amount) { return amount; });
-}
-
-// The projection splits the transaction. The margin covers the opening part and the units already held on its side.
-struct SubmitFunds {
-    double mark, long_scale, short_scale, equity, slipped;
-
-    SubmitFunds(TickQuote quote, double point_value, double fx,
-                double long_rate, double short_rate, double funds) noexcept
-        : mark(quote.mark), long_scale(point_value * fx * long_rate),
-          short_scale(point_value * fx * short_rate), equity(funds), slipped(quote.slipped) {}
-
-    SubmitFunds(double price, double point_value, double fx,
-                double long_rate, double short_rate, double funds) noexcept
-        : SubmitFunds({price, price}, point_value, fx, long_rate, short_rate, funds) {}
-
-    double required(double live, double opening) const noexcept {
-        if (opening == 0.0) return 0.0;
-        const double held = std::max(0.0, opening > 0.0 ? live : -live);
-        const double scale = opening > 0.0 ? long_scale : short_scale;
-        return (held + std::abs(opening)) * scale * mark;
-    }
-
-    // Only the opening is priced at the order's quote. Value lots already
-    // held on its side at the send mark, without rounding their cost.
-    double opening_equity(double live, Transact flow) const noexcept {
-        const double held = flow.signed_units > 0.0 ? std::max(0.0, live) : std::min(0.0, live);
-        return equity - required(0.0, held);
-    }
-
-    // A money shortfall reduces the transaction to its signed close.
-    Transact admit(const Plan& change, Transact flow, double margin,
-                   std::optional<double> grid = std::nullopt) const noexcept;
-
-    Transact admit(double held, Transact flow,
-                   std::optional<double> grid = std::nullopt) const noexcept {
-        const auto change = plan(held, flow, grid.value_or(0.0));
-        if (!change) return {0.0};
-        return admit(*change, flow, required(held, change->open_units()), grid);
-    }
-};
 
 // The book and an order can spell the same number of steps differently.
 // Count before comparing them. The caller supplies the declared step.
 inline double held_step_count(double units, double step) noexcept {
-    return std::round(std::abs(units) / step);
+    return money_detail::nearest_whole(std::abs(units) / step);
 }
 
 inline double asked_step_count(double units, const SizeStep& step, double* covering = nullptr) noexcept;
+inline std::optional<std::int64_t> grid_count(double q, double step) noexcept;
 
 // Cut the decimal restore just like a requested size, before multiplying.
 inline double shortfall_steps(double restore, const SizeStep& step, double multiple,
@@ -630,97 +682,214 @@ inline double shortfall_steps(double restore, const SizeStep& step, double multi
     return multiple * (std::isfinite(count) ? count : restore / step);
 }
 
-// Multiply the whole steps, but cover any fraction left over.
-// A shortage below one step still calls for one whole unit.
-inline double margin_steps(double restore, const SizeStep& step, double multiple) noexcept {
+// Multiply the whole steps, but cover any fraction left over. A shortage below
+// one step calls for one whole unit, and for all that is held where a step is
+// larger than that. Without whole_unit the multiple of the shortage is cut to
+// whole steps. That can be none.
+inline double margin_steps(double restore, const SizeStep& step, double multiple,
+                           bool whole_unit = true) noexcept {
+    if (!whole_unit) {
+        const double units = std::abs(restore * multiple);
+        if (!std::isfinite(units)) return units;
+        // A size on the grid keeps its count, even one last bit short of it.
+        const auto count = grid_count(units, step);
+        return count ? static_cast<double>(*count) : asked_step_count(units, step);
+    }
     double covering = 0.0;
     const double steps = shortfall_steps(restore, step, multiple, &covering);
-    if (steps == 0.0) return std::max(1.0, held_step_count(1.0, step));
+    // The caller limits a count without an end to what is held.
+    if (steps == 0.0) return step > 1.0 ? std::numeric_limits<double>::infinity()
+                                        : std::max(1.0, held_step_count(1.0, step));
     return std::max(steps, covering);
 }
 
-// The same binary64 grid test governs submission and the cut at settlement.
-inline bool on_quantity_grid(double q, double step) noexcept {
-    if (!std::isfinite(q) || !std::isfinite(step) || step <= 0.0) return false;
+// How far apart may two numbers lie that would be the same without rounding? Four last bits of
+// the larger one. A rounding moves the number it makes by half of a last bit at most, and a
+// rounded factor or divisor moves the result by less than one. The product or quotient of two
+// written numbers has two of those and is rounded itself. A count times the step has one, and
+// is rounded, too. Together that is less than 2 + 1/2 + 1 + 1/2. A longer way to a number, or
+// the difference of two large ones, can end farther away.
+inline double last_bits(double larger) noexcept { return 4 * money_detail::gap_above(larger); }
+
+// The whole steps of a size on the grid, zero for any other. The same
+// binary64 grid test governs submission and the cut at settlement.
+inline double steps_on_grid(double q, double step) noexcept {
+    if (!std::isfinite(q) || !std::isfinite(step) || step <= 0.0) return 0;
     const double abs_q = std::abs(q);
     const double n = held_step_count(abs_q, step);
-    if (!std::isfinite(n) || n < 1.0 || n > 0x1p53) return false;
+    if (!std::isfinite(n) || n < 1.0 || n > 0x1p53) return 0;
     const double g = n * step;
-    if (!std::isfinite(g)) return false;
+    if (!std::isfinite(g)) return 0;
     const double err = std::abs(abs_q - g);
     const double span = std::max(abs_q, std::abs(g));
-    const double ulp = std::nextafter(span, std::numeric_limits<double>::infinity()) - span;
-    const double ulp_bound = 4.0 * ulp;
+    const double ulp_bound = last_bits(span);
     const double half_step = step / 2.0;
     if (!std::isfinite(err) || !std::isfinite(ulp_bound) || !std::isfinite(half_step))
-        return false;
-    return err <= ulp_bound && err < half_step;
+        return 0;
+    return err <= ulp_bound && err < half_step ? n : 0;
 }
 
-inline double step_units(double count, const SizeStep& step) noexcept {
-    // Report to the nearest 1e-8 unit, decimal halves going up. The
-    // book itself spends the original count of declared steps.
-    if (!step || !count) return 0;
-    const auto& scale = step.decimal();
-    long double printed = static_cast<long double>(count) * scale.digits;
-    for (int p = scale.power; p < -8; ++p) printed /= 10;
-    for (int p = -8; p < scale.power; ++p) printed *= 10;
-    return static_cast<double>(std::round(printed)) * quantity_unit;
-}
+inline bool on_quantity_grid(double q, double step) noexcept { return steps_on_grid(q, step) != 0; }
 
 inline constexpr std::int64_t max_exact_steps = std::int64_t{1} << 53;
 
+// So many 0.00000001 as the double next to their decimal, or so many of a larger
+// part, a power of ten of which make one unit. Up to 2^53 a double holds the count,
+// and one division gives it. Past that the whole units are so large that what the
+// rest loses in its own division never moves the sum.
+template<class Count>
+double decimal_units(Count count, std::int64_t parts = counts_in_unit) noexcept {
+    const auto unit = static_cast<double>(parts);
+    if (count > max_exact_steps || count < -max_exact_steps)
+        return static_cast<double>(count / parts) + static_cast<double>(count % parts) / unit;
+    return static_cast<double>(count) / unit;
+}
+
+// The product of two whole numbers of 64 bits.
+__extension__ typedef __int128 WholeProduct;
+
+// So many steps of one size in steps of another, to the nearest whole number, a half away
+// from zero. It comes from whole numbers, so every machine has the same answer: a double
+// with a fraction is one of them over a power of two. Without a value the way there needs
+// more digits than any count of a book has.
+inline std::optional<WholeProduct> steps_in(double count, const SizeDecimal& from,
+                                            const SizeDecimal& to) noexcept {
+    // Up to here there is room for one more digit.
+    constexpr auto room = WholeProduct{1} << 123;
+    double size = std::abs(count);
+    if (!(size < 0x1p123)) return std::nullopt;
+    WholeProduct parts = to.digits;
+    for (; size != std::floor(size); size *= 2) {
+        if (parts > room) return 0; // far below one step
+        parts *= 2;
+    }
+    auto whole = static_cast<WholeProduct>(size);
+    if (!whole) return 0;
+    if (whole > room / from.digits) return std::nullopt;
+    whole *= from.digits;
+    for (int p = to.power; p < from.power; ++p) {
+        if (whole > room) return std::nullopt;
+        whole *= 10;
+    }
+    for (int p = from.power; p < to.power; ++p) {
+        if (parts > room) return 0;
+        parts *= 10;
+    }
+    whole = (whole + parts / 2) / parts;
+    return count < 0 ? -whole : whole;
+}
+
+// Report to the nearest 1e-8 unit, decimal halves going up. The
+// book itself spends the original count of declared steps.
+template<class Count>
+[[gnu::noinline]] double wide_step_units(Count count, const SizeStep& step) noexcept {
+    const auto& scale = step.decimal();
+    if (!scale.digits || !count) return 0; // a step that is none has no digits
+    const bool plain = step.arithmetic() == Arithmetic::Plain;
+    const double steps = static_cast<double>(count);
+    // A double would not hold every large count. A whole number has its decimal, and the
+    // double next to it is the size that a program named for so many steps.
+    if constexpr (std::is_integral_v<Count>)
+        if (scale.power >= -8 && scale.power <= 22) {
+            const auto ten = money_detail::powers[static_cast<std::size_t>(std::abs(scale.power))];
+            const auto whole = WholeProduct{count} * scale.digits;
+            return scale.power < 0 ? decimal_units(whole, static_cast<std::int64_t>(ten))
+                                   : static_cast<double>(whole) * ten;
+        }
+    if (TradeWork::active) ++TradeWork::active->wide_units;
+    const auto whole = steps_in(steps, scale, {1, -8});
+    if (!whole) return steps * step;
+    const auto counted = static_cast<std::int64_t>(*whole);
+    if (plain && counted == *whole) return decimal_units(counted);
+    const double smallest = std::copysign(static_cast<double>(*whole), steps); // also of a zero
+    return plain ? smallest / counts_in_unit : smallest * quantity_unit;
+}
+
+// Whole steps of whole 1e-8 units have no fraction to round, and every
+// product below 2^53 is exact in binary64. A count or a step past that
+// has its product past it too. Past it a count that comes as a double goes by
+// whole numbers of 128 bits. The product stands in the caller.
+template<class Count>
+[[gnu::always_inline]] inline double step_units(Count count, const SizeStep& step) noexcept {
+    if constexpr (std::is_integral_v<Count>) {
+        const double units = static_cast<double>(count) * step.smallest();
+        if (std::abs(units) < 0x1p53)
+            return step.arithmetic() == Arithmetic::Plain ? units / counts_in_unit : units * quantity_unit;
+    } else if (std::abs(count * step.smallest()) < 0x1p53
+               && static_cast<double>(static_cast<std::int64_t>(count)) == count) {
+        return step_units(static_cast<std::int64_t>(count), step);
+    }
+    return wide_step_units(count, step);
+}
+
 inline std::optional<std::int64_t> grid_count(double q, double step) noexcept {
-    if (!on_quantity_grid(q, step)) return std::nullopt;
-    return static_cast<std::int64_t>(held_step_count(q, step));
+    const double count = steps_on_grid(q, step);
+    if (count == 0) return std::nullopt;
+    return static_cast<std::int64_t>(count);
 }
 
-inline int compare_quantity(double left, double right, double step) noexcept {
-    // Without a declared step, compare the whole units held by the book.
-    if (step == 0) step = quantity_unit;
-    const auto a = grid_count(left, step);
-    const auto b = grid_count(right, step);
-    if (a && b) return (*a > *b) - (*a < *b);
-    return (left > right) - (left < right);
+// The same for a step that says what its counts read as: on its grid lies every
+// size that reads as a count, however large.
+inline double steps_on_grid(double q, const SizeStep& step) noexcept;
+
+inline bool on_quantity_grid(double q, const SizeStep& step) noexcept {
+    return steps_on_grid(q, step) != 0;
 }
 
-// Can a reduction still make progress at this FIFO prefix in binary64?
-// This is a refusal check, not a conversion of the prefix to book steps.
-inline bool can_charge(double prefix, double lot, double requested, double tolerance) noexcept {
-    const double rest = requested - prefix;
-    if (prefix != 0 && rest <= tolerance && lot > tolerance) return true;
-    const double part = lot - rest > tolerance ? rest : lot;
-    const double next = prefix + part;
-    if (!std::isfinite(next) || lot - part == lot || (next == part && prefix > tolerance)) return false;
-    return lot <= tolerance || (next != prefix && (rest < lot || requested - next != rest));
+inline std::optional<std::int64_t> grid_count(double q, const SizeStep& step) noexcept {
+    const double count = steps_on_grid(q, step);
+    if (count == 0) return std::nullopt;
+    return static_cast<std::int64_t>(count);
 }
 
-// Rule 21b: count whole restore steps before applying the multiple.
-inline double margin_units(double restore, std::optional<double> quantity_step,
-                           double multiple) noexcept {
-    // An overflowing restore stays unbounded until capped by the book.
-    if (!finite(restore)) return restore;
-    const SizeStep step = quantity_step.value_or(quantity_unit);
-    return step_units(margin_steps(restore, step, multiple), step);
+// Is this a whole number of steps, as far as a double can tell? Past 2^53 steps
+// the doubles stand more than a step apart, so none lies between two.
+inline bool whole_in(double q, const SizeStep& step) noexcept {
+    return on_quantity_grid(q, step)
+        || (step > 0.0 && std::isfinite(q) && held_step_count(std::abs(q), step) > max_exact_steps);
 }
 
-// A book has a step count only if every lot has one. This local sum is
-// reversible: a margin check can see a whole-step book again as soon as
-// the last fractional lot leaves, even partway through a single fill.
+// Is a size less than another (-1), the same (0) or more (1)? A program can work out a size
+// in another way than the book counts it. So two sizes are the same when they are less than
+// one unit of 0.00000001 apart, or less than four last bits of the larger one. What is less
+// than one unit is none here, as in the book.
+inline int compare_quantity(double left, double right) noexcept {
+    // Equal numbers have equal counts.
+    if (left == right) return 0;
+    const auto units = [](double& size) {
+        auto count = grid_count(size, quantity_unit);
+        if (!count && std::abs(size) < quantity_unit) {
+            size = 0;
+            count = 0;
+        }
+        return count;
+    };
+    const auto a = units(left);
+    const auto b = units(right);
+    // Two whole counts are told apart by these: as doubles they can lie a little closer.
+    const double apart = a && b ? static_cast<double>(*a - *b) : (left - right) / quantity_unit;
+    const double span = std::max(std::abs(left), std::abs(right));
+    const double least = std::max(1.0, last_bits(span) / quantity_unit);
+    return (apart >= least) - (apart <= -least);
+}
+
+// A book has a step count only if every lot has one.
 struct BookSteps {
-    double grid = 0.0;
+    SizeStep grid;
     double count = 0.0;
     std::size_t fractional = 0;
 
-    double step() const noexcept { return fractional == 0 ? grid : 0.0; }
+    double step() const noexcept { return fractional == 0 ? static_cast<double>(grid) : 0.0; }
 
-    static BookSteps single(double units, double step) noexcept {
+    static BookSteps single(double units, const SizeStep& step) noexcept {
         if (!(step > 0.0)) return {};
-        if (!on_quantity_grid(units, step)) return {step, 0.0, 1};
-        return {step, held_step_count(units, step)};
+        const double whole = steps_on_grid(units, step);
+        return {step, whole, whole == 0};
     }
 
     void add(double units) noexcept {
+        if (!(grid > 0.0)) return; // without a step there is nothing to count
+        count_work(&TradeWork::step_counts);
         const auto lot = single(units, grid);
         if (count <= max_exact_steps) {
             const auto total = static_cast<std::int64_t>(count) + static_cast<std::int64_t>(lot.count);
@@ -730,38 +899,9 @@ struct BookSteps {
         fractional += lot.fractional;
     }
 
-    void remove(double units) noexcept {
-        const auto lot = single(units, grid);
-        count -= lot.count;
-        fractional -= lot.fractional;
-    }
-
-    template<class Lots, class Member>
-    static BookSteps from(const Lots& lots, double step, Member member) {
-        BookSteps book{step};
-        if (!(step > 0.0)) return {};
-        for (const auto& lot : lots)
-            if (member(lot)) book.add(lot.qty);
-        return book;
-    }
-
-    template<class Lots>
-    static BookSteps from(const Lots& lots, double step) {
-        return from(lots, step, [](const auto&) { return true; });
-    }
-
     // A whole book is published from its count, not a sum of printed sizes.
     double units(double sum) const noexcept {
         return step() > 0 && std::isfinite(count) ? std::copysign(step_units(count, grid), sum) : sum;
-    }
-
-    // A projection has movements but no new lots yet. Start from the
-    // live book's signed count, keeping an exact book exact.
-    BookSteps projected(double live, double position) const noexcept {
-        if (!(step() > 0.0) || position == live) return *this;
-        const double change = position - live;
-        return {grid, std::abs(std::copysign(count, live)
-                              + std::copysign(held_step_count(change, grid), change))};
     }
 };
 
@@ -776,71 +916,64 @@ inline std::optional<std::int64_t> whole_steps(double units, const SizeStep& ste
     return SizeDecimal(magnitude).whole<std::int64_t>(step.decimal(), nullptr, covering);
 }
 
+// From about 2^51 steps on, the double next to a count's decimal can stand half a
+// step beside the product of count and step, too far for the test of a bare step.
+inline double steps_on_grid(double q, const SizeStep& step) noexcept {
+    const double size = std::abs(q);
+    if (step.arithmetic() == Arithmetic::Plain && size >= step * 0x1p51) {
+        const auto whole = whole_steps(size, step);
+        if (whole && *whole > 0 && *whole <= max_exact_steps && step_units(*whole, step) == size)
+            return static_cast<double>(*whole);
+    }
+    return steps_on_grid(q, static_cast<double>(step));
+}
+
 inline double asked_step_count(double units, const SizeStep& step, double* covering) noexcept {
     const auto count = whole_steps(units, step, covering);
     return count ? static_cast<double>(*count) : std::numeric_limits<double>::infinity();
 }
 
-// Spend an order against one holding or against successive FIFO lots.
-// Positive steps belong to the order, negative steps to the surviving lot.
-// A whole lot keeps its booked quantity. The cut charges the order exactly.
-// A book off the grid supplies a zero step, so the order is spent exactly.
-class StepBalance {
-public:
-    StepBalance(double requested, double step) noexcept
-        : step_(on_quantity_grid(requested, step) ? step : 0.0),
-          left_(counted() ? held_step_count(requested, step_) : 0.0) {}
-
-    bool counted() const noexcept { return step_ > 0.0; }
-    double step() const noexcept { return step_; }
-    void exact() noexcept { step_ = 0.0; left_ = 0.0; }
-    bool unspent() const noexcept { return left_ > 0.0; }
-    double remaining() const noexcept { return step_units(std::max(0.0, left_), step_); }
-    // Subtraction in units belongs only to an unstepped book.
-    static double uncharged(double requested, double closed) noexcept {
-        return std::max(0.0, requested - closed);
+// The whole steps in `part` out of `whole` of a count of steps, exactly as the two
+// doubles have it. The one for 33.3 lies a little below 33.3, so 33.3 out of 100 of
+// 10,000 steps is 3,329. It comes from whole numbers, so every machine has the same
+// answer. Without a value the share has more steps than a book counts.
+inline std::optional<std::int64_t> share_steps(std::int64_t steps, double part, double whole) noexcept {
+    if (steps <= 0 || !(part > 0)) return 0;
+    if (!std::isfinite(part)) return std::nullopt;
+    // Each double is a whole number of 53 bits times a power of two.
+    int up = 0, down = 0;
+    const double share = std::frexp(part, &up), all = std::frexp(whole, &down);
+    auto product = WholeProduct{steps} * static_cast<std::int64_t>(share * 0x1p53);
+    for (; up > down; --up) {
+        // Divided by 53 bits this is still more than a book counts.
+        if (product >> 116) return std::nullopt;
+        product *= 2;
     }
-    double kept() const noexcept {
-        return left_ < 0.0 ? step_units(-left_, step_) : 0.0;
-    }
+    const auto count = (product >> std::min(down - up, 127)) / static_cast<std::int64_t>(all * 0x1p53);
+    if (count > std::numeric_limits<std::int64_t>::max()) return std::nullopt;
+    return static_cast<std::int64_t>(count);
+}
 
-    double take(double held, double steps, double requested, double& closed) noexcept {
-        if (!std::isfinite(steps)) return 0;
-        const auto before = static_cast<std::int64_t>(left_);
-        left_ = static_cast<double>(before - static_cast<std::int64_t>(steps));
-        const double amount = left_ < 0.0 ? step_units(before, step_) : held;
-        const auto asked = static_cast<std::int64_t>(held_step_count(requested, step_));
-        closed = unspent() ? step_units(asked - static_cast<std::int64_t>(left_), step_) : requested;
-        return amount;
-    }
-
-    double take(double held, double requested, double& closed) noexcept {
-        return take(held, held_step_count(held, step_), requested, closed);
-    }
-
-    void spend(double units) noexcept {
-        const auto delta = static_cast<std::int64_t>(held_step_count(units, step_));
-        left_ = static_cast<double>(static_cast<std::int64_t>(left_) - delta);
-    }
-
+// Takes one size from another or adds two: in whole steps where both are on the grid, as they
+// are where one is not.
+struct StepBalance {
     // Both operands are order quantities here. An exact deduction must
     // never be rounded just because the other order is on the grid.
-    static bool count_pair(double first, double second, double step) noexcept {
+    static bool count_pair(double first, double second, const SizeStep& step) noexcept {
         return on_quantity_grid(first, step) && on_quantity_grid(second, step);
     }
 
-    static double difference(double before, double deduct, BookSteps book) noexcept {
-        const double step = book.step();
-        const auto taken = grid_count(deduct, step);
+    static double difference(double before, double deduct, const BookSteps& book) noexcept {
+        const auto taken = book.fractional ? std::nullopt : grid_count(deduct, book.grid);
         if (!taken || !std::isfinite(book.count)) return before - deduct;
-        return step_units(std::max<std::int64_t>(0, static_cast<std::int64_t>(book.count) - *taken), step);
+        return step_units(std::max<std::int64_t>(0, static_cast<std::int64_t>(book.count) - *taken), book.grid);
     }
 
-    static double difference(double before, double deduct, double step) noexcept {
+    static double difference(double before, double deduct, const SizeStep& step) noexcept {
         return difference(before, deduct, BookSteps::single(before, step));
     }
 
-    static double sum(double first, double second, double step) noexcept {
+    static double sum(double first, double second, const SizeStep& step) noexcept {
         const auto a = grid_count(first, step);
         const auto b = grid_count(second, step);
         if (!a || !b) return first + second;
@@ -850,125 +983,6 @@ public:
         // (BookSteps::add): an infinite total would refuse a finite fill.
         return total > max_exact_steps ? first + second : step_units(total, step);
     }
-
-private:
-    double step_, left_;
 };
-
-inline std::optional<Plan> plan(double signed_position, Reduce request, BookSteps book) noexcept {
-    if (!finite(signed_position) || !finite(request.units) || request.units < 0.0)
-        return std::nullopt;
-    const double exposure = std::abs(signed_position);
-    const double close = std::min(request.units, exposure);
-    const double signed_close = signed_position > 0.0 ? -close
-                              : signed_position < 0.0 ? close : 0.0;
-    // Keep the representability check even when the split uses steps.
-    const double after = signed_position + signed_close;
-    if (!finite(after) || !finite(close) || !finite(signed_close))
-        return std::nullopt;
-    if (request.units > 0.0 && signed_position != 0.0 && after == signed_position)
-        return std::nullopt;
-    StepBalance balance(request.units, std::isfinite(book.count) ? book.step() : 0.0);
-    if (balance.counted()) {
-        double charged = 0.0;
-        balance.take(book.units(exposure), book.count, request.units, charged);
-        return Plan(signed_position, std::copysign(balance.kept(), signed_position), charged, 0.0);
-    }
-    return Plan(signed_position, after, close, 0.0);
-}
-
-inline std::optional<Plan> plan(double signed_position, Transact request, BookSteps book) noexcept {
-    if (!finite(signed_position) || !finite(request.signed_units))
-        return std::nullopt;
-    const double total = signed_position + request.signed_units;
-    const double after = request.roundoff == 0.0 ? total : total + request.roundoff;
-    if (!finite(after)) return std::nullopt;
-    if (request.signed_units != 0.0 && after == signed_position)
-        return std::nullopt; // nonzero request was absorbed by binary64
-
-    double close = 0.0;
-    double open = request.signed_units;
-    if (signed_position != 0.0 && request.signed_units != 0.0
-        && ((signed_position > 0.0) != (request.signed_units > 0.0))) {
-        const double units = std::abs(request.signed_units);
-        StepBalance balance(units, std::isfinite(book.count) ? book.step() : 0.0);
-        if (balance.counted()) {
-            balance.take(std::abs(signed_position), book.count, units, close);
-            open = std::copysign(balance.remaining(), request.signed_units);
-            return Plan(signed_position, open + std::copysign(balance.kept(), signed_position),
-                        close, open);
-        }
-        close = std::min(std::abs(signed_position), units);
-        const double remaining = close < std::abs(signed_position) ? 0.0
-            : request.opening_magnitude(units - close);
-        open = request.signed_units < 0.0 ? -remaining : remaining;
-    }
-    if (!finite(close) || close < 0.0 || !finite(open)) return std::nullopt;
-    return Plan(signed_position, after, close, open);
-}
-
-inline std::optional<Plan> plan(double position, Reduce request, double step) noexcept {
-    return plan(position, request, BookSteps::single(position, step));
-}
-
-inline std::optional<Plan> plan(double position, Transact request, double step) noexcept {
-    return plan(position, request, BookSteps::single(position, step));
-}
-
-inline double share_step_count(double units, double step) noexcept {
-    return std::max(1.0, asked_step_count(units, step));
-}
-
-// rate must be positive; the run spec rejects zero
-struct MaintenanceTerms {
-    double rate, multiple;
-
-    bool fits(double equity, double left, double point_value, double fx, double price,
-              std::optional<double> grid) const noexcept {
-        return price_fits(equity, std::abs(left), point_value * fx * rate, price, grid);
-    }
-
-    double slice(double held, double mark, double point_value, double fx,
-                 double equity, std::optional<double> quantity_step) const noexcept {
-        return requested(held, mark, point_value, fx, equity, quantity_step);
-    }
-
-    // The amount can wait through other fills. Only the order, when
-    // made, is limited to the book it will reduce.
-    double requested(double held, double mark, double point_value, double fx,
-                     double equity, std::optional<double> quantity_step) const noexcept {
-        const double unit_margin = margin_per_unit(mark, point_value, fx, rate);
-        if (!(rate > 0.0) || !finite(unit_margin) || !finite(held) || !held || !finite(equity))
-            return 0.0;
-        // The price keeps its sign in the requirement. Only the number of units is unsigned.
-        const double required = std::abs(held) * mark * point_value * fx * rate;
-        const double shortfall = positive_margin_shortfall(required, equity);
-        if (!(shortfall > 0.0)) return 0.0;
-        return margin_units(std::abs(shortfall / unit_margin), quantity_step, multiple);
-    }
-
-    double slice(double held, double mark, double point_value, double fx,
-                 double equity, std::optional<double> quantity_step, BookSteps book) const noexcept {
-        const double units = requested(held, mark, point_value, fx, equity, quantity_step);
-        if (units == 0.0) return 0.0;
-        const double available = book.units(std::abs(held));
-        return std::min(available, units);
-    }
-
-    // Older callers can supply equity at a different mark. The execution
-    // price cannot change a quantity already fixed by the check.
-    double slice(double held, double mark, double point_value, double fx,
-                 double equity, double equity_mark, double /*call_price*/,
-                 std::optional<double> quantity_step) const noexcept {
-        const double marked = equity + (mark - equity_mark) * held * point_value * fx;
-        return slice(held, mark, point_value, fx, marked, quantity_step);
-    }
-};
-
-inline Transact SubmitFunds::admit(const Plan& change, Transact flow, double margin,
-                                   std::optional<double> grid) const noexcept {
-    if (margin == 0.0 || money_short(equity, money_round(margin), grid) <= 0.0) return flow;
-    return {std::copysign(change.close_units(), flow.signed_units)};
-}
 
 } // namespace pineforge::order_action

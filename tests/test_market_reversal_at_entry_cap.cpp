@@ -2,6 +2,7 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <array>
+#include <cmath>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -226,6 +227,138 @@ int check_short_pair(ShortCase c) {
               << ", position " << book.live_position_size() << '\n';
     return 0;
 }
+
+// Issue #1657: the first reversal uses the only slot on the new side.
+// Giving a second entry a different id must not change either trade.
+class TurnPair final : public source::PineStrategyHost {
+public:
+    TurnPair(bool start_long, bool on_close, bool second)
+        : start_long_(start_long), second_(second) {
+        source::PineStrategyConfig config;
+        config.pyramiding = 1;
+        config.process_orders_on_close = on_close;
+        configure_pine_strategy(config);
+        set_syminfo_session("24x7");
+        set_syminfo_timezone("UTC");
+        set_syminfo_mintick(1);
+    }
+
+    void on_source_bar(const Bar&) override {
+        switch (pine_bar_index()) {
+        case 0:
+            strategy_entry("held", start_long_, omitted, omitted, 1);
+            break;
+        case 2: {
+            before = live_position_size();
+            strategy_entry("turn", !start_long_, omitted, omitted, 1);
+            if (second_) strategy_entry("second", !start_long_, omitted, omitted, 1);
+            pending = pending_order_count();
+            pf_pending_order_v1_t order{};
+            if (pending == 1 && !pending_intent_view().copy_v1(0, &order)) pending_id = order.id;
+            break;
+        }
+        case 4:
+            after = live_position_size();
+            strategy_close_all();
+            break;
+        }
+    }
+
+    double before = omitted, after = omitted;
+    int pending = -1;
+    std::string pending_id;
+
+private:
+    bool start_long_, second_;
+};
+
+bool same_trade(const Trade& a, const Trade& b) {
+    // An excursion with no separate samples is reported as NaN.
+    const auto same_sample = [](double x, double y) {
+        return x == y || (std::isnan(x) && std::isnan(y));
+    };
+    return a.entry_id == b.entry_id && a.exit_id == b.exit_id
+        && a.entry_comment == b.entry_comment && a.exit_comment == b.exit_comment
+        && a.is_long == b.is_long && a.qty == b.qty
+        && a.entry_bar_index == b.entry_bar_index && a.exit_bar_index == b.exit_bar_index
+        && a.entry_time == b.entry_time && a.exit_time == b.exit_time
+        && a.entry_price == b.entry_price && a.exit_price == b.exit_price
+        && a.pnl == b.pnl && a.pnl_pct == b.pnl_pct && a.cumulative_pnl == b.cumulative_pnl
+        && a.commission == b.commission && a.entry_commission == b.entry_commission
+        && a.exit_commission == b.exit_commission && a.max_runup == b.max_runup
+        && a.max_drawdown == b.max_drawdown
+        && same_sample(a.sampled_max_runup_pct, b.sampled_max_runup_pct)
+        && same_sample(a.sampled_max_drawdown_pct, b.sampled_max_drawdown_pct)
+        && a.entry_incarnation == b.entry_incarnation && a.closes_before_entry == b.closes_before_entry
+        && a.exit_from_bracket == b.exit_from_bracket && a.open_at_end == b.open_at_end
+        && a.close_cause == b.close_cause && a.exit_intent == b.exit_intent;
+}
+
+int check_second_turn(bool start_long, bool on_close) {
+    const Bar bars[] = {{ 98, 101,  97, 100, 200,  60000},
+                        {102, 105, 101, 104, 200, 120000},
+                        {106, 111, 105, 110, 200, 180000},
+                        {113, 114, 108, 109, 200, 240000},
+                        {108, 109, 105, 106, 200, 300000},
+                        {107, 109, 106, 108, 200, 360000}};
+    const std::string name = std::string(start_long ? "long" : "short")
+        + (on_close ? " at close" : " at next open");
+    const double seed = start_long ? 1 : -1;
+    std::array<Trade, 2> control{};
+    for (bool second : {false, true}) {
+        TurnPair book(start_long, on_close, second);
+        book.run(bars, 6, "1", "1");
+        const auto run = name + (second ? " with second entry" : " with one entry");
+        if (book.last_run_status() || !book.last_error().empty() ||
+            book.script_bars_processed() != 6 || book.before != seed) {
+            std::cerr << "NOT COMPARED " << run << ": status " << book.last_run_status()
+                      << "/0, error '" << book.last_error() << "'/'', bars "
+                      << book.script_bars_processed() << "/6, seed " << book.before << '/' << seed << '\n';
+            return 2;
+        }
+        if (book.trade_count() != 2 || book.closed_trade_count() != 2) {
+            std::cerr << "FAIL " << run << ": trades " << book.trade_count() << "/2, closed "
+                      << book.closed_trade_count() << "/2; trade fields NOT COMPARED\n";
+            return 1;
+        }
+        if (book.pending != 1 || book.pending_id != "turn" || book.after != -seed ||
+            book.live_position_size() != 0) {
+            std::cerr << "FAIL " << run << ": pending " << book.pending << "/1, id '"
+                      << book.pending_id << "'/'turn', position after turn " << book.after << '/' << -seed
+                      << ", final position " << book.live_position_size() << "/0\n";
+            return 1;
+        }
+
+        // Calls on bars 0, 2 and 4 fill at those closes or the following opens.
+        // With one unit and no fees, profit is the signed change in price.
+        for (int i = 0; i < 2; ++i) {
+            const int entry = 2 * i + (on_close ? 0 : 1);
+            const int exit = entry + 2;
+            const double from = on_close ? bars[entry].close : bars[entry].open;
+            const double to = on_close ? bars[exit].close : bars[exit].open;
+            const bool is_long = i == 0 ? start_long : !start_long;
+            const Trade t = book.get_trade(i);
+            if (t.entry_id != (i == 0 ? "held" : "turn") ||
+                t.exit_id != (i == 0 ? "turn" : "Close position order") ||
+                t.is_long != is_long || t.qty != 1 || t.open_at_end ||
+                t.entry_bar_index != entry || t.exit_bar_index != exit ||
+                t.entry_price != from || t.exit_price != to || t.pnl != (is_long ? to - from : from - to)) {
+                std::cerr << "FAIL " << run << ": trade " << i + 1 << " got " << t.entry_id
+                          << " -> " << t.exit_id << ", qty " << t.qty << ", bars "
+                          << t.entry_bar_index << " -> " << t.exit_bar_index << ", prices "
+                          << t.entry_price << " -> " << t.exit_price << ", profit " << t.pnl << '\n';
+                return 1;
+            }
+            if (!second) control[i] = t;
+            else if (!same_trade(control[i], t)) {
+                std::cerr << "FAIL " << run << ": trade " << i + 1 << " differs from the single entry\n";
+                return 1;
+            }
+        }
+    }
+    std::cout << "PASS " << name << ": both runs closed the same two trades\n";
+    return 0;
+}
 } // namespace
 
 int main() {
@@ -243,6 +376,13 @@ int main() {
         const int rc = check_short_pair(c);
         if (rc == 2) return rc;
         result |= rc;
+    }
+    for (bool start_long : {true, false}) {
+        for (bool on_close : {false, true}) {
+            const int rc = check_second_turn(start_long, on_close);
+            if (rc == 2) return rc;
+            result |= rc;
+        }
     }
     return result;
 }

@@ -32,7 +32,7 @@ Pine v6 script
 GeneratedStrategy ── indicator math + strategy.* calls
    │  attach_pine_execution_adapter()
    ▼
-Pine adapter        src/source/, src/compat/pine/     ← TradingView parity lives here
+Pine adapter        src/source/     ← TradingView parity lives here
    │  generic orders, handles, callbacks
    ▼
 Kernel              src/engine_*, src/native_*, src/ta_*, …   ← knows nothing about Pine
@@ -61,7 +61,7 @@ Two consequences that are easy to miss:
 
 | You want to… | It goes in | And you must also |
 |---|---|---|
-| Fix a TradingView-parity difference | `src/source/` or `src/compat/pine/` | add a replay test on recorded bars; run the parity gate |
+| Fix a TradingView-parity difference | `src/source/` | add a replay test on recorded bars; run the parity gate |
 | Add a generic broker/matching capability | the kernel (`src/engine_*`, `src/native_*`) | make it opt-in, add its ADR 0001 ruling row, add a kernel-only test, and add an `examples/native/` host if the ruling is *native-only* |
 | Add or change a TA class | the right `ta_*.cpp` partition + its declaration in `<pineforge/ta.hpp>` | add a unit test against a hand-computed series |
 | Change what codegen may emit | the contract, not this repo's runtime | say so in the PR; the transpiler lives in `pineforge-codegen-oss` |
@@ -77,7 +77,7 @@ cd pineforge-engine
 git submodule update --init corpus benchmarks/assets
 
 cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
+cmake --build build -j 4
 ctest --test-dir build --output-on-failure
 ```
 
@@ -152,6 +152,7 @@ What each gate refuses:
 | `check_kernel_seam_rows.py` | a kernel `virtual source_*` seam, or a kernel member or row field the source layer writes, that no ADR 0001 row names in its first cell, or a row's `max_runup` / `max_drawdown` written, in the forms the script's docstring reads, outside the functions `EXCURSION_WRITERS` names for its struct |
 | `check_native_cpp_versions.py`, `check_aggregate_cpp_versions.py` | an internal C++ epoch moved without its consumers |
 | `check_adapter_spec_shadowing.py` | the adapter setting a kernel field it is ruled not to set |
+| `check_saved_members.py` | a class that a saved live run holds with a data member that is neither named in its line (`include/pineforge/save/line.hpp`) nor left out with a reason; a loaded run would go on without it |
 | `check_rng_draw_order.py` | two random draws in one call's arguments or one operator's operands, whose order the compiler picks (x86-64 GCC and AppleClang would test different batteries) |
 | `check_doc_anchors.py` | a `path:line` citation that no longer points at the symbol it claims |
 | `check_doc_lint.py` | a stale epoch, a roadmap label or a "there is no … yet" claim the tree has falsified | <!-- verified HEAD -->
@@ -162,7 +163,7 @@ What each gate refuses:
 
 `ci_verify.py` counts the CTest rows that actually **ran** and fails below a
 floor. The floors' numbers live in one place, the
-`PRIVATE_FIXTURE_PROFILE_FLOORS` ci_verify.py:825 table: per profile, `full`
+`PRIVATE_FIXTURE_PROFILE_FLOORS` ci_verify.py:829 table: per profile, `full`
 is its overlay-present registered population and `pinned` is how many rows of
 `tests/private_fixture_rows.txt` that registry registers, so with the private
 fixtures absent the floor is `full` minus `pinned`; every other profile
@@ -329,7 +330,9 @@ regression, or when the change moves no engine behaviour.
 
 The most valuable thing you can send is a reproduction: the Pine script, the
 OHLCV slice, and TradingView's own trade list exported at full precision. That
-is exactly how every rule in this engine was found.
+is exactly how every rule in this engine was found. Send it
+[through the form](https://github.com/pineforge-4pass/pineforge-engine/issues/new/choose);
+everything you write there is public.
 
 ## License
 

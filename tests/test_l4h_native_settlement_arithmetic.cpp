@@ -23,8 +23,10 @@ constexpr double kCashPerOrder = 5.1494;
 constexpr double kInspectedTicket = kCashPerOrder;
 constexpr double kRecomputedTicket = 5.1494000000000018;
 constexpr std::array<double, 3> kTicketOpeningUnits{0.0001, 0.0001, 0.001};
-constexpr double kTicketClosedUnits =
-    (kTicketOpeningUnits[0] + kTicketOpeningUnits[1]) + kTicketOpeningUnits[2];
+// expectation corrected: 0.0012000000000000001 -> 0.0012, the sum of the three doubles -> the
+// size of the 120,000 units they hold, because a size "reads as the `double` next to its
+// decimal" (docs/pages/native-engine.md, "How the account reckons").
+constexpr double kTicketClosedUnits = 0.0012;
 
 class TicketHost final : public Host {
 public:
@@ -86,8 +88,10 @@ constexpr double kDustOpening = 0x1p-48;
 constexpr double kOpeningA = 0x1.f5905cf7f98a2p+4;
 constexpr double kOpeningB = 0x1.f5905cf7f98a1p+4;
 // derived from rule 18 and the 1e-8 unit
-constexpr double kBookedLot = 3'134'774'491 * 1e-8;
-constexpr double kSelectedExposure = 6'269'548'982 * 1e-8;
+// expectation corrected: a count times 1e-8 -> the count divided by 1e8, for the reason given
+// at kTicketClosedUnits.
+constexpr double kBookedLot = 31.34774491;
+constexpr double kSelectedExposure = 62.69548982;
 
 void stop_reduction_consumes_exact_selected_openings() {
     Host host;

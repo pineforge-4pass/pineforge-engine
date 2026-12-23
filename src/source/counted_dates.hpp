@@ -1,0 +1,115 @@
+#pragma once
+
+// The periods of several days, weeks or months on a market that lists its
+// trading days. The list decides where it reaches, the ordinary count
+// (multi_day_periods.hpp) everywhere else. A run and the plan of a range
+// count by this one rule.
+
+#include "multi_day_periods.hpp"
+
+#include <pineforge/engine.hpp>
+
+#include <algorithm>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <utility>
+
+namespace pineforge::source {
+
+/// Beyond the list, the dates that the feeds hold count if no holiday and no
+/// hours of single dates are listed and no bar spans several dates, else the
+/// scheduled ones.
+inline bool held_dates_count(const MultiDayFeeds& feeds, const SymInfo& symbol,
+                             const std::string& input_tf) {
+    return symbol.session_holidays.empty() && symbol.session_corrections.empty()
+        && (feeds.daily_chart || feeds.n_aux || !tf_is_daily_or_higher(input_tf));
+}
+
+/// `Market` lends the symbol's lists: scope() puts them in force for one
+/// question, symbol() holds the days off and the hours of single dates,
+/// trading_days() is the list of all days, hours() the parsed usual hours or
+/// null, last_bar() the last bar that the dates were counted with, and
+/// note_live() notes the date of a live row.
+template <class Market>
+class CountedDates final : public TimeframeAggregator::PeriodSource {
+    using Source = TimeframeAggregator::PeriodSource;
+    using Days = internal::TradingCalendarScope;
+
+public:
+    CountedDates(const OwnedAllocator<CountedDates>& allocation, const Market& market,
+                 native_calendar::Timeframe tf, std::shared_ptr<Source> ordinary)
+        : allocation_(allocation), market_(market), tf_(std::move(tf)), ordinary_(std::move(ordinary)),
+          last_bar_(market_.last_bar()) {}
+    bool stamp_at(int64_t ms, int64_t& stamp, bool& last) override {
+        [[maybe_unused]] const auto scope = market_.scope();
+        ms = filed_open(ms);
+        int64_t next = 0;
+        if (!listed(ms, stamp, next)) {
+            if (!ordinary_->stamp_at(ms, stamp, last)) return false;
+            stamp = opened(stamp);
+            return true;
+        }
+        last = false;
+        return true;
+    }
+    bool period_bounds(int64_t ms, int64_t& open, int64_t& next) override {
+        [[maybe_unused]] const auto scope = market_.scope();
+        ms = filed_open(ms);
+        if (listed(ms, open, next)) return true;
+        if (!ordinary_->period_bounds(ms, open, next)) return false;
+        open = opened(open);
+        next = opened(next);
+        return true;
+    }
+    bool note_live(int64_t ms) override { return market_.note_live(ms); }
+    int64_t last_stamp() const override { return ordinary_->last_stamp(); }
+    std::size_t stamps_held() const override { return ordinary_->stamps_held(); }
+    void observe_owned_storage(OwnedStorage& out) const override {
+        if (!out.visit(*this)) return;
+        allocation_.observe_owned_storage(out);
+        if (!allocation_.contains(this, sizeof(*this)))
+            out.incomplete(OwnedStorageUnsupported::allocator);
+        observe_owned_members(out, tf_.literal());
+        pineforge::observe_owned_storage(out, *ordinary_);
+    }
+
+private:
+    int64_t filed_open(int64_t ms) const {
+        const SymInfo& symbol = market_.symbol();
+        const auto day = Days::corrected_day(ms, symbol.timezone, symbol.session);
+        return day && day->carried ? day->filed_at : ms;
+    }
+    // The dates were counted with the bars up to `last_bar_`. A live run goes on after
+    // them, and trading on a listed day off can open a later period before its hours do.
+    int64_t opened(int64_t open) const {
+        const auto &tz = market_.symbol().timezone, &session = market_.symbol().session;
+        if (open <= last_bar_ || !Days::corrects_days(tz, session)) return open;
+        const auto at = session_covered_instant_ms(open, tz, session);
+        const auto early = Days::early_open(at, tz, session, Days::corrected_day(at, tz, session));
+        return std::min(open, early.value_or(open));
+    }
+    bool listed(int64_t ms, int64_t& open, int64_t& next) const {
+        const SessionDates& dates = market_.trading_days();
+        const native_calendar::SessionCalendar* hours = market_.hours();
+        if (dates.empty() || !hours) return false;
+        const auto it = std::upper_bound(dates.begin(), dates.end(), ms,
+            [](int64_t t, const auto& row) { return t < row.first; });
+        if (it == dates.begin()) return false;
+        const auto bounds = dated_period(dates, (it - 1)->first, tf_, hours->timezone(), hours->literal());
+        if (!bounds) return false;
+        const auto after = std::lower_bound(it, dates.end(), bounds->close,
+            [](const auto& row, int64_t end) { return row.first < end; });
+        if (after == dates.end()) return false;
+        open = bounds->open;
+        next = after->first;
+        return true;
+    }
+    OwnedAllocator<CountedDates> allocation_;
+    Market market_;
+    native_calendar::Timeframe tf_;
+    std::shared_ptr<Source> ordinary_;
+    int64_t last_bar_;
+};
+
+}  // namespace pineforge::source

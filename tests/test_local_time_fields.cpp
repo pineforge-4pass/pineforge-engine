@@ -101,10 +101,19 @@ std::vector<Expected> libc_answers(const std::string& tz, const std::vector<int6
 }
 
 void compare(const std::string& tz, int64_t bar_ms, const Expected& e) {
+    const struct tm& expected = e.fields;
+    // A script asks for these one by one, also for a stamp that nobody has read before.
+    if (checks % 5 == 0
+        && (local_dayofweek(bar_ms, tz) != expected.tm_wday + 1 || local_hour(bar_ms, tz) != expected.tm_hour
+            || local_minute(bar_ms, tz) != expected.tm_min || local_second(bar_ms, tz) != expected.tm_sec)
+        && ++failures <= 20)
+        std::fprintf(stderr, "FAIL tz=\"%s\" ms=%lld: expected wday %d %02d:%02d:%02d, got wday %d %02d:%02d:%02d\n",
+                     tz.c_str(), static_cast<long long>(bar_ms), expected.tm_wday, expected.tm_hour,
+                     expected.tm_min, expected.tm_sec, local_dayofweek(bar_ms, tz) - 1, local_hour(bar_ms, tz),
+                     local_minute(bar_ms, tz), local_second(bar_ms, tz));
     struct tm got {};
     decompose_ms_local(bar_ms, tz, got);
     const char* got_zone = got.tm_zone != nullptr ? got.tm_zone : "";
-    const struct tm& expected = e.fields;
     ++checks;
     const bool same = expected.tm_sec == got.tm_sec && expected.tm_min == got.tm_min
         && expected.tm_hour == got.tm_hour && expected.tm_mday == got.tm_mday

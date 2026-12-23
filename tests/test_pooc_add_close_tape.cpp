@@ -219,7 +219,7 @@ public:
                                    {16, 2}, {16, 6}}) {
             if (t_ == at(d, h, 0)) {
                 strategy_cancel_all();
-                strategy_close("", "cleanup", kNaN, kNaN, false);
+                strategy_close_all("cleanup");
             }
         }
     }

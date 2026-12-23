@@ -78,10 +78,8 @@ bool set_tables(const Library& lib, pf_strategy_t state, int64_t bars) {
 void install(Run& r, const Options& o, const Inputs& inputs, bool checked) {
     const auto& lib = r.lib;
     {
-        auto ta = PF_BATCH_OPTION(lib, pf_ta_lookback_limit_set_checked);
-        auto lookback = o.lookback;
-        if (ta && o.compat && !lookback) lookback = 15000;
-        Limit history(ta, lookback, "--limit-ta-lookback");
+        Limit history(PF_BATCH_OPTION(lib, pf_ta_lookback_limit_set_checked),
+                      o.lookback, "--limit-ta-lookback");
         Limit arrays(PF_BATCH_OPTION(lib, pf_array_elements_limit_set_checked),
                      o.array_limit, "--limit-array-elements");
         Limit matrices(PF_BATCH_OPTION(lib, pf_matrix_elements_limit_set_checked),
@@ -179,7 +177,7 @@ void install(Run& r, const Options& o, const Inputs& inputs, bool checked) {
 }
 void configure(Run& r, const Options& o, const Inputs& inputs, bool checked, bool body) {
     install(r, o, inputs, checked);
-    r.capture.configure(o, r.lib, r.state, body);
+    r.capture.configure(o, r.lib, r.state, body, inputs.origin);
 }
 
 // Asks the engine on a handle with the settings of the run, which never runs. No
@@ -244,17 +242,38 @@ void hand_over_work_limit(const Options& o, const std::optional<BarFiles>& files
     limit_own_files(bytes);
 }
 
-// What the list in the run's warnings takes for each bar. The question reads only.
-void count_warnings(const Library& lib, pf_strategy_t state, BarFiles& files) {
+// What the orders, the lots, the names of the trades and the list in the warnings of this run take
+// in files, asked far out like the plan. The question reads only.
+void count_files(const Library& lib, pf_strategy_t state, BarFiles& files) {
     const auto ask = PF_BATCH_OPTION(lib, strategy_memory_plan_v1);
     pf_memory_plan_input_v1 input{};
     input.struct_size = sizeof input;
     input.version = 1;
+    input.chart_bars = EngineMemory::far;
     input.input_tf = input.script_tf = "";
     pf_memory_plan_v1 answer{};
     answer.struct_size = sizeof answer;
     answer.version = 1;
-    if (ask && !ask(state, &input, &answer)) files.add_warnings(answer);
+    if (ask && !ask(state, &input, &answer)) files.add_plan(answer);
+}
+
+// Whether the run needed more than its files or its scratch area have, where the plan of these
+// bars and trades gave them their size.
+bool past_plan(const Options& o, const Failure& failure) {
+    if (o.jailed) return failure.args.get("reason").value == "arena_exhausted";
+    return failure.code == "run_resource_quota_exceeded" && (o.work_limit_auto || o.contained());
+}
+
+// The closed trades of a run that has ended: from its metrics, or where it ended early from its
+// report or from the rows that it had published.
+std::int64_t trades_made(const Run& run) {
+    const auto status = PF_BATCH_OPTION(run.lib, strategy_last_run_status);
+    if (status && !status(run.state)) return run.report.metrics.all.num_trades;
+    pf_report_sink_receipt_v1 rows{};
+    rows.struct_size = sizeof rows;
+    rows.version = 1;
+    if (const auto ask = PF_BATCH_OPTION(run.lib, strategy_report_sink_receipt_v1)) ask(run.state, &rows);
+    return std::max<std::int64_t>(rows.count_t, run.report.total_trades);
 }
 } // namespace
 
@@ -340,25 +359,17 @@ bool accepted_extent(Run& run) {
 }
 } // namespace
 
-static void admit_request(Options& o, Inputs& inputs, const Window& window) {
-    if (o.selected) window.admit(o);
-    resolve_chart(o, inputs);
-    if (o.selected && o.binary)
-        throw Failure("error: selected-window mode requires a CSV chart","run_request_invalid",
-                      object({{"option","ohlcv_bin"}}));
-}
-
 static std::optional<Report> prepare_inputs(Options& o, Inputs& inputs, Phases& phases, Window& window) {
     phases.advance(0);
     try {
-        inputs.chart = load_bars(o.chart, o.binary, o.verify, {}, o.selected);
+        inputs.chart = load_bars(o.chart, o.binary, o.verify, inputs.rows_of(o.chart), {}, o.selected);
     } catch (const FeedInputError& error) {
         const string reason = error.reason;
         throw Failure("--ohlcv: " + string(error.what()), "chart_bars_unreadable",
                       object({{"reason", reason == "feed_unreadable" ? string("io") : reason}}));
     }
-    if (std::getenv("PF_BATCH_DIAGNOSTIC_FD") && env("PF_BATCH_TEST_LOAD") == "1") {
-        // The loader comparison also covers binary files for CSV-only windows.
+#ifdef PINEFORGE_TEST_PROGRAM
+    if (env("PF_BATCH_TEST_LOAD") == "1") {
         // No strategy is admitted and no report is published in this test.
         load_feeds(o,inputs);
         for (const auto& entry : inputs.instruments)
@@ -366,6 +377,7 @@ static std::optional<Report> prepare_inputs(Options& o, Inputs& inputs, Phases& 
         handoff(inputs.chart,false);
         return Report("");
     }
+#endif
     if (o.selected) {
         window.prepare(o,inputs);
         if (o.validate_only) {
@@ -392,8 +404,11 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
     Inputs& inputs = *kept_inputs;
     std::optional<BarFiles> files;
     if (!o.capabilities) {
-        admit_request(o, inputs, window);
-        if (counted || o.work_limit_auto) files.emplace(o, inputs);
+        resolve_chart(o, inputs);
+        if (counted || o.work_limit_auto) {
+            files.emplace(o, inputs);
+            inputs.csv_rows = files->csv_rows;
+        }
         if (!counted) {
             auto early = prepare_inputs(o,inputs,phases,window);
             if (early) return std::move(*early);
@@ -433,10 +448,11 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
             {"report_shapes",ready ? array({"full/v1"}) : array()},
             {"curve_point_budget",Value{}},{"results_digest_version",Value{}},{"results_digest_platform",Value{}}});
         const unsigned one = 1;
-        if (*reinterpret_cast<const unsigned char*>(&one) && PF_BATCH_OPTION(lib,strategy_set_symbol_feed) &&
-            PF_BATCH_OPTION(lib,strategy_set_symbol_facts) && PF_BATCH_OPTION(lib,strategy_set_symbol_feed_borrowed_v1))
-            capabilities["bars_bin_version"] = 1;
-        capabilities["selected_window_bars_bin_version"] = 0;
+        const bool binary = *reinterpret_cast<const unsigned char*>(&one) && PF_BATCH_OPTION(lib,strategy_set_symbol_feed) &&
+            PF_BATCH_OPTION(lib,strategy_set_symbol_facts) && PF_BATCH_OPTION(lib,strategy_set_symbol_feed_borrowed_v1);
+        if (binary) capabilities["bars_bin_version"] = 1;
+        // A range takes binary bars where a run without one does.
+        capabilities["selected_window_bars_bin_version"] = ready && binary ? 1 : 0;
         Report result("");
         result.start = object({{"engine","pineforge"},{"capabilities",capabilities}}).dump() + '\n';
         return result;
@@ -484,7 +500,7 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
     o.weighted = o.weighted && *o.magnify;
     if (counted) {
         if (o.selected) Window::available(); // loads its planner, so that it is counted
-        memory.emplace(o, inputs, *files, checked);
+        memory.emplace(o, inputs, *files);
         memory->add(ask_engine(lib, o, checked, memory->chart_rows()));
         memory->note();
         if (o.memory_plan) {
@@ -502,6 +518,7 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
             if (o.jailed) limit_own_files(memory->file_share());
             else o.work_limit = memory->file_share();
             hand_over_work_limit(o, files, 0);
+            if (o.supervised) memory->tell_channel(o.share_fd);
         }
         auto early = prepare_inputs(o,inputs,phases,window);
         if (early) return std::move(*early);
@@ -511,10 +528,10 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
         if (!PF_BATCH_OPTION(lib, strategy_set_aux_security_feed))
             throw Failure("--aux-security-feed requires strategy_set_aux_security_feed",
                           "strategy_library_incompatible", object({{"reason","setter_missing"}}));
-        std::optional<int64_t> before_ms;
-        if (o.selected) before_ms = window.end;
-        inputs.aux_security = load_aux_security_bars(o.aux_feed, before_ms);
+        if (!inputs.aux_security.count) // else the plan of a range has read it
+            inputs.aux_security = load_aux_security_bars(o.aux_feed, inputs.rows_of(o.aux_feed));
     }
+    if (o.blocks) set_origin(o, inputs);
     const auto batch = PF_BATCH_API(lib, run_backtest_full);
     auto invoke = [&](Run& r) {
         handoff(inputs.chart, false);
@@ -535,13 +552,14 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
     const auto kept_run = std::make_shared<Run>(lib);
     Run& run = *kept_run;
     configure(run, o, inputs, checked, true);
-    // Only the loaded library knows how many series it records and what its warnings take.
+    // Only the loaded library knows how many series it records, and what its orders, lots, names
+    // and warnings take.
     if (o.work_limit_auto) {
-        count_warnings(lib, run.state, *files);
+        count_files(lib, run.state, *files);
         hand_over_work_limit(o, files,
             o.outputs ? std::max(0, PF_BATCH_API(lib, strategy_outputs_series_count)(run.state)) : 0);
     }
-    const bool streaming = !o.metrics.empty() && prefer_streaming(lib,run.state,o.metrics == "auto");
+    const bool streaming = !o.metrics.empty() && prefer_streaming(lib,run.state,true);
     const double started = clock.wall();
     run.settings = receipt(run);
     struct Registration {
@@ -599,11 +617,14 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
         run.check_status();
         check(!phases.enabled || phases.entered == 3, "missing result assembly boundary");
         if (o.selected) window.verify(run);
+        note_price_step(run.lib, inputs);
         Report result = assemble(o,inputs,run,elapsed,samples,phases);
+        if (!o.trade_text.empty()) write_trade_text(o,run);
         if (registration.observe) {
             auto fn = std::exchange(registration.observe,nullptr);
             check(!fn(run.state,nullptr), "observer removal failed");
         }
+        if (o.blocks) run.capture.finish(result);
         if (!result.warnings.empty() && result.warnings.front().needs_run()) {
             // The caller may read the rows of the run to their end before it reads the report.
             run.capture.writer.reset();
@@ -613,6 +634,8 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
     } catch (const Failure& e) {
         if (phases.entered >= 3 && e.code == "out_of_memory") throw post_failure("resource");
         if (phases.entered >= 3 && e.code == "engine_unclassified_error") throw post_failure("exception");
+        if (files && past_plan(o, e))
+            throw Failure(e.what() + files->trades_advice(trades_made(run)), e.code, e.args, e.status);
         throw;
     } catch (const std::bad_alloc&) {
         if (phases.entered >= 3) throw post_failure("resource");
@@ -625,6 +648,7 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
 
 Report execute(Options& o, Clock& clock, Phases& phases, Window& window) {
     std::optional<ProcessMemory> memory;
+    string told;
     try {
         auto report = produce(o, clock, phases, window, memory);
         // Its size is known before its first byte, and the files that the run needed no more are gone.
@@ -638,8 +662,9 @@ Report execute(Options& o, Clock& clock, Phases& phases, Window& window) {
         if (memory && o.contained() && error.code == "run_resource_quota_exceeded")
             throw Failure(memory->share_advice(error.what()), error.code, error.args, error.status);
         if (!memory || !memory->held() || error.code != "out_of_memory") throw;
+        told = error.what();
     }
     // The run met the limit. All it held is free again.
-    throw memory->failure();
+    throw memory->failure(told);
 }
 } // namespace pineforge::batch

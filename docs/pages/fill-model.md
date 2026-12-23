@@ -1,233 +1,128 @@
 # Order execution model {#fill_model}
 
-PineForge is being developed as an independent C++ backtest and forward-execution
-engine. Its native contracts describe orders, exposure, reservations and actual
-execution events. Pine source interpretation belongs to the frontend boundary.
-TradingView comparisons are compatibility evidence for a declared configuration;
-they do not define every native operation.
+This page follows an order from its call to its trade: who decides that it
+trades and at what price, who books it, and what a calculation sees of it. A Pine
+script and a program in C++ or C go the same way, through one order machine, one
+book and one account.
 
-The migration is incomplete. The current engine still contains Pine-specific
-admission and scheduling rules, and the ordinary bar scan and callback-driven
-scan are separate. The responsibilities below guide their consolidation without
-claiming that a single unified scheduler already exists.
+[The order machine](@ref order_machine) has the rules in full; "rule 13" on this
+page is the rule of that number there. [Native engine](@ref native_engine) has the
+calls, the settings and the events of a program.
 
-The machine keeps a limit and a stop as separate working orders. The Pine
-host's [pending-order mirror](@ref live_surface_pending_mirror) shows both
-prices on one row per exit on each lot. The row is a read of the book and
-does not determine fill priority.
+## Who does what
 
-## Responsibilities
+- **The script or the program** sends, changes and cancels orders.
+- **The order machine** holds the waiting orders and the open lots. It decides when
+  an order trades, how many units and at what price, and which lots it closes.
+- **The account** says what an order may cost. It looks for missing money and for a
+  risk limit that is reached, and can send an order of its own: a margin call, or
+  the close that a limit asks for.
+- **Settlement** books each fill: the closed trades, the lots and the fees
+  ([settlement](@ref native_settlement)).
+- **The Pine adapter** turns a script's calls into orders and gives the machine
+  TradingView's rules as settings. A program names its settings itself, in
+  `NativeRunSpec`.
 
-| Submodel | Owned facts and transitions | Boundary |
+## From the call to the trade
+
+1. **The call.** A script sends an order with `strategy.entry`, `strategy.order`,
+   `strategy.close` or `strategy.exit`, a program with `submit`. The order has a
+   side, a size, a kind of price and perhaps a group. A call that can't stand
+   places nothing. [Market admission](@ref market_admission) tells what a script's
+   call is asked.
+2. **The wait.** An accepted order is not a trade yet. It waits until it trades,
+   until it is cancelled or replaced, until its group ends it, or until the lots
+   that it was to close are gone. An order can also wait for another one to trade
+   first, like an exit that is sent together with its entry.
+3. **The way of the price.** A bar is walked from its open over the nearer extreme
+   and the other one to its close (rule 1). With smaller bars each of them is
+   walked like that. In a live run each print, or each new state of the chart, is a
+   price.
+4. **The turn.** At each price the orders that it has reached have their turns
+   (rule 13). A script's orders go by their kind: the buys at market and the buy
+   stops, then the sells, then the limits one by one. A program's orders go one
+   after the other, as they were sent, unless it puts some into one batch.
+5. **The last question.** A script's order is tested for money at its call. At its
+   turn its price is tested once more, a limit's only at an opening (rule 20). A
+   program's order that would open is asked at its turn for the money, the caps of
+   the run and the risk limits, and the program can refuse the fill itself
+   (`validate_execution_precommit`). An order that is refused here ends without a
+   trade.
+6. **The fill.** An order trades all its units at once. It first closes lots of the
+   other side, and what is left opens a new lot (rules 15 and 16). A close for more
+   than is held takes what is held, also when it names more than the book can count.
+7. **What follows.** Settlement books the fill. The others of its group end or lose
+   units (rule 14), the orders that waited for this one start, and a new lot gets
+   its exits. Then the next order has its turn.
+8. **The look of the account.** After each lot that a fill has booked, and behind the
+   orders of an opening, an extreme or a close, the account looks for missing money
+   (rule 21). When a risk limit is reached, rule 22 says what still trades.
+
+## At what price
+
+| Order | When it is reached | The price of its trade |
 |---|---|---|
-| Command admission | Original quantity request, placement observation, accepted instruction identity, rejection cause | A source frontend interprets its calls; native admission operates on explicit transaction or position intent. |
-| Exposure and reservation | Position cycle, physical quantity, reservation owner, admitted growth sources, committed growth and retirement | A proposed add is not an executed add. There is one mutable reservation capacity. |
-| Trigger lifecycle | Stop/limit/trail definitions, activation bounds and owner binding, stop-limit activation and trail progress | An unready leg cannot supply a price or authorize a ready sibling. |
-| Execution schedule | Candidate identity, event coordinate, dependency and explicit priority | Ordering does not grant admission, create quantity or activate a leg. |
-| Settlement and observation | Executed quantity, physical lots, paid fees, OCA effects, risk follow-up and callbacks | Publish observations after the corresponding state change; report projections must not change admission equity. |
+| Market | at its first turn | the price there, with slippage |
+| Stop | when the price comes to its level | its level on the way, or the opening's price where a bar opens beyond it, with slippage |
+| Limit | when the price comes to its level | its level on the way, or the better price where a bar opens beyond it |
+| Stop-limit | its stop makes it a limit, and it stays one | as a limit |
+| Trail | from its start on, its stop follows the best price at a distance | as a stop |
 
-These are responsibilities, not five independently switchable modes. Direction,
-order kind, quantity intent and an outstanding owned claim are normal domain
-state. Encoding unrelated permissions as enum values or moving them to another
-object does not simplify the model.
+Slippage is a number of ticks against the order. A script's level stands on a tick
+of its symbol. In a program's run `price_grid` says how a level between two ticks
+counts. A run can also ask that the price goes some ticks beyond a limit before the
+limit is reached (rule 13).
 
-## What qualifies as a generic flag
+A program has two ways to have a say in this. For an order whose size is still open
+it names the units at the turn, and it can name the price too
+(`resolve_execution_terms`). And `execute_current` trades a market order at once, at
+the price at which the program is called.
 
-A retained flag must represent a defined user setting or a causal execution
-fact with an owner, a producer and an expiry rule. Examples are a requested
-execution mode or a stop leg that actually activated. Multiple overlapping
-facts describing one lifecycle need explicit states and transitions instead.
-An experimental interpretation switch is not a user setting merely because
-it can be passed through metadata.
+## What a calculation sees
 
-Review both the fact and its consumers. A generic fact such as "market fill
-at the open" does not justify every financial exception that reads it. Each
-consumer must have an economic, temporal or ownership explanation and a
-counterfactual that can refute it independently of the originating strategy.
-Changing the strategy's name, adding an unreachable order, splitting physical
-lots or varying price scale can reveal a condition that encodes a narrow
-example rather than the proposed rule; the comparison must hold the relevant
-economics and information constant.
+A calculation sees every fill before it: in the position, in the lots, in the
+account and in the list of trades. An order that it sends has its first turn after
+it. Behind the closing calculation that is the next opening, unless the order or the
+run asks for a trade at that close (rule 3a).
 
-In particular, a conjunction of direction, commission, sizing and book shape
-does not become generic by being renamed as an enum or captured as a receipt.
-The opening extraction below fixes ownership; the surviving financial
-eligibility predicates still require that separate review. Existing parity
-scores are regression evidence, not a justification for keeping a compensating
-flag. Actual conflicting TradingView observations belong in an anomaly review
-record, separate from an unknown rule or an engine defect.
+- **A script** calculates at the close of every bar. With `calc_on_order_fills` it
+  also calculates at an opening or an extreme, once for all the fills up to there.
+  It then reads the whole bar: high, low, close and volume are the final ones, even
+  at the opening (rule 23). With `calc_on_every_history_tick` it calculates at every
+  opening, extreme and close, and the bar shows only what has been so far (rule 24).
+- **A program** says in `NativeRunSpec::calculation` what it calculates on: the
+  close alone, each fill, each halt of the way that had fills, or each point. It
+  hears of every fill in `on_native_applied`, before the next order has its turn,
+  and `native_events()` tells what became of each order. A hook inside a bar gets
+  the whole bar; `current_partial_bar()` answers the bar so far.
 
-## Identity and quantity
+On a live bar both see the bar as it is at that moment.
 
-Every accepted pending object receives a fresh `incarnation`. A user-supplied ID
-can be reused, and same-ID replacement can retain queue priority; neither implies
-that the new object owns the old object's claims. `replaced_order_incarnation`
-records the exact predecessor. A position cycle similarly distinguishes two
-positions that happen to have the same direction.
+The orders that wait can be read as well: a script's with
+`strategy_pending_order_get` ([live surface](@ref live_surface_pending_mirror)), a
+program's with `native_working_requests()`.
 
-The adapter placement snapshot retains the original Units, Fraction, or All
-request basis. Native working quantity can change through group reduction or
-committed reserved growth. That does not rewrite the original request,
-reclassify its historical partial/full meaning, or create another
-quantity ledger.
+## A script and a program
 
-An expansion capture belongs to an exact EXIT object and exposure cycle. Selected
-source orders carry the receiving EXIT incarnation. After an actual primary fill,
-the receiver gains only the positive same-side quantity increase belonging to its
-captured cycle. A canceled or logically retired receiver cannot redirect that
-growth to another exit with the same user ID.
+| | A script | A program |
+|---|---|---|
+| Name of an order | Its id. An id has one working order: the same call again keeps it, another call takes its place (rule 5). | The handle that `submit` returns. The label is only a text. |
+| Size | Whole steps of the symbol (rule 18). | Units of 0.00000001, or larger ones where a size needs the room. With a `quantity_grid` a size has to be whole steps. |
+| Money | Ten significant digits (rule 17). | Plain `double`s, or ten digits with `ten_digit_money`. |
+| Turning the position | `strategy.entry` adds the units that the other side holds (rule 4). | `Transact` closes first and opens with the rest. `ReverseTo` names the position that it leaves. |
+| Exits | `strategy.exit` covers every lot of its entry, later ones too, with an order for each lot (rules 9 and 10). | A child of the entry, a bracket, or a close that names its lots: one order for all of them. |
+| A close whose lot another fill of the same round has taken | It keeps its units and can open the other side (rule 13). | `Reduce` and `Flatten` never open. A `Transact` of the same units does. |
+| Slippage of a limit | None. | Like that of a stop, but never beyond its level, unless the order has `fill_through`. |
+| Margin call | It waits for the next round and trades there like an order at market (rule 21). | It trades at the price at which the account finds it. |
+| A limit of the account is reached | Everything is closed, and new calls don't trade (rule 22). | New openings are refused. With `FlattenAndBlock` everything is closed too. |
+| Trading behind the closing calculation | A close with `immediately`, and every order with `process_orders_on_close`. | Orders at market, with `NativeCloseExecution::AfterCalculation`. Those at a price as well in a run of prints, or with `priced_orders_on_close`. |
+| An order at market that is sent inside a bar | It trades at the opening or the extreme at which the script has calculated (rule 2). | It waits for the next opening, or for the round behind the closing calculation. With `market_trades_on_the_way` it trades where the price stands. |
+| The chart's own open and close, where its smaller bars have other prices | Orders trade at both (rule 1). | No order trades at either, unless the run has `chart_open_and_close_trade`. |
 
-The first later successful entry-like admission closes the capture's population.
-Canceling that later admission does not erase its historical cause. Previously
-captured sources can still pay their exact receiver; later unrelated adds do not
-join the capture. An old-cycle capture loses live-All authority while its ordinary
-finite reservation remains available for the normal settlement path.
+The last three rows name words of `NativeRunSpec::order_rules`. It has others for the
+slippage of a limit (`limit_without_slippage`), for a margin call that waits
+(`account_closes_wait`) and for the calls behind a limit that is reached
+(`risk_limits_stop_calls`). With them a program takes a script's way there.
 
-### Native quantity actions
-
-`order_action::plan` in `<pineforge/order_action.hpp>` resolves physical units
-against a supplied signed position. `Reduce{units}` accepts a finite,
-nonnegative magnitude, caps it at the held exposure and never opens or flips.
-`Transact{signed_units}` closes opposing exposure first and opens only its
-remaining units. For example, selling 2, 3 or 5 units against a long position
-of 3 leaves long 1, flat or short 2, respectively. A zero request is valid.
-Nonfinite values, overflow and a nonzero request lost to binary64 rounding
-produce no plan.
-
-The plan is immutable arithmetic output. It owns no position ledger, source
-policy, quantity step, cycle counter or execution permission. It does not
-authorize a delayed fill: a scheduler must revalidate its order identity and
-current book before settlement. Pending cancellation and replay receipts are
-separate lifecycle contracts.
-
-The native [resolved settlement extension](../native-settlement.md) applies
-`Flatten`, `Reduce` and `Transact` to the existing physical FIFO book, including
-paid entry costs, current execution charges and ordered observations. Full
-market exits and selected frozen-transaction/materialization paths use it.
-The native request core owns matching; the source adapter owns source policy,
-admission, slippage, and scheduling. Short-seed readback is now a
-plan-derived `0/1/2/3` projection rather than a compatibility enum or stored
-role. This step does not reduce the public pending-row ABI or
-provide broker-account reconciliation.
-
-## Opening checkpoint
-
-An accepted opening or add can create an opening-affordability checkpoint.
-`broker::OpeningReceipt` carries its producing broker fill, source order
-incarnation, position cycle, bar and timestamp, and the raw matched price.
-The booked entry price is separate: the financial check reads the current
-position book and uses the raw price only where the execution policy requires
-it. It does not reconstruct ownership from FIFO rows or entry names.
-
-The live states are absent, pending check, and pending exemption. A check can
-carry a remaining-adverse-path continuation; an exemption cannot. The
-decision is made by the successful-fill policy when it creates the receipt.
-There is no later transition that promotes an exemption into eligibility.
-
-| Operation | Transition |
-|---|---|
-| Qualifying successful opening/add | Replace with the new producer's check or exemption |
-| Rejected or zero-effect attempt | Preserve the pending receipt |
-| Accepted incompatible short opening/add | Invalidate the prior receipt |
-| Full close, reversal, fresh cycle, run reset | Invalidate prior-position ownership |
-| Ordinary margin checkpoint | Take the receipt before any early return or recursive check; reject a stale position-cycle owner |
-| Checkpoint before a priced exit | Inspect without consuming; after an actual margin slice, consume only the same producer's receipt |
-
-This is one coalescing checkpoint over the aggregate book. It is not a queue
-that retroactively settles every individual fill. A later qualifying add
-replaces the raw price and producer; a no-op cannot replace them. A partial
-FIFO close may leave the position cycle alive even if it drains the original
-physical lot, so the receipt owns the aggregate cycle rather than requiring
-that original lot to survive.
-
-Disabled margin, invalid financial data, exemption and no shortfall can all
-consume the ordinary checkpoint without generating a trade. A scoped short
-check may then visit the remaining adverse path once using its detached
-receipt. The pre-priced-exit consumer retains its different existing contract:
-a no-action inspection leaves the receipt pending for the ordinary check.
-
-Four historical long/short lifecycle labels had no economic consumers. They
-have been removed, along with their producers; the numerical floor-zero rules
-and their trade fixtures remain. Those labels are not alternate model states.
-
-## Current dispatch sequence
-
-Admission records the original command and its placement configuration separately
-from subsequent review and sizing receipts. The [admission model](@ref market_admission)
-describes their ownership and retention. Pine qualification predicates remain in
-the explicit adapter; recording a predicate's inputs does not establish that the
-predicate is a generic financial rule.
-
-The [trigger lifecycle](@ref exit_leg_lifecycle) owns immutable price definitions,
-working generations and exact suspension/replacement obligations. An unavailable
-stop, limit or trail cannot turn a conditional exit into an unpriced market close.
-Completion identifies the outstanding obligation and its occurrence separately
-from the processing receipt, with causal ordering checked before any mutation.
-
-At each bar open the source adapter observes the kernel's terminal receipts,
-erases rows no reader can reach, releases closed cohorts and records trail
-state (`PineExecutionAdapter::on_bar_open`); the native request core then
-matches and settles.
-
-The primary fill updates physical exposure. Reservation growth is settled at the
-existing post-primary checkpoint, before that order's OCA and risk follow-up.
-Logically retired objects cannot be dispatched again while awaiting compaction.
-Callbacks use committed fill events; a declined or zero-effect attempt is not
-itself a fill event. Pine's optional quota interpretation separately observes
-the attempt stages its own contract specifies.
-
-There is no universal `risk > exit > entry` priority. A forced action and a user
-order have event coordinates, and an earlier event must be accounted before a
-later one. Forced liquidation cannot be suppressed by an unready user stop.
-An earlier risk fill can also invalidate the quantity or owner of a later
-candidate, requiring another resolution of its identity and eligibility.
-
-## Distinct execution domains
-
-An opening receipt is broker-local. It is not an identity for every output:
-
-- A physical fill may produce several FIFO trade rows.
-- A COOF notification may group several resting-order fills.
-- A stream action is an observer projection with its own delivery sequence.
-- A range-end report row marks an open position for reporting; it does not
-  close the broker book or create a stream action.
-- Pine variables and source-series history have separate speculative and
-  committed states. A Pine rollback does not roll back committed broker fills.
-
-Historical OHLC, magnifier, confirmed-bar and actual-tick inputs expose
-different information. The opening ownership extraction changes none of their
-path, callback or warmup policies. Terminal-close deferral is still selected
-by the existing financial policy; it has not been generalized by this model.
-
-## Remaining consolidation
-
-The complete scheduler should build immutable candidates, choose the earliest
-eligible event coordinate, satisfy causal dependencies, and then apply explicit
-priority and stable submission identity. Losing candidate scans must not commit
-trigger activation. Dependency cycles must be reported rather than hidden by
-another pairwise preference.
-
-
-
-A native reduction must never create new exposure. Some existing Pine close
-interpretations can produce a new transaction after their old target disappears;
-that interpretation must remain explicit at the source boundary until lowering
-to native operations is complete. The current engine also has separate forward
-ingress, callback, affordability and per-leg lifecycle work. This page does not
-claim those migrations or the large-function cleanup are finished.
-
-## Verification and compatibility
-
-Literal state tests exercise consume-before-use, exempt presence, replacement,
-stale-owner rejection, no-op preservation and independent copies. Existing
-trade fixtures retain their financial expectations. A parity comparison of the
-fixed reference population is required before reporting parity preservation.
-Hashes supplement those comparisons; a matching fingerprint is not a proof
-that all hidden strategy state is equal.
-
-Internal C++ layouts and broker/stream fingerprint domains are versioned separately
-from the public C ABI and its append-only pending-order mirror. Rebuild generated
-and native modules against matching headers and runtime. See
-[ABI stability](@ref abi_stability) for the current versions and stale-object
-pairing checks. A lower Boolean field count is not proof that every compatibility
-policy or possible order history has been covered.
+[PineScript to native C++](@ref pine_to_native) sets each word of a script beside
+the setting or the call of a program.

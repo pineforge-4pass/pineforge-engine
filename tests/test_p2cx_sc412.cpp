@@ -9,7 +9,6 @@
 
 #include <pineforge/detail/disk_id_table.hpp>
 #include "standalone_tree_slab.hpp"
-#include <pineforge/detail/disk_resident_id_table.hpp>
 #include <pineforge/detail/id_pair_store.hpp>
 
 #include <algorithm>
@@ -55,13 +54,6 @@ std::size_t allocation_capacity(std::size_t payload) {
 #endif
 }
 
-struct Row {
-    struct Record { std::uint64_t value = 0; };
-    std::uint64_t value = 0;
-    Record retired_record() const { return {value}; }
-    static Row restore_record(Record r) { return {r.value}; }
-    bool spillable() const { return true; }
-};
 struct Result {
     std::uint64_t lookups = basis, image_hash = basis;
     std::array<Traffic, families> io{};
@@ -73,7 +65,6 @@ struct Result {
 namespace base_goldens {
 struct Table { std::uint64_t lookups, image_hash; };
 inline constexpr std::optional<Table> tree = Table{0x8b7b92445630d923ULL, 0x5f9518b3d89a682cULL};
-inline constexpr std::optional<Table> resident = Table{0xd00155b9ab1a8583ULL, 0xee32b160e9d134ceULL};
 inline constexpr std::optional<Table> pair = Table{0x2a6f8c34c7514e03ULL, 0x7913519b58888fe5ULL};
 inline constexpr std::optional<Table> consumed = Table{0xeb90d13fa4587903ULL, 0xadd26779183235b4ULL};
 }
@@ -132,19 +123,6 @@ void repeated_lookups() {
             return table.get(*at);
         });
     };
-    const auto resident = [](std::size_t bytes) {
-        return observe([&] {
-            auto table = table_with_cache<DiskResidentIdTable<Row>>(bytes);
-            table.set_directory(".");
-            for (int n = 0; n < 24; ++n) table.emplace("r-" + std::to_string(n), Row{std::uint64_t(n)});
-            table.spill();
-            return table;
-        }, [](auto& table, int n) {
-            const auto at = table.find("r-" + std::to_string(n % 24));
-            require(at != table.end(), "retired row restored");
-            return at->second.value;
-        });
-    };
     const auto pair = [](std::size_t bytes) {
         return observe([&] {
             auto table = table_with_cache<IdPairStore<std::uint64_t>>(bytes);
@@ -178,12 +156,11 @@ void repeated_lookups() {
             return sink.h ^ static_cast<std::uint64_t>(*value);
         });
     };
-    const std::array<Result, 4> cached{
-        tree(budget), resident(budget), pair(budget / 2), consumed(budget / 2)};
-    const std::array<Result, 4> direct{tree(0), resident(0), pair(0), consumed(0)};
-    const std::array<const char*, 4> names{"tree", "resident", "pair", "consumed"};
-    const std::array<std::optional<base_goldens::Table>, 4> goldens{
-        base_goldens::tree, base_goldens::resident, base_goldens::pair, base_goldens::consumed};
+    const std::array<Result, 3> cached{tree(budget), pair(budget / 2), consumed(budget / 2)};
+    const std::array<Result, 3> direct{tree(0), pair(0), consumed(0)};
+    const std::array<const char*, 3> names{"tree", "pair", "consumed"};
+    const std::array<std::optional<base_goldens::Table>, 3> goldens{
+        base_goldens::tree, base_goldens::pair, base_goldens::consumed};
     // Emit every observation even when frozen-base engagement is RED.
     // These diagnostics are never read back as expected values by a test.
     for (std::size_t i = 0; i < cached.size(); ++i)
@@ -191,7 +168,7 @@ void repeated_lookups() {
                     static_cast<unsigned long long>(cached[i].lookups),
                     static_cast<unsigned long long>(cached[i].image_hash));
     for (std::size_t i = 0; i < cached.size(); ++i)
-        golden_and_fewer(names[i], cached[i], direct[i], i < 2 ? ids : pairs, goldens[i]);
+        golden_and_fewer(names[i], cached[i], direct[i], i == 0 ? ids : pairs, goldens[i]);
 }
 
 // Isolate the exact production read helper over a real ScratchFile so reads
@@ -646,22 +623,16 @@ struct AllocationWindow {
 void default_disabled() {
     require_disk_cache(); // Negative guards must not bless a no-op cache.
     DiskIdTable<std::uint64_t> tree;
-    DiskResidentIdTable<Row> resident;
     IdPairStore<std::uint64_t> erased;
     IdPairStore<std::int64_t, true> cycles;
-    tree.set_directory("."); resident.set_directory(".");
-    erased.set_directory("."); cycles.set_directory(".");
+    tree.set_directory("."); erased.set_directory("."); cycles.set_directory(".");
     AllocationWindow allocations;
     const auto at = tree.insert("id", 11).first;
-    resident.emplace("id", Row{13});
     erased.insert_or_assign("id", 17); cycles.insert_or_assign("id", 19);
     Measure measure;
-    // A resident row is answered by its directory without a disk read, so the
-    // resident table is also asked for an absent key, which must consult the
-    // authoritative disk tree on every pass.
+    // The search and the value are read from the disk on every pass.
     for (int n = 0; n < 64; ++n)
-        require(tree.get(at) == 11 && resident.find("id")->second.value == 13
-                && resident.find("absent") == resident.end()
+        require(tree.find("id") == at && tree.get(at) == 11
                 && erased.at("id") == 17 && cycles.at("id") == 19, "all default tables read real bytes");
     const auto io = measure.finish();
     require(cache_blocks == 0 && cache_bytes == 0 && io[ids].reads >= 128 && io[pairs].reads >= 128,
@@ -882,20 +853,17 @@ void fixed_budget() {
     require(pair_small == pair_large
             && 2 * small + 2 * pair_small == allocation_capacity(192 * 1024),
             "two trees plus two pair-store halves retain 192 KiB payload plus shared metadata");
-    auto tree = table_with_cache<DiskResidentIdTable<Row>>(budget);
+    auto tree = table_with_cache<DiskIdTable<std::uint64_t>>(budget);
     auto ranks = table_with_cache<DiskIdTable<std::uint32_t>>(budget);
     auto erased = table_with_cache<IdPairStore<std::uint64_t>>(budget / 2);
     auto cycles = table_with_cache<IdPairStore<std::int64_t, true>>(budget / 2);
     tree.set_directory("."); ranks.set_directory(".");
     erased.set_directory("."); cycles.set_directory(".");
     AllocationWindow window;
-    tree.emplace("id", Row{3});
+    const auto at = tree.insert("id", 3).first;
     const auto rank = ranks.insert("id", 4).first;
     erased.insert_or_assign("id", 5); cycles.insert_or_assign("id", 6);
-    // A resident row is answered by its directory without a disk read, so the
-    // resident table is also asked for an absent key, which must consult the
-    // authoritative disk tree through its read cache.
-    require(tree.find("id")->second.value == 3 && tree.find("absent") == tree.end()
+    require(tree.get(at) == 3
             && ranks.get(rank) == 4 && erased.at("id") == 5 && cycles.at("id") == 6,
             "all four real table constructions are read");
     require(cache_blocks == 4 && cache_bytes == allocation_capacity(192 * 1024),

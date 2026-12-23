@@ -20,7 +20,7 @@ struct Host final : NativeStrategyHost {
                            const NativeDecisionContext&) override {
         opened += fill.opened_units;
     }
-    void on_margin_call(const no::MarginCallEvent& event) override {
+    void on_native_margin_call(const no::MarginCallEvent& event) override {
         calls.push_back(event);
     }
 };
@@ -72,13 +72,16 @@ bool check(const char* name, double initial, std::optional<double> maintenance, 
         std::fprintf(stderr, "%s: an opening share alone must leave all 20 units open\n", name);
         return false;
     }
+    // The shortage of 200 at 60 a unit sells 3 of the 20.
+    // expectation corrected: required 1200 -> 17 * 60, because the event tells what the
+    // sale leaves (native_order.hpp, MarginCallEvent).
     if (!host.calls.empty()) {
         const auto& first = host.calls.front();
-        if (first.id == "Margin call 0" && first.equity == 1000 && first.required == 1200
-            && first.units > 0 && first.fill_price == 100 && first.ticket != 0
+        if (first.id == "Margin call 0" && first.equity == 1000 && first.required == 1020
+            && first.units == 3 && first.fill_price == 100 && first.ticket != 0
             && first.bar_time_ms >= 60000 && first.bar_time_ms < 180000) return true;
     }
-    std::fprintf(stderr, "%s: expected Margin call 0 at 100, equity 1000, required 1200\n", name);
+    std::fprintf(stderr, "%s: expected Margin call 0 of 3 at 100, equity 1000, required 1020\n", name);
     return false;
 }
 } // namespace

@@ -227,14 +227,15 @@ Value run_warnings(const Run& run, const string& directory, vector<Column>& list
     }
     return result;
 }
-Value diagnostics(const Options& o, const Run& run, const Rows& rows, const Value& samples,
-                  const string& directory) {
+Value diagnostics(const Options& o, const Bars& chart, const Run& run, const Rows& rows, const Value& samples,
+                  const string& directory, const Value& price_step) {
     const auto& r = run.report;
     auto d = object({{"input_bars_processed",r.input_bars_processed},
         {"script_bars_processed",r.script_bars_processed},{"magnifier_sub_bars_total",r.magnifier_sub_bars_total},
         {"magnifier_sample_ticks_total",r.magnifier_sample_ticks_total},
         {"bar_magnifier_enabled",bool(r.bar_magnifier_enabled)}});
     if (auto limits = list_limits(o, run); !limits.null()) d["list_limits"] = std::move(limits);
+    if (!price_step.null()) d["price_step_not_given"] = price_step;
     annualization(d, run, rows, o.selected);
     if (auto fn = PF_BATCH_OPTION(run.lib, pf_report_scratch_arena_stats); fn && o.metrics.empty()) {
         std::uint64_t high{}, capacity{};
@@ -255,6 +256,11 @@ Value diagnostics(const Options& o, const Run& run, const Rows& rows, const Valu
     }
     if (auto warnings = run_warnings(run, directory, rows.report.warnings); !warnings.items.empty())
         d["warnings"] = std::move(warnings);
+    // What the reader has to know about the chart, in plain words.
+    if (chart.count && std::all_of(chart.data(), chart.data() + chart.count,
+                                   [](const pf_bar_t& bar) { return std::isnan(bar.volume); }))
+        d["notes"] = array({"the chart's file has no volume; volume is na on every bar. "
+                            "TradingView writes it only when the volume is shown on the chart."});
     if (o.bench) {
         auto mag = object({{"enabled",*o.magnify},{"samples",o.samples},{"dist",o.distribution},
                            {"volume_weighted",o.weighted}});
@@ -283,7 +289,7 @@ void allow_files(std::size_t lists) {
 } // namespace
 
 Outputs::Outputs(const Run& run, const string& directory, bool lists)
-    : run_(run), lists_(lists), opens_(directory), closes_(directory), events_(directory) {
+    : run_(run), lists_(lists), directory_(directory), opens_(directory), closes_(directory), events_(directory) {
     try {
         const auto manifest = PF_BATCH_API(run.lib,strategy_outputs_manifest);
         char error[512]{};
@@ -329,6 +335,46 @@ void Outputs::read(char tag, Value&& row) {
     } catch (const std::bad_alloc&) {
         throw;
     } catch (...) { fault_ = std::current_exception(); }
+}
+
+vector<pf_report_list_v1> Outputs::lists(string& places) const {
+    vector<pf_report_list_v1> lists;
+    const auto ask = [&](int64_t value, bool whole) {
+        lists.push_back({static_cast<std::uint32_t>(value), whole, nullptr, 0, 0});
+    };
+    if (lists_) {
+        ask(1,false);
+        ask(2,false);
+        for (const auto& s : series_) ask(3+s.slot,s.entry.get("encoding").value == "rgba-u32");
+    } else ask(0,false); // the rows are only counted
+    const auto room = std::max<std::size_t>(64*1024/lists.size(),64);
+    places.resize(room*lists.size());
+    for (std::size_t i = 0; i < lists.size(); ++i) {
+        lists[i].text = places.data()+i*room;
+        lists[i].text_room = room;
+    }
+    return lists;
+}
+
+void Outputs::take(const vector<pf_report_list_v1>& lists, std::uint64_t rows) {
+    rows_ += static_cast<int64_t>(rows);
+    if (!rows || !lists_ || fault_) return;
+    auto list = lists.begin();
+    const auto append = [&](Column& column) {
+        column.append_rows({list->text,list->text_size},rows);
+        ++list;
+    };
+    append(opens_);
+    append(closes_);
+    for (auto& s : series_) append(s.values);
+}
+
+void Outputs::restart() {
+    rows_ = 0;
+    record_ = Value{};
+    fault_ = nullptr;
+    for (auto* list : {&opens_,&closes_,&events_}) *list = Column(directory_);
+    for (auto& s : series_) s.values = Column(directory_);
 }
 
 void Outputs::event(const Value& event) {
@@ -495,12 +541,7 @@ Report assemble(const Options& o, const Inputs& inputs, const Run& run, double e
         {"applied_overrides",o.overrides},{"applied_runtime",applied}});
     if (o.metrics.empty()) doc["elapsed_seconds"] = round4(elapsed);
     doc["summary"] = rows.summary(run.report);
-    doc["diagnostics"] = diagnostics(o,run,rows,samples,directory);
-    // The window's own block already counts the chart rows cut before it.
-    if (const int dropped = inputs.aux_security.dropped) {
-        doc["diagnostics"]["dropped_input_rows"] = dropped;
-        doc["diagnostics"]["dropped_input_rows_reason"] = "after_window_end";
-    }
+    doc["diagnostics"] = diagnostics(o,inputs.chart,run,rows,samples,directory,inputs.price_step);
     if (outputs) outputs->finish();
     auto fp = fingerprint(o,inputs,run,applied);
     if (o.selected) check_window(inputs.window,applied,fp,rows);

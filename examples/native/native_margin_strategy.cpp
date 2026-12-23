@@ -1,21 +1,28 @@
-// Pine-free native example: a margin model and the machine's liquidation notice.
+// Pine-free native example: a generic margin model with a kernel-issued
+// liquidation, and the notice a host gets of it.
 //
 // The run spec declares the broker's margin model: a 20 % initial requirement
 // on a long (5x leverage) and a 15 % maintenance requirement. From there the
 // kernel
-//   * checks known sizes at submission: 45 units at 100.00 need 900 of the
-//     1000 account and are admitted. At the second close of 100.75,
-//     another 100 units would require 145 * 100.75 * 0.20 = 2921.75 against
-//     equity of 1000 + 45 * 0.75 = 1033.75 (RequestRejectReason::PlacementAdmission);
+//   * gates every opening on the initial requirement: 45 units at 100.00 need
+//     900 of the 1000 account and are admitted; a further 100 units would need
+//     2900 and are refused at every matching candidate
+//     (MatchRejectReason::InitialMargin), never reaching the book;
 //   * solves the live position's liquidation price on request,
 //     native_liquidation_price(): 1000 + 45 (P - 100) = 0.15 * 45 P, so
 //     P = 3500 / 38.25 = 91.5033;
-//   * checks maintenance and reports each liquidation fill in on_margin_call.
-//     The first notice gives the id to look up on the closed row.
+//   * looks at the maintenance requirement at an opening, at every corner of
+//     the way, behind every fill and at the close. Where money is short it
+//     sells at once, at that very price: the shortage times the model's
+//     multiple, at most what is held. It reports the fill as a MarginCallEvent
+//     whose id is also the exit id of the closed row
+//     (docs/pages/native-engine.md, "When equity falls short").
+// A host that wants to be out at the solved price itself rests a stop of its
+// own at native_liquidation_price().
 //
 //   c++ -std=c++17 native_margin_strategy.cpp -lpineforge_kernel -o margin
 //
-// Nothing here is PineScript: no codegen, no `src/source`, no `src/compat`.
+// Nothing here is PineScript: no codegen, no `src/source`.
 
 #include <pineforge/native_host.hpp>
 
@@ -33,8 +40,9 @@ class MarginExample : public pineforge::NativeStrategyHost {
 public:
     std::optional<double> liquidation_price_after_fill;
     std::optional<no::MarginCallEvent> margin_call;
+    std::optional<double> position_after_call;
     std::optional<no::RequestHandle> entry;
-    no::SubmitResult over_leveraged;
+    std::optional<no::RequestHandle> over_leveraged;
 
 private:
     int bars_ = 0;
@@ -48,9 +56,9 @@ private:
             // Admitted: 45 * 100.00 * 20 % = 900 <= 1000 of equity.
             entry = submit({no::Transact{45.0}, "entry", "margin"}).handle;
         } else if (bars_ == 2) {
-            // The resulting book needs 145 * P * 20 % of initial margin.
-            // A refusal here records the request but gives it no handle.
-            over_leveraged = submit({no::Transact{100.0}, "over-leveraged", "margin"});
+            // Refused by the kernel's opening gate at every candidate: the
+            // resulting book would need 145 * P * 20 % of initial margin.
+            over_leveraged = submit({no::Transact{100.0}, "over-leveraged", "margin"}).handle;
         }
     }
 
@@ -62,8 +70,9 @@ private:
         }
     }
 
-    void on_margin_call(const no::MarginCallEvent& event) override {
-        if (!margin_call) margin_call = event;
+    void on_native_margin_call(const no::MarginCallEvent& event) override {
+        margin_call = event;
+        position_after_call = physical_position().signed_units;
     }
 };
 
@@ -91,13 +100,15 @@ pineforge::NativeRunSpec make_spec() {
     spec.fee_kind = pineforge::NativeFeeKind::Percent;
     spec.fee_value = 0.0;
 
-    // Initial fractions gate openings; maintenance fractions govern liquidation.
+    // The broker's margin model. initial_* gate openings; maintenance_* is
+    // what the kernel liquidates on. A call sells the shortage times the
+    // multiple, at most what is held, so this multiple closes the position.
     pineforge::NativeMarginModel margin;
     margin.initial_long = 0.20;
     margin.initial_short = 0.20;
     margin.maintenance_long = 0.15;
     margin.maintenance_short = 0.15;
-    margin.shortfall_multiple = 4.0; // Four times the whole-step shortfall (rules :220).
+    margin.margin_call_multiple = 1000.0;
     spec.margin = margin;
     return spec;
 }
@@ -139,22 +150,16 @@ int main() {
     int refused_on_margin = 0;
     for (const auto& event : host.native_events(0)) {
         if (!event.command) continue;
-        // A known size is checked at the call (rules :211). A refusal has
-        // no handle; the submission ordinal identifies its journal row.
-        const auto* rejected = std::get_if<no::RejectedEvent>(&*event.command);
-        const auto& result = host.over_leveraged;
-        if (rejected && result.status == no::SubmitStatus::Rejected && !result.handle
-            && rejected->ordinal == result.event_ordinal
-            && rejected->request.label == "over-leveraged"
-            && result.reason == no::RequestRejectReason::PlacementAdmission
-            && rejected->reason == *result.reason) {
+        const auto* rejected = std::get_if<no::MatchRejectedEvent>(&*event.command);
+        if (rejected && host.over_leveraged && rejected->handle() == *host.over_leveraged
+            && rejected->reason == no::MatchRejectReason::InitialMargin) {
             ++refused_on_margin;
         }
     }
-    std::printf("initial margin refusals at submission: %d\n", refused_on_margin);
-    // expectation corrected: one or more -> exactly one, because the request never matches.
-    if (refused_on_margin != 1) {
-        std::cerr << "expected one refusal of the 100-unit request at submission\n";
+    std::printf("over-leveraged opening refused on initial margin at %d candidate(s)\n",
+                refused_on_margin);
+    if (refused_on_margin == 0) {
+        std::cerr << "expected the kernel's opening gate to refuse the 100-unit request\n";
         return 1;
     }
 
@@ -175,18 +180,24 @@ int main() {
         std::cerr << "expected a kernel-issued liquidation on the adverse path\n";
         return 1;
     }
+    // The event carries the margin facts of the call: `fill_price` is the
+    // booked price; `equity` and `required` are those of what is left behind
+    // the sale, here 1000 - 45 * 12 = 460 and nothing. The sixth bar goes over
+    // its high to its low of 88.00, the first corner beyond the solved level.
     const auto& call = *host.margin_call;
-    std::printf("%s: %.4f units booked at %.4f, ticket %llu; "
-                "decision: equity %.4f, required %.4f\n",
-                call.id.c_str(), call.units, call.fill_price,
-                static_cast<unsigned long long>(call.ticket), call.equity, call.required);
-    if (call.id != "Margin call 0" || call.units <= 0 || call.units > 45
-        || call.required <= call.equity) {
-        std::cerr << "expected a numbered liquidation on a maintenance shortfall\n";
+    std::printf("margin call: %.4f units booked at %.4f, position after %.4f, ticket %s; "
+                "behind the sale: equity %.4f, required %.4f\n",
+                call.units, call.fill_price, host.position_after_call.value_or(-1.0),
+                call.id.c_str(), call.equity, call.required);
+    if (std::fabs(call.fill_price - 88.00) > 1e-6) {
+        std::cerr << "expected the liquidation to book at the first corner beyond the level\n";
         return 1;
     }
-    if (host.trade_count() < 1 || host.get_trade(0).exit_id != call.id
-        || host.get_trade(0).exit_price != call.fill_price || host.get_trade(0).qty != call.units) {
+    if (call.units != 45.0 || host.position_after_call != 0.0 || call.id != "Margin call 0") {
+        std::cerr << "expected the call to close the whole position under its numbered ticket\n";
+        return 1;
+    }
+    if (host.trade_count() < 1 || host.get_trade(0).exit_id != call.id) {
         std::cerr << "expected the closed row to carry the liquidation ticket\n";
         return 1;
     }

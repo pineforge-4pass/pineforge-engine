@@ -90,22 +90,16 @@ uint64_t BacktestEngine::stream_state_hash() const {
     };
     integer(20); integer(broker_state_hash());
     integer(static_cast<uint64_t>(stream_phase_));
-    integer(static_cast<uint64_t>(stream_input_mode_));
-    integer(static_cast<uint64_t>(stream_input_tf_ms_));
-    integer(static_cast<uint64_t>(stream_next_input_open_ms_));
-    integer(static_cast<uint64_t>(stream_clock_ms_));
-    integer(static_cast<uint64_t>(stream_last_tick_ms_));
-    integer(stream_last_sequence_); integer(stream_seen_sequence_);
-    integer(stream_has_input_bar_); bar_hash(stream_input_bar_);
-    real(stream_last_price_); integer(stream_has_last_price_);
-    integer(static_cast<uint64_t>(stream_next_script_bar_index_));
-    integer(stream_script_bar_had_tick_); integer(stream_script_tick_seen_);
+    // The execution consumer keeps where the input stands and the script bar in
+    // the making, and the broker state folds both. Their words here are always
+    // zero; without them every stored fingerprint would move.
+    const auto zeros = [&integer](int words) { while (words-- > 0) integer(0); };
+    zeros(19);
     integer(stream_action_sequence_);
     integer(static_cast<uint64_t>(diag_input_bars_processed_));
     integer(static_cast<uint64_t>(diag_script_bars_processed_));
     integer(static_cast<uint64_t>(prev_bar_timestamp_));
-    bar_hash(current_bar_); bar_hash(script_tf_agg_.current());
-    integer(script_tf_agg_.has_pending_partial());
+    bar_hash(current_bar_); zeros(7);
     integer(security_eval_states_.size());
     for (const auto& state : security_eval_states_) {
         integer(state.feed_count); integer(state.eval_complete_count);

@@ -29,21 +29,24 @@ int fixed_seconds(const std::string& timeframe) noexcept {
 
 }  // namespace
 
-detail::AuxBars::AuxBars(const Bar* bars, std::size_t count, const std::string& timeframe,
-                         bool copy) : rows_(bars), count_(count) {
+detail::AuxBars::AuxBars(const Bar* bars, std::size_t count, bool copy)
+    : rows_(bars), count_(count) {
     if (copy) {
         copy_ = std::make_shared<const std::vector<Bar>>(bars, bars + count);
         rows_ = copy_->data();
     }
+}
+
+std::uint64_t detail::AuxBars::digest() const {
+    if (digest_) return digest_;
     BrokerStateHashSink f;
-    f.u(count);
-    for (std::size_t i = 0; i < count; ++i) {
-        const auto& bar = bars[i];
+    f.u(count_);
+    for (std::size_t i = 0; i < count_; ++i) {
+        const auto& bar = rows_[i];
         f.d(bar.open); f.d(bar.high); f.d(bar.low); f.d(bar.close);
         f.d(bar.volume); f.i(bar.timestamp);
     }
-    f.s(timeframe);
-    digest_ = f.h;
+    return digest_ = f.h;
 }
 
 std::size_t detail::AuxBars::lower_bound_time(std::int64_t time) const noexcept {
@@ -57,15 +60,11 @@ const std::vector<Bar>& detail::AuxBars::copied() const noexcept {
     return copy_ ? *copy_ : none;
 }
 
-std::uint64_t detail::aux_digest(const AuxBars& bars, const AuxOffsets& starts,
-                                 const AuxOffsets& ends) {
+std::uint64_t detail::aux_digest(const AuxBars& bars, const std::string& timeframe,
+                                 const AuxOffsets& starts, const AuxOffsets& ends) {
     BrokerStateHashSink f;
-    if (bars.empty()) {
-        f.u(0);
-        f.s("");
-    } else {
-        f.h = bars.digest();
-    }
+    f.h = bars.digest();
+    f.s(timeframe);
     for (const auto* column : {&starts, &ends}) {
         f.u(column->size());
         for (std::size_t i = 0; i < column->size(); ++i) f.u((*column)[i]);
@@ -141,7 +140,7 @@ AuxFinerFeed::Refusal AuxFinerFeed::install(const Bar* bars, int n,
     for (int i = 1; i < n; ++i) {
         if (bars[i].timestamp <= bars[i - 1].timestamp) return Refusal::order;
     }
-    bars_ = {bars, static_cast<std::size_t>(n), timeframe, true};
+    bars_ = {bars, static_cast<std::size_t>(n), true};
     timeframe_ = timeframe;
     seconds_ = seconds;
     clear_ranges();
@@ -159,7 +158,7 @@ void AuxFinerFeed::clear_ranges() noexcept {
     chart_ = {};
     chart_index_ = kNoBar;
     chart_begin_ = chart_end_ = 0;
-    digest_ = detail::aux_digest(bars_, {}, {});
+    digest_ = detail::aux_digest(bars_, timeframe_, {}, {});
 }
 
 void AuxFinerFeed::release_chart() noexcept {
@@ -184,7 +183,7 @@ std::size_t AuxFinerFeed::Chart::slice_end(const detail::AuxBars& rows,
 
 AuxFinerFeed::Refusal AuxFinerFeed::prepare_ranges(
         const Bar* chart_bars, int n_chart, const std::string& chart_timeframe,
-        const std::string& coarser_timeframe) {
+        const std::string& coarser_timeframe, std::optional<std::int64_t> chart_end) {
     clear_ranges();
     if (!enabled()) return Refusal::none;
     if (chart_bars == nullptr || n_chart <= 0) return Refusal::no_chart;
@@ -199,18 +198,22 @@ AuxFinerFeed::Refusal AuxFinerFeed::prepare_ranges(
 
     // A chart of a fixed period owns exactly that period from each open. A
     // calendar chart's bars are the partition themselves: each owns the time
-    // up to the next chart bar's open, and its nominal period bounds only the
-    // last one.
+    // up to the next chart bar's open, and the last one the time up to
+    // chart_end. Only without it is the last one's nominal period taken.
     const int chart_seconds = fixed_seconds(chart_timeframe);
     const bool fixed_chart = chart_seconds > 0
         && calendar_period_for(chart_timeframe) == CalendarPeriod::NONE;
-    const Chart chart{chart_bars, static_cast<std::size_t>(n_chart),
-                      static_cast<std::uint64_t>(chart_seconds) * 1000};
+    Chart chart{chart_bars, static_cast<std::size_t>(n_chart),
+                static_cast<std::uint64_t>(chart_seconds) * 1000};
+    if (chart_end && !fixed_chart)
+        chart.period_ms = static_cast<std::uint64_t>(*chart_end)
+            - static_cast<std::uint64_t>(chart_bars[n_chart - 1].timestamp);
     const auto first = bars_.lower_bound_time(chart_bars[0].timestamp);
 
     // Preserve aux_digest's column order without materializing either column.
     BrokerStateHashSink f;
     f.h = bars_.digest();
+    f.s(timeframe_);
     for (bool ends : {false, true}) {
         f.u(chart.count);
         auto row = first;

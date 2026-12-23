@@ -1,13 +1,11 @@
 #pragma once
 
-#include "exit_leg_lifecycle.hpp"
 #include "order_action.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <variant>
-#include <vector>
 
 namespace pineforge::execution {
 
@@ -58,8 +56,7 @@ struct Fill {
 enum class Status {
     Applied, NoEffect, InvalidPrice, InvalidQuantity, InvalidBook,
     UnrepresentableQuantity, InvalidAccounting,
-    // Caller-supplied lifecycle targets/revisions/operations that cannot be
-    // applied to the current pending book. Not durable engine state.
+    // Nothing answers this any more. It keeps the number of the next one.
     InvalidLifecycle,
     // Invalid or unavailable run-local opening exposure on a scoped close.
     // Existing whole-book entry points do not return this status.
@@ -81,10 +78,11 @@ struct Result {
 };
 
 // Stack-bound physical coordinates for one settlement. Native supplies time
-// and index from the matching point and leaves the trail carry empty; the
-// settling path fills it in for a trail exit. `account_fx` is the
-// opening rate of the execution's chart bar. An empty field uses the
-// active chart bar's opening rate (active_account_currency_fx()).
+// and index from the matching point. `preceding_exit_trail_peak` is a price
+// ahead of the fill that the closed trade's run-up counts too; native leaves
+// it empty. `account_fx` is the account-currency rate the execution's rows
+// convert at; empty, they convert at the account's current rate
+// (active_account_currency_fx()).
 struct PhysicalExecutionContext {
     int64_t effective_time_ms = 0;
     int interval_index = 0;
@@ -103,42 +101,6 @@ struct SettlementInspection {
     double current_ticket = 0.0;
     bool would_open = false;
     bool incoming_short = false;
-};
-
-// One pre-close operation on an exact pending identity. created_seq 0 and
-// Target{0,0} are actual expected values, not wildcards. The coordinator
-// allocates the batch cause and does not rewrite operation payloads.
-struct LifecycleIntent {
-    uint64_t order_incarnation = 0;
-    int64_t created_seq = 0;
-    exit_legs::Target target{};
-    uint64_t expected_revision = 0;
-    exit_legs::Operation operation{};
-};
-
-// Engaging this batch allocates one observation frame on a successful
-// commit even when operations is empty. Empty optional means no allocation.
-// Phase must be a valid exit_legs::Phase even for an empty operations list.
-struct LifecycleBatch {
-    exit_legs::Phase phase = exit_legs::Phase::Observation;
-    std::vector<LifecycleIntent> operations;
-};
-
-// Exact pending EXIT to remove after old-cycle unbind and before any
-// quoted opening bind. Fields are the initial snapshot before this
-// execution's own effects; incarnation 0 is refused.
-struct PendingRemoval {
-    uint64_t incarnation = 0;
-    int64_t created_seq = 0;
-    exit_legs::Target target{};
-    uint64_t expected_revision = 0;
-};
-
-// Transient, stack-local effects for one native settlement preparation. Not
-// stored, hashed, replayed, or reusable execution authority.
-struct LifecycleEffects {
-    std::optional<LifecycleBatch> pre_close;
-    std::vector<PendingRemoval> removals;
 };
 
 } // namespace pineforge::execution

@@ -73,9 +73,11 @@ int main() {
             Envelope full;
             require(host.fill_report_envelope_v1(&full.value) == PF_REPORT_MODE_ACCEPTED,
                     "refusal changed the previous FULL configuration");
+            // expectation corrected: 0 -> 3 here and below, because a program's totals count the rows
+            // open at its end (num_trades in pineforge.h), as in 1.16.0.
             require(full.value.metadata.mode == PF_REPORT_MODE_FULL
                         && full.value.report.total_trades == 3
-                        && full.value.report.metrics.all.num_trades == 0,
+                        && full.value.report.metrics.all.num_trades == 3,
                     "refusal did not preserve exact FULL trades");
             require(full.value.report.equity_curve != nullptr
                         && full.value.report.equity_curve_len == (selected ? 7 : 8),
@@ -135,7 +137,7 @@ int main() {
                                 && result.value.metadata.mode == PF_REPORT_MODE_SUMMARY_ONLY,
                             "refused late observer changed summary completion or mode");
                     require(result.value.report.total_trades == 3
-                                && result.value.report.metrics.all.num_trades == 0,
+                                && result.value.report.metrics.all.num_trades == 3,
                             "refused late observer summary lost exact trades");
                     require(result.value.report.trades == nullptr
                                 && result.value.report.trades_len == 0

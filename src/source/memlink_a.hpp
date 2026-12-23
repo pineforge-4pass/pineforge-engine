@@ -2,10 +2,12 @@
 #pragma once
 
 #include <pineforge/detail/mapped_pages.hpp>
+#include <pineforge/engine.hpp>
 #include <pineforge/order_machine.hpp>
 #include <pineforge/native_order.hpp>
 #include "../optional_window.hpp"
 
+#include <cassert>
 #include <exception>
 
 namespace pineforge::source::memlink_a {
@@ -13,17 +15,25 @@ namespace store = order_machine::storage;
 
 // A standing-order reader can retain string_views and wish pointers across
 // other reads. Lend it file addresses, never pointers into a replaceable
-// decode buffer. The next append ends that borrow. As for report rows, the
-// extent is virtual; release touched pages without invalidating addresses.
+// decode buffer. The next append ends that borrow, and so does the start of the
+// next calculation. As for report rows, the extent is virtual; release touched
+// pages without invalidating addresses.
 class BorrowedBytes {
     using File = ::pineforge::detail::ScratchFile;
     File file_{File::IoRaiser::auxiliary};
+    const std::size_t window_;
     ::pineforge::detail::StoreLease lease_;
     ::pineforge::detail::OptionalWindow<char> prefix_;
     std::size_t end_ = 0;
+    std::size_t kept_ = 0; // so much stood here when the letters were last written anew
     mutable char* view_ = nullptr;
 
-    void unmap() {
+    void take_window() noexcept {
+        prefix_ = ::pineforge::detail::optional_window<char>(
+            lease_.resize(::pineforge::detail::Store::notes, window_));
+        if (!prefix_) lease_.reset();
+    }
+    void unmap() noexcept {
         if (view_) ::munmap(std::exchange(view_, nullptr), end_);
     }
     char* data() const {
@@ -32,10 +42,8 @@ class BorrowedBytes {
         return view_;
     }
 public:
-    BorrowedBytes(std::size_t bytes, const std::string& directory, ScratchIoPolicy io)
-        : prefix_(::pineforge::detail::optional_window<char>(
-              lease_.resize(::pineforge::detail::Store::notes, bytes))) {
-        if (!prefix_) lease_.reset();
+    BorrowedBytes(std::size_t bytes, const std::string& directory, ScratchIoPolicy io) : window_(bytes) {
+        take_window();
         file_.bound_cache();
         file_.set_directory(directory);
         file_.set_scratch_io_policy(io);
@@ -44,27 +52,18 @@ public:
     std::size_t resident_bytes() const noexcept {
         return prefix_ ? prefix_.get_deleter().count : 0;
     }
-    // Preserve offsets (including aligned wishes) without keeping a pointer
-    // into the old host. The pool belongs to the saved note rows as well.
-    store::Text snapshot(store::Pool& pool) const {
-        const auto start = pool.allocate(end_);
-        for (std::size_t at = 0; at < end_;) {
-            const auto n = std::min<std::size_t>(4096, end_ - at);
-            pool.write(start + at, data() + at, n);
-            at += n;
-        }
-        release_pages();
-        return {start, end_};
+    // Letters are only added. They are written anew once they have grown to twice what stood
+    // here the last time and by the window more, as the rows of a pool.
+    bool due() const noexcept {
+        return end_ / 2 > kept_ && end_ - 2 * kept_ > std::max<std::size_t>(window_, 64 * 1024);
     }
-    void restore(const store::Pool& pool, store::Text saved) {
+    void settle() noexcept { kept_ = end_; }
+    // Empty again, with its window, and the file gives its room back.
+    void clear() noexcept {
         unmap();
         end_ = 0;
-        std::array<char, 4096> block;
-        while (end_ < saved.size) {
-            const auto n = std::min(block.size(), saved.size - end_);
-            pool.read(saved.offset + end_, block.data(), n);
-            save(std::string_view(block.data(), n));
-        }
+        file_.clear();
+        if (!prefix_) take_window();
     }
     store::Text save(std::string_view value, std::size_t align = 1) {
         if (value.empty()) return {};
@@ -112,16 +111,23 @@ public:
     }
 };
 
-// Each key has one address, in first-use order. Use the same allocation
-// for the hash buckets: the bucket in slot i need not name key i.
+// Each key keeps its number as long as something uses it, and a number that
+// nothing uses goes to another key. Use the same allocation for the hash
+// buckets: the bucket in slot i need not name key i.
 class TextNumbers {
     struct Slot {
-        store::Text key;
-        std::size_t hash = 0, ref = 0; // zero ends the probe
+        store::Text key; // without letters the number is free, and the offset is the next free one
+        std::uint64_t digest = 0; // of the key's letters
+        std::uint32_t hash = 0, ref = 0; // the bucket; zero ends the probe
     };
     store::Rows<Slot> slots_;
     std::size_t count_ = 0;
+    std::size_t free_ = 0; // the first free number, 0 without one
+    std::size_t made_ = 0;
 
+    static std::uint32_t bucket(std::string_view value) {
+        return static_cast<std::uint32_t>(std::hash<std::string_view>{}(value));
+    }
     static std::size_t vacant(const store::Rows<Slot>& slots, std::size_t hash) {
         const auto mask = slots.size() - 1;
         auto i = hash & mask;
@@ -137,47 +143,84 @@ class TextNumbers {
         store::Rows<Slot> next(slots_.pool());
         const auto capacity = n ? 2 * n : 8;
         next.reserve(capacity);
-        for (std::size_t i = 0; i < count_; ++i) next.push_back({slots_[i].key});
+        for (std::size_t i = 0; i < count_; ++i) next.push_back({slots_[i].key, slots_[i].digest});
         next.resize(capacity);
-        for (const auto& old : slots_) {
-            if (!old.ref) continue;
-            const auto i = vacant(next, old.hash);
-            next.set(i, {next[i].key, old.hash, old.ref});
-        }
+        for (const auto& old : slots_)
+            if (old.ref) link(next, old.hash, old.ref);
         slots_ = std::move(next);
+    }
+    static void link(store::Rows<Slot>& slots, std::uint32_t hash, std::uint32_t ref) {
+        const auto i = vacant(slots, hash);
+        auto row = slots[i];
+        row.hash = hash;
+        row.ref = ref;
+        slots.set(i, row);
+    }
+    void put(BorrowedBytes& bytes, std::size_t ref, std::string_view value) {
+        auto row = slots_[ref - 1];
+        row.key = bytes.save(value);
+        BrokerStateHashSink letters;
+        letters.s(value);
+        row.digest = letters.h;
+        // The key and its bucket can share a slot. Read the bucket after
+        // writing the key so neither half overwrites the other.
+        slots_.set(ref - 1, row);
+        link(slots_, bucket(value), static_cast<std::uint32_t>(ref));
     }
 public:
     explicit TextNumbers(const store::Shared& pool) : slots_(pool) {}
     std::size_t size() const { return count_ + 1; } // empty text is implicit
+    std::size_t made() const { return made_; }      // how often a text got a number
     store::Text at(std::size_t ref) const {
         if (ref > count_)
             throw coded<std::out_of_range>(RunFailureCode::engine_invariant, {}, "order row");
         return ref ? slots_[ref - 1].key : store::Text{};
     }
+    // The same for the same letters, whatever number they have.
+    std::uint64_t digest(std::size_t ref) const { return ref ? slots_[ref - 1].digest : 0; }
     std::size_t intern(BorrowedBytes& bytes, std::string_view value) {
         if (value.empty()) return 0;
-        const auto hash = std::hash<std::string_view>{}(value);
+        const auto hash = bucket(value);
         if (slots_.empty()) grow();
-        auto mask = slots_.size() - 1;
-        auto i = hash & mask;
-        for (;; i = (i + 1) & mask) {
+        const auto mask = slots_.size() - 1;
+        for (auto i = hash & mask;; i = (i + 1) & mask) {
             const auto slot = slots_[i];
             if (!slot.ref) break;
             if (slot.hash != hash) continue;
             std::string local;
             if (bytes.get(at(slot.ref), &local) == value) return slot.ref;
         }
-        if (count_ >= slots_.size() - slots_.size() / 4) {
-            grow();
-            i = vacant(slots_, hash);
+        const auto reused = free_;
+        if (!reused && count_ >= slots_.size() - slots_.size() / 4) grow();
+        const auto next = reused ? static_cast<std::size_t>(slots_[reused - 1].key.offset) : 0;
+        const auto ref = reused ? reused : count_ + 1;
+        put(bytes, ref, value);
+        if (reused) free_ = next;
+        else ++count_;
+        ++made_;
+        return ref;
+    }
+    // Takes the letters of the used numbers into `room` and frees the others, the lowest first.
+    template<class Used>
+    void sweep(const BorrowedBytes& bytes, store::Pool& room, Used used) {
+        free_ = 0;
+        for (auto i = slots_.size(); i-- > 0;) {
+            const auto key = slots_[i].key;
+            Slot row;
+            if (key.size && used(i + 1)) {
+                std::string local;
+                row.key = room.save(bytes.get(key, &local));
+            } else if (i < count_) {
+                row.key.offset = free_;
+                free_ = i + 1;
+            }
+            slots_.set(i, row);
         }
-        // The key and its bucket can share a slot. Read the bucket after
-        // writing the key so neither half overwrites the other.
-        auto row = slots_[count_];
-        row.key = bytes.save(value);
-        slots_.set(count_, row);
-        slots_.set(i, {slots_[i].key, hash, count_ + 1});
-        return ++count_;
+    }
+    // Puts them back behind a sweep. Each text has the number that it had.
+    void fill(BorrowedBytes& bytes, const store::Pool& room) {
+        for (std::size_t i = 0; i < count_; ++i)
+            if (const auto key = slots_[i].key; key.size) put(bytes, i + 1, room.load(key));
     }
 };
 
@@ -314,27 +357,48 @@ private:
             slots.resize(n);
         }
     };
+    // Most scripts have a few rows. Their keys stand side by side and are looked through.
+    // Only more rows than that have the two indexes.
     struct Table {
+        static constexpr std::size_t few = 8;
+        struct Keys { Ticket place = 0, incarnation = 0; };
         store::Rows<Record> rows;
+        std::array<Keys, few> keys{};
         Index places, turns;
         std::size_t removed = 0;
 
         explicit Table(const store::Shared& pool) : rows(pool), places(pool), turns(pool) {}
-        // Names are immutable. A snapshot owns its rows and both indexes.
-        Table(const Table& other) : rows(other.rows), places(rows.pool()), turns(rows.pool()) {
-            if (!rows.empty()) rebuild(other.places.slots.size());
+        // The same rows in another pool, with both indexes built anew.
+        Table(const Table& other, const store::Shared& pool) : rows(other.rows, pool), places(pool), turns(pool) {
+            std::size_t n = 8;
+            while (rows.size() >= n - n / 4) n *= 2;
+            rebuild(n);
         }
         Table(Table&&) noexcept = default;
         Table& operator=(Table&&) noexcept = default;
-        Table& operator=(const Table& other) {
-            if (this != &other) *this = Table(other);
-            return *this;
+        bool indexed() const { return !places.slots.empty(); }
+        // One more than the row at this place or with this incarnation, zero without one.
+        std::size_t at(Ticket place) const { return find(places, &Keys::place, place); }
+        std::size_t of(Ticket incarnation) const { return find(turns, &Keys::incarnation, incarnation); }
+        std::size_t find(const Index& index, Ticket Keys::*key, Ticket value) const {
+            if (indexed()) return index.find(value);
+            for (std::size_t i = 0; i < rows.size(); ++i)
+                if (keys[i].*key == value) return i + 1;
+            return 0;
+        }
+        Ticket incarnation(std::size_t i) const {
+            return indexed() ? rows[i].incarnation : keys[i].incarnation;
         }
         void link(std::size_t i, const Record& row) {
+            if (!indexed()) {
+                keys[i] = {row.place, row.incarnation};
+                return;
+            }
             places.set(row.place, i + 1);
             turns.set(row.incarnation, i + 1);
         }
         void rebuild(std::size_t n) {
+            if (rows.size() < few) n = 0; // one more finds its place without an index
             places.reset(n);
             turns.reset(n);
             for (std::size_t i = 0; i < rows.size(); ++i) link(i, rows[i]);
@@ -344,19 +408,18 @@ private:
             const auto n = places.slots.size();
             // Erasing, moving or replacing a row leaves at most one old key
             // per index. Always leave a free bucket to end a probe.
-            if (!n) rebuild(8);
-            else if (rows.size() + removed >= n - n / 4)
-                rebuild(rows.size() < n / 2 ? n : n * 2);
+            if (!n ? rows.size() == few : rows.size() + removed >= n - n / 4)
+                rebuild(rows.size() < n / 2 ? n : std::max(n, few) * 2);
         }
         void set(const Record& row) {
-            const auto n = places.find(row.place);
-            const auto old = n ? rows[n - 1].incarnation : 0;
+            const auto n = at(row.place);
+            const auto old = n ? incarnation(n - 1) : 0;
             if (n && old == row.incarnation) {
                 rows.set(n - 1, row);
                 return;
             }
             prepare();
-            if (n) {
+            if (n && indexed()) {
                 turns.set(old, 0);
                 ++removed;
             }
@@ -364,11 +427,24 @@ private:
             else rows.push_back(row);
             link(n ? n - 1 : rows.size() - 1, row);
         }
+        void move(std::size_t i, Ticket place) {
+            if (indexed()) prepare();
+            auto row = rows[i];
+            if (indexed()) {
+                places.set(row.place, 0);
+                ++removed;
+            }
+            row.place = place;
+            rows.set(i, row);
+            link(i, row);
+        }
         void erase(std::size_t i) {
-            const auto old = rows[i];
-            places.set(old.place, 0);
-            turns.set(old.incarnation, 0);
-            ++removed;
+            if (indexed()) {
+                const auto old = rows[i];
+                places.set(old.place, 0);
+                turns.set(old.incarnation, 0);
+                ++removed;
+            }
             if (i + 1 != rows.size()) {
                 const auto last = rows.back();
                 rows.set(i, last);
@@ -385,6 +461,23 @@ private:
     // Ticket frontier after reserving children (zero to recheck legs).
     Ticket through_ = 0;
     std::uint64_t revision_ = 0;
+    // The last few accepted requests, as the journal has them. A script that moves its
+    // order takes back one of these, and nothing has to be made from the row.
+    std::array<native_order::DefinitionRef, 4> latest_;
+    std::size_t written_ = 0;
+
+    // Where this order's request stands. Zero asks for a free place.
+    native_order::DefinitionRef* latest(Ticket incarnation) {
+        for (auto& request : latest_)
+            if ((request ? request->handle.incarnation : 0) == incarnation) return &request;
+        return nullptr;
+    }
+    void keep(const native_order::DefinitionRef& request) {
+        auto* place = latest(request->handle.incarnation);
+        if (!place) place = latest(0);
+        if (!place) place = &latest_[written_++ % latest_.size()];
+        *place = request;
+    }
 
     // A group can withdraw another order without a call under its id.
     // Mark live reverse links with zero. Walk backwards so an erase can
@@ -392,6 +485,15 @@ private:
     template<class Visit>
     void reconcile(Table& table, Visit visit) {
         if (table.rows.empty()) return;
+        if (!table.indexed()) {
+            std::array<bool, Table::few> live{};
+            visit([&](Ticket place) {
+                if (auto n = table.at(place)) live[n - 1] = true;
+            });
+            for (auto n = table.rows.size(); n; --n)
+                if (!live[n - 1]) table.erase(n - 1);
+            return;
+        }
         visit([&](Ticket place) {
             if (auto n = table.places.find(place)) table.turns.set(table.rows[n - 1].incarnation, 0);
         });
@@ -400,6 +502,14 @@ private:
             if (table.turns.find(key)) table.erase(n - 1);
             else table.turns.set(key, n);
         }
+    }
+    // Is there an order in the book for every accepted leg?
+    bool all_stand(const order_machine::Machine& machine) const {
+        std::size_t standing = 0;
+        for (const auto& lot : machine.lots())
+            for (const auto& exit : lot.exits)
+                for (const auto& leg : exit.work) standing += legs_.at(leg.place) != 0;
+        return standing == legs_.rows.size();
     }
     // A caller without a note table lends the two names directly.
     struct Names { store::Text label, comment; };
@@ -411,18 +521,20 @@ private:
     }
 public:
     explicit Accepted(const store::Shared& pool) : parents_(pool), legs_(pool) {}
-    bool count(Ticket place) const { return parents_.places.find(place) || legs_.places.find(place); }
-    bool contains(Ticket incarnation) const {
-        return parents_.turns.find(incarnation) || legs_.turns.find(incarnation);
-    }
+    // The same rows in another pool. The names of a caller without a note table stay behind.
+    Accepted(const Accepted& other, const store::Shared& pool)
+        : parents_(other.parents_, pool), legs_(other.legs_, pool), queued_(other.queued_),
+          paired_(other.paired_), through_(other.through_), revision_(other.revision_) {}
+    bool count(Ticket place) const { return parents_.at(place) || legs_.at(place); }
+    bool contains(Ticket incarnation) const { return parents_.of(incarnation) || legs_.of(incarnation); }
     Ticket incarnation(Ticket place) const {
-        if (auto n = parents_.places.find(place)) return parents_.rows[n - 1].incarnation;
-        if (auto n = legs_.places.find(place)) return legs_.rows[n - 1].incarnation;
+        if (auto n = parents_.at(place)) return parents_.incarnation(n - 1);
+        if (auto n = legs_.at(place)) return legs_.incarnation(n - 1);
         return place;
     }
     // The units that a waiting order was placed with. Its turn can have less left.
     std::optional<double> placed_units(Ticket place) const {
-        const auto n = parents_.places.find(place);
+        const auto n = parents_.at(place);
         return n ? std::optional{parents_.rows[n - 1].signed_units} : std::nullopt;
     }
     void set(const Record& row) {
@@ -459,13 +571,14 @@ public:
             row.index = static_cast<std::size_t>(-1 - member.cohort);
         } else {
             row.signed_units = std::get<native_order::Transact>(request.intent).signed_units;
+            keep(definition);
         }
         set(row);
     }
-    // In the same book as at the last look no leg has moved, come or gone.
+    // Where no leg has left the book since the last look, every row still stands for one.
     // True if this one looks the legs up again.
     bool retire(const order_machine::Machine& machine, Ticket previous, std::size_t added,
-                bool same_book = false) {
+                bool none_left = false) {
         const auto before = machine.orders().size() - added;
         if (before != queued_ || (previous != through_ && machine.has_waiting_call())) {
             reconcile(parents_, [&](auto mark) {
@@ -476,9 +589,11 @@ public:
         // An amendment or moving trail can give a working leg a new
         // place without editing the queue. A cancellation can also
         // retire a leg without issuing a ticket or removing a parent.
-        const bool look = !same_book
+        const bool look = !none_left
             && (revision_ != machine.order_revision() || machine.state().tail - through_ != added);
+        assert(!none_left || all_stand(machine));
         if (look) {
+            order_action::count_work(&order_action::TradeWork::leg_looks, legs_.rows.size());
             reconcile(legs_, [&](auto mark) {
                 for (const auto& lot : machine.lots())
                     for (const auto& exit : lot.exits)
@@ -488,6 +603,12 @@ public:
         queued_ = machine.orders().size();
         revision_ = machine.order_revision();
         return look;
+    }
+    // Every row, for the note and the text that it names.
+    template<class Visit>
+    void each(Visit visit) const {
+        for (const auto* table : {&parents_, &legs_})
+            for (const auto& row : table->rows) visit(row);
     }
     std::size_t parents() const { return parents_.rows.size(); }
     bool lost_pairs(std::size_t old_parents, std::size_t old_covers) const {
@@ -502,15 +623,9 @@ public:
     }
     void requeue(Ticket old, Ticket place) {
         for (auto* table : {&parents_, &legs_}) {
-            const auto n = table->places.find(old);
+            const auto n = table->at(old);
             if (!n) continue;
-            table->prepare();
-            auto row = table->rows[n - 1];
-            table->places.set(old, 0);
-            ++table->removed;
-            row.place = place;
-            table->rows.set(n - 1, row);
-            table->places.set(place, n);
+            table->move(n - 1, place);
             return;
         }
     }
@@ -519,8 +634,8 @@ public:
         // without changing either the plain queue or the ticket tail.
         if (fill.owner || !fill.taken.empty()) through_ = 0;
         if (fill.owner) {
-            if (const auto n = legs_.places.find(fill.place)) legs_.erase(n - 1);
-        } else if (const auto n = parents_.places.find(fill.place)) {
+            if (const auto n = legs_.at(fill.place)) legs_.erase(n - 1);
+        } else if (const auto n = parents_.at(fill.place)) {
             parents_.erase(n - 1);
             --queued_;
             // Fill delivery erases this parent's waiting children itself.
@@ -529,9 +644,10 @@ public:
     }
     template<class Read>
     native_order::DefinitionRef take(Ticket place, Read read) {
-        const auto n = parents_.places.find(place);
+        const auto n = parents_.at(place);
         if (!n) return {};
-        auto value = read(parents_.rows[n - 1]);
+        auto* const request = latest(parents_.incarnation(n - 1));
+        native_order::DefinitionRef value = request ? std::move(*request) : read(parents_.rows[n - 1]);
         parents_.erase(n - 1);
         --queued_;
         return value;
@@ -541,8 +657,8 @@ public:
     }
     template<class Read>
     std::shared_ptr<native_order::RequestDefinition> child(Ticket place, Read read) const {
-        if (const auto n = legs_.places.find(place)) return read(legs_.rows[n - 1]);
-        if (const auto n = legs_.turns.find(place)) return read(legs_.rows[n - 1]);
+        if (const auto n = legs_.at(place)) return read(legs_.rows[n - 1]);
+        if (const auto n = legs_.of(place)) return read(legs_.rows[n - 1]);
         return {};
     }
     native_order::DefinitionRef child(Ticket place) const {
@@ -555,6 +671,18 @@ class Activations {
     store::Index<Range> owners_;
 public:
     explicit Activations(const store::Shared& pool) : owners_(pool) {}
+    // The events that still wait for their opening, in another pool.
+    Activations(const Activations& other, const store::Shared& pool)
+        : owners_(other.owners_, pool, [](const store::Pool& from, store::Pool& to, const Range& waiting) {
+              Range events;
+              for (std::size_t i = 0; i < waiting.count; ++i) {
+                  const auto event = waiting.get(from, i);
+                  const auto start = to.allocate(event.size);
+                  to.copy(start, from, event.offset, event.size);
+                  events.append(to, {start, event.size});
+              }
+              return events;
+          }) {}
     void add(order_machine::Ticket owner, native_order::ActivatedEvent event) {
         auto range = owners_.find(owner).value_or(Range{});
         auto& pool = *owners_.pool();

@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_sha256_instructions)
+pineforge_add_unit_test(test_sha256_instructions)

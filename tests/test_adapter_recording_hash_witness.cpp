@@ -544,7 +544,7 @@ void emit(Scenario scenario, const Observed& got) {
 // expectation corrected: state hashes only; they now fold the order machine's state and no longer the empty adapter tables (own record of the layout)
 // expectation corrected: broker-state v20 -> v21, because the domain is folded
 // before the fixed execution word (docs/pages/native-engine.md:1999,
-// docs/pages/abi-stability.md:799). Only broker fingerprints below are updated.
+// docs/pages/abi-stability.md:810-811). Only broker fingerprints below are updated.
 constexpr std::uint64_t kSubmit_rows[] = {
     8537794747034985007ull,
     2877268692563642589ull,

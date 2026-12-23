@@ -91,25 +91,55 @@ bool expect(const char* name, const char* field, double expected, double actual)
 }
 
 bool waived_margin(const char* name, double fraction) {
-    struct Waivers : Session {
-        int calls = 0;
-    } s;
+    Session s;
     s.spec.initial_capital = 1;
     s.spec.optional_mask = PF_NATIVE_SPEC_OPTIONAL_INITIAL_MARGIN_FRACTION;
     s.spec.initial_margin_fraction = fraction;
     s.orders[0].push_back(order(PF_NATIVE_INTENT_TRANSACT, 1));
     s.table.on_precommit = [](void* user, const pf_native_precommit_view_v1* view,
                               std::uint32_t* verdict) {
-        auto& counts = *static_cast<Waivers*>(static_cast<Session*>(user));
         if (!view->would_open || view->resulting_abs_notional != 2
             || view->inspected_current_ticket != 0) return int(PF_NATIVE_ANSWER_DEFAULT);
-        if (view->phase == PF_NATIVE_PRECOMMIT_PHASE_FILL) ++counts.waivers;
-        if (view->phase == PF_NATIVE_PRECOMMIT_PHASE_CALL) ++counts.calls;
+        ++static_cast<Session*>(user)->waivers;
         *verdict = PF_NATIVE_PRECOMMIT_ADMIT_WITH_HOST_MARGIN;
         return int(PF_NATIVE_ANSWER_PROVIDED);
     };
-    return s.run(name, 2, 1, 1) && expect(name, "fill waivers", 1, s.waivers)
-        && expect(name, "call waivers", 1, s.calls);
+    // expectation corrected: asked at the call and at the fill -> asked once,
+    // because the host is asked at the fill only (docs/pages/native-engine.md,
+    // "Opening admission", and 1.16.0).
+    return s.run(name, 2, 1, 1) && expect(name, "waivers", 1, s.waivers);
+}
+
+// 20,000 is 200 units at 100, fixed at the call. The account has 10,000. The
+// call refuses the order itself, and the host, which would cover the shortfall,
+// is not asked.
+bool beyond_the_money_at_the_call(std::uint32_t side) {
+    Session s;
+    s.spec.initial_capital = 10000;
+    s.spec.optional_mask = PF_NATIVE_SPEC_OPTIONAL_INITIAL_MARGIN_FRACTION;
+    s.spec.initial_margin_fraction = 1;
+    auto request = order(PF_NATIVE_INTENT_SIZED, 20000);
+    request.side = side;
+    request.size_basis = PF_NATIVE_SIZE_BASIS_CASH;
+    request.size_time = PF_NATIVE_SIZE_AT_ACCEPTANCE;
+    s.orders[0].push_back(request);
+    s.table.on_bar = [](void* user, const pf_bar_t*, const pf_native_decision_v1*) {
+        auto& run = *static_cast<Session*>(user);
+        if (run.bars++ == 0)
+            run.submit_status = strategy_native_submit_v1(run.host, &run.orders[0][0], nullptr,
+                                                          &run.rejection);
+        return 0;
+    };
+    s.table.on_precommit = [](void* user, const pf_native_precommit_view_v1*, std::uint32_t* verdict) {
+        ++static_cast<Session*>(user)->waivers;
+        *verdict = PF_NATIVE_PRECOMMIT_ADMIT_WITH_HOST_MARGIN;
+        return int(PF_NATIVE_ANSWER_PROVIDED);
+    };
+    const char* name = side == PF_NATIVE_SIDE_LONG ? "a purchase beyond the money at the call"
+                                                   : "a sale beyond the money at the call";
+    return s.run(name, 100, 0, 0) && expect(name, "status", PF_NATIVE_E_REJECTED, s.submit_status)
+        && expect(name, "reason", PF_NATIVE_REJECT_PLACEMENT_ADMISSION, s.rejection)
+        && expect(name, "asked", 0, s.waivers);
 }
 
 bool quote_margin(bool at_placement) {
@@ -143,7 +173,7 @@ bool reversal_at_cap() {
     return s.run(name, 1, 2, 0.2) && expect(name, "closed", 0.1, s.closed);
 }
 
-bool net_fraction() {
+bool net_fraction(double share, int expected_fills, double closed, double left) {
     Session s;
     s.spec.optional_mask = PF_NATIVE_SPEC_OPTIONAL_QUANTITY_GRID;
     s.spec.quantity_grid = 0.1;
@@ -152,12 +182,12 @@ bool net_fraction() {
     sibling.reduce_size = PF_NATIVE_REDUCE_EXPLICIT_UNITS;
     sibling.trigger = PF_NATIVE_TRIGGER_LIMIT;
     sibling.p1 = 2;
-    auto fraction = order(PF_NATIVE_INTENT_REDUCE, 0.99999999999999);
+    auto fraction = order(PF_NATIVE_INTENT_REDUCE, share);
     fraction.reduce_size = PF_NATIVE_REDUCE_SCOPE_FRACTION;
     fraction.reduce_claim = PF_NATIVE_SCOPE_NET_OF_SIBLINGS;
     s.orders[1] = {sibling, fraction};
     const char* name = "net fraction";
-    return s.run(name, 1, 2, 10.1) && expect(name, "closed", 0.1, s.closed);
+    return s.run(name, 1, expected_fills, left) && expect(name, "closed", closed, s.closed);
 }
 
 bool opposite_close() {
@@ -182,7 +212,8 @@ bool opposite_close() {
     // expectation corrected: 30.000000000000156 -> 30.0, because
     // 300 lots of 0.1 are 3,000,000,000 whole book units.
     ok &= expect(name, "opposite", 30.0, s.opposite);
-    // expectation corrected: 30.000000000000004 -> 30.0, because rule 18c divides r(money): the cash budget is rounded to ten significant digits first.
+    // expectation corrected: 30.000000000000004 -> 30.0, because the money buys
+    // 300 whole steps at 1, and the book publishes their size.
     ok &= expect(name, "closed", 30.0, s.closed);
     return ok;
 }
@@ -192,10 +223,21 @@ bool opposite_close() {
 int main() {
     bool ok = waived_margin("waived shortfall", 1);
     ok &= waived_margin("waived overflow", 1e308);
+    ok &= beyond_the_money_at_the_call(PF_NATIVE_SIDE_LONG);
+    ok &= beyond_the_money_at_the_call(PF_NATIVE_SIDE_SHORT);
     ok &= quote_margin(false);
     ok &= quote_margin(true);
     ok &= reversal_at_cap();
-    ok &= net_fraction();
+    // The sibling leaves one step of 0.1, and all of it is that step.
+    ok &= net_fraction(1, 2, 0.1, 10.1);
+    // expectation corrected: 0.1 closed and 10.1 held -> nothing closed and 10.2
+    // held, because this share is less than the one step left, and "a fraction
+    // that does not buy one whole step is TermsUnresolved"
+    // (docs/pages/native-engine.md).
+    // expectation corrected: 10.200000000000001 -> 10.2, because each count of a
+    // native run "reads as the `double` next to its decimal" (the same page,
+    // "How the account reckons").
+    ok &= net_fraction(0.99999999999999, 1, 0, 10.2);
     ok &= opposite_close();
     return ok ? 0 : 1;
 }

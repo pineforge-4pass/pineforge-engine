@@ -7,9 +7,9 @@
 //   * a standalone program — `main()` runs the same host over embedded bars,
 //     first in batch, then through the streaming lifecycle.
 //
-// Nothing here is PineScript: no codegen, no `src/source`, no
-// `src/compat/pine`. `scripts/check_native_include_independence.py` compiles
-// this file against the installed headers with the source trees deleted.
+// Nothing here is PineScript: no codegen, no `src/source`.
+// `scripts/check_native_include_independence.py` compiles this file against
+// the installed headers with the source tree deleted.
 
 #include <pineforge/native_module.hpp>
 

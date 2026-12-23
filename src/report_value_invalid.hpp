@@ -16,17 +16,22 @@ inline double number(double value) noexcept {
     return std::isfinite(value) ? value : std::numeric_limits<double>::quiet_NaN();
 }
 
+// The same in place, for the long arrays: what is finite isn't written again.
+inline void publish_number(double& value) noexcept {
+    if (!std::isfinite(value)) value = number(value);
+}
+
 template<class Trade>
 inline void publish_trade(Trade& t) noexcept {
     for (auto* v : {&t.entry_price, &t.exit_price, &t.qty, &t.pnl, &t.pnl_pct,
                     &t.max_runup, &t.max_drawdown, &t.commission, &t.entry_commission})
-        *v = number(*v);
+        publish_number(*v);
 }
 
 template<class Point>
 inline void publish_point(Point& p) noexcept {
-    p.equity = number(p.equity);
-    p.open_profit = number(p.open_profit);
+    publish_number(p.equity);
+    publish_number(p.open_profit);
 }
 
 template<class Report>

@@ -1,39 +1,19 @@
-#include "report_sink_writer.hpp"
+#include "report_sink_blocks.hpp"
+#include "report_sink_format.hpp"
+#include "report_sink_output.hpp"
 #include "report_value_invalid.hpp"
-#include "sha256.hpp"
 
 #include <pineforge/version.h>
-#include <pineforge/detail/scratch_file.hpp>
 #include <algorithm>
 #include <array>
-#include <cerrno>
 #include <charconv>
 #include <cmath>
 #include <cstring>
-#include <fcntl.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
 #include <system_error>
-#if defined(__linux__)
-#include <pineforge/detail/scratch_directory.hpp>
-#include <sys/vfs.h>
-#endif
-#include <unistd.h>
 
 namespace pineforge {
 namespace report_sink {
 namespace {
-
-constexpr std::int64_t safe_integer = INT64_C(9007199254740991);
-constexpr std::size_t max_line = CacheDefaults::TextWindows::run_name_bytes;
-constexpr std::size_t io_window = 64 * 1024;
-constexpr std::size_t io_alignment = 4096;
-constexpr std::array<char, 7> tags{{'E', 'T', 'O', 'V', 'K', 'X', 'H'}};
-
-[[noreturn]] void invalid(const char* message) {
-    throw WriterError(WriterFailure::invalid_input, message);
-}
 
 // The existing wire contract bounds a line, including LF, to 1 MiB.
 // Reserve that scratch once, and check before copying each field.
@@ -53,111 +33,164 @@ struct Line {
 };
 
 template<class Out>
-void integer(Out& out, std::int64_t value) {
-    if (value < -safe_integer || value > safe_integer)
-        invalid("report sink i64 exceeds the exact JSON integer bound");
-    char buffer[32];
-    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
-    if (result.ec != std::errc{}) invalid("report sink integer conversion failed");
-    out.append(std::string_view(buffer, static_cast<std::size_t>(result.ptr - buffer)));
-}
-
-template<class Out>
 void unsigned_integer(Out& out, std::uint64_t value) {
     if (value > static_cast<std::uint64_t>(safe_integer))
         invalid("report sink u64 exceeds the exact JSON integer bound");
     integer(out, static_cast<std::int64_t>(value));
 }
 
+// The two digits of each number from 00 to 99, one behind the other.
+constexpr auto pairs = [] {
+    std::array<char, 200> text{};
+    for (std::size_t i = 0; i < 100; ++i) {
+        text[2 * i] = static_cast<char>('0' + i / 10);
+        text[2 * i + 1] = static_cast<char>('0' + i % 10);
+    }
+    return text;
+}();
+
+void eight_digits(char* out, std::uint32_t value) {
+    const std::uint32_t high = value / 10000, low = value % 10000;
+    std::memcpy(out, pairs.data() + 2 * (high / 100), 2);
+    std::memcpy(out + 2, pairs.data() + 2 * (high % 100), 2);
+    std::memcpy(out + 4, pairs.data() + 2 * (low / 100), 2);
+    std::memcpy(out + 6, pairs.data() + 2 * (low % 100), 2);
+}
+
+// How many of eight digits stand in front of the zeros at their end.
+std::size_t without_zeros(const char* digits) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    std::uint64_t text;
+    std::memcpy(&text, digits, sizeof(text));
+    text ^= 0x3030303030303030;
+    return text ? 8 - static_cast<std::size_t>(__builtin_clzll(text)) / 8 : 0;
+#else
+    std::size_t count = 8;
+    while (count && digits[count - 1] == '0') --count;
+    return count;
+#endif
+}
+
+constexpr auto fives = [] {
+    std::array<std::uint64_t, 21> powers{{1}};
+    for (std::size_t i = 1; i < powers.size(); ++i) powers[i] = 5 * powers[i - 1];
+    return powers;
+}();
+
+constexpr double starts[] = {1e-4, 1e-3, 1e-2, 1e-1, 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6,
+                             1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16};
+
+// The digits that each power of two from 2^-14 up to 2^53 has in front of its point,
+// or less the zeros behind it. Up to the next power that number grows by one at most.
+constexpr auto places = [] {
+    std::array<signed char, 68> table{};
+    double power = 1.0 / 16384;
+    for (std::size_t i = 0; i < table.size(); ++i, power *= 2) {
+        int place = -4;
+        while (place < 16 && power >= starts[place + 4]) ++place;
+        table[i] = static_cast<signed char>(place);
+    }
+    return table;
+}();
+
+// Zero, or a size from 1e-4 up to 1e16, takes no exponent. Writes the shortest
+// text that gives the value back, the nearest one if there are several, and
+// returns its end, or nothing for any other size. Needs 40 bytes.
+//
+// With the point moved behind its seventeenth digit the value is exactly
+// middle / 2^shift, and middle fits in 128 bits. The whole numbers from
+// below + 1 to above give the value back: the bounds lie halfway to the doubles
+// beside it. They are less than 23 apart, so at most one such number ends in two
+// zeros. A bound is never the answer itself: up to 2^52 it is no whole number,
+// and from there on the value is one. (The double below a power of two is only
+// half as far away, but every power of two in this range is found exactly.)
+char* written_out(char* out, double value) {
+    __extension__ typedef unsigned __int128 Wide;
+    if (std::signbit(value)) *out++ = '-';
+    const double size = std::abs(value);
+    if (size == 0.0) {
+        std::memcpy(out, "0.0", 3);
+        return out + 3;
+    }
+    if (!(size >= 1e-4 && size < 1e16)) return nullptr;
+    std::uint64_t bits;
+    std::memcpy(&bits, &size, sizeof(bits));
+    int point = places[(bits >> 52) - 1009];
+    point += size >= starts[point + 4];
+
+    constexpr std::uint64_t leading = std::uint64_t{1} << 52;
+    const std::uint64_t five = fives[17 - point];
+    const int shift = 1060 + point - static_cast<int>(bits >> 52);
+    const Wide middle = Wide{4 * (leading + bits % leading)} * five;
+    const auto above = static_cast<std::uint64_t>((middle + 2 * five) >> shift);
+    const auto below = static_cast<std::uint64_t>((middle - 2 * five) >> shift);
+    std::uint64_t digits = above / 100 * 100;
+    if (digits <= below) {
+        // The nearest with one zero at its end if there is any, else the nearest.
+        const auto twice = static_cast<std::uint64_t>(2 * middle >> shift);
+        const std::uint64_t step = above / 10 * 10 > below ? 10 : 1;
+        digits = twice / 2;
+        if (step == 10) digits -= digits % 10;
+        const std::uint64_t rest = twice - 2 * digits;
+        // Two equally near: the even one.
+        const bool tie = rest == step && (Wide{twice} << shift) == 2 * middle;
+        if (tie ? digits / step % 2 != 0 : rest >= step) digits += step;
+    }
+
+    char text[40]{};
+    text[0] = static_cast<char>('0' + digits / 10000000000000000);
+    eight_digits(text + 1, static_cast<std::uint32_t>(digits / 100000000 % 100000000));
+    eight_digits(text + 9, static_cast<std::uint32_t>(digits % 100000000));
+    int kept = 9 + static_cast<int>(without_zeros(text + 9));
+    if (kept == 9) kept = 1 + static_cast<int>(without_zeros(text + 1));
+    if (point <= 0) {
+        std::memcpy(out, "0.000", 5);
+        std::memcpy(out + 2 - point, text, 17);
+        return out + 2 - point + kept;
+    }
+    std::memcpy(out, text, 17);
+    out[point] = '.';
+    std::memcpy(out + point + 1, text + point, 17);
+    return out + (kept > point ? kept : point + 1) + 1;
+}
+
+// The text of a number and its end. Needs 40 bytes; the text has at most 24.
+char* number_text(char* out, double value) {
+    if (std::isnan(report::number(value))) {
+        std::memcpy(out, "null", 4);
+        return out + 4;
+    }
+    if (char* const end = written_out(out, value)) return end;
+    return std::to_chars(out, out + 40, value, std::chars_format::scientific).ptr;
+}
+
 template<class Out>
 void real(Out& out, double value) {
-    if (std::isnan(report::number(value))) { out.append("null"); return; }
-    char buffer[64];
-    const auto converted = std::to_chars(buffer, buffer + sizeof(buffer), value,
-                                         std::chars_format::scientific);
-    if (converted.ec != std::errc{})
-        invalid("report sink shortest scientific conversion failed");
-    const std::string_view text(buffer, static_cast<std::size_t>(converted.ptr - buffer));
-    const auto exponent_at = text.find('e');
-    if (exponent_at == std::string_view::npos) invalid("report sink scientific exponent is absent");
-    const bool negative = text.front() == '-';
-    std::array<char, 24> digits{};
-    std::size_t count = 0;
-    for (std::size_t i = negative ? 1 : 0; i < exponent_at; ++i)
-        if (text[i] != '.') digits[count++] = text[i];
-    int exponent = 0;
-    for (std::size_t i = exponent_at + 2; i < text.size(); ++i)
-        exponent = 10 * exponent + (text[i] - '0');
-    if (text[exponent_at + 1] == '-') exponent = -exponent;
-    if (negative) out.append('-');
-    if (exponent >= -4 && exponent < 16) {
-        const int point = exponent + 1;
-        if (point <= 0) {
-            out.append("0.");
-            for (int i = 0; i < -point; ++i) out.append('0');
-            out.append(std::string_view(digits.data(), count));
-        } else if (static_cast<std::size_t>(point) >= count) {
-            out.append(std::string_view(digits.data(), count));
-            for (auto i = count; i < static_cast<std::size_t>(point); ++i) out.append('0');
-            out.append(".0");
-        } else {
-            out.append(std::string_view(digits.data(), static_cast<std::size_t>(point)));
-            out.append('.');
-            out.append(std::string_view(digits.data() + point, count - point));
-        }
-    } else {
-        out.append(digits[0]);
-        if (count > 1) {
-            out.append('.');
-            out.append(std::string_view(digits.data() + 1, count - 1));
-        }
-        out.append(exponent < 0 ? "e-" : "e+");
-        const int magnitude = exponent < 0 ? -exponent : exponent;
-        if (magnitude < 10) out.append('0');
-        integer(out, magnitude);
-    }
+    char text[40];
+    out.append(std::string_view(text, static_cast<std::size_t>(number_text(text, value) - text)));
 }
 
-template<class Out>
-void string_body(Out& out, std::string_view utf8) {
-    static constexpr char hex[] = "0123456789abcdef";
-    for (std::size_t i = 0; i < utf8.size();) {
-        const auto byte = static_cast<unsigned char>(utf8[i]);
-        if (byte < 0x20) {
-            const char escaped[] = {'\\', 'u', '0', '0', hex[byte >> 4], hex[byte & 15]};
-            out.append(std::string_view(escaped, sizeof(escaped)));
-            ++i;
-        } else if (byte < 0x80) {
-            if (byte == '"' || byte == '\\') out.append('\\');
-            out.append(static_cast<char>(byte));
-            ++i;
-        } else {
-            std::size_t length = 0;
-            if (byte >= 0xc2 && byte <= 0xdf) length = 2;
-            else if (byte >= 0xe0 && byte <= 0xef) length = 3;
-            else if (byte >= 0xf0 && byte <= 0xf4) length = 4;
-            bool valid = length != 0 && length <= utf8.size() - i;
-            for (std::size_t j = 1; valid && j < length; ++j) {
-                const auto next = static_cast<unsigned char>(utf8[i + j]);
-                valid = next >= 0x80 && next <= 0xbf;
-            }
-            if (valid) {
-                const auto second = static_cast<unsigned char>(utf8[i + 1]);
-                if ((byte == 0xe0 && second < 0xa0) || (byte == 0xed && second >= 0xa0)
-                        || (byte == 0xf0 && second < 0x90) || (byte == 0xf4 && second >= 0x90))
-                    valid = false;
-            }
-            if (valid) { out.append(utf8.substr(i, length)); i += length; }
-            else { out.append("\xef\xbf\xbd"); ++i; }
-        }
-    }
+// A whole number of at most sixteen digits and its end.
+char* integer_text(char* out, std::int64_t value) {
+    constexpr std::int64_t eight = 100000000;
+    if (value < eight) return std::to_chars(out, out + 17, value).ptr;
+    out = std::to_chars(out, out + 8, value / eight).ptr;
+    eight_digits(out, static_cast<std::uint32_t>(value % eight));
+    return out + 8;
 }
 
-template<class Out>
-void string(Out& out, std::string_view utf8) {
-    out.append('"');
-    string_body(out, utf8);
-    out.append('"');
+// A point of the curve as its line, LF and all.
+constexpr std::size_t point_bytes = 5 + 17 + 1 + 24 + 1 + 24 + 2; // at most
+constexpr std::size_t point_room = point_bytes + 40 - 24;          // while it is made
+char* point_text(char* out, const pf_equity_point_t& point) {
+    std::memcpy(out, "[\"E\",", 5);
+    out = integer_text(out + 5, point.time_ms);
+    *out = ',';
+    out = number_text(out + 1, point.equity);
+    *out = ',';
+    out = number_text(out + 1, point.open_profit);
+    std::memcpy(out, "]\n", 2);
+    return out + 2;
 }
 
 void wire_string(Line& out, std::string_view value) {
@@ -192,64 +225,16 @@ void wire_field(Line& out, const TradeFieldReader& fields, report::TradeTextV1 f
     string(out, {raw, length});
 }
 
-struct Column { std::string_view field, type, unit; };
-constexpr Column equity_columns[] = {
-    {"time_ms", "i64", "unix_ms"}, {"equity", "f64?", "account_ccy"},
-    {"open_profit", "f64?", "account_ccy"},
-};
-constexpr Column trade_columns[] = {
-    {"n", "i64", ""}, {"side", "str", ""},
-    {"entry_time", "i64", "unix_ms"}, {"exit_time", "i64", "unix_ms"},
-    {"entry_price", "f64?", "quote_ccy"}, {"exit_price", "f64?", "quote_ccy"},
-    {"qty", "f64?", "qty"}, {"pnl", "f64?", "account_ccy"}, {"pnl_pct", "f64?", "percent"},
-    {"max_runup", "f64?", "account_ccy"}, {"max_drawdown", "f64?", "account_ccy"},
-    {"commission", "f64?", "account_ccy"}, {"entry_bar_index", "i64", "script_bar"},
-    {"exit_bar_index", "i64", "script_bar"}, {"open_at_end", "bool", ""},
-    {"entry_incarnation", "u64", ""}, {"close_cause", "i64", ""},
-    {"entry_id", "str", ""}, {"exit_id", "str", ""}, {"exit_comment", "str", ""},
-    {"entry_commission", "f64?", "account_ccy"},
-};
-constexpr Column event_columns[] = {
-    {"sequence", "u64", ""}, {"output_index", "i64", ""}, {"bar_index", "i64", ""},
-    {"bar_open_ms", "i64?", "unix_ms"}, {"bar_close_ms", "i64?", "unix_ms"},
-    {"ordinal_in_bar", "i64", ""}, {"phase", "i64", ""}, {"confirmed", "i64", ""},
-    {"value", "f64?", ""}, {"message_hash64", "hex64", ""}, {"message", "str?", ""},
-};
-constexpr Column trace_columns[] = {
-    {"timestamp", "i64", "unix_ms"}, {"bar_index", "i64", ""},
-    {"name", "str", ""}, {"value", "f64?", ""},
-};
-
-bool enabled(char tag, const RecordSet& records) {
-    if (tag == 'O' || tag == 'V' || tag == 'K') return records.outputs;
-    if (tag == 'X') return records.trace;
-    if (tag == 'H') return records.hashes;
-    return true;
-}
-
 template<class Emit>
-void columns(char tag, const RecordSet& records, Emit emit) {
-    switch (tag) {
-    case 'E': for (const auto& column : equity_columns) emit(column); break;
-    case 'T': for (const auto& column : trade_columns) emit(column); break;
-    case 'V': for (const auto& column : event_columns) emit(column); break;
-    case 'X': for (const auto& column : trace_columns) emit(column); break;
-    case 'H': emit(Column{"hash", "hex64", ""}); break;
-    case 'O':
-        emit(Column{"row", "i64", ""});
-        emit(Column{"open_ms", "i64?", "unix_ms"});
-        emit(Column{"close_ms", "i64?", "unix_ms"});
-        break;
-    }
-    if (tag == 'O' || tag == 'K') {
-        const auto count = tag == 'O' ? records.series_slots : records.constant_count;
-        for (std::int64_t i = 0; i < count; ++i) {
-            char name[32];
-            name[0] = tag == 'O' ? 'v' : 'c';
-            const auto end = std::to_chars(name + 1, name + sizeof(name), i);
-            if (end.ec != std::errc{}) invalid("report sink integer conversion failed");
-            emit(Column{std::string_view(name, static_cast<std::size_t>(end.ptr - name)), "f64?", ""});
-        }
+void columns(const Table& table, const RecordSet& records, Emit emit) {
+    for (std::size_t i = 0; i < table.fixed; ++i) emit(table.columns[i]);
+    const auto count = numbered_columns(table, records);
+    for (std::int64_t i = 0; i < count; ++i) {
+        char name[32];
+        name[0] = table.numbered;
+        const auto end = std::to_chars(name + 1, name + sizeof(name), i);
+        if (end.ec != std::errc{}) invalid("report sink integer conversion failed");
+        emit(Column{std::string_view(name, static_cast<std::size_t>(end.ptr - name)), "f64?", ""});
     }
 }
 
@@ -262,16 +247,16 @@ void header(Line& line, const RecordSet& records) {
     line.append(",\"engine\":"); string(line, PINEFORGE_VERSION_STRING);
     line.append(",\"records\":[");
     bool first_record = true;
-    for (const char tag : tags) {
-        if (!enabled(tag, records)) continue;
+    for (const auto& table : tables) {
+        if (!enabled(table.tag, records)) continue;
         if (!first_record) line.append(',');
         first_record = false;
-        line.append("{\"type\":\""); line.append(tag); line.append('"');
+        line.append("{\"type\":\""); line.append(table.tag); line.append('"');
         const char* keys[] = {",\"fields\":[", ",\"types\":[", ",\"units\":["};
         for (unsigned list = 0; list < 3; ++list) {
             line.append(keys[list]);
             bool first = true;
-            columns(tag, records, [&](const Column& column) {
+            columns(table, records, [&](const Column& column) {
                 if (!first) line.append(',');
                 first = false;
                 string(line, list == 0 ? column.field : list == 1 ? column.type : column.unit);
@@ -300,8 +285,7 @@ void hash64(Line& line, std::uint64_t value) {
 
 void append_values(Line& line, const LineWriter::ValueAt& values, std::int64_t count,
                    std::int64_t expected) {
-    if (count != expected || count < 0 || (count > 0 && !values))
-        invalid("report sink values differ from the header field count");
+    expect_values(values, count, expected);
     for (std::int64_t i = 0; i < count; ++i) { line.append(','); real(line, values(i)); }
     line.append(']');
 }
@@ -350,26 +334,8 @@ void visit_escaped_string(std::string_view utf8, std::size_t window_bytes,
     out.flush();
 }
 
-struct LineWriter::State {
-    enum class Phase { configured, writing, complete, failed };
-    std::string path;
-    int descriptor = -1;
-    std::unique_ptr<detail::WorkFiles::File> counted; // our own file, where the run has a limit
-    bool borrowed = false, socket = false;
-    Phase phase = Phase::configured;
-    RecordSet records{};
-    Trailer trailer{};
-    // Output-only provenance beside the existing trailer/hash. No trading
-    // decision or broker-state hash reads this bounded record fold.
-    pf_report_sink_diagnostics_v1 diagnostics{};
-    Sha256 hash;
+struct LineWriter::State : Output, Records {
     Line scratch;
-    std::array<char, io_window + io_alignment - 1> storage{};
-    char* buffer;
-    std::size_t used = 0;
-    off_t offset = 0;
-    bool unsynced = false, has_equity_time = false;
-    std::int64_t equity_time = 0;
 
     // Stage the copied name directly in the already allocated header line.
     // Reserve the two terminal used counts for the two existing header
@@ -392,181 +358,72 @@ struct LineWriter::State {
         string(prefix, std::string_view(name ? name : "", n));
     }
 
-    explicit State(const pf_report_sink_v1& sink) {
+    explicit State(const pf_report_sink_v1& sink) : Output(checked(sink).path) {
+        stage_name(sink.run_id);
+    }
+    explicit State(const pf_report_sink_fd_v1& sink) : Output(checked(sink).fd) {
+        stage_name(sink.run_id);
+    }
+    static const pf_report_sink_v1& checked(const pf_report_sink_v1& sink) {
         if (sink.struct_size != sizeof(pf_report_sink_v1) || sink.version != 1
                 || !sink.path || !*sink.path)
             invalid("invalid report sink descriptor");
-        path.assign(sink.path, ::strnlen(sink.path, CacheDefaults::TextWindows::path_bytes));
-        stage_name(sink.run_id);
-        const auto address = reinterpret_cast<std::uintptr_t>(storage.data());
-        buffer = reinterpret_cast<char*>((address + io_alignment - 1) & ~(io_alignment - 1));
+        return sink;
     }
-
-    explicit State(const pf_report_sink_fd_v1& sink) {
+    static const pf_report_sink_fd_v1& checked(const pf_report_sink_fd_v1& sink) {
         if (sink.struct_size != sizeof(pf_report_sink_fd_v1) || sink.version != 1
                 || sink.fd < 0)
             invalid("invalid report sink fd descriptor");
-        descriptor = sink.fd;
-        borrowed = true;
-        stage_name(sink.run_id);
-        const auto address = reinterpret_cast<std::uintptr_t>(storage.data());
-        buffer = reinterpret_cast<char*>((address + io_alignment - 1) & ~(io_alignment - 1));
+        return sink;
     }
 
-    ~State() {
-        // Resource release only: abandoned buffered bytes never cause a
-        // successful trailer or an unchecked destructor-time write.
-        if (!borrowed && descriptor >= 0) { counted.reset(); ::close(descriptor); }
-    }
-    void require_writing() const {
-        if (phase != Phase::writing)
-            throw WriterError(WriterFailure::invalid_state, "report sink is not accepting records");
-    }
-    void fail() noexcept {
-        if (phase != Phase::complete) { phase = Phase::failed; used = 0; }
-    }
-    std::size_t admit(std::size_t bytes);
     template<class Fields>
     void trade_row(std::int64_t n, const pf_trade_t& trade, std::uint64_t entry_incarnation,
                    std::int64_t close_cause, Fields fields);
-    [[noreturn]] void io_error(const char* operation, int number) {
-        fail();
-        throw WriterError(WriterFailure::io, std::string("report sink ") + operation + ": "
-                          + std::error_code(number, std::generic_category()).message(), number);
-    }
-
-    void validate_stream() {
-        struct stat info{};
-        int result;
-        do { result = ::fstat(descriptor, &info); } while (result < 0 && errno == EINTR);
-        if (result < 0) io_error("fstat failed", errno);
-        socket = S_ISSOCK(info.st_mode);
-        if (!socket && !S_ISFIFO(info.st_mode))
-            io_error("fd is not a FIFO or stream socket", EINVAL);
-        if (socket) {
-            int type = 0;
-            socklen_t length = sizeof type;
-            do { result = ::getsockopt(descriptor, SOL_SOCKET, SO_TYPE, &type, &length); }
-            while (result < 0 && errno == EINTR);
-            if (result < 0) io_error("getsockopt failed", errno);
-            if (type != SOCK_STREAM) io_error("fd is not a stream socket", EINVAL);
-        }
-    }
-
-    void wait_writable() {
-        pollfd ready{descriptor, POLLOUT, 0};
-        int result;
-        do { result = ::poll(&ready, 1, -1); } while (result < 0 && errno == EINTR);
-        if (result < 0) io_error("poll failed", errno);
-        if (ready.revents & POLLNVAL) io_error("poll invalid fd", EBADF);
-        if (ready.revents & (POLLERR | POLLHUP)) io_error("stream peer closed", EPIPE);
-    }
-
-    void uncached() {
-        struct stat info{};
-        if (::fstat(descriptor, &info) != 0) io_error("stat failed", errno);
-        if (!S_ISREG(info.st_mode)) io_error("requires a disk-backed regular file", EINVAL);
-#if defined(__linux__)
-        struct statfs filesystem{};
-        if (::fstatfs(descriptor, &filesystem) != 0) io_error("filesystem query failed", errno);
-        if (detail::scratch_filesystem_is_memory(filesystem.f_type))
-            io_error("requires disk backing, not tmpfs or ramfs", EINVAL);
-        const int flags = ::fcntl(descriptor, F_GETFL);
-        if (flags < 0 || ::fcntl(descriptor, F_SETFL, flags | O_DIRECT) < 0)
-            io_error("uncached I/O setup failed", errno);
-#elif defined(__APPLE__)
-        if (::fcntl(descriptor, F_NOCACHE, 1) < 0) io_error("uncached I/O setup failed", errno);
-#else
-        io_error("uncached I/O is unavailable", ENOTSUP);
-#endif
-    }
-    void flush() {
-        if (!used) return;
-        const auto aligned = (used + io_alignment - 1) & ~(io_alignment - 1);
-        std::memset(buffer + used, 0, aligned - used);
-        std::size_t written = 0;
-        const auto extent = borrowed ? used : admit(aligned);
-        while (written < extent) {
-            const auto count = borrowed
-                ? (socket
-                    ? ::send(descriptor, buffer + written, extent - written, MSG_NOSIGNAL)
-                    : ::write(descriptor, buffer + written, extent - written))
-                : ::pwrite(descriptor, buffer + written, extent - written, offset + written);
-            if (count < 0) {
-                const int number = errno;
-                if (number == EINTR) continue;
-                if (number == EAGAIN || number == EWOULDBLOCK) {
-                    wait_writable();
-                    continue;
-                }
-                io_error("write failed", number);
-            }
-            if (count == 0) io_error("write made no progress", EIO);
-            written += static_cast<std::size_t>(count);
-        }
-        if (borrowed) {
-            used = 0;
-            return;
-        }
-        if (::ftruncate(descriptor, offset + used) != 0) io_error("truncate failed", errno);
-        // Direct I/O bypasses data cache; a returned pwrite has released the
-        // window, so reuse needs no sync. No buffered fallback or eviction.
-        unsynced = true;
-        if (used == io_window) { offset += used; used = 0; }
-        // Keep a partial window for an aligned rewrite on the next append;
-        // padding never appears inside the logical stream.
-    }
-    // One fdatasync (fsync on other systems) makes every written window and the
-    // file size durable; write_trailer and abandon call it before they return.
-    void synchronize() {
-        if (!unsynced) return;
-        int status;
-#if defined(__linux__)
-        do { status = ::fdatasync(descriptor); } while (status < 0 && errno == EINTR);
-#else
-        do { status = ::fsync(descriptor); } while (status < 0 && errno == EINTR);
-#endif
-        if (status < 0) io_error("synchronize failed", errno);
-        unsynced = false;
-    }
     void line(bool hashed = true) {
         // Line::append reserves the LF, even at the line limit.
         scratch.bytes[scratch.used] = '\n';
-        std::string_view bytes{scratch.bytes.data(), scratch.used + 1};
-        while (!bytes.empty()) {
-            const auto take = std::min(io_window - used, bytes.size());
-            std::memcpy(buffer + used, bytes.data(), take);
-            used += take;
-            bytes.remove_prefix(take);
-            if (used == io_window) {
-                // Hash each window once, just before losing its bytes. A
-                // trailer can fill a window whose prefix was already hashed.
-                if (hashed) hash.update({buffer, used});
-                flush();
-            }
-        }
+        put({scratch.bytes.data(), scratch.used + 1}, hashed);
     }
-    std::array<std::int64_t, 7> counts() const {
-        return {{trailer.count_e, trailer.count_t, trailer.count_o, trailer.count_v,
-                 trailer.count_k, trailer.count_x, trailer.count_h}};
+    // A point that is sure to fit is written where it goes to the file from. The last
+    // ones of a window take the scratch line, because they can lie on its border.
+    void point_into_window(const pf_equity_point_t& point) noexcept {
+        used = static_cast<std::size_t>(point_text(buffer + used, point) - buffer);
+        count_point(point);
     }
     template<class Build>
     void record(char tag, std::int64_t& count, Build build) {
         try {
             require_writing();
-            if (!enabled(tag, records)) invalid("report sink record is absent from the header");
-            if (count == safe_integer) invalid("report sink record count exceeds its bound");
+            expect(tag, count);
             scratch.clear(); build(scratch); line(); ++count;
         } catch (...) { fail(); throw; }
     }
 };
 
-LineWriter::LineWriter(const pf_report_sink_v1& sink) : state_(std::make_unique<State>(sink)) {}
-LineWriter::LineWriter(const pf_report_sink_fd_v1& sink) : state_(std::make_unique<State>(sink)) {}
-LineWriter::~LineWriter() { static_assert(sizeof(State) <= kWriterBytes); }
+// Version 2 is the version of the larger descriptors of a result file.
+LineWriter::LineWriter(const pf_report_sink_v1& sink) {
+    if (sink.version == 2) blocks_ = std::make_unique<Blocks>(sink);
+    else state_ = std::make_unique<State>(sink);
+}
+LineWriter::LineWriter(const pf_report_sink_fd_v1& sink) {
+    if (sink.version == 2) blocks_ = std::make_unique<Blocks>(sink);
+    else state_ = std::make_unique<State>(sink);
+}
+LineWriter::~LineWriter() {
+    static_assert(sizeof(State) <= kWriterBytes);
+    static_assert(sizeof(Blocks) <= kWriterBytes);
+}
+
+// Only lines have a companion.
+LineWriter::State& LineWriter::companion_state() {
+    if (state_) return *state_;
+    blocks_->fail();
+    throw WriterError(WriterFailure::invalid_state, "invalid companion writer state");
+}
 
 void LineWriter::begin_companion(std::string_view header_text) {
-    auto& state = *state_;
+    auto& state = companion_state();
     try {
         if (state.phase != State::Phase::configured || state.borrowed)
             throw WriterError(WriterFailure::invalid_state, "invalid companion writer state");
@@ -574,19 +431,14 @@ void LineWriter::begin_companion(std::string_view header_text) {
         state.scratch.append(header_text);
         // Caller path follows symlinks (no O_NOFOLLOW). Same-file refusal
         // covers path primaries only; an fd primary may alias this target.
-        int descriptor;
-        do { descriptor = ::open(state.path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600); }
-        while (descriptor < 0 && errno == EINTR);
-        if (descriptor < 0) state.io_error("companion open failed", errno);
-        state.descriptor = descriptor;
-        state.uncached();
+        state.create(0600, "companion open failed");
         state.phase = State::Phase::writing;
         state.line();
     } catch (...) { state.fail(); throw; }
 }
 
 void LineWriter::companion_record(std::string_view record_text) {
-    auto& state = *state_;
+    auto& state = companion_state();
     try {
         state.require_writing();
         state.scratch.clear();
@@ -596,7 +448,7 @@ void LineWriter::companion_record(std::string_view record_text) {
 }
 
 void LineWriter::finish_companion(std::string_view counts, std::string_view base_sha256) {
-    auto& state = *state_;
+    auto& state = companion_state();
     if (state.phase == State::Phase::complete) return;
     try {
         state.require_writing();
@@ -619,21 +471,14 @@ void LineWriter::finish_companion(std::string_view counts, std::string_view base
 }
 
 void LineWriter::write_header(const RecordSet& records) {
+    if (blocks_) return blocks_->write_header(records);
     auto& state = *state_;
     try {
         if (state.phase != State::Phase::configured)
             throw WriterError(WriterFailure::invalid_state, "report sink header was already attempted");
         header(state.scratch, records);
-        if (state.borrowed) {
-            state.validate_stream();
-        } else {
-            int descriptor;
-            do { descriptor = ::open(state.path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666); }
-            while (descriptor < 0 && errno == EINTR);
-            if (descriptor < 0) state.io_error("open failed", errno);
-            state.descriptor = descriptor;
-            state.uncached();
-        }
+        if (state.borrowed) state.validate_stream();
+        else state.create(0666, "open failed");
         state.records = records;
         state.phase = State::Phase::writing;
         state.line();
@@ -641,23 +486,18 @@ void LineWriter::write_header(const RecordSet& records) {
 }
 
 void LineWriter::write_e(const pf_equity_point_t& point) {
+    if (blocks_) return blocks_->write_e(point);
     auto& state = *state_;
     try {
         state.require_writing();
-        if (state.trailer.count_e == safe_integer) invalid("report sink E count exceeds its bound");
-        if (state.has_equity_time && point.time_ms < state.equity_time)
-            invalid("report sink equity times are not ordered");
+        state.expect_point(point);
+        check_integer(point.time_ms);
+        if (io_window - state.used >= point_room) return state.point_into_window(point);
         auto& line = state.scratch;
-        line.clear();
-        line.append("[\"E\","); integer(line, point.time_ms);
-        line.append(','); real(line, point.equity);
-        line.append(','); real(line, point.open_profit);
-        line.append(']'); state.line();
-        if (state.trailer.count_e == 0) state.diagnostics.first = point;
-        state.diagnostics.last = point;
-        ++state.trailer.count_e;
-        state.has_equity_time = true;
-        state.equity_time = point.time_ms;
+        // line() adds the LF.
+        line.used = static_cast<std::size_t>(point_text(line.bytes.data(), point) - line.bytes.data()) - 1;
+        state.line();
+        state.count_point(point);
     } catch (...) { state.fail(); throw; }
 }
 
@@ -665,6 +505,9 @@ void LineWriter::write_t(std::int64_t n, const pf_trade_t& trade,
                          std::uint64_t entry_incarnation, std::int64_t close_cause,
                          std::string_view entry_id, std::string_view exit_id,
                          std::string_view exit_comment) {
+    if (blocks_)
+        return blocks_->write_t(n, trade, entry_incarnation, close_cause,
+                                entry_id, exit_id, exit_comment);
     state_->trade_row(n, trade, entry_incarnation, close_cause, [&](Line& line) {
         for (const auto value : {entry_id, exit_id, exit_comment}) {
             line.append(','); wire_string(line, value);
@@ -675,6 +518,8 @@ void LineWriter::write_t(std::int64_t n, const pf_trade_t& trade,
 void LineWriter::write_trade_fields(std::int64_t n, const pf_trade_t& trade,
                                     std::uint64_t entry_incarnation, std::int64_t close_cause,
                                     const TradeFieldReader& fields) {
+    if (blocks_)
+        return blocks_->write_trade_fields(n, trade, entry_incarnation, close_cause, fields);
     state_->trade_row(n, trade, entry_incarnation, close_cause, [&](Line& line) {
         using Field = report::TradeTextV1;
         for (const auto field : {Field::EntryId, Field::ExitId, Field::ExitComment}) {
@@ -690,8 +535,7 @@ void LineWriter::State::trade_row(std::int64_t n, const pf_trade_t& trade,
     auto& state = *this;
     try {
         state.require_writing();
-        if (state.trailer.count_t == safe_integer || n != state.trailer.count_t + 1)
-            invalid("report sink trade row numbers must start at one and be contiguous");
+        state.expect_trade(n);
         auto& line = state.scratch;
         line.clear();
         line.append("[\"T\","); integer(line, n);
@@ -706,48 +550,28 @@ void LineWriter::State::trade_row(std::int64_t n, const pf_trade_t& trade,
         unsigned_integer(line, entry_incarnation); line.append(','); integer(line, close_cause);
         fields(line);
         line.append(','); real(line, trade.entry_commission);
-        line.append(']'); state.line(); ++state.trailer.count_t;
-        if (trade.entry_bar_index <= 0) state.diagnostics.trade_at_start = 1;
+        line.append(']'); state.line();
+        state.count_trade(trade);
     } catch (...) { state.fail(); throw; }
 }
 
 pf_report_sink_diagnostics_v1 LineWriter::diagnostics() const noexcept {
-    pf_report_sink_diagnostics_v1 result{};
-    if (state_->phase == State::Phase::complete) {
-        result = state_->diagnostics;
-        result.count_e = state_->trailer.count_e;
-        result.complete = 1;
-    }
-    result.struct_size = sizeof result;
-    result.version = 1;
-    return result;
+    return blocks_ ? blocks_->diagnostics(blocks_->phase == Output::Phase::complete)
+                   : state_->diagnostics(state_->phase == Output::Phase::complete);
 }
 
 void LineWriter::release() noexcept {
-    auto& state = *state_;
-    state.fail();
-    if (!state.borrowed && state.descriptor >= 0) {
-        state.counted.reset();
-        ::close(std::exchange(state.descriptor, -1));
-    }
+    if (blocks_) blocks_->release();
+    else state_->release();
 }
 
 void LineWriter::abandon() {
-    auto& state = *state_;
-    try {
-        state.require_writing();
-        // line() can cross the fixed buffer boundary. Flush its retained
-        // suffix here so EOF follows LF, never a partially emitted record.
-        state.flush();
-        state.synchronize();
-        state.fail();
-    } catch (...) {
-        state.fail();
-        throw;
-    }
+    if (blocks_) blocks_->abandon();
+    else state_->abandon();
 }
 
 Trailer LineWriter::write_trailer() {
+    if (blocks_) return blocks_->write_trailer();
     auto& state = *state_;
     if (state.phase == State::Phase::complete) return state.trailer;
     off_t record_end = -1;
@@ -763,11 +587,12 @@ Trailer LineWriter::write_trailer() {
         line.append("{\"trailer\":\"pf-report-sink\",\"version\":1,\"counts\":{");
         const auto counts = state.counts();
         bool first = true;
-        for (std::size_t i = 0; i < tags.size(); ++i) {
-            if (!enabled(tags[i], state.records)) continue;
+        for (std::size_t i = 0; i < counts.size(); ++i) {
+            const char tag = tables[i].tag;
+            if (!enabled(tag, state.records)) continue;
             if (!first) line.append(',');
             first = false;
-            line.append('"'); line.append(tags[i]); line.append("\":"); integer(line, counts[i]);
+            line.append('"'); line.append(tag); line.append("\":"); integer(line, counts[i]);
         }
         line.append("},\"sha256\":\""); line.append(digest); line.append("\"}");
         if (!state.borrowed) record_end = state.offset + static_cast<off_t>(state.used);
@@ -778,29 +603,18 @@ Trailer LineWriter::write_trailer() {
     } catch (...) {
         // The trailer may already be readable even though sync failed.
         // Restore the whole-record prefix without masking the original error.
-        if (record_end >= 0) {
-            int status;
-            do { status = ::ftruncate(state.descriptor, record_end); }
-            while (status < 0 && errno == EINTR);
-        }
+        if (record_end >= 0) state.cut(record_end);
         state.fail();
         throw;
     }
 }
 
-void LineWriter::write_o(std::int64_t row, std::int64_t open_ms, std::int64_t close_ms,
-                         const double* values, std::int64_t count) {
-    ValueAt read;
-    if (values) read = [values](std::size_t i) { return values[i]; };
-    write_o_from(row,open_ms,close_ms,read,count);
-}
-
 void LineWriter::write_o_from(std::int64_t row, std::int64_t open_ms, std::int64_t close_ms,
                               const ValueAt& values, std::int64_t count) {
+    if (blocks_) return blocks_->write_o_from(row, open_ms, close_ms, values, count);
     auto& state = *state_;
     state.record('O', state.trailer.count_o, [&](Line& line) {
-        if (row != state.trailer.count_o)
-            invalid("report sink output rows must start at zero and be contiguous");
+        state.expect_series(row);
         line.append("[\"O\","); integer(line, row);
         line.append(','); nullable_time(line, open_ms);
         line.append(','); nullable_time(line, close_ms);
@@ -809,6 +623,7 @@ void LineWriter::write_o_from(std::int64_t row, std::int64_t open_ms, std::int64
 }
 
 void LineWriter::write_v(const pf_output_event_v1_t& event, std::string_view message) {
+    if (blocks_) return blocks_->write_v(event, message);
     auto& state = *state_;
     state.record('V', state.trailer.count_v, [&](Line& line) {
         line.append("[\"V\","); unsigned_integer(line, event.sequence);
@@ -828,22 +643,18 @@ void LineWriter::write_v(const pf_output_event_v1_t& event, std::string_view mes
     });
 }
 
-void LineWriter::write_k(const double* values, std::int64_t count) {
-    ValueAt read;
-    if (values) read = [values](std::size_t i) { return values[i]; };
-    write_k_from(read,count);
-}
-
 void LineWriter::write_k_from(const ValueAt& values, std::int64_t count) {
+    if (blocks_) return blocks_->write_k_from(values, count);
     auto& state = *state_;
     state.record('K', state.trailer.count_k, [&](Line& line) {
-        if (state.trailer.count_k != 0) invalid("report sink constants were already written");
+        state.expect_constants();
         line.append("[\"K\"");
         append_values(line, values, count, state.records.constant_count);
     });
 }
 
 void LineWriter::write_x(const pf_trace_entry_t& entry, std::string_view name) {
+    if (blocks_) return blocks_->write_x(entry, name);
     auto& state = *state_;
     state.record('X', state.trailer.count_x, [&](Line& line) {
         line.append("[\"X\","); integer(line, entry.timestamp);
@@ -855,29 +666,179 @@ void LineWriter::write_x(const pf_trace_entry_t& entry, std::string_view name) {
 }
 
 void LineWriter::write_h(std::uint64_t hash) {
+    if (blocks_) return blocks_->write_h(hash);
     auto& state = *state_;
     state.record('H', state.trailer.count_h, [&](Line& line) {
         line.append("[\"H\","); hash64(line, hash); line.append(']');
     });
 }
 
-// The file counts with the other work files of the run. A stream never comes here.
-// One window is always smaller than what may go in one piece.
-std::size_t LineWriter::State::admit(std::size_t bytes) {
-    if (!counted) {
-        auto files = detail::ScratchFile::work_files();
-        if (!files) return bytes;
-        counted = std::make_unique<detail::WorkFiles::File>(std::move(files));
-        counted->opened(descriptor);
+// The way back: the lines from above as the rows of a report in JSON.
+namespace {
+
+static_assert(sizeof(void*) != 8 || (sizeof(pf_report_rows_v1) == 120 && sizeof(pf_report_list_v1) == 32));
+
+constexpr std::size_t wide = 32; // no number and no name with its signs is longer
+
+// The text in front of a value: {"time_ms": before the first one, ,"equity": before the next.
+struct RowKey {
+    std::array<char, wide> text{};
+    std::size_t size = 0;
+    void name(std::string_view field, bool first) {
+        text[0] = first ? '{' : ',';
+        text[1] = '"';
+        std::copy(field.begin(), field.end(), text.begin() + 2);
+        text[field.size() + 2] = '"';
+        text[field.size() + 3] = ':';
+        size = field.size() + 4;
     }
-    try {
-        return counted->admit(static_cast<std::uint64_t>(offset), bytes, detail::QuotaArtifact::sink);
-    } catch (const coded<std::runtime_error>& error) {
-        // Every caller handles the writer's own error type. Keep the code and its values.
-        WriterError refused(WriterFailure::io, error.what());
-        static_cast<RunFailureInfo&>(refused) = error;
-        throw refused;
+};
+
+// The place for the rows of one kind.
+struct RowText {
+    char *const begin, *const end;
+    char* at;
+    std::uint64_t rows = 0;
+    RowText(char* place, std::uint64_t room) : begin(place), end(place + room), at(place) {}
+};
+
+// Copies up to 32 bytes, in one step where so many can be read.
+char* put(char* to, const char* from, std::size_t size, const char* end) noexcept {
+    if (static_cast<std::size_t>(end - from) >= wide) std::memcpy(to, from, wide);
+    else std::memcpy(to, from, size);
+    return to + size;
+}
+
+// Of a line of one kind a report shows the first Front values and the last one.
+template<std::size_t Front, std::size_t Columns>
+class RowKind {
+    std::array<RowKey, Front + 1> keys_;
+    std::size_t room_ = wide + 2; // for the longest row
+public:
+    explicit RowKind(const Column (&line)[Columns]) {
+        for (std::size_t i = 0; i <= Front; ++i) {
+            keys_[i].name(line[i < Front ? i : Columns - 1].field, i == 0);
+            room_ += keys_[i].size + wide;
+        }
     }
+    // at stands behind the tag's comma, stop on the line end.
+    int take(const char* at, const char* stop, const char* end, RowText& rows) const noexcept {
+        if (static_cast<std::size_t>(rows.end - rows.at) < room_) return PF_REPORT_ROWS_NO_ROOM;
+        char* to = rows.at;
+        const auto value = [&](const RowKey& key, const char* next) {
+            const auto size = static_cast<std::size_t>(next - at);
+            if (size - 1 >= wide) return false;
+            std::memcpy(to, key.text.data(), wide);
+            to = put(to + key.size, at, size, end);
+            return true;
+        };
+        for (std::size_t i = 0; i < Front; ++i) {
+            const auto* next = static_cast<const char*>(std::memchr(at, ',', static_cast<std::size_t>(stop - at)));
+            if (!next || !value(keys_[i], next)) return PF_REPORT_ROWS_OTHER_LINE;
+            at = next + 1;
+        }
+        if constexpr (Front + 1 < Columns) {
+            // Texts of the script stand between, but none behind the last comma.
+            const char* last = stop;
+            while (last[-1] != ',') --last;
+            at = last;
+        }
+        if (stop[-1] != ']' || !value(keys_[Front], stop - 1)) return PF_REPORT_ROWS_OTHER_LINE;
+        *to++ = '}';
+        *to++ = ',';
+        rows.at = to;
+        ++rows.rows;
+        return PF_REPORT_ROWS_TAKEN;
+    }
+};
+
+// A report says "missing" for a value that isn't finite, but it can't do so for a quantity.
+bool has_quantity(const char* at, const char* stop) noexcept {
+    static_assert(trade_columns[6].field == std::string_view("qty"));
+    for (int i = 0; i < 6; ++i) {
+        at = static_cast<const char*>(std::memchr(at, ',', static_cast<std::size_t>(stop - at)));
+        if (!at) return false;
+        ++at;
+    }
+    return *at != 'n';
+}
+
+// How much of a value a list shows: of a whole number not its ".0". Nothing of what isn't one.
+std::size_t shown(const char* at, std::size_t size, bool whole) noexcept {
+    if (size - 1 >= wide) return 0;
+    if (!whole || (size == 4 && *at == 'n')) return size;
+    return size > 2 && *at != '-' && at[size - 2] == '.' && at[size - 1] == '0' ? size - 2 : 0;
+}
+
+// The values of an O line go to the lists. at stands behind the tag's comma, stop on the line end.
+int take_values(const char* at, const char* stop, const char* end, pf_report_rows_v1& piece) noexcept {
+    const char* const bracket = stop - 1;
+    if (!piece.list_count || *bracket != ']') return PF_REPORT_ROWS_OTHER_LINE;
+    auto* list = piece.lists;
+    const auto* const last = list + piece.list_count;
+    const auto leave = [&](int result) {
+        // Its first values are in a list already.
+        while (list != piece.lists) {
+            --list;
+            do --list->text_size; while (list->text_size && list->text[list->text_size - 1] != ',');
+        }
+        return result;
+    };
+    for (std::uint32_t value = 0;; ++value) {
+        const auto* next = static_cast<const char*>(std::memchr(at, ',', static_cast<std::size_t>(bracket - at)));
+        if (!next) next = bracket;
+        for (; list != last && list->value == value; ++list) {
+            const auto size = shown(at, static_cast<std::size_t>(next - at), list->whole != 0);
+            if (!size) return leave(PF_REPORT_ROWS_OTHER_LINE);
+            if (list->text_room - list->text_size <= wide) return leave(PF_REPORT_ROWS_NO_ROOM);
+            char* to = put(list->text + list->text_size, at, size, end);
+            *to++ = ',';
+            list->text_size = static_cast<std::uint64_t>(to - list->text);
+        }
+        if (list == last) break;
+        if (next == bracket) return leave(PF_REPORT_ROWS_OTHER_LINE);
+        at = next + 1;
+    }
+    ++piece.list_rows;
+    return PF_REPORT_ROWS_TAKEN;
+}
+
+} // namespace
+
+int take_rows(pf_report_rows_v1& piece) noexcept {
+    piece.text_used = piece.equity_size = piece.equity_rows = piece.trades_size = piece.trades_rows = 0;
+    piece.list_rows = 0;
+    if ((piece.text_size && !piece.text) || (piece.equity_room && !piece.equity)
+        || (piece.trades_room && !piece.trades) || (piece.list_count && !piece.lists))
+        return PF_REPORT_ROWS_INVALID;
+    for (std::uint64_t i = 0; i < piece.list_count; ++i) {
+        piece.lists[i].text_size = 0;
+        if (piece.lists[i].text_room && !piece.lists[i].text) return PF_REPORT_ROWS_INVALID;
+    }
+    const RowKind<2, std::size(equity_columns)> equity_kind(equity_columns);
+    const RowKind<16, std::size(trade_columns)> trade_kind(trade_columns);
+    RowText equity(piece.equity, piece.equity_room), trades(piece.trades, piece.trades_room);
+    const char* at = piece.text;
+    const char* const end = at + piece.text_size;
+    int result = PF_REPORT_ROWS_TAKEN;
+    while (at != end) {
+        const auto* stop = static_cast<const char*>(std::memchr(at, '\n', static_cast<std::size_t>(end - at)));
+        if (!stop) break;
+        result = PF_REPORT_ROWS_OTHER_LINE;
+        if (stop - at > 5 && at[0] == '[' && at[1] == '"' && at[3] == '"' && at[4] == ',') {
+            if (at[2] == 'E') result = equity_kind.take(at + 5, stop, end, equity);
+            else if (at[2] == 'T' && has_quantity(at + 5, stop)) result = trade_kind.take(at + 5, stop, end, trades);
+            else if (at[2] == 'O') result = take_values(at + 5, stop, end, piece);
+        }
+        if (result != PF_REPORT_ROWS_TAKEN) break;
+        at = stop + 1;
+    }
+    piece.text_used = static_cast<std::uint64_t>(at - piece.text);
+    piece.equity_size = static_cast<std::uint64_t>(equity.at - equity.begin);
+    piece.equity_rows = equity.rows;
+    piece.trades_size = static_cast<std::uint64_t>(trades.at - trades.begin);
+    piece.trades_rows = trades.rows;
+    return result;
 }
 
 } // namespace report_sink

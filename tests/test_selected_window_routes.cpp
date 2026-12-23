@@ -864,6 +864,7 @@ constexpr double kHookAdverse = 2.5;
 
 struct CState {
     pf_strategy_t handle = nullptr;
+    int enter_bar = 0;
     int calculations = 0;
     int excursions = 0;
 };
@@ -876,7 +877,7 @@ int c_on_bar(void* user, const pf_bar_t*, const pf_native_decision_v1*) {
     std::memset(&request, 0, sizeof request);
     request.struct_size = static_cast<std::uint32_t>(sizeof request);
     request.version = PF_NATIVE_API_VERSION;
-    if (index == 0) {
+    if (index == state->enter_bar) {
         request.intent = PF_NATIVE_INTENT_TRANSACT;
         request.intent_value = 1.0;
         request.trigger = PF_NATIVE_TRIGGER_MARKET;
@@ -906,7 +907,7 @@ int c_on_lot_excursion(void* user, const pf_native_lot_excursion_v1*, double* fa
 }
 
 // Creates and configures (KernelRecorded through the spec extension) a native C host.
-bool c_host_ready(CState& state) {
+bool c_host_ready(CState& state, const char* timeframe = "1", const char* session = "24x7") {
     pf_native_callbacks_v1 table;
     std::memset(&table, 0, sizeof table);
     table.struct_size = static_cast<std::uint32_t>(sizeof table);
@@ -924,8 +925,8 @@ bool c_host_ready(CState& state) {
     spec.struct_size = static_cast<std::uint32_t>(sizeof spec);
     spec.session_key = "wsrt-c-host";
     spec.run_number = 1;
-    spec.input_tf = "1";
-    spec.script_tf = "1";
+    spec.input_tf = timeframe;
+    spec.script_tf = timeframe;
     spec.ticker = "MOCK";
     spec.tickerid = "TEST:MOCK";
     spec.type = "crypto";
@@ -934,7 +935,7 @@ bool c_host_ready(CState& state) {
     spec.description = "";
     spec.volumetype = "";
     spec.timezone = "UTC";
-    spec.session = "24x7";
+    spec.session = session;
     spec.chart_timezone = "";
     spec.initial_capital = kCapital;
     spec.point_value = 1.0;
@@ -1062,7 +1063,7 @@ std::vector<Bar> pine_feed() {
     return bars;
 }
 
-// Batch, 1m -> 15m with the magnifier: the shape in which the terminal quote is presented.
+// Batch, 1m -> 15m with the magnifier. The run ends with open trades for the quote to price.
 void pine_run(source::PineStrategyHost& host, const std::vector<Bar>& bars) {
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "15", true);
 }
@@ -1201,7 +1202,7 @@ private:
 // 1 -> 15 magnifier run as pine_run. The same host without pre-roll orders is the
 // control: both selected runs start trading from flat.
 void row_pine_tf_preroll() {
-    // Source: derived: rules :251, keep the two pre-roll intervals before the UTC day.
+    // docs/order-machine.md, rule 25 (recorded on TradingView): keep the two pre-roll intervals before the UTC day.
     auto bars = pine_feed();
     for (auto& bar : bars) bar.timestamp -= 30 * kMinute;
     const std::int64_t t_ms = kPineT0;
@@ -1265,7 +1266,7 @@ void row_pine_tf_preroll() {
 // harness enforces (the native counts are the plan's, the report's processed counts are
 // the plan's fed counts, the curve is the anchor plus the plan's window script bars).
 void check_plan_equals_run(const char* script_tf, std::int64_t end_ms, std::uint32_t preroll) {
-    // Source: derived: rules :251, compare the planner and run at the same midnight.
+    // docs/order-machine.md, rule 25 (recorded on TradingView): compare the planner and run at the same midnight.
     auto rows = pine_feed();
     for (auto& bar : rows) bar.timestamp -= 30 * kMinute;
     end_ms -= 30 * kMinute;
@@ -1319,7 +1320,9 @@ void row_plan_equals_run() {
 }
 
 void row_execution_inside_hour() {
-    // Derived from rule 25: T cuts the first hour, so none of its minutes run.
+    // T lies inside the first hour. That hour opens before T, so it is the last bar before
+    // the range; each minute counts by its own time. Source: public-contract.md, "Window
+    // reports and stability", and selected_window.h, "preroll is before start_ms".
     constexpr auto hour = 60 * kMinute;
     auto window = window_from(hour + kMinute);
     window.end_ms = 5 * hour;
@@ -1334,11 +1337,11 @@ void row_execution_inside_hour() {
     CHECK(host.last_error().empty());
     auto counts = blank_counts();
     CHECK(strategy_selected_window_counts_v1(handle_of(host), &counts) == 0);
-    // expectation corrected: 1 + 239 minutes -> 0 + 180 and 1 -> 0 warm-up hours,
-    // because 01:00 through 01:59 all belong to the omitted period.
-    CHECK(counts.preroll_input_bars == 0);
-    CHECK(counts.window_input_bars == (5 - 2) * 60);
-    CHECK(counts.preroll_script_bars == 0);
+    // expectation corrected: 0 + 180 minutes -> 1 + 239 and 0 -> 1 warm-up hours,
+    // because the hour that holds T is calculated.
+    CHECK(counts.preroll_input_bars == 1);
+    CHECK(counts.window_input_bars == (5 - 1) * 60 - 1);
+    CHECK(counts.preroll_script_bars == 1);
     CHECK(counts.window_script_bars == (5 - 2));
     Report report;
     host.fill_report(&report.raw);
@@ -1351,14 +1354,16 @@ void row_execution_inside_hour() {
 void check_start_both_hosts(const std::vector<Bar>& bars, const char* input, const char* script,
                             const pf_selected_window_config_v1& window, std::int64_t first,
                             std::int64_t inputs_before, std::int64_t inputs_selected,
-                            std::int64_t before, std::int64_t selected) {
+                            std::int64_t before, std::int64_t selected,
+                            const char* session = "24x7") {
     PrerollHost pine(false);
     pine.set_chart_timezone("UTC");
     pine.set_syminfo_timezone("UTC");
-    pine.set_syminfo_session("24x7");
+    pine.set_syminfo_session(session);
     PresentHost native;
-    CHECK(native.configure_native(spec_of("selected-start", input, script)).status
-          == NativeSetupStatus::Applied);
+    NativeRunSpec spec = spec_of("selected-start", input, script);
+    spec.session = session;
+    CHECK(native.configure_native(spec).status == NativeSetupStatus::Applied);
     const auto run = [&](NativeStrategyHost& host, pf_selected_window_counts_v1& counts,
                          Report& report) {
         CHECK(strategy_set_selected_window_v1(handle_of(host), &window) == 0);
@@ -1403,6 +1408,29 @@ void check_start_both_hosts(const std::vector<Bar>& bars, const char* input, con
     compare("first open", pr.raw.equity_curve[1].time_ms, nr.raw.equity_curve[1].time_ms, first);
 }
 
+// The same start through the C host, one input a bar. The order of the last calculation
+// before T trades at the first opening in the range.
+void check_start_c_host(const std::vector<Bar>& bars, const char* timeframe, const char* session,
+                        const pf_selected_window_config_v1& window, std::int64_t first,
+                        std::uint64_t before, std::uint64_t selected) {
+    CState state;
+    state.enter_bar = static_cast<int>(before) - 1;
+    if (!c_host_ready(state, timeframe, session)) return;
+    CHECK(strategy_set_selected_window_v1(state.handle, &window) == 0);
+    CReport report;
+    CHECK(strategy_native_run_v1(state.handle, reinterpret_cast<const pf_bar_t*>(bars.data()),
+                                 static_cast<int>(bars.size()), &report.raw) == PF_NATIVE_OK);
+    auto counts = blank_counts();
+    CHECK(strategy_selected_window_counts_v1(state.handle, &counts) == 0);
+    CHECK(counts.preroll_input_bars == before);
+    CHECK(counts.window_input_bars == selected);
+    CHECK(counts.preroll_script_bars == before);
+    CHECK(counts.window_script_bars == selected);
+    CHECK(report.raw.trades_len == 1 && report.raw.trades != nullptr
+          && report.raw.trades[0].entry_time == first);
+    strategy_native_host_free(state.handle);
+}
+
 void row_hourly_start_both_hosts() {
     constexpr auto hour = 60 * kMinute;
     std::vector<Bar> bars;
@@ -1412,9 +1440,11 @@ void row_hourly_start_both_hosts() {
     auto window = window_from(2 * hour);
     window.end_ms = 5 * hour;
     check_start_both_hosts(bars, "60", "60", window, 2 * hour, 1, 3, 1, 3);
-    // expectation corrected: 1 -> 0 warm-up inputs and bars, because 01:01 cuts the first hour.
+    // expectation corrected: 0 -> 1 warm-up inputs and bars, because the hour that holds
+    // 01:01 opens before it and is calculated.
     window.start_ms = hour + kMinute;
-    check_start_both_hosts(bars, "60", "60", window, 2 * hour, 0, 3, 0, 3);
+    check_start_both_hosts(bars, "60", "60", window, 2 * hour, 1, 3, 1, 3);
+    check_start_c_host(bars, "60", "24x7", window, 2 * hour, 1, 3);
 }
 
 void row_midweek_start_both_hosts() {
@@ -1431,11 +1461,34 @@ void row_midweek_start_both_hosts() {
 
     // Source: cap-hcw1. expectation corrected: Pine refusal -> completion,
     // because 1W is a supported chart token, including with daily input.
-    // expectation corrected: 2 + 19 days -> 0 + 14 and 1 + 2 weeks -> 0 + 2,
-    // because the week containing Wednesday does not run on either host.
+    // expectation corrected: 0 + 14 days -> 2 + 19 and 0 + 2 weeks -> 1 + 2,
+    // because the week that holds Wednesday opens before it and is calculated on both hosts.
     g_log.clear();
-    check_start_both_hosts(bars, "1D", "1W", window, kT0 + week, 0, 14, 0, 2);
-    CHECK(g_log.count("host.source_bar") == 2);
+    check_start_both_hosts(bars, "1D", "1W", window, kT0 + week, 2, 19, 1, 2);
+    CHECK(g_log.count("host.source_bar") == 3);
+}
+
+// T can lie in closed time, which belongs to the bar before it. That bar is whole and is the
+// last one before the range. Source: public-contract.md, "Window reports and stability".
+void row_closed_time_start() {
+    constexpr auto hour = 60 * kMinute;
+    constexpr auto day = 24 * hour;
+    constexpr auto opening = kT0 + 9 * hour + 30 * kMinute; // Monday 1 January 2024
+    const char* const hours = "0930-1600:23456";
+    std::vector<Bar> bars;
+    // Seven bars on Monday and seven on Tuesday, T at Tuesday's midnight.
+    for (int i = 0; i < 14; ++i)
+        bars.push_back({10.0, 10.0, 10.0, 10.0, 1.0, opening + i / 7 * day + i % 7 * hour});
+    auto window = window_from(kT0 + day);
+    window.end_ms = kT0 + 2 * day;
+    check_start_both_hosts(bars, "60", "60", window, opening + day, 7, 7, 7, 7, hours);
+    // Five days, T at Wednesday's midnight.
+    bars.clear();
+    for (int i = 0; i < 5; ++i)
+        bars.push_back({10.0, 10.0, 10.0, 10.0, 1.0, opening + i * day});
+    window.start_ms = kT0 + 2 * day;
+    window.end_ms = kT0 + 5 * day;
+    check_start_c_host(bars, "1D", hours, window, opening + 2 * day, 2, 3);
 }
 
 // ---- rows -------------------------------------------------------------------------------
@@ -1922,6 +1975,7 @@ int main() {
         {"ROUTES-PLAN-EQUALS-RUN", &row_plan_equals_run},
         {"ROUTES-EXECUTION-IN-HOUR", &row_execution_inside_hour},
         {"ROUTES-HOURLY-BOTH-HOSTS", &row_hourly_start_both_hosts},
+        {"ROUTES-CLOSED-TIME-START", &row_closed_time_start},
     };
     const std::size_t count = sizeof rows / sizeof rows[0];
 

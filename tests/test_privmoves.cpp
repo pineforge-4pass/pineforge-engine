@@ -440,15 +440,8 @@ void roots(bool bounded, const std::string& directory, Transcript& out) {
         const auto previous = tails[slot];
         const auto expected_incarnation = std::max(incarnation, core.last_incarnation() + 1);
         no::ReplaceOptions options; options.keep_handle = i == 70 || i == 140;
-        no::ReplaceResult result;
-        if (i % 2) result = core.apply_replace(tails[slot], root_request(), {}, incarnation, ordinal, options).result;
-        else {
-            auto prepared = core.prepare_replace(tails[slot], root_request(), {}, incarnation, ordinal, options);
-            auto installed = core.install_replace(std::move(prepared));
-            require(std::holds_alternative<no::CommandInstalled<no::ReplaceResult>>(installed),
-                    "prepared root replacement installed");
-            result = std::get<no::CommandInstalled<no::ReplaceResult>>(std::move(installed)).result;
-        }
+        const auto result =
+            core.apply_replace(tails[slot], root_request(), {}, incarnation, ordinal, options).result;
         require(result.status == no::ReplaceStatus::Replaced && result.successor, "root replacement accepted");
         if (options.keep_handle) require(*result.successor == tails[slot], "kept handle has no new root row");
         else {

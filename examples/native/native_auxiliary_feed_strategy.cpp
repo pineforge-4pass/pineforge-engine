@@ -32,7 +32,7 @@
 //
 //   c++ -std=c++17 native_auxiliary_feed_strategy.cpp -lpineforge_kernel -o aux_feed
 //
-// Nothing here is PineScript: no codegen, no `src/source`, no `src/compat`.
+// Nothing here is PineScript: no codegen, no `src/source`.
 
 #include <pineforge/native_host.hpp>
 

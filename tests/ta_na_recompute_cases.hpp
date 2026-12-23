@@ -19,7 +19,7 @@ inline void expect(const char* indicator, const char* transition, const char* ba
     if (!equal) ++failures;
 }
 
-// A missing input consumes no sample. Each case starts with the same earlier
+// A missing input counts as no number. Each case starts with the same earlier
 // bars and checks both the replacement and the first bar that inherits it.
 template<class Make>
 void transitions(const char* name, Make make, std::initializer_list<double> earlier,

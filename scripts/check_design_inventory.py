@@ -183,12 +183,12 @@ def _condition(body, root, lists, targets, unit=None):
         negate = term.startswith('NOT ')
         term = term.removeprefix('NOT ')
         if term in {'TRUE', 'ON', '1', 'PINEFORGE_BUILD_LIVE_RUNNER',
-                    'CMAKE_BUILD_TYPE STREQUAL "Release"'}:
+                    'CMAKE_BUILD_TYPE STREQUAL "Release"', 'CMAKE_CXX_COMPILER_ID STREQUAL "GNU"'}:
             value = True
         elif term in {'FALSE', 'OFF', '0', 'PINEFORGE_BUILD_SOURCE_LAYER',
                       'PINEFORGE_BUILD_CORPUS_STRATEGIES', 'PINEFORGE_ENABLE_COVERAGE',
                       'PINEFORGE_ENABLE_SANITIZERS', 'PINEFORGE_BUILD_TUTORIAL',
-                      'PINEFORGE_LAB_ONLY_TESTS', 'PINEFORGE_VALUE_INVALID_FIXTURES',
+                      'PINEFORGE_LAB_ONLY_TESTS',
                       'CMAKE_BUILD_TYPE STREQUAL "Debug"'}:
             value = False
         elif term == 'UNIX':

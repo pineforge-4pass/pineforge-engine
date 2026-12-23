@@ -20,6 +20,7 @@
 #include <ctime>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -62,81 +63,87 @@ inline int64_t month_key_local(int64_t ts_ms) {   // call ONLY under ScopedTimez
     return (static_cast<int64_t>(tb.tm_year) + 1900) * 12 + tb.tm_mon;
 }
 
-// Sharpe/Sortino over a generated simple-returns series. The generator is
-// called twice: once for the plain left-fold mean/count, then again for the
+// Sharpe/Sortino over a series of simple returns. The series is seen twice in
+// the same order: once for the plain left-fold mean/count, then again for the
 // variance/downside fold. This preserves the old vector walk's operation order
 // without retaining either the month-end values or the returns.
+class ReturnRatios {
+public:
+    void count(double value) {
+        sum_ += value;
+        ++n_;
+    }
+    bool enough() const { return n_ >= 2; }
+    void center(double rf_period) {
+        mean_ = sum_ / (double)n_;
+        rf_period_ = rf_period;
+    }
+    void spread(double value) {
+        const double delta = value - mean_;
+        var_ += delta * delta;
+        const double d = std::min(0.0, value - rf_period_);
+        down_ += d * d;
+    }
+    void finish(double ann, double* sharpe, double* sortino) const {
+        const double sd = std::sqrt(var_ / (double)(n_ - 1));
+        const double dd = std::sqrt(down_ / (double)n_);
+        if (sd > 0.0)
+            *sharpe = (mean_ - rf_period_) / sd * ann;
+        if (dd > 0.0)
+            *sortino = (mean_ - rf_period_) / dd * ann;
+    }
+
+private:
+    std::size_t n_ = 0;
+    double sum_ = 0.0, mean_ = 0.0, rf_period_ = 0.0, var_ = 0.0, down_ = 0.0;
+};
+
 template <class Generate>
 void sharpe_sortino_generated(Generate generate, double rf_period, double ann,
                               double* sharpe, double* sortino) {
     *sharpe = kNaN;
     *sortino = kNaN;
-    std::size_t n = 0;
-    double sum = 0.0;
-    generate([&](double value) {
-        sum += value;
-        ++n;
-    });
-    if (n < 2) return;
-    const double mean = sum / (double)n;
-    double var = 0.0, down = 0.0;
-    generate([&](double value) {
-        const double delta = value - mean;
-        var += delta * delta;
-        const double d = std::min(0.0, value - rf_period);
-        down += d * d;
-    });
-    const double sd = std::sqrt(var / (double)(n - 1));
-    const double dd = std::sqrt(down / (double)n);
-    if (sd > 0.0)
-        *sharpe = (mean - rf_period) / sd * ann;
-    if (dd > 0.0)
-        *sortino = (mean - rf_period) / dd * ann;
+    ReturnRatios ratios;
+    generate([&](double value) { ratios.count(value); });
+    if (!ratios.enough()) return;
+    ratios.center(rf_period);
+    generate([&](double value) { ratios.spread(value); });
+    ratios.finish(ann, sharpe, sortino);
 }
 
-// Emit the exact return sequence produced by the former month_end vector:
-// close each civil bucket, compare it with the preceding closed bucket, and
-// skip a return whose preceding equity is not positive. The first bucket only
-// seeds the preceding value, so a one-bucket curve emits no return.
-template <class PointSource, class KeyFn, class Emit>
-void for_each_month_return(const PointSource& curve, std::int64_t n,
-                           KeyFn key_fn, Emit emit) {
-    if (n <= 0) return;
-
+// One walk over a curve of at least one point, in its order: the equity of
+// every point, the simple return of every bar and that of every civil month.
+// A month closes at its last point and is compared with the month before it.
+// A return whose preceding equity is not positive is skipped. The first month
+// only seeds the preceding value, so a one-month curve has no monthly return.
+template <class PointSource, class KeyFn, class Equity, class Bar, class Month>
+void walk_returns(const PointSource& curve, std::int64_t n, KeyFn key_fn,
+                  Equity equity, Bar bar, Month month) {
     const pf_equity_point_t first = curve[0];
     std::int64_t current_key = key_fn(first.time_ms);
-    double current_month_end = first.equity;
+    double previous = first.equity; // and the end of the current month so far
     double previous_month_end = 0.0;
     bool have_previous_month = false;
+    equity(previous);
 
     for (std::int64_t i = 1; i < n; ++i) {
         const pf_equity_point_t point = curve[i];
         const std::int64_t key = key_fn(point.time_ms);
         if (key != current_key) {
             if (have_previous_month && previous_month_end > 0.0)
-                emit(current_month_end / previous_month_end - 1.0);
-            previous_month_end = current_month_end;
+                month(previous / previous_month_end - 1.0);
+            previous_month_end = previous;
             have_previous_month = true;
             current_key = key;
         }
-        current_month_end = point.equity;
+        if (previous > 0.0)
+            bar(point.equity / previous - 1.0);
+        previous = point.equity;
+        equity(previous);
     }
 
     if (have_previous_month && previous_month_end > 0.0)
-        emit(current_month_end / previous_month_end - 1.0);
-}
-
-// Emit the exact per-bar return sequence from the former temporary vector.
-template <class PointSource, class Emit>
-void for_each_bar_return(const PointSource& curve, std::int64_t n, Emit emit) {
-    if (n <= 1) return;
-    double previous_equity = curve[0].equity;
-    for (std::int64_t i = 1; i < n; ++i) {
-        const pf_equity_point_t point = curve[i];
-        if (previous_equity > 0.0)
-            emit(point.equity / previous_equity - 1.0);
-        previous_equity = point.equity;
-    }
+        month(previous / previous_month_end - 1.0);
 }
 
 // Streaming-ratio arithmetic is report-only. No strategy callback, floating
@@ -386,7 +393,7 @@ struct Prefix {
             extent.first_time_ms = point.time_ms;
         } else if (previous_equity > 0.0) {
             // This is deliberately the same expression and eligibility test
-            // as for_each_bar_return. The bytes are the legacy r_i values.
+            // as walk_returns has. The bytes are the legacy r_i values.
             const double r = point.equity / previous_equity - 1.0;
             returns.append(r);
             ++m;
@@ -671,14 +678,17 @@ int64_t keep_utc_month(UtcMonthMemo& memo, int64_t ts_ms) {
 std::int64_t equity_month_key(std::int64_t time_ms, const std::string& chart_timezone) {
     if (chart_timezone.empty() || chart_timezone == "UTC" || chart_timezone == "Etc/UTC")
         return detail::month_key_utc(time_ms);
+    detail::UtcMonthMemo memo;
+    if (const auto key = detail::month_key_in_every_zone(memo, time_ms)) return *key;
     // This scope contains only the civil-month lookup, never engine dispatch.
     tz_util::ScopedTimezone guard(chart_timezone);
     return month_key_local(time_ms);
 }
 
 pf_trade_stats_t compute_trade_stats(const TradeC* trades, int n,
-                                     TradeFilter filter, double initial_capital) {
-    TradeStatsAccumulator accumulator(filter, initial_capital);
+                                     TradeFilter filter, double initial_capital,
+                                     order_action::Arithmetic how) {
+    TradeStatsAccumulator accumulator(filter, initial_capital, how);
     for (int i = 0; i < n; ++i) accumulator.fold(trades[i]);
     return accumulator.finish();
 }
@@ -696,15 +706,21 @@ static void set_trade_totals(pf_trade_stats_t& s, double net, double loss, doubl
     s.avg_trade = s.num_trades > 0 ? s.net_profit / s.num_trades : kNaN;
 }
 
-static void finish_trade_totals(pf_trade_stats_t& s, double fees, double capital) {
-    set_trade_totals(s, (s.gross_profit - s.gross_loss) - fees, s.gross_loss + fees,
-                     fees, capital);
+static void finish_trade_totals(pf_trade_stats_t& s, double fees, double capital,
+                                order_action::Arithmetic how) {
+    const double loss = s.gross_loss + fees;
+    // In ten digits the losses hold the fees before the net is taken.
+    const double net = how == order_action::Arithmetic::Plain
+        ? s.net_profit - fees : s.gross_profit - loss;
+    set_trade_totals(s, net, loss, fees, capital);
 }
 
-// Report-only state. Each filter keeps its own two totals in row order.
+// Report-only state. Each filter keeps its own totals in row order.
 struct TradeStatsAccumulator::State {
     TradeFilter filter;
     double initial_capital;
+    order_action::Arithmetic how;
+    bool count_open_rows = true;
     pf_trade_stats_t stats{};
     double open_fees = 0.0;
     double pct_sum = 0.0, win_pct_sum = 0.0, loss_pct_sum = 0.0;
@@ -713,22 +729,23 @@ struct TradeStatsAccumulator::State {
     double largest_win = 0.0, largest_loss = 0.0;
     double best_return = 0.0, worst_return = 0.0;
 
-    State(TradeFilter selected_filter, double capital)
-        : filter(selected_filter), initial_capital(capital) {}
+    State(TradeFilter selected_filter, double capital, order_action::Arithmetic arithmetic)
+        : filter(selected_filter), initial_capital(capital), how(arithmetic) {}
 
     void fold(const TradeC& t) {
         if (!match(t, filter)) return;
         pf_trade_stats_t& s = stats;
-        if (t.open_at_end) {
+        if (t.open_at_end && !count_open_rows) {
             // Count the paid entry once. The mark's profit includes an estimated exit.
             open_fees += t.entry_commission;
             return;
         }
         ++s.num_trades;
+        s.net_profit += t.pnl;
         s.commission_paid += t.commission;
         pct_sum += t.pnl_pct;
         // A negative cost reverses the sign of the return relative to P&L.
-        // Zero marks a missing sign; only closed trades reach this point.
+        // Zero marks a missing sign; only counted rows reach this point.
         best_return = std::max(best_return, t.pnl_pct);
         worst_return = std::min(worst_return, t.pnl_pct);
         // TV counts bars-in-trade inclusively of the entry bar (TV=9 vs the
@@ -767,7 +784,7 @@ struct TradeStatsAccumulator::State {
         // still see the unfinalized prefix and its original left-fold sums.
         pf_trade_stats_t s = stats;
         const double closed_loss = s.gross_loss;
-        finish_trade_totals(s, open_fees, initial_capital);
+        finish_trade_totals(s, open_fees, initial_capital, how);
         s.percent_profitable = s.num_trades > 0
             ? (double)s.num_wins / (double)s.num_trades * 100.0 : kNaN;
         s.avg_trade_pct = s.num_trades > 0 ? pct_sum / s.num_trades : kNaN;
@@ -775,28 +792,27 @@ struct TradeStatsAccumulator::State {
         s.avg_win_pct   = s.num_wins   > 0 ? win_pct_sum / s.num_wins : kNaN;
         s.avg_loss      = s.num_losses > 0 ? closed_loss / s.num_losses : kNaN;
         s.avg_loss_pct  = s.num_losses > 0 ? loss_pct_sum / s.num_losses : kNaN;
-        // Empty groups contribute zero bars and zero winnings to the ratio,
-        // but the ratio needs a positive average loss.
-        const double win = s.num_wins > 0 ? s.avg_win : 0.0;
-        s.ratio_avg_win_avg_loss = s.avg_loss > 0.0
-            ? win / s.avg_loss : kNaN;
+        // A group without a trade has no average, and the ratio needs both.
+        s.ratio_avg_win_avg_loss = s.num_wins > 0 && s.avg_loss > 0.0
+            ? s.avg_win / s.avg_loss : kNaN;
         s.largest_win      = s.num_wins   > 0 ? largest_win      : kNaN;
         s.largest_win_pct  = best_return  > 0.0 ? best_return : kNaN;
         s.largest_loss     = s.num_losses > 0 ? largest_loss     : kNaN;
         s.largest_loss_pct = worst_return < 0.0 ? -worst_return : kNaN;
         s.expectancy = s.num_trades > 0
-            ? ((double)s.num_wins / s.num_trades) * win
+            ? ((double)s.num_wins / s.num_trades) * (s.num_wins > 0 ? s.avg_win : 0.0)
               - ((double)s.num_losses / s.num_trades) * (s.num_losses > 0 ? s.avg_loss : 0.0)
             : kNaN;
-        s.avg_bars_in_trade  = s.num_trades > 0 ? bars_sum / s.num_trades : 0.0;
-        s.avg_bars_in_wins   = s.num_wins   > 0 ? win_bars_sum / s.num_wins : 0.0;
-        s.avg_bars_in_losses = s.num_losses > 0 ? loss_bars_sum / s.num_losses : 0.0;
+        s.avg_bars_in_trade  = s.num_trades > 0 ? bars_sum / s.num_trades : kNaN;
+        s.avg_bars_in_wins   = s.num_wins   > 0 ? win_bars_sum / s.num_wins : kNaN;
+        s.avg_bars_in_losses = s.num_losses > 0 ? loss_bars_sum / s.num_losses : kNaN;
         return s;
     }
 };
 
-TradeStatsAccumulator::TradeStatsAccumulator(TradeFilter filter, double initial_capital)
-    : state_(std::make_unique<State>(filter, initial_capital)) {}
+TradeStatsAccumulator::TradeStatsAccumulator(TradeFilter filter, double initial_capital,
+                                             order_action::Arithmetic how)
+    : state_(std::make_unique<State>(filter, initial_capital, how)) {}
 
 TradeStatsAccumulator::~TradeStatsAccumulator() = default;
 
@@ -810,6 +826,10 @@ TradeStatsAccumulator& TradeStatsAccumulator::operator=(const TradeStatsAccumula
 
 void TradeStatsAccumulator::fold(const TradeC& trade) {
     state_->fold(trade);
+}
+
+void TradeStatsAccumulator::count_open_rows(bool value) noexcept {
+    state_->count_open_rows = value;
 }
 
 pf_trade_stats_t TradeStatsAccumulator::finish() const {
@@ -960,41 +980,80 @@ pf_equity_stats_t compute_equity_stats(const PointSource& curve, int64_t n,
         return e;
     }
 
-    if (!closing_equity) e.open_pl = curve[n - 1].open_profit;
+    const pf_equity_point_t first = curve[0], last = curve[n - 1];
+    if (!closing_equity) e.open_pl = last.open_profit;
     // Exposure is over observations, not curve points: a selected-window curve
     // carries its window anchor as point 0 (metrics.hpp), and the anchor is no
     // bar.
     e.time_in_market_pct = observation_count > 0
         ? (double)bars_in_market / (double)observation_count * 100.0 : kNaN;
 
-    // Use the streaming fold's order. The execution path, when
-    // available, also includes the looks between curve points.
-    double peak = curve[0].equity, trough = curve[0].equity;
-    for (int64_t i = 0; i < n; ++i) {
-        const double eq = curve[i].equity;
-        if (eq > peak) { peak = eq; }
-        if (eq < trough) trough = eq;
-        const double dd = peak - eq;
-        e.max_equity_drawdown = std::max(e.max_equity_drawdown, dd);
-        e.max_equity_drawdown_pct = std::max(e.max_equity_drawdown_pct,
-            EquityExtremes::percent(dd, peak));
-        const double ru = eq - trough;
-        e.max_equity_runup = std::max(e.max_equity_runup, ru);
-        e.max_equity_runup_pct = EquityExtremes::best_runup_percent(e.max_equity_runup_pct, ru, eq);
-    }
-    if (path) apply_path(*path);
-
     // --- Measured curve span on the UTC epoch-ms bar clock (ms -> years) ---
     // Unsigned differences avoid signed overflow even for the full int64
     // timestamp domain. For a representable old difference the conversion
     // and the floating-point operation order are unchanged.
-    const int64_t first_time = curve[0].time_ms, last_time = curve[n - 1].time_ms;
+    const int64_t first_time = first.time_ms, last_time = last.time_ms;
     const double span_ms = last_time >= first_time
         ? (double)(static_cast<uint64_t>(last_time) - static_cast<uint64_t>(first_time))
         : -(double)(static_cast<uint64_t>(first_time) - static_cast<uint64_t>(last_time));
     const double span_years = span_ms / (365.25 * 86400.0 * 1000.0);
 
-    const double ending = closing_equity ? *closing_equity : curve[n - 1].equity;
+    // The extremes, in the streaming fold's order. A run that also looks
+    // between its points hands in what it saw there.
+    double peak = first.equity, trough = first.equity;
+    EquityExtremes walked;
+    const auto extremes = [&](double equity) {
+        if (!path) walked.close(equity, trough, peak);
+    };
+
+    // Two walks over the points: the extremes and the means of both series of
+    // returns first, then what lies around those means.
+    //
+    // --- Monthly-resampled Sharpe/Sortino (sharpe_monthly / sortino_monthly,
+    // the TV-calibrated construction): last point of each chart-tz
+    // (year,month) bucket; simple returns between consecutive month-ends.
+    // A UTC chart decomposes only at month boundaries (the key is kept with
+    // its month's seconds, detail::month_key_utc); a chart timezone calls
+    // localtime_r only for a point near one, under the one guard.
+    //
+    // --- Per-bar variant: density-annualized (observed bars/year, NOT the
+    // calendar tf formula — that inflates Sharpe ~sqrt(5) on non-24/7
+    // sessions; see spec).
+    {
+        const bool utc = chart_tz.empty() || chart_tz == "UTC" || chart_tz == "Etc/UTC";
+        std::optional<tz_util::ScopedTimezone> guard;   // ONE guard for both walks
+        if (!utc) guard.emplace(chart_tz);
+        detail::UtcMonthMemo memo;
+        const auto month_key = [&](int64_t ts_ms) -> int64_t {
+            if (utc) return detail::month_key_utc(memo, ts_ms);
+            const auto key = detail::month_key_in_every_zone(memo, ts_ms);
+            return key ? *key : month_key_local(ts_ms);
+        };
+        ReturnRatios monthly, per_bar;
+        walk_returns(curve, n, month_key, extremes,
+                     [&](double value) { per_bar.count(value); },
+                     [&](double value) { monthly.count(value); });
+
+        const bool with_months = monthly.enough();
+        const bool with_bars = n >= 3 && span_years > 0.0 && per_bar.enough();
+        const double bars_per_year = with_bars ? (double)(n - 1) / span_years : 0.0;
+        if (with_months) monthly.center(0.02 / 12.0);
+        if (with_bars) per_bar.center(0.02 / bars_per_year);
+        if (with_months || with_bars)
+            walk_returns(curve, n,
+                         // With too few months for their figures no point is asked for its own.
+                         [&](int64_t ts_ms) { return with_months ? month_key(ts_ms) : 0; },
+                         [](double) {},
+                         [&](double value) { per_bar.spread(value); },
+                         [&](double value) { monthly.spread(value); });
+        if (with_months)
+            monthly.finish(std::sqrt(12.0), &e.sharpe_monthly, &e.sortino_monthly);
+        if (with_bars)
+            per_bar.finish(std::sqrt(bars_per_year), &e.sharpe_bar, &e.sortino_bar);
+    }
+    apply_path(path ? *path : walked);
+
+    const double ending = closing_equity ? *closing_equity : last.equity;
     if (span_years > 0.0 && initial_capital > 0.0 && ending > 0.0) {
         const double ratio = ending / initial_capital;
         if (span_ms < static_cast<double>(detail::kMinAnnualizationSpanMs)) {
@@ -1012,46 +1071,6 @@ pf_equity_stats_t compute_equity_stats(const PointSource& curve, int64_t n,
         e.recovery_factor = net_profit / e.max_equity_drawdown;
         if (!std::isnan(e.cagr) && e.max_equity_drawdown_pct > 0.0)
             e.calmar = e.cagr / e.max_equity_drawdown_pct;
-    }
-
-    // --- Monthly-resampled Sharpe/Sortino (sharpe_monthly / sortino_monthly,
-    // the TV-calibrated construction): last point of each chart-tz
-    // (year,month) bucket; simple returns between consecutive month-ends.
-    // A UTC chart decomposes only at month boundaries (the key is kept with
-    // its month's seconds, detail::month_key_utc); a chart timezone still
-    // calls localtime_r per point under the one guard.
-    {
-        const bool utc = chart_tz.empty() || chart_tz == "UTC" || chart_tz == "Etc/UTC";
-        if (utc) {
-            const auto month_returns = [&](auto emit) {
-                detail::UtcMonthMemo memo;
-                for_each_month_return(
-                    curve, n,
-                    [&memo](int64_t ts_ms) { return detail::month_key_utc(memo, ts_ms); },
-                    emit);
-            };
-            sharpe_sortino_generated(month_returns, 0.02 / 12.0, std::sqrt(12.0),
-                                     &e.sharpe_monthly, &e.sortino_monthly);
-        } else {
-            tz_util::ScopedTimezone guard(chart_tz);   // ONE guard for both generated passes
-            const auto month_returns = [&](auto emit) {
-                for_each_month_return(curve, n, month_key_local, emit);
-            };
-            sharpe_sortino_generated(month_returns, 0.02 / 12.0, std::sqrt(12.0),
-                                     &e.sharpe_monthly, &e.sortino_monthly);
-        }
-    }
-
-    // --- Per-bar variant: density-annualized (observed bars/year, NOT the
-    // calendar tf formula — that inflates Sharpe ~sqrt(5) on non-24/7
-    // sessions; see spec).
-    if (n >= 3 && span_years > 0.0) {
-        const double bars_per_year = (double)(n - 1) / span_years;
-        const auto bar_returns = [&](auto emit) {
-            for_each_bar_return(curve, n, emit);
-        };
-        sharpe_sortino_generated(bar_returns, 0.02 / bars_per_year, std::sqrt(bars_per_year),
-                                 &e.sharpe_bar, &e.sortino_bar);
     }
     return e;
 }
@@ -1124,48 +1143,38 @@ template pf_equity_stats_t compute_equity_stats<SpillCurve>(
 }  // namespace metrics
 
 double BacktestEngine::terminal_open_profit() const {
-    // A terminal quote carries its own price and conversion rate.
-    if (range_end_trades_.present_)
+    // Rows beside the totals carry their own price and conversion rate.
+    if (range_end_trades_.present_ && !range_end_trades_.counted_)
         return open_profit_at(range_end_trades_.mark_price_, range_end_trades_.account_fx_);
     const double price = NativeExecutionConsumer::bound(*this).report_price(current_bar_.close);
     return open_profit_at(calculation_mark(price), active_account_currency_fx());
 }
 
-void BacktestEngine::account_unmarked_entries(pf_metrics_t& blocks) const {
-    blocks.equity.open_pl = terminal_open_profit();
+void BacktestEngine::account_unmarked_entries(ReportC& report) const {
+    auto& blocks = report.metrics;
+    // Measured at the closes only, the open profit is the last point's.
+    if (report_every_look()) blocks.equity.open_pl = terminal_open_profit();
     // Terminal rows are optional. If none were generated, the folds saw
     // only closes. Charge the held side without manufacturing a trade.
-    const double paid = range_end_trades_.empty()
-        ? open_entry_fees(pyramid_entries_) : range_end_trades_.entry_fees_;
+    const double paid = report_paid_entry_fees();
     if (range_end_trades_.empty() && paid != 0.0) {
-        metrics::finish_trade_totals(blocks.all, paid, initial_capital_);
+        const auto how = arithmetic();
+        metrics::finish_trade_totals(blocks.all, paid, initial_capital_, how);
         if (position_side_ == PositionSide::LONG)
-            metrics::finish_trade_totals(blocks.longs, paid, initial_capital_);
-        else
-            metrics::finish_trade_totals(blocks.shorts, paid, initial_capital_);
+            metrics::finish_trade_totals(blocks.longs, paid, initial_capital_, how);
+        else if (position_side_ == PositionSide::SHORT)
+            metrics::finish_trade_totals(blocks.shorts, paid, initial_capital_, how);
     }
     // Settlement releases each fee share once. A difference between the row
     // and account nets reconciles commission only, even when every cut won.
-    const double net = report_closed_net_profit();
-    const double fee_adjustment = blocks.all.net_profit - net;
-    const double loss = paid - closed_profit_sums().losses;
+    // Where the losses hold the open fees, each trade books the profit it shows. Only the
+    // fees of open rows that stand beside the totals can differ from that sum.
+    const double net = report_net_profit(&report);
+    const double fee_adjustment = !losses_hold_open_fees() ? blocks.all.net_profit - net
+        : uncounted_open_rows() ? paid - open_entry_fees(pyramid_entries_) : 0.0;
+    const double loss = paid - counted_profit_sums(&report).losses;
     metrics::set_trade_totals(blocks.all, net, loss, fee_adjustment, initial_capital_);
-}
-
-void BacktestEngine::fold_trade_percent_prefix(const Trade& trade) {
-    trade_percent_prefix_.all_sum += trade.pnl_pct;
-    ++trade_percent_prefix_.all_count;
-    if (trade.pnl > 0.0) {
-        trade_percent_prefix_.win_sum += trade.pnl_pct;
-        ++trade_percent_prefix_.win_count;
-    } else if (trade.pnl < 0.0) {
-        trade_percent_prefix_.loss_sum += trade.pnl_pct;
-        ++trade_percent_prefix_.loss_count;
-    }
-}
-
-void BacktestEngine::reset_trade_percent_prefix() {
-    trade_percent_prefix_ = {};
+    present_metrics(blocks);
 }
 
 }  // namespace pineforge

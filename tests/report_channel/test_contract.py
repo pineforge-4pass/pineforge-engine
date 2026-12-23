@@ -21,6 +21,7 @@ from host import (
     require_supervisor, sink_receipt, sink_wire, supervisor_fixture, validator_observer,
 )
 
+RESULT_FILE = ROOT / "tests/fixtures/result_file/whole.pfr"  # all tables, a report and two ends
 HANG_GUARD_ENVIRONMENT = "PINEFORGE_REPORT_TEST_HANG_GUARD_SECONDS"
 
 
@@ -80,7 +81,7 @@ CLAIM_BYTES = 8192
 INACTIVE_CONTROLS = (
     *((flag, "0") for flag, _, _, _ in KNOBS),
     ("--terminal-status-fd", "9"), ("--attempt-id", "0"),
-    ("--host-attestation-fd", "9"), ("--test-only-host-attestation-fd", "9"),
+    ("--host-attestation-fd", "9"),
     ("--post-exit-drain-ms", "0"), ("--stop-grace-ms", "0"),
     ("--planned-sink-bytes", "0"),
 )
@@ -744,6 +745,18 @@ class Contract(unittest.TestCase):
                      exit_class="resource_refusal", status=1, msg=msg)
         self.assertNotIn(b"PRODUCER_STARTED", capture.diagnostic, msg=msg)
 
+    def test_t2_no_option_lets_a_test_vouch_for_the_run(self):
+        # docs/pages/public-contract.md, "Options that 2.0.0 removed": "A batch program
+        # refuses an option that it does not know".
+        option = ("--test-only-host-attestation-fd", "9")
+        runner = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "docker/run_json.py"), *option],
+            capture_output=True, env=clean_environment(), check=False)
+        self.assertEqual(runner.returncode, 2, runner.stderr)
+        self.assertIn(b"unrecognized arguments: " + " ".join(option).encode(), runner.stderr)
+        self.refusal(launch(attested=False, options=option),
+                     "run_request_invalid", {"option": "arguments"})
+
     def test_run_quota_named_markers_refuse_before_launch_including_empty_values(self):
         with validator_observer() as observer:
             for name, value in (("PF_RUN_QUOTA_MODE", "managed"),
@@ -980,6 +993,7 @@ class Contract(unittest.TestCase):
         dispatch = (
             '        if (any(token.partition("=")[0] in channel_flags for token in channel_tokens)\n'
             '                or channel_environment.intersection(os.environ)):\n'
+            '            _say_work_files(channel_tokens)\n'
             '            import pineforge_report_supervise\n'
             '            return pineforge_report_supervise.main(\n'
             '                pineforge_report_supervise.direct_arguments(tokens))\n'
@@ -1849,6 +1863,61 @@ class Contract(unittest.TestCase):
                                      msg=msg)
                     self.assertTrue(record["sink_verification"]["complete"], msg=msg)
 
+    def test_a_container_share_holds_the_sink_and_the_report_together(self):
+        """U names how much of its container K and C may take here. Exactly that much goes out, and
+        one byte more ends the run with a sentence that names both sizes."""
+        container, closes = 512 << 20, [6, 10, 8]
+        native = sink_wire(closes)
+
+        def in_mib(size):
+            return f"{size >> 20} MiB ({size} bytes)"
+
+        with validator_observer() as observer:
+            for profile, sink in (("unjailed", False), ("jailed", True), ("unjailed", True)):
+                request = {"closes": closes, "inherited_sink": sink}
+                expected, rows = reference(request).stdout, native if sink else b""
+                total = len(rows) + len(expected)
+                cases = [(total, None, None), (total - 1, "json", "publication")]
+                if sink:
+                    cases.append((len(native) - 1, "sink", "execution"))
+                for share, artifact, stage in cases:
+                    with self.subTest(profile=profile, sink=sink, share=share):
+                        capture = launch(
+                            {**request, "share": f"{share} {container}"}, sink=sink, observer=observer,
+                            environment={"PINEFORGE_RUN_JSON_PROFILE": profile},
+                            planned_sink_bytes=len(native) if profile == "jailed" else None)
+                        msg = capture.failure_context()
+                        if artifact is None:
+                            record = self.assert_fixture_delivery(capture, msg=msg)
+                            self.assertEqual((capture.sink, capture.report), (rows, expected), msg=msg)
+                            self.assertEqual(record["report_charged_bytes"], share, msg=msg)
+                            continue
+                        record = self.refusal(capture, "run_resource_quota_exceeded", {
+                            "resource": "scratch_bytes", "stage": stage, "artifact": artifact,
+                            "limit": share, "used": share, "requested": 1, "peak": share},
+                            exit_class="resource_refusal", status=1, msg=msg)
+                        # expectation corrected: the sentence ended with "a larger container" -> it
+                        # says who names its size. docs/pages/memory-management.md: "it asks for the
+                        # plan".
+                        told = (f"the report channel's copy of the report needs more than {in_mib(share)}, "
+                                f"its share of a container of {in_mib(container)}: "
+                                "give the run a larger container; run the same command with "
+                                "--memory-plan: it names the size that holds this run")
+                        # A run that is still there when its end is asked for gets the stop grace,
+                        # and the record names it behind the reason.
+                        self.assertEqual([text for text in record["diagnostics"]
+                                          if "TERM-to-KILL cleanup" not in text], [told], msg=msg)
+                        self.assertEqual(json.loads(capture.report)["error"], told, msg=msg)
+                        self.assertEqual(capture.sink, b"", msg=msg)
+                        self.assertEqual(record["report_charged_bytes"], share + len(capture.report),
+                                         msg=msg)
+            # The last request again: a ceiling of the caller below that share is named as before.
+            capture = launch({**request, "share": f"{total + 1} {container}"}, sink=True,
+                             observer=observer, options=("--report-max-bytes", str(total - 1)))
+            self.refusal(capture, "report_budget_exceeded", {
+                "channel": "aggregate", "cap_bytes": total - 1, "used_bytes": total - 1,
+                "requested_bytes": 1}, exit_class="resource_refusal", status=1)
+
     def test_t17_native_fragments_and_explicit_empty_sink(self):
         with validator_observer() as observer:
             for fragment in (b"", b'{"schema":"pf-report-sink"'):
@@ -2131,6 +2200,51 @@ class Contract(unittest.TestCase):
         self.assertEqual(record["channels"]["sink"]["accepted_bytes"], len(native), msg=msg)
         self.assertEqual(record["channels"]["sink"]["written_bytes"], 0, msg=msg)
 
+    def test_result_file_is_delivered_on_both_routes(self):
+        native = RESULT_FILE.read_bytes()
+        request = {"inherited_sink": True, "native_sink": encoded(native), "fragment_bytes": 1000}
+        expected = reference(request)
+        # The check sum is the end of the first block of the kind `end` and covers all bytes before it.
+        begin = end = 0
+        while native[begin + 32:begin + 40] != b"end\0\0\0\0\0":
+            begin, end = end, end + int.from_bytes(native[end + 16:end + 24], "little")
+        logical = hashlib.sha256(native[:end - 32]).hexdigest()
+        self.assertEqual(native[end - 32:end].hex(), logical)
+        with validator_observer() as observer:
+            for profile in ("unjailed", "jailed"):
+                with self.subTest(profile=profile):
+                    capture = launch(
+                        request, sink=True, planned_sink_bytes=len(native), observer=observer,
+                        environment={"PINEFORGE_RUN_JSON_PROFILE": profile})
+                    msg = capture.failure_context()
+                    record = self.assert_fixture_delivery(capture, msg=msg)
+                    self.assertEqual(capture.report, expected.stdout, msg=msg)
+                    self.assertEqual(capture.sink, native, msg=msg)
+                    self.assertEqual(record["channels"]["sink"]["logical_sha256"], logical, msg=msg)
+                    self.assertEqual(record["sink_verification"], {
+                        "exit_status": 0, "signal": None, "complete": True,
+                        "counts": {"E": 300, "T": 40, "O": 300, "V": 4, "K": 1, "X": 200, "H": 300},
+                        "sha256": logical, "finalizer_version": "1.1.0"}, msg=msg)
+
+    def test_result_file_that_is_refused_is_not_published(self):
+        native = RESULT_FILE.read_bytes()
+        bound = len(native) - 1
+        with validator_observer() as observer:
+            for sent, status, code, args in (
+                    (native[:bound], 6, "report_channel_failed", {"channel": "sink", "reason": "protocol"}),
+                    (native, 8, "report_sink_failed", {
+                        "reason": "sink_exhausted", "sink_bytes": bound + 1, "cap_bytes": bound})):
+                with self.subTest(status=status):
+                    capture = launch(
+                        {"inherited_sink": True, "native_sink": encoded(sent)},
+                        sink=True, planned_sink_bytes=bound, observer=observer,
+                        environment={"PINEFORGE_RUN_JSON_PROFILE": "jailed"})
+                    msg = capture.failure_context()
+                    record = self.refusal(
+                        capture, code, args, exit_class="transport_failure", status=1, msg=msg)
+                    self.assertEqual(record["sink_verification"]["exit_status"], status, msg=msg)
+                    self.assertEqual(capture.sink, b"", msg=msg)
+
     def test_validator_environment_is_explicit_and_excludes_supervisor_variable(self):
         request = {"closes": [6, 12, 8], "inherited_sink": True}
         expected = reference(request)
@@ -2184,7 +2298,6 @@ class Contract(unittest.TestCase):
             marker = Path(directory) / "producer.json"
             for environment, arguments, named in (
                     ({}, ("--profile", "jailed", "--profile=unjailed"), "ambiguous"),
-                    ({}, ("--prof", "jailed"), "ambiguous"),
                     ({}, ("--profile",), "ambiguous"),
                     ({}, ("--profile=other",), "--profile"),
                     ({"PINEFORGE_RUN_JSON_PROFILE": "other"}, (), "PINEFORGE_RUN_JSON_PROFILE")):

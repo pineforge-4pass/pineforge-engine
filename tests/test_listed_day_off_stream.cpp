@@ -20,8 +20,8 @@ using Stamp = std::int64_t;
 constexpr Stamp minute = 60'000, day = 1440 * minute;
 
 // January 2001 in UTC: the 8th and the 15th are Mondays.
-constexpr Stamp at(int date, int hhmm) {
-    return (native_calendar::native_civil_days(2001, 1, date) * 1440 + hhmm / 100 * 60 + hhmm % 100) * minute;
+constexpr Stamp at(int date, int hhmm, int month = 1) {
+    return (native_calendar::native_civil_days(2001, month, date) * 1440 + hhmm / 100 * 60 + hhmm % 100) * minute;
 }
 
 // The first and the last bar of a stretch without a hole.
@@ -39,6 +39,7 @@ struct Row {
     Stamp refused = 0;
     const char* missing = "";
     const char* timeframe = "15";
+    const char* zone = "UTC";
 };
 
 // The later pieces are history as well, or arrive live, bar by bar.
@@ -64,7 +65,7 @@ NativeRunSpec spec_of(const Row& row, const Way& way) {
     spec.basecurrency = "USD";
     spec.description = "a market with listed dates";
     spec.volumetype = "base";
-    spec.timezone = "UTC";
+    spec.timezone = row.zone;
     spec.session = row.hours;
     for (const int date : row.off) spec.session_holidays.push_back(20010100 + date);
     for (const auto& [date, hours] : row.own) spec.session_corrections.emplace_back(20010100 + date, hours);
@@ -80,7 +81,7 @@ NativeRunSpec spec_of(const Row& row, const Way& way) {
 
 bool check(const Row& row, const Way& way) {
     const std::string timeframe = row.timeframe;
-    const Stamp step = timeframe == "15" ? 15 * minute : timeframe == "1D" ? day : 7 * day;
+    const Stamp step = timeframe == "1D" ? day : timeframe == "1W" ? 7 * day : std::stoi(timeframe) * minute;
     std::vector<Bar> bars;
     std::size_t history = 0;
     for (const auto& [first, last] : row.pieces) {
@@ -209,6 +210,18 @@ std::vector<Row> named_evenings() {
          "2001-01-09 15:00"},
     };
 }
+
+// Whole steps from the last bar don't lead to the next one, and yet none is missing: from
+// 12:45 to 15:00 and from 4:00 to 8:45 in bars of an hour, and in bars of four hours over
+// the weekend in which New York moves its clocks forward.
+std::vector<Row> uneven_steps() {
+    return {
+        {"an evening and a day in bars of an hour", two, {}, {},
+         {{at(9, 845), at(9, 1245)}, {at(9, 1500), at(10, 400)}, {at(10, 845), at(10, 1245)}}, 0, "", "60"},
+        {"bars of four hours over a change of the clocks", one, {}, {},
+         {{at(30, 1430, 3), at(30, 1830, 3)}, {at(2, 1330, 4), at(2, 1730, 4)}}, 0, "", "240", "America/New_York"},
+    };
+}
 }  // namespace
 
 int main() {
@@ -218,7 +231,7 @@ int main() {
         {"live, labels of the feed", true, NativeSlotLabelPolicy::FeedTolerant},
     };
     bool ok = true;
-    for (const auto& rows : {closed_days(), gaps(), evenings(), next_day_alone(), named_evenings()})
+    for (const auto& rows : {closed_days(), gaps(), evenings(), next_day_alone(), named_evenings(), uneven_steps()})
         for (const auto& row : rows)
             for (const auto& way : ways) ok &= check(row, way);
     return ok ? 0 : 1;

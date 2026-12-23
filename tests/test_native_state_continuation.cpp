@@ -67,6 +67,16 @@ struct FoldField {
     std::function<void(NativeExecutionConsumer&)> restore;
 };
 
+// The journal adds up its events itself. Nobody else may change that sum but this test.
+template <class Tag, auto Member>
+struct Reach {
+    friend auto reach(Tag) { return Member; }
+};
+struct JournalSums {
+    friend auto reach(JournalSums);
+};
+template struct Reach<JournalSums, &native_order::WorkingRequestCore::event_digest>;
+
 // The consumer's private members, for the completeness differential.
 struct NativeExecutionConsumerProbe {
     using C = NativeExecutionConsumer;
@@ -140,15 +150,8 @@ struct NativeExecutionConsumerProbe {
         out.push_back(field("consuming_request_", [](C& c) -> bool& { return c.consuming_request_; }, flip));
         out.push_back(field("draining_notifications_", [](C& c) -> bool& { return c.draining_notifications_; }, flip));
         out.push_back(field("current_frame_",
-            [](C& c) -> std::optional<C::CurrentExecutionFrame>& { return c.current_frame_; },
-            [](auto& v) { toggle(v); }));
-        out.push_back(field("pre_open_birth_point_ordinal_", [](C& c) -> uint64_t& {
-            return c.pre_open_birth_point_ordinal_; }, bump));
-        out.push_back(field("pre_open_birth_time_ms_", [](C& c) -> int64_t& {
-            return c.pre_open_birth_time_ms_; }, bump));
-        out.push_back(field("pre_open_births_",
-            [](C& c) -> std::vector<native_order::RequestHandle>& { return c.pre_open_births_; },
-            [](auto& v) { v.push_back(native_order::RequestHandle{{"probe", 1}, 7}); }));
+            [](C& c) -> C::FrameSlot& { return c.current_frame_; },
+            [](auto& v) { if (v) v.reset(); else v.emplace(); }));
         out.push_back(field("applied_notifications_",
             [](C& c) -> std::vector<C::AppliedNotification>& { return c.applied_notifications_; },
             [](auto& v) { v.push_back(C::AppliedNotification{}); }));
@@ -158,6 +161,7 @@ struct NativeExecutionConsumerProbe {
                 v = v == C::InputMode::ObservedTicks ? C::InputMode::ConfirmedBars
                                                      : C::InputMode::ObservedTicks;
             }));
+        out.push_back(field("time_said_", [](C& c) -> bool& { return c.time_said_; }, flip));
         out.push_back(field("next_interval_index_", [](C& c) -> int& { return c.next_interval_index_; }, bump));
         out.push_back(field("staged_ingress_fx_", [](C& c) -> bool& { return c.staged_ingress_fx_; }, flip));
         out.push_back(field("staged_fx_curve_",
@@ -173,12 +177,11 @@ struct NativeExecutionConsumerProbe {
             return c.cohort_receipts_.h; }, [](uint64_t& v) { v ^= 1; }));
         out.push_back(field("group_receipts_ (digest)", [](C& c) -> uint64_t& {
             return c.group_receipts_.h; }, [](uint64_t& v) { v ^= 1; }));
-        out.push_back(field("event_records_ (digest)", [](C& c) -> uint64_t& {
-            return c.event_records_.h; }, [](uint64_t& v) { v ^= 1; }));
+        out.push_back(field("the journal's events (digest)", [](C& c) -> uint64_t& {
+            return const_cast<uint64_t&>((c.requests_.*reach(JournalSums{}))().events); },
+            [](uint64_t& v) { v ^= 1; }));
         out.push_back(field("current_input_open_", [](C& c) -> std::optional<int64_t>& {
             return c.current_input_open_; }, [](auto& v) { toggle(v); }));
-        out.push_back(field("observed_input_cursor_", [](C& c) -> std::optional<int64_t>& {
-            return c.observed_input_cursor_; }, [](auto& v) { toggle(v); }));
         out.push_back(field("last_accepted_input_",
             [](C& c) -> std::optional<native_calendar::NativeInterval>& { return c.last_accepted_input_; },
             [](auto& v) { toggle(v); }));
@@ -252,7 +255,15 @@ struct NativeExecutionConsumerProbe {
             [](C& c) { c.applied_notifications_.pop_back(); }});
         out.push_back({"queued notification point",
             [](C& c) { c.applied_notifications_.push_back(C::AppliedNotification{}); },
-            field("point", [](C& c) -> double& { return c.applied_notifications_.back().point.price; }, bump),
+            field("point", [](C& c) -> double& {
+                return std::get<NativeCurrentPointView>(c.applied_notifications_.back().point).price; }, bump),
+            [](C& c) { c.applied_notifications_.pop_back(); }});
+        // A fill of the queue has only its place and its price.
+        out.push_back({"queued notification place",
+            [](C& c) { c.applied_notifications_.emplace_back(0, 0, NativeCoordinate{}, 0, 0.0); },
+            field("place", [](C& c) -> double& {
+                return std::get<C::AppliedNotification::Place>(c.applied_notifications_.back().point).price; },
+                bump),
             [](C& c) { c.applied_notifications_.pop_back(); }});
         out.push_back({"queued notification margin_call_index",
             [](C& c) { c.applied_notifications_.push_back(C::AppliedNotification{}); },
@@ -265,31 +276,38 @@ struct NativeExecutionConsumerProbe {
 
     static std::vector<FoldField> risk(C&) {
         std::vector<FoldField> out;
-        const auto flip = [](bool& v) { v = !v; };
-        const auto bump = [](auto& v) { v += 1; };
-        out.push_back(field("risk_.has_day", [](C& c) -> bool& { return c.risk_.has_day; }, flip));
-        out.push_back(field("risk_.fills_today", [](C& c) -> std::uint64_t& { return c.risk_.fills_today; }, bump));
-        const auto streak = [](C& c) -> order_machine::LossStreak& { return c.risk_.streak; };
-        out.push_back(field("risk_.streak.count", streak, [](auto& v) {
-            const double close = v.previous_close();
-            v = order_machine::LossStreak(close + 1);
-            v.end_day(close, 2);
-        }));
-        out.push_back(field("risk_.has_peak", [](C& c) -> bool& { return c.risk_.has_peak; }, flip));
-        out.push_back(field("risk_.day_open_equity", [](C& c) -> double& {
-            return c.risk_.day_open_equity.value(); }, bump));
-        out.push_back(field("risk_.day_open_equity present", [](C& c) -> std::optional<double>& {
-            return c.risk_.day_open_equity; }, [](auto& v) { toggle(v); }));
-        out.push_back(field("risk_.streak.previous_close", streak, [](auto& v) {
-            v = order_machine::LossStreak(v.previous_close() + 1);
-        }));
-        out.push_back(field("risk_.day_close_equity", [](C& c) -> double& { return c.risk_.day_close_equity; }, bump));
-        out.push_back(field("risk_.run_block",
-            [](C& c) -> std::optional<native_order::RiskLimitKind>& { return c.risk_.run_block; },
-            [](auto& v) { if (v) v.reset(); else v = native_order::RiskLimitKind{}; }));
-        out.push_back(field("risk_.day_block",
-            [](C& c) -> std::optional<native_order::RiskLimitKind>& { return c.risk_.day_block; },
-            [](auto& v) { if (v) v.reset(); else v = native_order::RiskLimitKind{}; }));
+        using State = order_machine::Limits::State;
+        // What has been counted for the limits is read and put back as a whole.
+        const auto counted = [&out](std::string name, std::function<void(State&)> change) {
+            auto saved = std::make_shared<std::optional<State>>();
+            out.push_back(FoldField{std::move(name),
+                [=](C& c) {
+                    *saved = c.limits().state();
+                    State next = **saved;
+                    change(next);
+                    c.count_limits().restore(next);
+                },
+                [=](C& c) { c.count_limits().restore(**saved); }});
+        };
+        counted("limits: day", [](State& v) { toggle(v.day); });
+        counted("limits: fills", [](State& v) { v.fills += 1; });
+        counted("limits: losses.count", [](State& v) {
+            const double close = v.losses.previous_close();
+            v.losses = order_machine::LossStreak(close + 1);
+            v.losses.end_day(close);
+        });
+        counted("limits: peak", [](State& v) { toggle(v.peak); });
+        counted("limits: day_open", [](State& v) { v.day_open.value() += 1; });
+        counted("limits: day_open present", [](State& v) { toggle(v.day_open); });
+        counted("limits: losses.previous_close", [](State& v) {
+            v.losses = order_machine::LossStreak(v.losses.previous_close() + 1);
+        });
+        using Kind = order_machine::Limits::Kind;
+        const auto toggle_stop = [](Kind kind) {
+            return [kind](State& v) { toggle(v.stops[static_cast<std::size_t>(kind)]); };
+        };
+        counted("limits: stop", toggle_stop(Kind::Drawdown));
+        counted("limits: day_stop", toggle_stop(Kind::DayLoss));
         return out;
     }
 

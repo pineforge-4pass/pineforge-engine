@@ -206,7 +206,7 @@ public:
     ReadThroughCachePolicy policy() const noexcept { return policy_; }
     ReadThroughCacheStats stats() const noexcept { return stats_; }
     const ReportScratchIoError* carried_failure() const noexcept { return failure_; }
-    static std::size_t line_bytes(std::size_t page_size) noexcept {
+    static constexpr std::size_t line_bytes(std::size_t page_size) noexcept {
         return page_size && page_size <= std::numeric_limits<std::size_t>::max() - metadata
             ? metadata + page_size : 0;
     }

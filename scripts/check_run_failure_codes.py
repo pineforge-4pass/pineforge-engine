@@ -57,7 +57,7 @@ It does not see:
   * a `coded<>` spelled through another namespace or an alias (flagged as
     uncoded, the safe side);
   * the kernel units (src/engine_*.cpp, src/native_*.cpp, src/c_abi.cpp,
-    src/reservation_expansion.cpp, ...) and the kernel headers, among them
+    src/report_replay.cpp, ...) and the kernel headers, among them
     include/pineforge/native_module.hpp, which it does not scan: a throw
     there is taken for an engine invariant the classifier reads by its type
     (engine_invariant for the std::logic_error family,

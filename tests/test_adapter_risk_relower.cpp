@@ -210,7 +210,8 @@ Tape loss_days_netted_tape() {
 
 // MG12-a. The intraday loss checked along the bar's path. A long 100 @ 100
 // carried into day 2; the day's first bar opens at 100, trades down to 85 and
-// closes at 95. Both accounts see the 1500 loss against 1000 at the low.
+// closes at 95. The script's account sees the 1500 loss against 1000 at the
+// low. The kernel tests the open and the close, where the loss is 500 at most.
 class IntradayPath final : public Probe {
 public:
     IntradayPath() { pyramiding_ = 2; }
@@ -252,9 +253,9 @@ Tape intraday_open_tape() {
 
 // MG13. Two filled orders per day, then the forced close. Two one-unit
 // entries fill at the closes of bars 0 and 1; the second reaches the limit.
-// Both accounts take the cap's close at the next open, bar 2's. A
-// third entry on the same day is refused by both; day 2 is open again for
-// both.
+// The script's account closes at the next open, bar 2's, the kernel at once at
+// bar 1's close. A third entry on the same day is refused by both; day 2 is
+// open again for both.
 class FillCap final : public Probe {
 public:
     FillCap() { default_qty_value_ = 1.0; pyramiding_ = 3; }
@@ -319,22 +320,13 @@ std::string run_adapter(const Tape& tape) {
 // at each hour, the refusals and risk events the kernel reports.
 struct KernelHost final : NativeStrategyHost {
     std::vector<std::vector<no::Request>> plan;  // indexed by hour
-    std::vector<int> refused;                    // hours of RiskLimit refusals at match
-    std::vector<int> refused_at_call;
+    std::vector<int> refused;                    // hours of RiskLimit refusals
     std::vector<int> capped;                     // hours of MaxUnits refusals
     int hour = 0;
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         const int h = hour++;
         if (h < static_cast<int>(plan.size())) {
-            for (const auto& request : plan[static_cast<std::size_t>(h)]) {
-                const auto result = submit(request);
-                if (result.status == no::SubmitStatus::Rejected) {
-                    CHECK(native_risk_state().blocked);
-                    CHECK(result.reason == no::RequestRejectReason::PlacementAdmission);
-                    CHECK(!result.handle);
-                    refused_at_call.push_back(h);
-                }
-            }
+            for (const auto& request : plan[static_cast<std::size_t>(h)]) (void)submit(request);
         }
     }
     std::string outcome() const { return outcome_text(*this, physical_position().signed_units); }
@@ -382,7 +374,6 @@ no::Request limit_buy(double units, double price, const char* label) {
 struct KernelRun {
     std::string outcome;
     std::vector<int> refused;
-    std::vector<int> refused_at_call;
     std::vector<int> capped;
     std::size_t risk_events = 0;
     bool blocked_at_end = false;
@@ -405,7 +396,6 @@ KernelRun run_kernel(const NativeRunSpec& s, const Tape& tape,
     host.collect();
     out.outcome = host.outcome();
     out.refused = host.refused;
-    out.refused_at_call = host.refused_at_call;
     out.capped = host.capped;
     for (const auto& row : host.native_events(0)) {
         if (row.command && std::holds_alternative<no::NativeRiskEvent>(*row.command)) ++out.risk_events;
@@ -468,9 +458,9 @@ int main() {
             // The converted script waits for closed units; the kernel counts the open loss of 600.
             CHECK(adapter.find("pos=200") != std::string::npos);
             CHECK(kernel.outcome.find("pos=100") != std::string::npos);
-            // The add is refused at the call and gets no handle to refuse at the match.
-            CHECK(kernel.refused.empty());
-            CHECK(kernel.refused_at_call == std::vector<int>{2});
+            // expectation corrected: at the call -> at the match, because the block of a risk limit is
+            // asked there alone (docs/pages/native-engine.md, "Risk limits").
+            CHECK(kernel.refused == std::vector<int>{2});
             CHECK(kernel.risk_events == 1);
         }
     }
@@ -497,9 +487,9 @@ int main() {
             CHECK(adapter.find("S 100 @2:94->3:94 pnl=0 id='Close Position (Max Drawdown)' c='Close Position (Max Drawdown)' cause=4") != std::string::npos);
             CHECK(adapter.find("pos=0") != std::string::npos);
             CHECK(std::count(kernel.outcome.begin(), kernel.outcome.end(), '|') == 0);
-            // Under the block S would turn the long and L would add to it: both are refused whole at the call.
-            CHECK(kernel.refused.empty());
-            CHECK(kernel.refused_at_call == (std::vector<int>{2, 3}));
+            // Under the block S would turn the long and L would add to it: both are refused whole.
+            // expectation corrected: at the call -> at the match (docs/pages/native-engine.md, "Risk limits").
+            CHECK(kernel.refused == (std::vector<int>{2, 3}));
             CHECK(kernel.outcome.find("pos=100") != std::string::npos);
         }
     }
@@ -543,9 +533,8 @@ int main() {
             // day 3's open, so day 3's entry is refused and both book four.
             CHECK(std::count(adapter.begin(), adapter.end(), '|') == 4);
             CHECK(std::count(kernel.outcome.begin(), kernel.outcome.end(), '|') == 4);
-            // expectation corrected: match -> submit, because the loss streak already blocks the entry.
-            CHECK(kernel.refused_at_call == std::vector<int>{48});
-            CHECK(kernel.refused.empty());
+            // expectation corrected: at the call -> at the match (docs/pages/native-engine.md, "Risk limits").
+            CHECK(kernel.refused == std::vector<int>{48});
             CHECK(kernel.risk_events == 1);
             CHECK(kernel.blocked_at_end);
         }
@@ -562,15 +551,14 @@ int main() {
         const auto adapter = run_adapter<IntradayPath>(intraday_path_tape());
         verify(kIntradayPath, adapter, kernel);
         if (!dumping) {
-            // Both close at the low, refuse the later entry and re-enter on day 3.
+            // The script closes at the low, refuses the later entry and re-enters on day 3.
             // Daily loss uses its reason for the exit id.
             CHECK(adapter.find("->24:85 pnl=-1500 id='Close Position (Max intraday Loss)' c='Close Position (Max intraday Loss)' cause=4") != std::string::npos);
-            // expectation corrected: 0 -> 1, because rule 22 (7) sends one balance close at the low (src/source/order_link.cpp:633).
-            CHECK(std::count(kernel.outcome.begin(), kernel.outcome.end(), '|') == 1);
-            // expectation corrected: 300 -> 100, because rule 22 (7) blocks the day until the next opening (include/orders/risk.hpp:72).
-            CHECK(kernel.outcome.find("pos=100") != std::string::npos);
-            // expectation corrected: 0 -> 1, because rule 22 (7) sees the loss at 85 before recovery (src/source/order_link.cpp:626).
-            CHECK(kernel.risk_events == 1);
+            // expectation corrected: 1 -> 0 closes, 100 -> 300 held and 1 -> 0 breaches, because the kernel tests the
+            // open, the close and fills. This bar has recovered from its low by then, so all three entries stay.
+            CHECK(std::count(kernel.outcome.begin(), kernel.outcome.end(), '|') == 0);
+            CHECK(kernel.outcome.find("pos=300") != std::string::npos);
+            CHECK(kernel.risk_events == 0);
         }
     }
     // The open, the ticket and the waiting entry.
@@ -585,10 +573,12 @@ int main() {
         const auto adapter = run_adapter<IntradayOpen>(intraday_open_tape());
         verify(kIntradayOpen, adapter, kernel);
         if (!dumping) {
-            // Both close 100 at 88 on bar 25 and report its opening hour.
+            // Both close 100 at 88 on bar 25. The adapter reports that bar's opening
+            // hour, the kernel the time of its own fill.
             // Daily loss uses its reason for the exit id.
             CHECK(adapter.find("@0:100->25:88 pnl=-1200 id='Close Position (Max intraday Loss)' c='Close Position (Max intraday Loss)' cause=4") != std::string::npos);
-            CHECK(kernel.outcome.find("@0:100->25:88 pnl=-1200 id='__kernel_risk__' c='Risk limit'") != std::string::npos);
+            // expectation corrected: hours 0 and 25 -> 1 and 26, because the kernel's rows carry the fill's own time.
+            CHECK(kernel.outcome.find("@1:100->26:88 pnl=-1200 id='__kernel_risk__' c='Risk limit'") != std::string::npos);
             // re-pinned without a reading: 0 -> 100, because the forced close
             // takes only what is held. L2 survives for day 3.
             CHECK(adapter.find("pos=100") != std::string::npos);
@@ -609,14 +599,14 @@ int main() {
         const auto adapter = run_adapter<FillCap>(fill_cap_tape());
         verify(kFillCap, adapter, kernel);
         if (!dumping) {
-            // Both accounts close at bar 2's open (101).
+            // The script closes at bar 2's open (101).
             // The fill cap uses its reason for the exit id.
             CHECK(adapter.find("->2:101 pnl=1 id='Close Position (Max number of filled orders in one day)' c='Close Position (Max number of filled orders in one day)' cause=5") != std::string::npos);
-            // expectation corrected: bar 1 -> bar 2, because rule 22 (7) takes the next opening turn after the last round (src/order_run.cpp:200).
-            CHECK(kernel.outcome.find("@0:100->2:101 pnl=1 id='__kernel_risk__' c='Risk limit'") != std::string::npos);
-            // expectation corrected: match -> submit, because the two fills already reached the cap.
-            CHECK(kernel.refused_at_call == std::vector<int>{2});
-            CHECK(kernel.refused.empty());
+            // The kernel closes at the price of the fill that reached the cap, at bar 1's close.
+            // expectation corrected: hours 0 and 1 -> 1 and 2, because the kernel's rows carry the fill's own time.
+            CHECK(kernel.outcome.find("@1:100->2:101 pnl=1 id='__kernel_risk__' c='Risk limit'") != std::string::npos);
+            // expectation corrected: at the call -> at the match (docs/pages/native-engine.md, "Risk limits").
+            CHECK(kernel.refused == std::vector<int>{2});
             // Day 2's close is that day's second fill: the kernel breaches
             // again on a flat book (an event, nothing to flatten).
             CHECK(kernel.risk_events == 2);
@@ -644,9 +634,8 @@ int main() {
             CHECK(adapter.find("pos=1") != std::string::npos);
             CHECK(adapter.find(" @4:") == std::string::npos);
             CHECK(kernel.outcome.find("pos=1") != std::string::npos);
-            // expectation corrected: match -> submit, because the cap still holds at hour 4.
-            CHECK(kernel.refused_at_call == std::vector<int>{4});
-            CHECK(kernel.refused.empty());
+            // expectation corrected: at the call -> at the match (docs/pages/native-engine.md, "Risk limits").
+            CHECK(kernel.refused == std::vector<int>{4});
         }
     }
     // PS: max position size vs max_abs_units.

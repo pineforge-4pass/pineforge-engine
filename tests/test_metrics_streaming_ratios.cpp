@@ -1404,14 +1404,16 @@ void live_rows() {
         pf_report_t a{}, b{};
         STREAM_CHECK(strategy_stream_fill_report(&old, &a) == 0);
         STREAM_CHECK(strategy_stream_fill_report(&next, &b) == 0);
-        // expectation corrected: 5/6 -> 4/5, because minute 4 has no
-        // print (rules :224). Minute 5 seals minute 3 and is itself
+        // Source: docs/pages/native-engine.md, "Batch OHLCV vs ticks vs quiet", and this
+        // test in 1.16.0: minute 4 has no print and is a bar. expectation corrected:
+        // 4/5 -> 5/6, because the clock makes the bars by default. Minute 5 is
         // reported only when the last partial bar is finalized.
-        constexpr int confirmed_slots = 3 + 1; // warmup plus first tick bar
+        constexpr int confirmed_slots = 3 + 2; // warmup, first tick bar, quiet minute
         STREAM_CHECK(a.equity_curve_len == confirmed_slots + (partial_end ? 1 : 0));
         STREAM_CHECK(a.equity_curve_len == a.script_bars_processed);
         STREAM_CHECK(a.equity_curve_len >= confirmed_slots
-                     && a.equity_curve[confirmed_slots - 1].time_ms == ticks[0].timestamp);
+                     && a.equity_curve[confirmed_slots - 2].time_ms == ticks[0].timestamp
+                     && a.equity_curve[confirmed_slots - 1].time_ms == mt::epoch + 4 * 60000);
         if (partial_end)
             STREAM_CHECK(a.equity_curve_len > confirmed_slots
                          && a.equity_curve[confirmed_slots].time_ms == mt::epoch + 5 * 60000);

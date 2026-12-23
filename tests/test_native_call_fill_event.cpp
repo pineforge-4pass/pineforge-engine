@@ -58,7 +58,7 @@ void kernel_ticket() {
     auto& m = s.margin.emplace();
     m.initial_long = m.initial_short = 0.5;
     m.maintenance_long = m.maintenance_short = 0.5;
-    m.shortfall_multiple = 4;
+    m.margin_call_multiple = 4;
     Host host;
     host.calculation = [](Host& h) {
         if (h.calculations == 1) put(h, tx(20, "L"));
@@ -67,12 +67,12 @@ void kernel_ticket() {
     host.run(p.bars.data(), static_cast<int>(p.bars.size()));
     completed(host);
     const auto applied = events<no::ExecutionAppliedEvent>(host);
-    const auto calls = events<no::MarginCallReceipt>(host);
+    const auto calls = events<no::MarginCallEvent>(host);
     REQUIRE(applied.size() == 2 && host.notified.size() == 2 && calls.size() == 1);
     const auto& fill = applied.back();
     CHECK(fill.definition->origin == no::RequestOrigin::KernelLiquidation);
     CHECK(fill.ordinal == host.notified.back() && fill.ordinal == calls.front().applied.ordinal);
-    CHECK(fill.request().label == "Margin call 0" && fill.request().label == calls.front().call.id);
+    CHECK(fill.request().label == "Margin call 0" && fill.request().label == calls.front().id);
     CHECK(fill.interval_index() == 1 && fill.closed_units == 4 && fill.resolved_price == 95);
     Player player(p);
     player.play();

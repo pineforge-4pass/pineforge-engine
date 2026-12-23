@@ -18,22 +18,19 @@ struct Case {
     bool on_close = false;
 };
 
+// Recorded on TradingView, once for each row, with other prices. A margin call and an older market
+// order of the script both wait: the script's order trades first, and the call keeps the units of
+// its look, so it can open a lot on the other side.
 constexpr Case opening[] = {
-    // Derived from rule 13's one order at the open (family case F1)
+    // At the next bar's open.
     {"F1", Side::Sell, Request::Close},
-    // Derived from rule 13's one order at the open (family case F2)
     {"F2", Side::Sell, Request::Entry},
-    // Derived from rule 13's one order at the open (family case F3)
     {"F3", Side::Sell, Request::Order},
-    // Derived from rule 13's one order at the open (family case F4)
     {"F4", Side::Buy, Request::Close},
-    // Derived from rule 13's one order at the open (family case F5)
     {"F5", Side::Buy, Request::Entry},
-    // Derived from rule 13's one order at the open (family case F6)
     {"F6", Side::Buy, Request::Order},
-    // Derived from rule 13's one order in the close's second round (family case F7)
+    // In the second round of the bar's close.
     {"F7", Side::Sell, Request::Close, true},
-    // Derived from rule 13's one order in the close's second round (family case F8)
     {"F8", Side::Buy, Request::Close, true},
 };
 
@@ -41,25 +38,17 @@ constexpr double step = 0.5, capital = 500, fraction = 0.5, entry = 100, gap = 1
 constexpr Steps size = 20, turn = 3, cut = 5; // S = 10 units, P = 1.5, N = 2.5
 constexpr char call_id[] = "Margin call 0";
 
-struct Book final : Host, Money {
+struct Book final : Host {
     const Case row;
     const Side side;
     Market market{step, 1, 0};
     Account account{market, {capital, 1, fraction, fraction, Terms::Percent, 0, true}};
-    Machine machine{market, [](const std::string&, std::size_t n, std::size_t younger) {
-        return n - younger;
-    }, this};
+    Machine machine{market, &account};
     std::vector<Fill> fills;
 
     explicit Book(Case c) : row(c), side(c.held == Side::Sell ? Side::Buy : Side::Sell) {
         // The first look at the close still covers the lot at this rate.
         account.rate(0.875);
-    }
-    Allowed asked(const Asked& call) override { return account.asked(call); }
-    Due booked(const Booked& lot, Steps waiting) override { return account.booked(lot, waiting); }
-    Due look(double price, Steps waiting) override { return account.look(price, waiting); }
-    std::string margin_call_id(Ticket number) const override {
-        return "Margin call " + std::to_string(number);
     }
     bool passed(double) override { return false; }
     void filled(const Fill& fill) override { fills.push_back(fill); }
@@ -161,7 +150,7 @@ bool check(Case row) {
         std::cerr << row.name << " NOT COMPARED: expected 2 fills, got " << fills.size() << '\n';
     for (const auto& f : fills)
         std::cerr << "  " << f.terms.lot_id << " steps " << f.steps << " at " << f.price
-                  << " opened " << f.opened << " refused " << f.refused << '\n';
+                  << " opened " << f.opened << " refused " << int(f.refused) << '\n';
     for (const auto& lot : lots) std::cerr << "  held " << lot.id << ' ' << lot.steps << '\n';
     return false;
 }

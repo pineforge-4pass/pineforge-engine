@@ -9,6 +9,7 @@
 #include <memory>
 #include <limits>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -76,8 +77,21 @@ struct NativeRowPrefix {
             throw std::length_error("native sequence offset exhausted");
         return index * static_cast<std::uint64_t>(sizeof(T));
     }
+    // Does one more row fit where the tail stands, in memory that its allowance has
+    // paid for already? Then there is nothing to prepare, and nothing to write away.
+    // A run that keeps no account of its memory has nothing to pay.
+    template<class T>
+    bool fits(const std::vector<T>& tail, std::size_t bytes) const noexcept {
+        const auto held = tail.capacity() * sizeof(T);
+        if (tail.size() == tail.capacity() || bytes < held + line_bytes) return false;
+        return buffer && buffer->lease.attached() ? buffer->lease.bytes() >= held : !StoreMemory::current();
+    }
     template<class T>
     void prepare(std::vector<T>& tail, std::size_t bytes, bool defer = false) {
+        if (!fits(tail, bytes)) make_room(tail, bytes, defer);
+    }
+    template<class T>
+    void make_room(std::vector<T>& tail, std::size_t bytes, bool defer) {
         if (count >= tail.max_size() - tail.size())
             throw std::length_error("native sequence capacity exhausted");
         const auto grow = tail.size() == tail.capacity();
@@ -135,12 +149,10 @@ struct NativeRowPrefix {
     T at(const std::vector<T>& tail, std::size_t index) const {
         return index >= count ? tail.at(index - count) : read<T>(index);
     }
+    // The same row in place while the tail holds it, otherwise in `stored`.
     template<class T>
-    bool contains(const std::vector<T>& tail, const T& value) const {
-        if (std::find(tail.begin(), tail.end(), value) != tail.end()) return true;
-        for (std::size_t i = 0; i < count; ++i)
-            if (at(tail, i) == value) return true;
-        return false;
+    const T& at(const std::vector<T>& tail, std::size_t index, std::optional<T>& stored) const {
+        return index >= count ? tail.at(index - count) : stored.emplace(read<T>(index));
     }
     template<class T, class Ordinal>
     std::size_t after(const std::vector<T>& tail, std::uint64_t cursor, Ordinal ordinal) const {
@@ -191,7 +203,8 @@ public:
     void clear() noexcept { prefix_.clear(); tail_.clear(); }
     std::size_t size() const noexcept { return prefix_.count + tail_.size(); }
     std::size_t capacity() const noexcept { return tail_.capacity(); }
-    bool empty() const noexcept { return !size(); }
+    // Nobody has to count the rows for this.
+    bool empty() const noexcept { return !prefix_.count && tail_.empty(); }
     // Retained inputs can predate admission. Reuse their tail if the new
     // run can pay for it. Otherwise rebuild in order before replacing it.
     void admit(Store id, std::size_t bytes, const std::string& directory, ScratchIoPolicy io) {

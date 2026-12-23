@@ -179,7 +179,7 @@ public:
 
         // Start each jump from the admitted order. The test only needs
         // the match, without posting the extreme price to the account.
-        om::Machine matcher(run.market, [](const std::string&, std::size_t, std::size_t i) { return i; });
+        om::Machine matcher(run.market);
         const auto matches = [&](double print) {
             matcher.restore(run.machine.state());
             const auto fills = matcher.jump(print);
@@ -306,7 +306,7 @@ class CountHost final : public source::PineStrategyHost {
 public:
     explicit CountHost(double point = 1) {
         source::PineStrategyConfig config;
-        config.initial_capital = 1e6;
+        config.initial_capital = 1e6 * point; // pays for the small order at any point value
         config.margin_long = config.margin_short = 100;
         configure_pine_strategy(config);
         set_syminfo_pointvalue(point);
@@ -316,23 +316,28 @@ public:
     void on_source_bar(const Bar&) override {
         const auto& run = source::OrderLinkTest::active(link_);
         if (bar_index_ == 0) {
-            const auto notes = run.notes.size();
+            // expectation corrected: a standing order of 1 unit behind the large entry -> one of
+            // 0.00123456 units before it, because the unit of an empty book grows until it counts
+            // 1e11 units. Beside eight decimals it can't grow, and such an order is refused
+            // (docs/order-machine.md, "More than the book can count").
+            strategy_order("standing", true, 0.00123456, 100, kNaN);
             const auto tail = run.machine.state().tail;
+            const auto notes = run.notes.size();
+            const auto alone = [&] {
+                return run.machine.orders().size() == 1 && run.machine.state().tail == tail
+                    && run.notes.size() == notes;
+            };
             try {
                 strategy_entry("too big", true, kNaN, kNaN, 1e11);
             } catch (const std::exception& error) {
                 failure = classify_run_failure(error);
                 return;
             }
-            CHECK(run.machine.orders().empty() && run.machine.state().tail == tail);
-            CHECK(run.notes.size() == notes);
-            strategy_order("standing", true, 1, 100, kNaN);
-            const auto placed = run.machine.state().tail;
-            const auto saved = run.notes.size();
+            CHECK(alone());
             strategy_order("standing", false, 1e11, 200, kNaN);
-            CHECK(run.notes.size() == saved && run.machine.state().tail == placed);
+            CHECK(alone());
         } else if (bar_index_ == 1) {
-            filled = signed_position_size() == 1 && run.machine.orders().empty();
+            filled = run.machine.held() == 123456 && run.machine.orders().empty();
         }
     }
 };
@@ -546,8 +551,8 @@ void quantity_rows() {
 
     row = "quantity_packed_count_overflow";
     // Source: derived: rules :103, :632. Cash 2e11 / price 2 = 1e11 units,
-    // below 1e12. On this grid they are 1e305 steps, and no count holds them.
-    // Refusal leaves zero orders and no quantity to probe.
+    // below 1e12. On this grid they are 1e305 steps, a multiple of 2^64, so they count as 0.
+    // A size of nothing leaves zero orders and no quantity to probe.
     QuantityFallbackHost packed(2e11, 1e-294);
     packed.run(&input, 1, "1", "1", false);
     CHECK(packed.called);

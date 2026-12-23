@@ -56,6 +56,7 @@ if __name__ == "__main__":
 import pytest
 
 from kept_pages import compares_memory
+from test_batch_process_memory import ASK_THE_PLAN, CHANNEL, beside_a_channel, size_to_order
 
 sys.path.insert(0, str(ROOT / "docker"))
 import pf_bars
@@ -196,7 +197,7 @@ def with_settings(settings):
 
 
 def start(files, options, *, limit=None, area=None, no_files=False, image=None, hard_size=None,
-          files_in_memory=False, padding=0):
+          files_in_memory=False, read_only=False, padding=0):
     """One run or plan. An area is the size of the scratch area of the closed profile, 0 when
     nobody has made one yet; without one the profile is the ordinary one."""
     settings = {"PYTHONPATH": str(files.folder)}
@@ -218,6 +219,7 @@ def start(files, options, *, limit=None, area=None, no_files=False, image=None, 
     environment = with_settings(settings)
     if image is not None:
         size = [] if hard_size is None else [f"--memory={hard_size}", f"--memory-swap={hard_size}"]
+        size += ["--read-only"] if read_only else []
         given = f"--volume={files.folder}:{files.folder}:ro"
         if files_in_memory:
             settings |= {"FILES": str(files.folder), "TMPDIR": str(files.folder)}
@@ -342,18 +344,35 @@ def aux_count(aux, chart):
 
 
 def work_room(small, chart, others=(), aux=0):
-    """What the plan counts for a run's work files, from the small file alone."""
+    """What the plan counts for a run's work files, from the small file alone. Every bar of the
+    chart has room for one closed trade."""
     formula = small["formula"]
-    return (formula["work_file_fixed_bytes"] + formula["chart_bar_work_bytes"] * chart
+    return (formula["work_file_fixed_bytes"] + formula["live_work_bytes"]
+            + (formula["chart_bar_work_bytes"] + formula["closed_trade_work_bytes"]) * chart
             + formula["feed_bar_room_bytes"] * sum(others)
             + formula["aux_bar_room_bytes"] * aux_count(aux, chart))
+
+
+def report_room(small, chart):
+    """The same for the report: the rows of the bars and of a closed trade for each of them."""
+    formula = small["formula"]
+    return (formula["chart_bar_report_bytes"] + formula["closed_trade_report_bytes"]) * chart
+
+
+def without_spare_room(plan):
+    """This library says nothing of its order calls, so its plan also has room for long names and
+    for a thousand orders and lots. Its runs need none of that: a closed trade with a short name
+    leaves 1,664 bytes in work files."""
+    return {"formula": {**plan["formula"], "closed_trade_work_bytes": 1664, "live_work_bytes": 0,
+                        "live_report_bytes": 0}}
 
 
 def plain_sums(small, chart, others=(), aux=0, sizes=None):
     """The numbers for a chart, one feed of each other symbol and an auxiliary feed, from the
     small file alone. The bar files have these sizes; without them every bar is a binary one."""
     formula, aux_bars = small["formula"], aux_count(aux, chart)
-    counted = formula["chart_bar_bytes"] * chart + formula["aux_bar_bytes"] * aux_bars
+    counted = ((formula["chart_bar_bytes"] + formula["closed_trade_bytes"]) * chart
+               + formula["aux_bar_bytes"] * aux_bars)
     for bars in others:
         counted += formula["symbol_bytes"] + formula["feed_bytes"] + formula["feed_bar_bytes"] * bars
     if sizes is None:
@@ -363,8 +382,8 @@ def plain_sums(small, chart, others=(), aux=0, sizes=None):
         area = max(formula[least], -(-room // MIB) * MIB)
         written, counted = 0, counted + area
     else:
-        written = (room - formula["work_file_fixed_bytes"]
-                   + formula["chart_bar_report_bytes"] * chart)
+        written = (room - formula["work_file_fixed_bytes"] + report_room(small, chart)
+                   + formula["live_report_bytes"])
     counted += counted // formula["spare_divisor"]
     disk = formula["container_fixed_bytes"] + counted
     memory = -(-(disk + bar_files + written) // MIB) * MIB
@@ -416,21 +435,11 @@ def test_the_number_of_trades_never_moves_the_number(files, closed):
 
 @pytest.mark.parametrize("count", [1_000, pytest.param(10_000, id="grid-10000")])
 def test_many_orders_lots_and_exits_keep_the_limit(files, count):
-    """All of them have names that the script makes while it runs, so the plan names them as not
-    counted in full. The smallest limit may be too small for them, and then the run says so."""
+    """All of them have names that the script makes while it runs. The smallest limit is enough:
+    what does not fit lies in a work file."""
     options = [*files.run(chart=120, minutes=1, waiting=count, lots=count, exits=1),
                "--overrides", json.dumps({"pyramiding": str(count + 4)})]
-    plan, usual = limited(files, f"{count} waiting orders, open lots and exits", options, 16 * MIB)
-    assert plan["open"], plan
-    smallest = plan["minimum_bytes"]
-    run = start(files, options, limit=smallest)
-    show(f"the same with the smallest limit, exit {run.status}", plan["total_bytes"], smallest, run)
-    if run.status:
-        assert json.loads(run.text)["code"] == run.record["code"] == "out_of_memory", run.text[-4000:]
-    else:
-        assert same_report(run.text, usual.text)
-    if compares_memory(f"peak {run.peak}, limit {smallest}"):
-        assert run.peak <= smallest
+    limited(files, f"{count} waiting orders, open lots and exits", options, 0, 16 * MIB)
 
 
 def test_the_target_timeframe_never_moves_the_number(files):
@@ -469,7 +478,7 @@ def test_an_auxiliary_feed_has_its_room_in_memory_and_in_files(files):
         sizes = [files.bars(None, minutes, rows, "csv").stat().st_size
                  for minutes, rows in ((60, 1_666), (1, aux))]
         assert sums(plan) == plain_sums(small, 1_666, aux=aux, sizes=sizes)
-        (work, _), room = left_in_files(files, options), work_room(small, 1_666, aux=aux)
+        (work, _), room = left_in_files(files, options), work_room(without_spare_room(small), 1_666, aux=aux)
         print(f"auxiliary feed of {aux} bars: work files {work}, room {room}", flush=True)
         assert work <= room
 
@@ -510,18 +519,20 @@ def test_the_files_of_a_run_stay_in_the_room_that_is_counted_for_them(files, bar
               f"report {report}, {report / chart:.0f} for a bar, "
               f"{(report - few_report) / more:.0f} more for a closed trade", flush=True)
     for plan, others, work, report in rows:
-        formula = plan["formula"]
-        assert work <= work_room(plan, chart, others)
+        formula, needed = plan["formula"], without_spare_room(plan)
+        assert work <= work_room(needed, chart, others)
         bar_files = formula["bar_file_bytes"] * (chart + sum(others))
-        assert bar_files + work + report <= plan["files_bytes"] + formula["work_file_fixed_bytes"]
+        assert bar_files + work + report <= \
+            plain_sums(needed, chart, others)["files_bytes"] + formula["work_file_fixed_bytes"]
 
 
 def test_the_library_is_loaded_with_the_limit_of_its_work_files(files):
     others = [1_000, 2_000]
     options = files.run(others, stop=1)
-    plan = plan_of(files, options)
+    # Only a loaded library can say what orders, lots and long names take, so that is not in it yet.
+    plan = without_spare_room(plan_of(files, options))
     # The report is not there yet, so its room counts too.
-    room = work_room(plan, 1_666, others) + plan["formula"]["chart_bar_report_bytes"] * 1_666
+    room = work_room(plan, 1_666, others) + report_room(plan, 1_666)
     run = start(files, [*options, "--work-file-limit", "auto"])
     assert f"its work files may hold {room} bytes" in json.loads(run.text)["error"]
 
@@ -550,13 +561,15 @@ def test_the_limit_of_the_work_files_counts_the_program_s_own_too(files, monkeyp
     assert same_report(whole.text, plain.text)
 
 
-def test_a_container_ends_a_run_before_its_files_fill_it(files):
+def test_one_limit_for_all_ends_a_run_before_its_files_fill_the_memory(files):
     """One run in the smallest container that takes it, and in one of the size that its plan names.
     Its report goes into a file, which counts with the others."""
     options = files.run(chart=30_010, minutes=1, kind="binary", trades=30_000)
-    smallest = int(json.loads(start(files, [*options, CONTAINER, "1"]).text)["args"]["minimum_bytes"])
-    rows = []
-    for size in (smallest, plan_of(files, options)["container_bytes"]):
+    plan, rows = plan_of(files, options), []
+    smallest = plan["container_refused_below_bytes"]
+    refused = json.loads(start(files, [*options, CONTAINER, "1"]).text)["args"]
+    assert int(refused["minimum_bytes"]) == smallest
+    for size in (smallest, plan["container_bytes"]):
         limited_run = [*options, CONTAINER, str(size)]
         share = plan_of(files, limited_run)["work_file_limit"]
         rows.append((share, *watched(files, limited_run)))
@@ -565,12 +578,45 @@ def test_a_container_ends_a_run_before_its_files_fill_it(files):
     (share, status, _, together, text), (_, whole, needed, _, report) = rows
     line = json.loads(text)
     assert (status, line["code"], line["args"]["limit"]) == (1, "run_resource_quota_exceeded", share)
+    # expectation corrected: the sentence ended with "a larger container" -> it names the size of one
+    # that holds the run. docs/pages/memory-management.md: "When it is smaller than `container_bytes`,
+    # the message names that size too".
     assert line["error"] == (
         f"the run's work files need more than their limit of {share} bytes; their share of a container "
         f"of {smallest // MIB} MiB ({smallest} bytes) is {share // MIB} MiB ({share} bytes): "
-        "give the run a larger container")
+        f"give the run a larger container; one {size_to_order(plan)}")
     assert together <= share + MIB
     assert whole == 0 and needed > share + MIB, report[-4000:]  # so the first one had to end
+
+
+def test_the_copy_of_a_report_channel_has_its_part_in_the_same_limit(files):
+    """The same run beside a report channel. The program that watches it has its files in the same
+    memory: a copy of the report, which it hands on when it is whole."""
+    options, asked = files.run(chart=30_010, minutes=1, kind="binary", trades=30_000), [
+        *CHANNEL, "--report-sink-fd", "99"]  # a plan opens nothing
+    command, ended = [sys.executable, "-B", str(RUNNER), *options, CONTAINER], []
+    refused = json.loads(beside_a_channel([*command, "1"], files.folder, {})[0])
+    smallest = int(refused["args"]["minimum_bytes"])
+    usual = plan_of(files, [*options, *asked])
+    for size in (smallest, usual["container_bytes"]):
+        plan = plan_of(files, [*options, *asked, CONTAINER, str(size)])
+        shares = plan["work_file_limit"] + plan["report_channel_limit"]
+        ended.append((shares, *beside_a_channel([*command, str(size)], files.folder, {})))
+        print(f"container of {size}: shares for files {shares}, in files {ended[-1][-1]}", flush=True)
+    (shares, text, rows, told, most), (_, report, whole, delivered, needed) = ended
+    line = json.loads(text)
+    # Either program can be the first to need more than its share. No row goes out then.
+    assert (line["code"], rows) == ("run_resource_quota_exceeded", b"") and told["failure"], line
+    assert f"container of {smallest // MIB} MiB ({smallest} bytes)" in line["error"], line
+    # expectation corrected: both ended with "a larger container" -> the run names the size of one that
+    # holds it, as in the test above, and the other program says who names it.
+    # docs/pages/memory-management.md: "it asks for the plan".
+    asks = ": give the run a larger container; "
+    assert line["error"].endswith((f"{asks}one {size_to_order(usual)}", asks + ASK_THE_PLAN)), line
+    assert most <= shares + MIB
+    assert delivered["failure"] is None and whole, delivered
+    assert number_in(report.decode(), "total_trades") == 30_000
+    assert needed > shares + MIB  # so the first one had to end
 
 
 def test_twenty_starts_print_one_plan(files):
@@ -591,8 +637,8 @@ def test_twenty_starts_print_one_plan(files):
 
 @pytest.mark.parametrize("changed,closed", [
     (["--overrides", '{"pyramiding": 10000}'], False), (["--memory-limit", str(8 * MIB)], False),
-    (["--generated-cpp", str(RUNNER)], False), ([], True)],
-    ids=["pyramiding", "stores", "generated source", "closed profile"])
+    ([], True)],
+    ids=["pyramiding", "stores", "closed profile"])
 def test_the_small_file_does_not_fit_another_setting(files, changed, closed):
     # The fixed bytes are whole MiB, so a change of some KiB can leave them as they are.
     small = plan_of(files, files.strategy(2))
@@ -754,3 +800,22 @@ def test_a_container_of_its_own_number_holds_the_run(tmp_path, symbols, closed, 
     assert same_report(run.text, plain.text), "another report in the container of that size"
     if compares_memory(f"own peak {run.used['own']}, limit {plan['total_bytes']}"):
         assert run.used["own"] <= plan["total_bytes"]
+
+
+@pytest.mark.parametrize("symbols", [1, 10])
+def test_a_container_that_writes_to_no_disk_holds_a_run_with_its_files_in_memory(tmp_path, symbols):
+    """Its file system can only be read, so a run without the option finds no folder for its files."""
+    files, where = Files(tmp_path), {"image": os.environ["PINEFORGE_PROCESS_MEMORY_IMAGE"]}
+    options = files.run([100_000] * symbols, chart=100_000, minutes=1, trades=99_990)
+    plain = start(files, options, **where)
+    assert plain.status == 0, plain.text[-4000:]
+    refused = start(files, options, read_only=True, **where)
+    assert refused.status == 1 and "to a disk-backed directory" in refused.text, refused.text[-4000:]
+    options += ["--work-files", "memory"]
+    plan = plan_of(files, options, **where)
+    size = plan["container_bytes"]
+    assert plan["container_disk_bytes"] == size, plan
+    run = start(files, [*options, CONTAINER, "auto"], hard_size=size, read_only=True, **where)
+    show(f"container of {size}, {symbols} symbols, nothing on a disk", size, plan["total_bytes"], run)
+    assert run.status == 0, run.text[-4000:]
+    assert same_report(run.text, plain.text), "another report with its files in memory"

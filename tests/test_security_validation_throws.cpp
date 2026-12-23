@@ -4,10 +4,7 @@
 // test_security_lower_tf_input_passthrough, test_ltf_buffer_no_leak) do
 // NOT exercise:
 //
-//   1. validate_security_timeframes line ~191: a request.security_lower_tf
-//      whose requested TF is NOT finer than input (so it reaches the
-//      input-passthrough block) while the script TF parses to <= 0
-//      seconds (calendar month "M") -> "script timeframe is unknown".
+//   1. An array can read the input bars on a monthly chart.
 //
 //   2. validate_security_timeframes line ~211: a request.security_lower_tf
 //      whose requested TF is >= input, strictly finer than script, an
@@ -86,31 +83,22 @@ std::string run_throw(ThrowHarness& strat,
     return strat.last_error();
 }
 
-// 1. line ~191: LTF, requested TF == input (not finer, so reaches the
-//    input-passthrough block) while script_tf="M" -> tf_to_clock_seconds("M")
-//    is -1 (calendar marker), so script_seconds <= 0 fires the
-//    "script timeframe is unknown" arm. run()'s ratio check sees
-//    tf_ratio("15","M") == -1 (calendar HTF) and does NOT throw early,
-//    so validation is reached.
-void test_ltf_script_tf_unknown_rejected() {
+// expectation corrected: unknown timeframe -> accepted, because a month
+// is a calendar period and a 15-minute input bar fits inside it.
+void test_ltf_monthly_chart_accepts_input() {
     ThrowHarness strat;
-    strat.add_security_lower_tf("15");          // req == input, not finer
+    strat.add_security_lower_tf("15");
     auto err = run_throw(strat, "15", "M", 900000);
-    assert(!err.empty());
-    expect_contains(err, "script timeframe is unknown",
-                    "test_ltf_script_tf_unknown_rejected");
-    expect_contains(err, "request.security_lower_tf",
-                    "test_ltf_script_tf_unknown_rejected");
-    std::cout << "test_ltf_script_tf_unknown_rejected passed.\n";
+    assert(err.empty());
 }
 
 // 2. line ~211: LTF, input=2m, req=3m, script=6m.
 //    req(180s) >= input(120s) -> input-passthrough block.
 //    req < script (180 < 360) ok; script % req == 0 (360 % 180 == 0) ok;
 //    BUT req % input == 180 % 120 == 60 != 0 -> "is not an integer
-//    multiple of input". supports_lower_tf_emulation("2","3") is false
-//    (req not finer than input) so the LTF-emulation early-accept is
-//    skipped, and run()'s tf_ratio("2","6")==3 so no early throw.
+//    multiple of input". The input is finer than the request, so it is
+//    not empty for want of bars, and run()'s tf_ratio("2","6")==3 so no
+//    early throw.
 void test_ltf_req_not_integer_multiple_of_input_rejected() {
     ThrowHarness strat;
     strat.add_security_lower_tf("3");
@@ -184,7 +172,7 @@ void test_slot_lookahead_on_depends_on_sub_bar_count() {
 }
 
 // ---- Partial-eval harness (lines 380-381) ----
-// HTF request.security with lookahead_on=true. Each input bar inside an
+// HTF request.security with lookahead_on=true. In a live run each input bar inside an
 // aggregation group that does NOT complete the HTF bar must trigger a
 // partial (is_complete=false) evaluate_security call.
 struct PartialEvalHarness : public pineforge::source::PineStrategyHost {
@@ -209,8 +197,10 @@ struct PartialEvalHarness : public pineforge::source::PineStrategyHost {
     void on_source_bar(const Bar&) override {}
 };
 
-// 4. Eight 15m input bars => two complete 60m HTF bars. With lookahead_on
-//    each group emits 3 partials + 1 complete, so 6 partials + 2 completes.
+// 4. Eight 15m input bars => two 60m chart bars, and a request of the chart's
+//    own timeframe. Over history it takes each chart bar once, whole. A live
+//    run also shows the bar that still forms: with lookahead_on each group
+//    emits 3 partials + 1 complete, so 6 partials + 2 completes.
 //    The partial close tracks the running aggregate close (== the latest
 //    input bar's close at the time, since each input bar's close becomes
 //    the partial bar's close). We pin both the counts and the per-step
@@ -222,9 +212,15 @@ void test_htf_lookahead_emits_partial_evals() {
         double c = 100.0 + i;  // closes 100..107
         bars.push_back({c, c, c, c, 10.0, static_cast<int64_t>(i) * 900000});
     }
-    strat.run(bars.data(), static_cast<int>(bars.size()),
-              "15", "60", false, 4, MagnifierDistribution::ENDPOINTS);
-    assert(strat.last_error().empty());
+    PartialEvalHarness history;
+    history.run(bars.data(), static_cast<int>(bars.size()), "15", "60");
+    assert(history.last_error().empty());
+    assert((history.dispatches == std::vector<std::pair<double, bool>>{{103.0, true}, {107.0, true}}));
+
+    bool taken = strat.stream_begin(bars.data(), 1, "15", "60");
+    for (std::size_t i = 1; i < bars.size(); ++i) taken = strat.stream_push_bar(bars[i]) && taken;
+    taken = strat.stream_end() && taken;
+    assert(taken && strat.last_error().empty());
 
     // 8 input bars -> 8 dispatches (one per fed input bar).
     assert(strat.dispatches.size() == 8);
@@ -253,7 +249,7 @@ void test_htf_lookahead_emits_partial_evals() {
 }  // namespace
 
 int main() {
-    test_ltf_script_tf_unknown_rejected();
+    test_ltf_monthly_chart_accepts_input();
     test_ltf_req_not_integer_multiple_of_input_rejected();
     test_slot_unknown_sec_id_is_new();
     test_slot_lookahead_off_is_new();

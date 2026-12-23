@@ -5,7 +5,7 @@
 // rather than a synthesized intra-script-bar tick.
 //
 // Background: prior to the real-bar magnifier mode, the engine sampled
-// magnifier_samples_ ticks along each sub-bar's OHLC path using whatever
+// a set number of ticks along each sub-bar's OHLC path using whatever
 // MagnifierDistribution the user configured. With non-ENDPOINTS distributions
 // (UNIFORM/COSINE/etc.) the synthesized intra-1m mid-points injected ticks
 // that don't correspond to any real lower-TF data — adding ~0.2% drift to

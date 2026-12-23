@@ -600,10 +600,11 @@ def selected_window_options(text: str) -> set[str]:
     starts = [number for number, line in enumerate(lines, 1)
               if main.lineno < number < main.end_lineno
               and re.match(r'^\s*# Selected-window mode \(', line)]
+    # The block ends at the next option of every run, --profile.
     stops = [node.lineno for node in main.body
-             if isinstance(node, ast.Assign)
-             and any(isinstance(target, ast.Name) and target.id == 'pre_profile_long'
-                     for target in node.targets)]
+             if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+             and any(isinstance(arg, ast.Constant) and arg.value == '--profile'
+                     for arg in node.value.args)]
     if len(starts) != 1 or len(stops) != 1 or starts[0] >= stops[0]:
         raise ValueError('cannot delimit the selected-window argument block')
 

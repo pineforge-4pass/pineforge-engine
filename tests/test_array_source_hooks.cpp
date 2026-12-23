@@ -160,7 +160,8 @@ public:
 };
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (!plain_row::read(argc, argv)) return 2;
     try {
         array_test::StoreFixture fixture;
         {
@@ -176,16 +177,15 @@ int main() {
         {
             constexpr std::size_t charts = 16;
             LowerArrayHost host(*fixture.store);
-            // Same parent-bar emulation path as the existing request tests:
-            // 15-minute input/chart, fifteen synthesized 1-minute results.
-            std::vector<Bar> bars(charts);
+            // Fifteen one-minute rows make each chart bar of 15 minutes.
+            std::vector<Bar> bars(charts * 15);
             for (std::size_t i = 0; i < bars.size(); ++i) {
                 const double open = 100.0 + static_cast<double>(i) * 4.0;
                 const double close = open + (i % 2 ? 2.0 : -2.0);
                 bars[i] = {open, std::max(open, close) + 4, std::min(open, close) - 4,
-                    close, 1000.0, INT64_C(1736121600000) + static_cast<std::int64_t>(i) * 900000};
+                    close, 1000.0, INT64_C(1736121600000) + static_cast<std::int64_t>(i) * 60000};
             }
-            host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+            host.run(bars.data(), static_cast<int>(bars.size()), "1", "15");
             require(host.last_error().empty(), host.last_error().c_str());
             host.verify(charts);
         }

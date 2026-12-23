@@ -225,7 +225,8 @@ void wrapper_abandon(bool explicit_rollback) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (!plain_row::read(argc, argv)) return 2;
     try {
         wrapper_depth_six<ForwardingStore>(false);
         wrapper_depth_six<SilentNoJoinStore>(true);

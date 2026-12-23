@@ -279,8 +279,8 @@ void ownership_and_continuation() {
     if (replacement)
         CHECK(!replacement->has_trade("owner", close_time) &&
               capped(*replacement, "replacement", close_time, after));
-    // "A limit that's reached withdraws nothing: waiting orders stay, trade later
-    // and may open a position that no rule closes again."
+    // "A limit leaves the script's waiting orders in place. They can trade later and
+    // open a position."
     if (other_bar)
         CHECK(other_bar->before[9].position == 1 && !other_bar->has_trade("owner", after));
     // "The next session starts again."
@@ -307,8 +307,8 @@ void ownership_and_continuation() {
                       << run.before[9].closed << '/' << expected.closed << ", position "
                       << run.before[9].position << '/' << expected.position << '\n';
     };
-    // "A limit that's reached withdraws nothing: waiting orders stay, trade later
-    // and may open a position that no rule closes again."
+    // "A limit leaves the script's waiting orders in place. They can trade later and
+    // open a position."
     if (replacement) check_later_buy(*replacement, "replacement", {2, 0});
     if (other_bar) check_later_buy(*other_bar, "later bar", {1, 1});
     if (intervening) check_later_buy(*intervening, "intervening fill", {3, 0});
@@ -384,8 +384,8 @@ void declined_and_expired() {
     // only after the round at the open has ended.
     auto batch = opening_batch(resting_entry);
     batch[8].rise = 2;
-    // "A limit that's reached withdraws nothing: waiting orders stay, trade later
-    // and may open a position that no rule closes again."
+    // "A limit leaves the script's waiting orders in place. They can trade later and
+    // open a position."
     if (const auto expired = play("expired batch", batch, 2, config))
         CHECK(first_closed(*expired) && expired->before[8].closed == 1 &&
               expired->before[8].position == 1);
@@ -451,8 +451,8 @@ void renewal() {
     if (same_day)
         CHECK(first_closed(*same_day) && same_day->has_trade("owner", close_time));
     if (!fresh) return;
-    // "A limit that's reached withdraws nothing: waiting orders stay, trade later
-    // and may open a position that no rule closes again."
+    // "A limit leaves the script's waiting orders in place. They can trade later and
+    // open a position."
     CHECK(first_closed(*fresh) && fresh->before[9].closed == 1 && fresh->before[9].position == 1);
     CHECK(fresh->has_trade("second", next_day)); // "The next session starts again."
     // "Calls made after it don't trade, for the rest of the run or, with the daily limits, of the day;"

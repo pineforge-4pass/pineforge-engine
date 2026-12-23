@@ -377,22 +377,16 @@ void replace_valid_invalid_and_stale_cancel() {
     CHECK(core.find_live(h1));
     CHECK(inc == 3);
 
-    const auto turn = core.replace(h1, tx(-3.0, "new", "keep-new"), 30, inc, ord);
-    CHECK(turn.status == ReplaceStatus::ReplaceRejected && !turn.successor);
-    CHECK(turn.reason == RequestRejectReason::PlacementAdmission);
-    CHECK(turn.event_ordinal == 5 && inc == 3 && ord == 6);
-    CHECK(core.live().front().handle() == h1 && core.live().back().handle() == h2);
-    CHECK(bits_eq(transact_qty(core.live().front().request().intent), 1.0));
-    const auto* refusal = as<ReplaceRejectedEvent>(core.history().back());
-    CHECK(refusal && refusal->target() == h1 && bits_eq(transact_qty(refusal->attempted.intent), -3.0));
-    const Request next = tx(3.0, "new", "keep-new");
+    // expectation corrected: ReplaceRejected -> Replaced for a sale in place of a buy, because
+    // "The successor can trade the other side" (docs/pages/native-engine.md).
+    const Request next = tx(-3.0, "new", "keep-new");
     const auto ok = core.replace(h1, next, 30, inc, ord);
     CHECK(ok.status == ReplaceStatus::Replaced);
     CHECK(ok.successor.has_value());
     if (!ok.successor) return;
     CHECK(ok.successor->incarnation == 3);
-    // expectation corrected: 5 -> 6, because the refusal consumed one ordinal.
-    CHECK(ok.event_ordinal == 6);
+    // expectation corrected: 6 -> 5, because no refusal takes an ordinal before it.
+    CHECK(ok.event_ordinal == 5);
     CHECK(inc == 4);
     CHECK(ord == ok.event_ordinal + 1);
     CHECK(!core.find_live(h1));
@@ -406,7 +400,7 @@ void replace_valid_invalid_and_stale_cancel() {
     CHECK(successor.predecessor() == h1);
     CHECK(successor.request().label == "new");
     CHECK(successor.request().comment == "keep-new");
-    CHECK(bits_eq(transact_qty(successor.request().intent), 3.0));
+    CHECK(bits_eq(transact_qty(successor.request().intent), -3.0));
     CHECK(point_eligible(successor, ok.event_ordinal + 1, 30));
     CHECK(!point_eligible(successor, ok.event_ordinal, 30));
     const auto* replaced = as<ReplacedEvent>(core.history().back());
@@ -418,12 +412,12 @@ void replace_valid_invalid_and_stale_cancel() {
         CHECK(replaced->successor() == successor.handle());
         CHECK(replaced->successor_request().comment == "keep-new");
         CHECK(replaced->successor_birth() == successor.birth());
-        CHECK(bits_eq(transact_qty(replaced->successor_request().intent), 3.0));
+        CHECK(bits_eq(transact_qty(replaced->successor_request().intent), -3.0));
     }
 
     const auto stale = core.cancel(h1, ord);
     CHECK(stale.status == CancelStatus::NotWorking);
-    CHECK(stale.event_ordinal == 7);
+    CHECK(stale.event_ordinal == 6);
     CHECK(ord == stale.event_ordinal + 1);
     CHECK(core.find_live(h2));
     CHECK(core.find_live(successor.handle()));
@@ -454,17 +448,13 @@ void replace_valid_invalid_and_stale_cancel() {
     const auto* rejected = as<ReplaceRejectedEvent>(core.history().back());
     CHECK(rejected && bits_eq(transact_qty(rejected->attempted.intent), -5e-9));
     CHECK(core.find_live(h2));
-    const auto cut = core.replace(h2, tx(-0.120000009), 40, inc, ord);
-    CHECK(cut.status == ReplaceStatus::ReplaceRejected && !cut.successor);
-    CHECK(cut.reason == RequestRejectReason::PlacementAdmission);
-    CHECK(core.find_live(h2) && bits_eq(transact_qty(core.find_live(h2)->request().intent), 2.0));
-    const auto resized = core.replace(h2, tx(0.120000009), 40, inc, ord);
+    const auto resized = core.replace(h2, tx(-0.120000009), 40, inc, ord);
     CHECK(resized.status == ReplaceStatus::Replaced && resized.successor);
     if (resized.successor) {
         const auto* stored = core.find_live(*resized.successor);
-        // expectation corrected: -0.12 -> +0.12, because only the same-side
-        // retry is admitted. The default grid still cuts to 12,000,000 steps.
-        CHECK(stored && bits_eq(transact_qty(stored->request().intent), 12'000'000 * 1e-8));
+        // expectation corrected: +0.12 -> -0.12, because the sale itself replaces
+        // the buy. The default grid still cuts to 12,000,000 steps.
+        CHECK(stored && bits_eq(transact_qty(stored->request().intent), -12'000'000 * 1e-8));
     }
 }
 
@@ -727,24 +717,28 @@ void move_construction_transfers_and_reset_rebinds() {
     const auto original = source.submit(tx(1.5, "original", "move me"), 10, inc, ord);
     const auto rejected = source.submit(tx(0.0, "rejected"), 11, inc, ord);
     CHECK(rejected.status == SubmitStatus::Rejected);
-    const auto refused = source.replace(*original.handle, tx(-2.5, "successor", "kept"), 12, inc, ord);
-    CHECK(refused.status == ReplaceStatus::ReplaceRejected && !refused.successor);
-    CHECK(refused.reason == RequestRejectReason::PlacementAdmission);
+    // expectation corrected: ReplaceRejected -> Replaced for a sale in place of a buy, because
+    // "The successor can trade the other side" (docs/pages/native-engine.md).
+    const auto successor = source.replace(*original.handle, tx(-2.5, "successor", "kept"), 12, inc, ord);
+    CHECK(successor.status == ReplaceStatus::Replaced);
+    CHECK(successor.successor.has_value());
+    if (!successor.successor) return;
 
     WorkingRequestCore destination(std::move(source));
-    moved_from_commands_preserve_state(source, *original.handle, inc, ord);
+    moved_from_commands_preserve_state(source, *successor.successor, inc, ord);
     CHECK(destination.identity() == kRun);
     CHECK(destination.live().size() == 1);
     CHECK(destination.history().size() == 3);
-    const auto* transferred = destination.find_live(*original.handle);
+    CHECK(!destination.find_live(*original.handle));
+    const auto* transferred = destination.find_live(*successor.successor);
     CHECK(transferred);
     if (transferred) {
-        // expectation corrected: (3,12) -> (1,10), because the original survives.
-        CHECK(!transferred->predecessor());
-        CHECK(transferred->birth() == (Birth{1, 10}));
-        CHECK(transferred->request().label == "original");
-        CHECK(transferred->request().comment == "move me");
-        CHECK(bits_eq(transact_qty(transferred->request().intent), 1.5));
+        // expectation corrected: (1,10) -> (3,12), because the successor is the one that works.
+        CHECK(transferred->predecessor() == original.handle);
+        CHECK(transferred->birth() == (Birth{3, 12}));
+        CHECK(transferred->request().label == "successor");
+        CHECK(transferred->request().comment == "kept");
+        CHECK(bits_eq(transact_qty(transferred->request().intent), -2.5));
     }
     const auto* accepted_event = as<AcceptedEvent>(destination.history().front());
     CHECK(accepted_event);
@@ -753,19 +747,20 @@ void move_construction_transfers_and_reset_rebinds() {
         CHECK(accepted_event->request().comment == "move me");
     }
     CHECK(as<RejectedEvent>(destination.history()[1]));
-    const auto* refusal = as<ReplaceRejectedEvent>(destination.history().back());
-    CHECK(refusal);
-    if (refusal) {
-        CHECK(refusal->target() == *original.handle);
-        CHECK(bits_eq(transact_qty(refusal->attempted.intent), -2.5));
-        CHECK(refusal->ordinal == 3);
+    const auto* replaced_event = as<ReplacedEvent>(destination.history().back());
+    CHECK(replaced_event);
+    if (replaced_event) {
+        CHECK(replaced_event->predecessor() == *original.handle);
+        CHECK(replaced_event->successor() == *successor.successor);
+        CHECK(replaced_event->ordinal == 3);
     }
-    const auto cancelled = destination.cancel(*original.handle, ord);
+    const auto cancelled = destination.cancel(*successor.successor, ord);
     CHECK(cancelled.status == CancelStatus::Cancelled);
     CHECK(cancelled.event_ordinal == 4);
     CHECK(destination.live().empty());
     CHECK(destination.history().size() == 4);
-    CHECK(inc == 2);
+    // expectation corrected: 2 -> 3, because the successor took a number.
+    CHECK(inc == 3);
     CHECK(ord == 5);
 
     const RunIdentity rebound{"session-a", 2};
@@ -773,10 +768,10 @@ void move_construction_transfers_and_reset_rebinds() {
     const auto fresh = source.submit(tx(4.0, "recovered"), 20, inc, ord);
     CHECK(fresh.status == SubmitStatus::Accepted);
     CHECK(fresh.handle->run == rebound);
-    CHECK(fresh.handle->incarnation == 2);
+    CHECK(fresh.handle->incarnation == 3);
     CHECK(fresh.event_ordinal == 5);
     CHECK(source.find_live(*fresh.handle));
-    CHECK(!source.find_live(*original.handle));
+    CHECK(!source.find_live(*successor.successor));
     CHECK(source.history().size() == 1);
     CHECK(source.live().size() == 1);
     CHECK(destination.history().size() == 4);

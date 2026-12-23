@@ -29,14 +29,6 @@ std::uint64_t command_scratch_arena_capacity_bytes(std::uint64_t arena_bytes) no
 // results outside the signed failure-argument transport saturate to INT64_MAX.
 std::uint64_t command_scratch_arena_needed_bytes(std::uint64_t store_extent) noexcept;
 
-// Compact-record commit ceiling (inert acceptance geometry, not a
-// bound on arbitrary-width blobs). The layout has at most kMaxHeight handle
-// pages and kMaxDepth ordered-index pages on a path, plus key/value/free-cell
-// pages. Charge an undo image and a data write for each, then the journal-tail
-// link and one published superblock. No runtime policy uses this constant.
-inline constexpr std::size_t kPagesPerCommit =
-    2 * (scratch_impl::kMaxHeight + scratch_impl::kMaxDepth + 3) + 2;
-
 // The run owner installs its observer on the thread creating command scopes.
 // Each backing snapshots that observer; its context must outlive the backing.
 // Registration starts empty on each thread. Returns the previous registration
@@ -66,8 +58,8 @@ CommandScratchByteCap set_command_scratch_byte_cap(CommandScratchByteCap registr
 ScratchStatus command_scratch_io_status(int error) noexcept;
 
 // Fresh, exclusive, initially empty backing. With an explicitly attached arena,
-// command-store bytes scale with LIVE commands/exits/lots (pending orders,
-// open lots and dependency fan-out), not window length or trade count. Each
+// command-store bytes scale with LIVE commands/exits/lots (pending orders
+// and open lots), not window length or trade count. Each
 // store's K is f * supplied bytes rounded down to chunks, at least C, fixed at
 // open, where f = kCommandScratchArenaShare and C is one arena chunk. The
 // three stores are reserved exactly in the host's bound (arena-bound.md):

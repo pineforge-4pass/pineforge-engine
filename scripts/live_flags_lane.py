@@ -104,7 +104,7 @@ As of this writing the corpus has no TRUE positive under this rule: a full
 run reports P=0 (312 probes, 130 open-at-end trades correctly subtracted
 by check A, 0 hash mismatches from check B). This proves the lane
 correctly rejects the harness artifact, but not that it can catch a real
-one. ``tests/test_live_flags_lane_positive.cpp`` is the seeded positive
+one. ``tests/test_live_flags_lane_positive_l4d.cpp`` is the seeded positive
 that proves the detection mechanism itself works: a `BacktestEngine`
 subclass that enters when ``pine_bar_index() == pine_last_bar_index() -
 5`` produces a trade under flags-off, produces none under
@@ -460,7 +460,7 @@ def _self_test() -> int:
     """Exercise the lane's pure bookkeeping functions (``strip_open_at_end``,
     ``interior_diff``, ``hash_diff_reason``, ``fold_reasons``) against
     synthetic rows/hash arrays -- no corpus probes are run. The C++ pin
-    (tests/test_live_flags_lane_positive.cpp) proves the ENGINE mechanism;
+    (tests/test_live_flags_lane_positive_l4d.cpp) proves the ENGINE mechanism;
     this proves the SCRIPT's own bookkeeping, so a typo in a column name or
     an off-by-one in the hash-prefix loop cannot silently keep the corpus
     at P=0 forever. Prints one PASS/FAIL line per case; returns 0 iff every

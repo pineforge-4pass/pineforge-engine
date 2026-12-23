@@ -90,6 +90,24 @@ static void test_bearish_open_near_low_uses_low_first_path() {
     CHECK(near(pts[3], 96.0));
 }
 
+static void test_even_points_on_a_corner_are_left_out() {
+    std::printf("test_even_points_on_a_corner_are_left_out\n");
+    // 20 cents down, 60 up, 20 back, eight points. By hand, in hundredths of the
+    // way: the corners stand at 0, 20, 80 and 100, the four even points at 20, 40,
+    // 60 and 80. Two even points lie on corners and drop out; the points at 6/9
+    // and 7/9 of the way take their places. In cents from the opening that is
+    // 0, -20, 0, 20, 80/3, 340/9, 40, 20, wherever the bar opens. From 100.07 the
+    // corners stand at 20 and 80 only as near as rounding can tell.
+    const double cents[] = {0, -20, 0, 20, 80.0 / 3, 340.0 / 9, 40, 20};
+    for (const int open : {10000, 10007}) {
+        const auto at = [open](double from_open) { return (open + from_open) / 100.0; };
+        const Bar bar{at(0), at(40), at(-20), at(20), 1000.0, 0};
+        const auto pts = sample_price_path(bar, 8, MagnifierDistribution::ENDPOINTS);
+        CHECK(pts.size() == 8);
+        for (std::size_t i = 0; i < pts.size() && i < 8; ++i) CHECK(near(pts[i], at(cents[i])));
+    }
+}
+
 // ─── UNIFORM distribution ────────────────────────────────────────────────────
 
 static void test_uniform_8_samples() {
@@ -263,6 +281,7 @@ int main() {
     test_doji_treated_as_bullish();
     test_bullish_open_near_high_uses_high_first_path();
     test_bearish_open_near_low_uses_low_first_path();
+    test_even_points_on_a_corner_are_left_out();
     test_uniform_8_samples();
     test_cosine_8_samples();
     test_min_2_samples();

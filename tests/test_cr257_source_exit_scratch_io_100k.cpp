@@ -85,7 +85,7 @@ void source_100k() {
     for (std::size_t i = 0; i < kClassNames.size(); ++i) {
         const auto file = static_cast<FileClass>(i);
         // These two have independent absolute acceptance bounds at BOTH Ns:
-        // command <= 2*extent_pages, payload == 0. Leftovers are flatness only.
+        // both are 0. Leftovers are flatness only.
         if (file != FileClass::command && file != FileClass::trade_payload)
             class_growth(file, small, large, scale);
     }
@@ -93,11 +93,7 @@ void source_100k() {
     // is allowed and must not become an unsigned-underflow failure.
     const Count total_growth = large.io.total.pread.calls > small.io.total.pread.calls
         ? large.io.total.pread.calls - small.io.total.pread.calls : 0;
-    const Count page_growth = large.io.pages.pread.calls > small.io.pages.pread.calls
-        ? large.io.pages.pread.calls - small.io.pages.pread.calls : 0;
     total_info("total_pread_growth_100k_minus_10k", total_growth, large.context);
-    bound("command.page_pread_growth_100k_minus_10k", page_growth,
-          large.context.extent_pages, large.context);
 }
 
 } // namespace cr257

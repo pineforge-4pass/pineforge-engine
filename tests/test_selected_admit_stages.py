@@ -298,7 +298,7 @@ class SelectedStages(HelperCase):
             doc["calendar"] = calendar()
             doc["calendar"]["start_ms"] = str(BASE + 300001)
         process, doc = self.selected(product_fixture(), {"script_bars": 3}, mutate=unaligned)
-        # derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
+        # A start inside a bar is no error, and capacity counts every bar that is supplied.
         self.assertEqual(process.returncode, 0)
         self.assertEqual(doc["reason"], "none")
         self.assertEqual(doc["state"]["script_bars"], "3")

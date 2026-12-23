@@ -15,10 +15,11 @@ public:
         if (last_bar != 2) return;
         strategy_entry("sell", false, missing, stop ? 80 : missing, 2);
         strategy_close("held", "", missing, missing, false, 17);
-        for (const auto& row : adapter_.fixture_pending_snapshots()) {
-            if (row.snapshot.family == source::PineOrderFamily::Close) ++closes;
-            if (row.snapshot.source_id == "sell") ++entries;
-        }
+        adapter_.visit_fixture_pending([&](const auto& row) {
+            if (row.family == source::PineOrderFamily::Close) ++closes;
+            if (row.id == "sell") ++entries;
+            return true;
+        });
     }
     const bool stop;
     int closes = 0, entries = 0;
@@ -49,9 +50,10 @@ public:
         strategy_entry("buy", true);
         strategy_entry("held", false);
         strategy_close("held", "", missing, 75, false, 23);
-        for (const auto& row : adapter_.fixture_pending_snapshots())
-            if (row.snapshot.family == source::PineOrderFamily::Close)
-                placed = row.snapshot.projection_remaining_qty;
+        adapter_.visit_fixture_pending([&](const auto& row) {
+            if (row.family == source::PineOrderFamily::Close) placed = row.units;
+            return true;
+        });
     }
     double placed = missing;
 };
@@ -87,8 +89,12 @@ bool whole_close(bool all) {
     WholeClose h(all);
     const bool done = h.completed({flat(0, 100), flat(1, 100), flat(2, 102)});
     // rules :87. expectation corrected: __pine_close_all -> Close position order,
-    // because the generator's untargeted close sends the same close-all event.
-    const auto* close = h.only_fill("Close position order");
+    // the name of a close of all lots.
+    // expectation corrected for an empty name: Close position order -> strategy.close_0,
+    // because docs/order-machine.md gives an order the id "`Close entry(s) order
+    // strategy.close_<k>` for a close", and only close_all is a close of all lots.
+    const auto* close = h.only_fill(all ? "Close position order"
+                                        : "Close entry(s) order strategy.close_0");
     const bool ok = done && h.fills.size() == 2 && close && close->bar == 2
         && close->price == 102 && close->closed == 3 && !close->opened
         && h.live_position_size() == 0 && h.pending_order_count() == 1;

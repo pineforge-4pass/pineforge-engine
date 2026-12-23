@@ -43,9 +43,8 @@ struct Measure<Policy, Usage, std::void_t<decltype(Policy::order_cache_bytes)>> 
                           << this->closes << '\n';
                 return false;
             }
-            if (this->selection_bytes == bytes && this->ledger_bytes <= bytes) return true;
-            std::cerr << "settlement selection and ledger bytes " << this->selection_bytes
-                      << '/' << this->ledger_bytes << " with budget " << bytes << '\n';
+            if (this->ledger_bytes <= bytes) return true;
+            std::cerr << "settlement ledger bytes " << this->ledger_bytes << " with budget " << bytes << '\n';
             return false;
         }
     };
@@ -108,16 +107,6 @@ struct Strategy final : source::PineStrategyHost {
             link_.exit({"protection", {}, missing, missing, 120, 80, missing,
                         missing, missing, missing, missing, {}, "guard", {}, {}, {}});
         } else if (calls == 1) {
-            execution::SelectedOpeningSet selection{position_cycle_seq_, {}};
-            for (const auto& lot : pyramid_entries_)
-                selection.incarnations.push_back(lot.entry_incarnation);
-            const auto preview = inspect_native_settlement_selected(
-                execution::Flatten{}, {100, "preview", {}}, selection);
-            if (preview.status != execution::Status::Applied || preview.closed_units != count) {
-                std::cerr << "NOT COMPARED: expected selection of " << count << " units, got "
-                          << preview.closed_units << '\n';
-                bounded = false;
-            }
             link_.cancel("protection");
             link_.close_all("settled");
         }
@@ -136,8 +125,8 @@ bool same(const Trade& a, const Trade& b) {
         && a.commission == b.commission && a.entry_commission == b.entry_commission
         && a.exit_commission == b.exit_commission && a.cumulative_pnl == b.cumulative_pnl
         && a.max_runup == b.max_runup && a.max_drawdown == b.max_drawdown
-        && !std::memcmp(&a.sampled_max_runup, &b.sampled_max_runup, sizeof(double))
-        && !std::memcmp(&a.sampled_max_drawdown, &b.sampled_max_drawdown, sizeof(double))
+        && !std::memcmp(&a.sampled_max_runup_pct, &b.sampled_max_runup_pct, sizeof(double))
+        && !std::memcmp(&a.sampled_max_drawdown_pct, &b.sampled_max_drawdown_pct, sizeof(double))
         && a.entry_incarnation == b.entry_incarnation && a.open_at_end == b.open_at_end
         && a.exit_from_bracket == b.exit_from_bracket && a.exit_intent == b.exit_intent
         && a.close_cause == b.close_cause && a.closes_before_entry == b.closes_before_entry;

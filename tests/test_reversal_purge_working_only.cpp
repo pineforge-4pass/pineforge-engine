@@ -8,7 +8,7 @@
 // of a request that is not working changes nothing on the book, but the
 // kernel answers it NotWorking and records the answer: one NotWorkingEvent
 // for each order, and each takes one ordinal of the run's journal
-// (WorkingRequestCore::prepare_cancel). The adapter reads its receipts up to
+// (WorkingRequestCore::apply_cancel). The adapter reads its receipts up to
 // the journal's last ordinal and folds that cursor into the broker-state hash
 // (src/source/pine_state_hash.cpp), so the hash of the run moved where no
 // order, fill or trade did.
@@ -42,7 +42,7 @@
 //   (include/pineforge/source/pine_strategy_host.hpp:563) and its size and
 //   copy_v1 (include/pineforge/source/pine_adapter.hpp:1685, :1691). The
 //   projection is built from the adapter's list of live orders
-//   (PineExecutionAdapter::projected_raw_pending_at), not from the kernel's
+//   (OrderLink::pending_orders), not from the kernel's
 //   working requests. The two differ for an order the kernel has ended and
 //   the adapter has not dropped: the adapter learns of such an end only when
 //   it next reads its receipts, at a bar's open or before a calculation. So

@@ -2,12 +2,13 @@
 // position through continuation hashing, broker hashing, and commands.
 // Reuse descriptor truncation from the spilled hash tests; reads always reach
 // the backing file rather than returning synthetic success.
-// Dormant fast matching cannot observe faults in data it does not read.
+// A print cannot observe faults in orders that it does not read.
 // These cases explicitly read damaged data and propagate the real failure
 // through public run/stream calls or the carried-failure guard.
-// Printed failure traces allow comparison of eager and dormant runs.
 // A stream ended on a partial slot now runs the same report point at that last
 // calculation as at a confirmed one; the partial-end rows pin this per policy.
+// A digest that waits reads the rows when somebody asks, and at the latest
+// before a batch returns; the waiting-digest rows pin that no digest comes out.
 #include "book_spill_fixture.hpp"
 #include <pineforge/native_host.hpp>
 #include <pineforge/run_failure.hpp>
@@ -23,10 +24,6 @@
 
 #include <unistd.h>
 
-#if defined(PINEFORGE_TEST_DORMANT_JOIN_REACHABLE) && !defined(PINEFORGE_TEST_DORMANT_BOOK_PATCHED)
-#define PINEFORGE_TEST_DORMANT_BOOK_PATCHED 1
-#endif
-
 namespace {
 using namespace pineforge;
 namespace no = pineforge::native_order;
@@ -40,11 +37,7 @@ enum class Mode { Continuation, Broker, Carried, Promotion };
 
 class Host final : public NativeStrategyHost {
 public:
-    explicit Host(Mode mode, bool enabled) : mode_(mode), enabled_(enabled) {
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-        consumer().set_match_dormant(enabled);
-#endif
-    }
+    explicit Host(Mode mode) : mode_(mode) {}
     std::size_t input_bars = 0;
     std::size_t script_bars = 0;
     std::size_t tick_callbacks = 0;
@@ -78,12 +71,6 @@ private:
     void inject_and_read() {
         require(consumer().request_core().book_spilled(), "spill read fault book did not spill");
         require(!book_files.empty(), "spill read fault first spill opened no observable file");
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-        if (enabled_) {
-            require(consumer().dormant_rows() > 0, "spill read fault did not reach a dormant book");
-            require(consumer().fast_points() > 0, "spill read fault never followed fast matching");
-        }
-#endif
         if (mode_ == Mode::Promotion) {
             // Prove the selected command must decode a spilled target before
             // cutting its file. A lookup reads once; promotion itself does not
@@ -105,8 +92,8 @@ private:
             (void)broker_state_hash();
             answered = true;
         } else if (mode_ == Mode::Promotion) {
-            // A real command must promote/decode its target. Dormant-only
-            // setup degradation must never swallow this genuine read error.
+            // A real command must promote/decode its target, and must never
+            // swallow this genuine read error.
             (void)cancel(victim_);
             answered = native_state().kind != NativeLifecycleKind::Failed;
         } else {
@@ -131,25 +118,11 @@ private:
         if (i + 1 == resident) victim_ = *result.handle;
     }
     Mode mode_;
-    bool enabled_;
     no::RequestHandle victim_{};
 };
 
-struct FailureTrace {
-    RunFailureCode code;
-    NativeFailureCode native;
-    NativeFailureOperation operation;
-    std::size_t input, script, ticks;
-    std::string text;
-    bool operator==(const FailureTrace& other) const {
-        return code == other.code && native == other.native && operation == other.operation
-            && input == other.input && script == other.script && ticks == other.ticks
-            && text == other.text;
-    }
-};
-
-FailureTrace run(Mode mode, const char* name, bool enabled = true) {
-    Host h(mode, enabled);
+void run(Mode mode, const char* name) {
+    Host h(mode);
     NativeRunSpec s;
     s.identity = {"c3-dormant-read-failure", 1};
     s.input_tf = "5"; s.script_tf = "5";
@@ -187,8 +160,6 @@ FailureTrace run(Mode mode, const char* name, bool enabled = true) {
                 name, h.input_bars, h.script_bars, h.tick_callbacks, run_failure_code_name(failure.code),
                 static_cast<unsigned>(h.native_state().failure.code),
                 static_cast<unsigned>(h.native_state().failure.operation), h.last_error().c_str());
-    return {failure.code, h.native_state().failure.code, h.native_state().failure.operation,
-            h.input_bars, h.script_bars, h.tick_callbacks, h.last_error()};
 }
 
 enum class Damage { None, Truncate, TruncateCarried };
@@ -318,6 +289,96 @@ void run_partial_end(NativeReportPolicy policy, Damage damage) {
                 fails ? run_failure_code_name(run_failure_value_of(h).code) : "none",
                 h.last_error().c_str());
 }
+
+// The digest of a bar waits until somebody asks for it, and the spilled rows are read only then.
+// In its first bars a batch still finds out how much room the resident rows of a bar take, and
+// mixes each of them at once. The files are cut off long behind that. A run that records a digest
+// a bar asks at once and ends there. One that asks later ends at that question, and one that never
+// asks ends before it returns: with the same code and the same words, and never with a digest.
+constexpr std::size_t cut_bar = 40, question_bar = 50, last_bar = 60;
+
+class UnreadHost final : public NativeStrategyHost {
+public:
+    explicit UnreadHost(std::size_t asks) : asks_(asks) {}
+    std::size_t script_bars = 0;
+    bool cut = false;
+    bool answered = false;
+
+    void on_native_bar(const Bar&, const NativeDecisionContext&) override {
+        ++script_bars;
+        if (script_bars == 1) {
+            for (std::size_t i = 0; i < resident; ++i) put(i);
+        } else if (script_bars == 2) {
+            book_files_ = book_spill_fixture::capture(*this, [&] { put(resident); });
+            for (std::size_t i = resident + 1; i < resident + 512; ++i) put(i);
+        } else if (script_bars == cut_bar) {
+            for (const int fd : book_files_) cut = ::ftruncate(fd, 0) == 0;
+        }
+        if (script_bars == asks_) {
+            (void)broker_state_hash();
+            answered = true;
+        }
+    }
+private:
+    void put(std::size_t i) {
+        no::Request r{no::Transact{(i & 1) ? -1.0 : 1.0}, "rest", ""};
+        r.trigger = no::Limit{(i & 1) ? 200.0 : 50.0};
+        require(submit(r).handle.has_value(), "waiting digest request placement refused");
+    }
+    std::size_t asks_;
+    std::vector<int> book_files_;
+};
+
+struct Ended {
+    std::string text;
+    std::size_t bars = 0;
+    bool answers = false; // a question behind the run
+};
+
+Ended run_unread(bool records, std::size_t asks) {
+    UnreadHost h(asks);
+    h.set_broker_state_hash_recording(records);
+    NativeRunSpec s;
+    s.identity = {"dormant-waiting-digest", 1};
+    s.input_tf = "5"; s.script_tf = "5";
+    s.tickerid = "TEST:DORMANT"; s.timezone = "UTC"; s.session = "24x7";
+    s.slot_label_policy = NativeSlotLabelPolicy::FeedTolerant;
+    s.initial_capital = 1.0e9; s.point_value = 1; s.account_fx = 1;
+    s.report_policy = NativeReportPolicy::KernelRecorded;
+    require(h.configure_native(s).status == NativeSetupStatus::Applied, "waiting digest run configuration refused");
+    std::array<Bar, last_bar> bars{};
+    for (std::size_t i = 0; i < bars.size(); ++i)
+        bars[i] = {100, 100, 100, 100, 1,
+                   1736121600000LL + static_cast<std::int64_t>(i) * 300000};
+    h.run(bars.data(), static_cast<int>(bars.size()));
+    require(h.cut && !h.answered, "a digest came out of a book that can't be read back");
+    require(h.native_state().kind == NativeLifecycleKind::Failed, "a run over an unread book did not fail");
+    require(run_failure_value_of(h).code == RunFailureCode::scratch_io_failed, h.last_error().c_str());
+    Ended ended{h.last_error(), h.script_bars};
+    try {
+        (void)h.broker_state_hash();
+        ended.answers = true;
+    } catch (const std::exception&) {}
+    std::printf("waiting digest records=%d asks=%zu script=%zu text=%s\n", records ? 1 : 0, asks,
+                h.script_bars, h.last_error().c_str());
+    return ended;
+}
+
+void run_waiting_digest() {
+    const auto at_once = run_unread(true, 0);
+    const auto asked = run_unread(false, question_bar);
+    const auto never_asked = run_unread(false, 0);
+    require(at_once.bars == cut_bar, "a recorded digest did not read the damaged rows at its bar");
+#ifdef NDEBUG
+    // A build with assertions compares each kept point with the rows, so it meets the damage sooner.
+    require(asked.bars == question_bar, "the question is not where the damaged rows were read");
+    require(never_asked.bars == last_bar, "the damaged rows were read without a question");
+#endif
+    for (const auto& late : {asked, never_asked}) {
+        require(late.text == at_once.text, "the failure has other words when the digest has waited");
+        require(!late.answers, "a digest came out of rows that can't be read back");
+    }
+}
 } // namespace
 
 int main() {
@@ -325,9 +386,7 @@ int main() {
         run(Mode::Continuation, "continuation");
         run(Mode::Broker, "broker");
         run(Mode::Carried, "carried");
-        const auto eager = run(Mode::Promotion, "promotion-eager", false);
-        const auto dormant = run(Mode::Promotion, "promotion-dormant", true);
-        require(eager == dormant, "spilled promotion read failure changed the eager failure code or callback");
+        run(Mode::Promotion, "promotion");
         // A partial stream end over an unreadable book: the rule and the nine
         // expected rows are stated above run_partial_end.
         const std::array<NativeReportPolicy, 3> policies{NativeReportPolicy::KernelRecorded,
@@ -337,6 +396,7 @@ int main() {
         for (const auto policy : policies)
             for (const auto damage : damages)
                 run_partial_end(policy, damage);
+        run_waiting_digest();
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "test_native_dormant_book_read_failure: %s\n", e.what());

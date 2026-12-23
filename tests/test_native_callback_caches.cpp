@@ -8,8 +8,8 @@
 //       legacy_tolerant_slot_labels, uses_raw_label_partition), now taken
 //       once per begin_ready and held exactly while the run is Running.
 // (The engine's NativeStrategyHost view, the cache (b) of the lane, is gone: the
-// consumer is handed the NativeStrategyHost itself and native_host() is the
-// identity, so there is no cached answer left to compare with dynamic_cast.)
+// consumer is handed the NativeStrategyHost itself, so there is no cached
+// answer left to compare with dynamic_cast.)
 // Each cached answer must be the uncached one at every moment a host can
 // observe. This witness drives randomized hosts -- two host classes, specs
 // over timeframe pairings, label policies, undetected timeframes, cadences

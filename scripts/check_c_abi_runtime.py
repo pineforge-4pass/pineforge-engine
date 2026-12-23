@@ -110,6 +110,7 @@ EXPECTED_RUNTIME = frozenset({
     "strategy_set_symbol_feed_column",
     "strategy_set_symbol_facts",
     "strategy_set_recorded_series",
+    "strategy_set_chart_bars",
     "strategy_get_last_error_code",
     "strategy_get_last_error_args",
     "strategy_get_run_warnings",
@@ -152,25 +153,27 @@ EXPECTED_RUNTIME = frozenset({
     "strategy_set_scratch_io_policy_v1",
     "strategy_report_sink_summary_v1",
     "strategy_stream_engine_layout_version", "pf_output_series_limit_set_checked", "pf_output_series_limit_failure",
-    "pf_map_pairs_limit_set_checked", "strategy_memory_plan_v1",
+    "pf_map_pairs_limit_set_checked", "strategy_memory_plan_v1", "pf_bar_csv_read_v1", "pf_report_rows_take_v1",
     "pf_array_elements_limit_set_checked", "pf_matrix_elements_limit_set_checked",
     "pf_ta_lookback_limit_set_checked",
     # The host's scalar account-currency rate, beside the curve setter above.
     "strategy_set_account_currency_fx_scalar",
+    # The rates of one pair of currencies.
+    "strategy_set_currency_rate_series",
 })
 
 # The headers under include/pineforge/ whose PF_API declarations are read as one
-# set for the two counts below: pineforge.h plus the four additive v1 headers,
+# set for the two counts below: pineforge.h plus the five additive v1 headers,
 # every symbol of which is defined in src/c_abi.cpp. native_c_api.h is not one
 # of them: it is the independent inventory pinned by EXPECTED_NATIVE_C_API.
 RUNTIME_HEADERS = (
     "pineforge.h",
     "execution_observer.h",
     "selected_window.h",
-    "report_sink.h", "memory_plan.h",
+    "report_sink.h", "memory_plan.h", "bar_csv.h",
 )
 
-# Source inventory: pineforge.h 129 + observer 3 + window 3 + sink 5 + memory plan 1.
+# Source inventory: pineforge.h 131 + observer 3 + window 3 + sink 6 + memory plan 1 + bars from CSV 1.
 # strategy_set_account_currency_fx_scalar brought the counts to 126/106.
 # strategy_release_run_results_v1 brought the counts to 127/107.
 # expectation corrected: 127 -> 128 and 107 -> 108, because pineforge.h declares
@@ -194,9 +197,17 @@ RUNTIME_HEADERS = (
 # pf_matrix_elements_limit_set_checked.
 # expectation corrected: 140 -> 141 and 120 -> 121, because pineforge.h
 # declares and c_abi.cpp implements strategy_set_aux_security_feed_borrowed_v1.
-EXPECTED_PUBLIC_DECLARATIONS = 141
+# expectation corrected: 141 -> 142 and 121 -> 122, because bar_csv.h
+# declares and c_abi.cpp implements pf_bar_csv_read_v1.
+# expectation corrected: 142 -> 143 and 122 -> 123, because report_sink.h
+# declares and c_abi.cpp implements pf_report_rows_take_v1.
+# expectation corrected: 143 -> 144 and 123 -> 124, because pineforge.h
+# declares and c_abi.cpp implements strategy_set_currency_rate_series.
+# expectation corrected: 144 -> 145 and 124 -> 125, because pineforge.h
+# declares and c_abi.cpp implements strategy_set_chart_bars.
+EXPECTED_PUBLIC_DECLARATIONS = 145
 # Twenty declarations remain generated.
-EXPECTED_RUNTIME_IMPLEMENTATIONS = 121
+EXPECTED_RUNTIME_IMPLEMENTATIONS = 125
 
 # Per-module implementations, never static-runtime implementations. The
 # capability has its own declaration in native_module.hpp; the other eight
@@ -220,10 +231,10 @@ EXPECTED_OPTIONAL_MODULE_DECLARATIONS = 1
 
 # Runtime setters whose data a stream cannot take: the source host refuses
 # stream_begin() while any of them holds data (the native daily feed since its
-# lane, and lane XSYM-D's five symbol-data setters). Each declaration's own
-# doc comment in pineforge.h must say so, so the contract cannot drop out of
-# the header while the refusal stays in the host (or the other way round
-# unnoticed): the phrase is pinned below.
+# lane, lane XSYM-D's five symbol-data setters, and the chart's own bars). Each
+# declaration's own doc comment in pineforge.h must say so, so the contract
+# cannot drop out of the header while the refusal stays in the host (or the
+# other way round unnoticed): the phrase is pinned below.
 HISTORICAL_ONLY_RUNTIME = frozenset({
     "strategy_set_native_security_feed",
     "strategy_set_symbol_feed",
@@ -231,6 +242,7 @@ HISTORICAL_ONLY_RUNTIME = frozenset({
     "strategy_set_symbol_feed_column",
     "strategy_set_symbol_facts",
     "strategy_set_recorded_series",
+    "strategy_set_chart_bars",
 })
 HISTORICAL_ONLY_PHRASE = "stream_begin() fails closed"
 
@@ -246,6 +258,7 @@ EXPECTED_NATIVE_C_API = frozenset({
     "strategy_native_submit_v1",
     "strategy_native_replace_v1",
     "strategy_native_replace_ext_v1",
+    "strategy_native_reprice_v1",
     "strategy_native_cancel_v1",
     "strategy_native_cancel_all_v1",
     "strategy_native_cancel_where_v1",
@@ -265,6 +278,7 @@ EXPECTED_NATIVE_C_API = frozenset({
     "strategy_native_marked_equity_v1",
     "strategy_native_liquidation_price_v1",
     "strategy_native_risk_state_v1",
+    "strategy_native_margin_call_v1",
     "strategy_native_continuation_hash_v1",
     "strategy_native_cohort_open_v1",
     "strategy_native_cohort_add_v1",
@@ -278,13 +292,14 @@ EXPECTED_NATIVE_C_API = frozenset({
     "strategy_native_append_auxiliary_bars_ext_v1",
     "strategy_native_sized_units_v1",
     "strategy_native_acknowledge_events_v1",
+    "strategy_native_mark_report_point_v1",
     "strategy_native_event_window_v1",
     "strategy_native_events_dropped_v1",
     "strategy_native_timeframe_bar_interval_v1",
 })
 
-EXPECTED_NATIVE_C_API_DECLARATIONS = 43
-EXPECTED_NATIVE_C_API_IMPLEMENTATIONS = 43
+EXPECTED_NATIVE_C_API_DECLARATIONS = 46
+EXPECTED_NATIVE_C_API_IMPLEMENTATIONS = 46
 
 _PF_API_DECL = re.compile(r"^\s*PF_API\b.+\b(\w+)\s*\(")
 _EXTERN_PF_API_DECL = re.compile(r'^\s*extern\s+"C"\s+PF_API\b.+\b(\w+)\s*\(')

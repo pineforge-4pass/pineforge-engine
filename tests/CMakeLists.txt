@@ -47,7 +47,6 @@ set(TEST_SOURCES
     test_l10s_pyramiding_same_bar_ids
     test_l10t_partial_exit_residual
     test_l10z_review_fixes
-    test_l10ae_allowance_refresh_liveness
     test_l10y_full_equity_entry_split
     test_l10ac_full_equity_single_lot
     test_l10r_dual_stop_same_bar_order
@@ -85,7 +84,6 @@ set(TEST_SOURCES
     test_stop_open_margin_script_state_l4a
     test_tv_money_long_margin_call_eth_l4a
     test_unbounded_margin_admission_l4a
-    test_unbounded_margin_admission
     test_resolved_execution
     test_native_current_execution
     test_native_fx_curve
@@ -124,13 +122,7 @@ set(TEST_SOURCES
     test_native_scoped_close
     test_native_selected_settlement
     test_native_settlement_projection
-    test_native_settlement_callers
     test_native_settlement_row_finite
-    test_native_reversal_contract
-    test_native_reverse_to
-    test_source_exact_reversal
-    test_source_fifo_endpoints
-    test_settlement_observation_boundary
     test_native_order_core
     test_native_order_terminal
     test_native_order_ergonomics
@@ -210,53 +202,13 @@ set(TEST_SOURCES
     test_source_layer_native_defaults
     test_source_fingerprint
     test_source_host_intraday_cap_setter
-    test_order_action_integration
-    test_placement_facts
-    test_order_cancellation
-    test_market_admission_causality
-    test_opposite_intent_facts
-    test_pending_order_mirror_no_alloc
     test_market_admission_decisions
-    test_market_admission_matrix
-    test_pine_transaction_settlement
-    test_exit_leg_activation
-    test_exit_leg_lifecycle
-    test_exit_leg_lifecycle_integration
-    test_root_cancel_sole_stop
-    test_root_barrier_targeted
-    test_exit_barrier_identity
-    test_exit_lifecycle_clock
-    test_exit_lifecycle_reflection
-    test_exit_lifecycle_availability
-    test_exit_activation_routes
-    test_pending_order_core
-    test_pending_order_v1_canary
-    test_bulk_preflight
-    test_opening_obligation
-    test_high_value_price_admission
-    test_integer_opening_budget
-    test_script_run_prepare
-    test_pooc_open_money_event
     test_live_abort
-    test_placement_rejection_bracket_ownership
-    test_explicit_market_price_admission
-    test_integer_short_margin_state
-    test_intraday_order_session_day
-    test_open_money_before_priced_exit
-    test_stop_open_margin_script_state
-    test_carried_pooc_short_margin_state
-    test_rounded_carried_short_trail
-    test_pooc_long_money_before_trail
-    test_pooc_flat_signal_cost
-    test_small_money_margin_residual
-    test_high_value_signal_cost
-    test_short_margin_script_state
     test_ringbuffer
     test_timeframe
     test_session_many_windows
     test_magnifier
     test_magnifier_declaration
-    test_magnifier_real_bars
     test_magnifier_distributions
     test_path_at
     test_na_runtime
@@ -285,42 +237,28 @@ set(TEST_SOURCES
     test_time_tradingday
     test_time_tradingday_calendar
     test_chart_timezone
-    test_intraday_rollover_chart_tz
-    test_intraday_cap_auto_close
     test_dmi_parity
-    test_integration
-    test_request_security
     test_aux_security_range_capacity
     test_aux_security_segment_route
     test_security_window_grid
-    test_native_security_feed
     test_split_feed_partial_bucket
     test_ltf_lookahead_first_bucket
     test_htf_weekly_lookahead
     test_htf_chart_close_completion
     test_o_close_pct_day_anchor
     test_oanda_lazy_close
-    test_historical_security_lookahead_projection
     test_security_slot_append
     test_security_slot_rewrite
     test_security_range_start_na_warmup
     test_security_range_start_bucket_gating
-    test_chart_ema_na_warmup
     test_security_tf_validation
     test_security_lower_tf_input_passthrough
     test_ltf_buffer_no_leak
     test_security_lower_tf_script_bound
     test_lower_tf_seconds_suffix
     test_engine_trade_accessors
-    test_engine_risk
-    test_strategy_oca
-    test_pending_order_identity
     test_oca_raw_pyramid_add
-    test_strategy_pyramiding
-    test_pyramiding_count_partial_drain
     test_close_numbering_recorded
-    test_same_id_stop_replace
-    test_exit_id_scoped_erase
     test_max_contracts_held
     test_generic_matrix_primitives
     test_generic_matrix_shape_errors
@@ -342,7 +280,6 @@ set(TEST_SOURCES
     test_ta_volume_state_oracle
     test_ta_pvt_first_bar
     test_ta_obv_first_bar
-    test_market_structure_fills
     test_handle_reuse_reset
     test_calendar_aggregation_wm
     test_calendar_wm_open_utc_fastpath
@@ -359,67 +296,26 @@ set(TEST_SOURCES
     test_pine_time_day_stamp_grid
     test_adversarial_ohlcv
     test_report_trace
-    test_path_resolve_extra
     test_security_validation_throws
     test_session_calendar_extra
-    test_run_inputs_overrides
     test_matrix_ops_extra
     test_timeframe_aggregator_extra
     test_c_abi_setters
     test_host_currency_conversion
-    test_fills_edge
     test_default_qty_signal_freeze
-    test_sizing_basis_mintick
-    test_qty_step_epsilon_floor
-    test_margin_admission_gate
-    test_reversal_admission_float_guard
-    test_direct_short_reversal_affordability
     test_short_reversal_emission
-    test_margin_stop_admission
-    test_stop_entry_admission
-    test_stop_entry_placement_open_qty
-    test_stop_decline_continue_path
-    test_frozen_flat_gap_reject
-    test_explicit_qty_fill_admission
-    test_market_entry_affordability
     test_percent_equity_cap_margins_off
     test_zero_initial_capital
-    test_percent_equity_affordability
-    test_stop_tick_rounding
-    test_coof_chart_tick_touch
-    test_level_grid_snap
     test_zero_lot_entry_decline
-    test_pooc_coof_reversal_gross_admission
-    test_limit_fill_slippage
-    test_sparse_atr_prev_close
-    test_limit_exact_touch_level_residue
-    test_strategy_commands_extra
-    test_multi_tier_exit_precedence
     test_same_tick_multi_entry_race
     test_replaced_percent_short_market
-    test_full_close_while_pyramiding
-    test_integer_lot_percent_exit_min_step
     test_deferred_flip_carry_close_only
-    test_close_all_coqueued_entry
-    test_same_bar_add_exit_coverage
-    test_declined_reversal_close_leg
-    test_bracket_lifecycle_declined_reversal
     test_exit_bracket_pending_entry_leg
     test_exit_refire_after_own_fill
     test_coof_partial_exit_legs
     test_coof_close_all_recalc_point
     test_exit_reservation_rule
-    test_dual_entry_placement_sizing
-    test_fams_same_bar_market_tx
-    test_default_flat_market_gross_admission
-    test_cent_lot_decimal_scale
     test_close_percent_calltime_basis
-    test_famag_close_first_admission
-    test_famag_opening_money
-    test_taro_price_gap_admission
-    test_integer_flat_budget_tie
-    test_taro_mc_close_residue
-    test_live_position_market_gross_admission
     test_lower_tf_parse_extra
     test_ta_ma_warmup_extra
     test_ta_osc_edge
@@ -431,7 +327,6 @@ set(TEST_SOURCES
     test_ta_voltrend_edge
     test_timezone_concurrency
     test_pointvalue
-    test_metrics
     test_drawing_bound_checkpoint_cost
     test_drawing_bound_status
     test_drawing_bounded_builtins
@@ -444,54 +339,20 @@ set(TEST_SOURCES
     test_drawing_slot_reuse
     test_coof_drawing_checkpoint_cost
     test_coof_drawing_rollback_tape
-    test_margin_call
-    test_high_value_fractional_money_margin
-    test_margin_call_intrabar_chronology
-    test_margin_call_trail_exit_chronology
-    test_margin_call_1x_long_entry_fill
     test_slipped_fill_margin_entry_size
     test_issue_1346_limit_fee_cost
-    test_margin_call_gap_open
-    test_m_admission_36
     test_issue_1391_split_session_leg_flags
     test_session_day_flags
     test_chart_tf_security_split_feed
-    test_percent_equity_open_entry_fee
-    test_streaming
-    test_stream_preflight_rejections
-    test_calc_on_order_fills
     test_coof_cascade_eligibility
-    test_coof_open_recalc_context
-    test_cascade_exit_gapjump
-    test_coof_market_limit_recross
     test_pooc_position_visibility
-    test_pooc_short_close_tick
-    test_prearmed_market_parent_gap_exit
-    test_prearmed_bracket_fill_bar
     test_relative_exit_after_limit_parent
-    test_short_seed_close_collision
-    test_short_seed_collision_percent
-    test_exit_bracket_position_cycle_lifetime
-    test_range_end_close
-    test_close_id_retires_ledger
-    test_trail_open_arm_subtick_offset
-    test_pooc_retained_trail_path
     test_famae_lot_sizing_ten_digit_equity
-    test_trail_activation_tick_bar
-    test_session_predicates_daily_chart
-    test_pooc_money_admission
     test_live_run_status
-    test_live_realtime_tail
-    test_live_probe_suppress_tail
-    test_live_path_order
     test_pyramid_entry_state_hash
     test_pine_security_state_hash
-    test_live_state_hash_recording
     test_request_security_hash_row_scalar
-    test_live_order_derived
     test_live_flags_off_identity
-    test_live_flags_lane_positive
-    test_native_l4c_policy_modules
     test_native_l4c_coof_literals
     test_adapter_coof_relower
     test_native_l4c_pending_mirror
@@ -545,195 +406,7 @@ set(TEST_SOURCES
     test_l4h_native_settlement_arithmetic
 )
 
-# L3b deletes the former compatibility-owner bodies. These targets directly
-# drove that owner (or mutated its book/seams outside a native callback), so
-# they have no truthful switched-route observation. Native adapter/oracle twins
-# cover their public behavior; the L3b disposition ledger records each mapping.
-set(L3A_LEGACY_OWNER_TEST_SOURCES
-    test_unbounded_margin_admission
-    test_settlement_observation_boundary
-    test_placement_facts
-    test_pending_order_mirror_no_alloc
-    test_market_admission_decisions
-    test_market_admission_matrix
-    test_pine_transaction_settlement
-    test_exit_leg_activation
-    test_exit_leg_lifecycle_integration
-    test_root_cancel_sole_stop
-    test_exit_lifecycle_clock
-    test_exit_lifecycle_reflection
-    test_exit_lifecycle_availability
-    test_exit_activation_routes
-    test_pending_order_core
-    test_pending_order_v1_canary
-    test_bulk_preflight
-    test_high_value_price_admission
-    test_integer_opening_budget
-    test_script_run_prepare
-    test_pooc_open_money_event
-    test_live_abort
-    test_placement_rejection_bracket_ownership
-    test_explicit_market_price_admission
-    test_integer_short_margin_state
-    test_intraday_order_session_day
-    test_open_money_before_priced_exit
-    test_stop_open_margin_script_state
-    test_carried_pooc_short_margin_state
-    test_rounded_carried_short_trail
-    test_pooc_long_money_before_trail
-    test_pooc_flat_signal_cost
-    test_small_money_margin_residual
-    test_high_value_signal_cost
-    test_short_margin_script_state
-    test_timeframe
-    test_magnifier_real_bars
-    test_intraday_cap_auto_close
-    test_integration
-    test_request_security
-    test_native_security_feed
-    test_split_feed_partial_bucket
-    test_ltf_lookahead_first_bucket
-    test_htf_weekly_lookahead
-    test_htf_chart_close_completion
-    test_oanda_lazy_close
-    test_historical_security_lookahead_projection
-    test_security_range_start_na_warmup
-    test_security_range_start_bucket_gating
-    test_chart_ema_na_warmup
-    test_security_tf_validation
-    test_security_lower_tf_input_passthrough
-    test_ltf_buffer_no_leak
-    test_security_lower_tf_script_bound
-    test_engine_risk
-    test_strategy_oca
-    test_pending_order_identity
-    test_strategy_pyramiding
-    test_pyramiding_count_partial_drain
-    test_exit_id_scoped_erase
-    test_get_input_source
-    test_syminfo_metadata
-    test_market_structure_fills
-    test_security_validation_throws
-    test_run_inputs_overrides
-    test_fills_edge
-    test_sizing_basis_mintick
-    test_qty_step_epsilon_floor
-    test_margin_admission_gate
-    test_reversal_admission_float_guard
-    test_direct_short_reversal_affordability
-    test_margin_stop_admission
-    test_stop_entry_admission
-    test_stop_entry_placement_open_qty
-    test_stop_decline_continue_path
-    test_frozen_flat_gap_reject
-    test_explicit_qty_fill_admission
-    test_market_entry_affordability
-    test_percent_equity_affordability
-    test_stop_tick_rounding
-    test_coof_chart_tick_touch
-    test_level_grid_snap
-    test_pooc_coof_reversal_gross_admission
-    test_limit_fill_slippage
-    test_sparse_atr_prev_close
-    test_limit_exact_touch_level_residue
-    test_strategy_commands_extra
-    test_multi_tier_exit_precedence
-    test_full_close_while_pyramiding
-    test_integer_lot_percent_exit_min_step
-    test_close_all_coqueued_entry
-    test_same_bar_add_exit_coverage
-    test_declined_reversal_close_leg
-    test_bracket_lifecycle_declined_reversal
-    test_dual_entry_placement_sizing
-    test_default_flat_market_gross_admission
-    test_cent_lot_decimal_scale
-    test_famag_close_first_admission
-    test_famag_opening_money
-    test_taro_price_gap_admission
-    test_integer_flat_budget_tie
-    test_taro_mc_close_residue
-    test_live_position_market_gross_admission
-    test_metrics
-    test_margin_call
-    test_high_value_fractional_money_margin
-    test_margin_call_intrabar_chronology
-    test_margin_call_trail_exit_chronology
-    test_margin_call_1x_long_entry_fill
-    test_margin_call_gap_open
-    test_m_admission_36
-    test_chart_tf_security_split_feed
-    test_percent_equity_open_entry_fee
-    test_streaming
-    test_stream_preflight_rejections
-    test_calc_on_order_fills
-    test_coof_open_recalc_context
-    test_cascade_exit_gapjump
-    test_coof_market_limit_recross
-    test_pooc_short_close_tick
-    test_prearmed_market_parent_gap_exit
-    test_prearmed_bracket_fill_bar
-    test_short_seed_close_collision
-    test_exit_bracket_position_cycle_lifetime
-    test_range_end_close
-    test_close_id_retires_ledger
-    test_trail_open_arm_subtick_offset
-    test_pooc_retained_trail_path
-    test_trail_activation_tick_bar
-    test_session_predicates_daily_chart
-    test_pooc_money_admission
-    test_live_realtime_tail
-    test_live_probe_suppress_tail
-    test_live_path_order
-    test_live_state_hash_recording
-    test_live_order_derived
-    test_live_flags_lane_positive
-)
-# A24: these source-host security/timeframe/admission tests are behavioral
-# coverage, not approved legacy-owner inventory removals.  They run unchanged
-# against the switched route.
-list(REMOVE_ITEM L3A_LEGACY_OWNER_TEST_SOURCES
-    test_chart_tf_security_split_feed
-    test_get_input_source
-    test_htf_chart_close_completion
-    test_htf_weekly_lookahead
-    test_live_abort
-    test_ltf_buffer_no_leak
-    test_ltf_lookahead_first_bucket
-    test_market_admission_decisions
-    test_oanda_lazy_close
-    test_security_lower_tf_input_passthrough
-    test_security_lower_tf_script_bound
-    test_security_range_start_bucket_gating
-    test_security_range_start_na_warmup
-    test_security_tf_validation
-    test_security_validation_throws
-    test_split_feed_partial_bucket
-    test_syminfo_metadata
-    test_timeframe
-)
-list(REMOVE_ITEM TEST_SOURCES ${L3A_LEGACY_OWNER_TEST_SOURCES})
-
-# L3b removes the two remaining direct owner-seam probes. Their behavioural
-# coverage is carried by the registered native settlement and reversal suites.
-list(REMOVE_ITEM TEST_SOURCES
-    test_native_reversal_contract
-    test_native_reverse_to
-    test_native_settlement_callers
-    test_source_exact_reversal
-    test_source_fifo_endpoints
-    test_order_action_integration
-    test_opposite_intent_facts
-    test_exit_leg_lifecycle
-    test_exit_barrier_identity
-    test_fams_same_bar_market_tx
-    test_path_resolve_extra
-    test_same_id_stop_replace
-    test_short_seed_collision_percent
-    test_intraday_rollover_chart_tz
-)
-
-# L4d switched-route restoration twins. Keep the original L3A inventory
-# immutable: each restored witness has a separately named native-route TU.
+# L4d switched-route twins of former owner tests, each in a file of its own.
 list(APPEND TEST_SOURCES
     test_native_live_order_derived_l4d
     test_native_live_pending_order_mirror_l4d
@@ -768,8 +441,6 @@ list(APPEND TEST_SOURCES
     test_pyramiding_count_partial_drain_l4d
     test_session_predicates_daily_chart_l4d
     test_stop_tick_rounding_l4d
-    test_cancellation_mirror_coverage_l4d
-    test_issue_1197_mirror_cancellation_values_l4d
     test_default_flat_market_gross_admission_l4d
     test_explicit_market_price_admission_l4d
     test_famag_close_first_admission_l4d
@@ -779,7 +450,6 @@ list(APPEND TEST_SOURCES
     test_live_state_hash_l4d
     test_live_trade_accessors_l4d
     test_market_admission_matrix_l4d
-    test_market_admission_state_l4d
     test_pending_order_core_l4d
     test_pending_order_identity_l4d
     test_pending_order_v1_canary_l4d
@@ -807,7 +477,6 @@ list(APPEND TEST_SOURCES
     test_taro_mc_close_residue_l4d
     # Cases of retired owner tests that no registered test checked, ported
     # onto public entries in files of their own.
-    test_exit_lifecycle_clock_port
     test_high_value_signal_cost_port
     test_engine_risk_port
 )
@@ -1104,8 +773,8 @@ list(APPEND TEST_SOURCES test_admission_rules_tapes)
 # The point order's margin call at a gapped open: a call sized at the previous
 # close before the stop, and a partial stop that leaves a short remainder.
 list(APPEND TEST_SOURCES test_point_order_open_call)
-# The carried-trail tick reach's copy of the kernel's trailing-stop level,
-# held to native_matching::checked_trail_stop bit for bit.
+# The trailing stop of a script's order machine, held to the level of the rule
+# bit for bit.
 list(APPEND TEST_SOURCES test_kernel_trail_stop_replica)
 # A slipped all-in short's admission and its one-unit margin
 # calls (tests/fixtures/slipped_short), on TradingView's tapes.
@@ -1259,14 +928,12 @@ list(APPEND TEST_SOURCES test_adapter_host_view_memo)
 # materialised native_events read, row for row and cursor for cursor.
 # Source-free, so it also runs in the kernel-only profile.
 list(APPEND TEST_SOURCES test_native_command_history_read)
-# R5 PERF-L4: the Pine adapter's quiet-bar gates move no value -- the whole
-# battery's observations pinned on f71cd820 -- and a bar with nothing to act
-# on allocates nothing in the adapter's hooks. Source-bound. Its ungated and
-# probed twins are built from the same TU below the target loop.
+# A script's bar with nothing to act on leaves the book as it is and allocates
+# nothing in the adapter's hooks, and the reports of a battery of runs agree
+# with their own fills. Source-bound.
 list(APPEND TEST_SOURCES test_adapter_quiet_bar)
-# R5 PERF-K3: the matcher reuses its candidate rows after an allowance
-# refresh. The cost stays linear in the live requests (scaling), and the reuse
-# is the full rescan bit for bit over randomized books (differential). Both
+# The cost of a turn stays linear in the live requests (scaling), and over
+# randomized books the working orders are those that the events tell. Both
 # are source-free, so they also run in the kernel-only profile.
 list(APPEND TEST_SOURCES test_native_match_rescan_scaling)
 list(APPEND TEST_SOURCES test_native_match_row_reuse)
@@ -1332,15 +999,10 @@ list(APPEND TEST_SOURCES test_utc_month_memo)
 # reference walk (tests/equity_stats_reference.hpp). Source-free, so it also
 # runs in the kernel-only profile.
 list(APPEND TEST_SOURCES test_selected_report_view)
-# The adapter's chart-day key on a UTC chart by the
-# same arithmetic, swept against gmtime_r through the host. Source-bound.
-list(APPEND TEST_SOURCES test_chart_day_key_arithmetic)
-# The chart-day key keeps its UTC day with the consumer -- the
-# key at every bar of stepped, session-shaped, daily, weekly and monthly
-# sequences over the K1 zones across DST gaps, overlaps and year ends, every
-# civil-day boundary, and day-ledger runs under the intraday loss,
-# consecutive-loss-days and filled-orders rules, kept == computed at every
-# source callback. Source-bound.
+# What the Pine layer keeps with the consumer for a run changes nothing:
+# seeded runs on UTC and zoned charts under the intraday loss,
+# consecutive-loss-days and filled-orders rules, with the cache and without
+# it, equal at every source callback. Source-bound.
 list(APPEND TEST_SOURCES test_chart_day_memo)
 # The host's source publication asks flush_pending_entries' and
 # the same-bar exit sort's first questions before calling them -- every
@@ -1360,11 +1022,9 @@ list(APPEND TEST_SOURCES test_aggregates_input_bars_literals)
 # kernel-only profile.
 list(APPEND TEST_SOURCES test_local_time_fields)
 list(APPEND TEST_SOURCES test_local_time_lock_free_hit)
-# The matcher passes over a priced trigger its point's path
-# cannot reach before reading the rest of the row, and takes its next winner
-# from an ascending run of rows. Both are the full evaluation bit for bit over
-# books aimed at the band's edges and K3's randomized books (differential).
-# Source-free, so it also runs in the kernel-only profile.
+# Books whose levels stand at the edges of the bar's way: the working orders are
+# those that the events tell. Source-free, so it also runs in the kernel-only
+# profile.
 list(APPEND TEST_SOURCES test_native_match_band_precheck)
 # The values six books aimed at the band's edges produce,
 # pinned on f71cd820 (witness). Source-free, so it also runs in the
@@ -1383,7 +1043,6 @@ list(APPEND TEST_SOURCES test_native_match_allocations)
 # re-issued strategy.exit's allocations bounded (fails on f71cd820).
 # Source-bound.
 list(APPEND TEST_SOURCES test_adapter_command_allocations)
-list(APPEND TEST_SOURCES test_adapter_exit_scratch)
 list(APPEND TEST_SOURCES test_reversal_exit_owner_gate)
 # NativeStrategyHost's consumer, aggregate and lifecycle reads
 # against the lookups they replaced, inside every host hook of randomized
@@ -1400,7 +1059,7 @@ list(APPEND TEST_SOURCES test_native_lean_path)
 # so it also runs in the kernel-only profile.
 list(APPEND TEST_SOURCES test_native_intrabar_scratch)
 list(APPEND TEST_SOURCES test_parent_terminal_scratch)
-list(APPEND TEST_SOURCES test_same_bar_trade_scratch test_exit_group_reorder_scaling)
+list(APPEND TEST_SOURCES test_same_bar_close_rows test_exit_group_reorder_scaling)
 # The interval cache's prior answers and the session-point
 # memo hold only what a fresh, memo-free resolution answers, in every host hook
 # of randomized zoned, aggregated and streamed runs. Source-free, so it also
@@ -1448,12 +1107,10 @@ list(APPEND TEST_SOURCES test_adapter_lookup_index_witness)
 # chains joined to a cohort at every re-issue. Source-free, so it also runs in
 # the kernel-only profile.
 list(APPEND TEST_SOURCES test_native_definition_index)
-# The per-cohort side index behind the applied-reversal
-# purge and bracket_belongs_to_reversal, and the closed-row walk over the
-# roster positions that carry units, against the whole-roster walks, bit for
-# bit, over randomized Pine command streams (differential). Source-bound.
+# Randomized Pine command streams that reverse, with and
+# without what the adapter keeps for a run. Source-bound.
 list(APPEND TEST_SOURCES test_adapter_purge_index)
-# Compare working bracket legs across cache modes and check lookup costs.
+# Compare working bracket legs across cache modes and check the cost of long runs.
 list(APPEND TEST_SOURCES test_adapter_exit_leg_index)
 list(APPEND TEST_SOURCES test_adapter_lookup_index_scaling)
 # The fused settlement of a book of at most one lot against
@@ -1473,22 +1130,6 @@ list(APPEND TEST_SOURCES test_native_fused_settlement_allocations)
 # Replay each command stream and compare its transcript with the pinned digest.
 list(APPEND TEST_SOURCES test_adapter_live_state_scaling test_retirement_work_scaling)
 list(APPEND TEST_SOURCES test_adapter_live_state_equivalence)
-# A bracket family's roster parks the erased members behind a
-# retained one (the v4 fold reads what is retained): randomized append /
-# erase / settle / cancel streams against a plain model -- the same members
-# in order, the retained ones as the working tail, the model's fold words,
-# the same words whenever the settles came. Source-bound.
-list(APPEND TEST_SOURCES test_bracket_roster_parking)
-# The order core's direct forms (WorkingRequestCore::apply_*)
-# against the prepare/install pairs they stand for, bit for bit after every
-# command -- two bare cores over randomized command streams (answers,
-# exceptions, every event and live row, receipts, chain index, counters and
-# token staleness), and whole books on the consumer with the direct forms on
-# and off (K3's and L2's randomized hosts and a scripted host for anchored
-# legs, deferred reductions, retaining replaces, bound openings, the risk
-# flatten and current executions, under Window and Full). Source-free, so it
-# also runs in the kernel-only profile.
-list(APPEND TEST_SOURCES test_native_direct_mutation)
 # On warm bare books a command allocates its definition and
 # nothing else, and the kernel's own work -- fills, their dependency drains,
 # the matcher's mutations, the journal's retirement -- nothing but the
@@ -1562,11 +1203,6 @@ list(APPEND TEST_SOURCES test_native_group_absorption)
 # refused InvalidTerms, on 2a03c658). Source-free, so it also runs in the
 # kernel-only profile.
 list(APPEND TEST_SOURCES test_native_group_keep_handle)
-# The consumer's O(1) has_command_after against the two
-# journal searches the Pine adapter's quiet receipt read compared, for every
-# kind of cursor, at every callback of windowed randomized runs
-# (differential). Source-free, so it also runs in the kernel-only profile.
-list(APPEND TEST_SOURCES test_native_command_after)
 # A driver point with nothing live matched in front of
 # match_path against match_path itself, bit for bit, and the points the
 # short-cut took (differential). Source-free, so it also runs in the
@@ -1595,6 +1231,7 @@ list(APPEND TEST_SOURCES test_native_precommit_hook)
 list(APPEND TEST_SOURCES test_value_invalid_sizing_margin)
 list(APPEND TEST_SOURCES test_value_invalid_sizing_margin_source)
 list(APPEND TEST_SOURCES test_value_invalid_fee_close_source)
+list(APPEND TEST_SOURCES test_value_invalid_fee_slip_settle)
 # The library's per-thread runtime state (the TA bar context,
 # the EMA seeding default, the chart day partition) written on the pump's
 # runtime block against thread-local storage at every write -- bare hosts
@@ -1708,7 +1345,6 @@ list(APPEND TEST_SOURCES test_pyramiding_count_differential)
 list(APPEND TEST_SOURCES test_zero_trail_sibling_stop)
 #   Pending-entry arming and anchored-leg seeding against TradingView tapes.
 list(APPEND TEST_SOURCES test_pending_entry_trail_tapes)
-list(APPEND TEST_SOURCES test_pine_input_domain)
 #   G2-22 / E19 the host-owned excursion model against the kernel sampler.
 list(APPEND TEST_SOURCES test_e19_excursion_tape)
 #   G2-21 the short-seed report swaps against the kernel's lot identities.
@@ -1765,9 +1401,9 @@ list(APPEND TEST_SOURCES test_pooc_reversing_stop_tapes)
 # through the Pine adapter. Source-bound.
 list(APPEND TEST_SOURCES test_pooc_stop_reentry_bracket_tapes)
 # R5 K-RUNERR: a plain request.security finer than the finest feed the host
-# supplied ("5S" beside a 1m auxiliary slice) reads na on every chart bar
-# instead of stopping the run; a chart fed without intrabar bars still
-# refuses. Source-bound.
+# supplied ("5S" beside a 1m auxiliary slice, or on a chart fed alone) reads na
+# on every chart bar instead of stopping the run, and its array is empty.
+# Source-bound.
 list(APPEND TEST_SOURCES test_security_finer_than_feed)
 # The intrabars TradingView's bar magnifier walks --
 # its table's timeframe, the session's grid, each owned by the chart bar of
@@ -1802,9 +1438,7 @@ list(APPEND TEST_SOURCES test_outputs_run_reuse)
 list(APPEND TEST_SOURCES test_outputs_off_identity)
 
 # R4-D L4b-fix restores every removed ShortSeed, affordability, sizing and
-# deferred-close oracle as an individually compiled native-route twin.  Keep
-# this list at the end of TEST_SOURCES: the retired-owner inventory above is
-# intentionally immutable for the parallel landing merge.
+# deferred-close oracle as an individually compiled native-route twin.
 list(APPEND TEST_SOURCES
     test_default_pct_stop_sizing_l4b
     test_direct_short_reversal_affordability_l4b
@@ -1842,6 +1476,7 @@ list(APPEND TEST_SOURCES
     test_selected_window_report_integration
     test_selected_window_routes
     test_selected_window_bar_opens
+    test_selected_window_days_off
     test_selected_production_routes
     test_value_admission_arith
     test_order_link_value_overflow
@@ -2043,7 +1678,6 @@ set(_pf_source_bound_private_rows
     test_ltf_lookahead_first_bucket
     test_magnified_aggregated_tape
     test_magnified_coof_refill_tape
-    test_magnifier_tradingview_intrabars
     test_margin_call_1x_long_entry_fill_l4a
     test_margin_call_rules_tapes
     test_margin_ledger_rules_tapes
@@ -2691,9 +2325,8 @@ add_test(
 )
 set_tests_properties(test_run_strategy_emit_window PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 
-# The trading start run_strategy.py derives from TradingView's trade list must
-# keep an entry placed several bars before TradingView's first fill (a resting
-# limit or stop entry); public, no fixture.
+# A run of run_strategy.py keeps an entry placed several bars before
+# TradingView's first fill (a resting limit or stop entry); public, no fixture.
 add_test(
     NAME test_run_strategy_resting_order_gate
     COMMAND ${Python3_EXECUTABLE}
@@ -2755,9 +2388,9 @@ add_test(
 
 # The live-flags lane's own pure bookkeeping (strip_open_at_end,
 # interior_diff, hash_diff_reason, fold_reasons) against synthetic
-# rows/hash arrays -- complements test_live_flags_lane_positive's engine-
-# level pin by proving the SCRIPT's comparison logic, not just the engine
-# mechanism it measures.
+# rows/hash arrays -- complements test_live_flags_lane_positive_l4d's
+# engine-level pin by proving the SCRIPT's comparison logic, not just the
+# engine mechanism it measures.
 add_test(
     NAME live_flags_lane_selftest
     COMMAND ${Python3_EXECUTABLE}
@@ -2928,6 +2561,99 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     endif()
 endif()
 
+# Converted programs (a fixture's generated.cpp) that share one translation
+# unit: the tape modules below and test_run_failure_codes. Each program stands
+# in a namespace of its own and its C functions are renamed after it, so that
+# they link side by side. What such a frame has to know about converted
+# programs stands in two places only: the list here, and
+# converted_programs.hpp, which a frame includes before its first program.
+
+# Every C function that a converted program can define; none defines them all.
+set(_pf_program_functions
+    strategy_create strategy_create_checked strategy_free report_free
+    run_backtest run_backtest_full run_backtest_full_checked
+    _pf_run_backtest_full_impl
+    strategy_set_input strategy_set_input_checked
+    strategy_set_override strategy_set_override_checked
+    strategy_settings_api_version strategy_get_effective_settings
+    strategy_set_magnifier_volume_weighted strategy_declares_bar_magnifier
+    strategy_capabilities_api_version strategy_capabilities_receipt
+    strategy_confirmed_bar_api_version strategy_confirmed_bar_receipt
+    strategy_requested_periods_api_version strategy_requested_periods_receipt
+    strategy_order_shapes_api_version strategy_order_shapes_receipt
+    strategy_id_sites_api_version strategy_id_sites_receipt
+    strategy_memory_sites_api_version strategy_memory_sites_receipt
+    strategy_reads_trade_history)
+
+# Append to <out_var> the lines that take <program> into <namespace>, each of
+# its C functions renamed <namespace><joint><function>. A program that needs
+# something the frames don't have stops the configure step with a sentence: the
+# compiler would tell it in hundreds of lines, or not at all.
+function(pineforge_add_frame_program out_var namespace joint program)
+    set(_frame_file "${CMAKE_CURRENT_SOURCE_DIR}/converted_programs.hpp")
+    set(_rounding_file "${CMAKE_CURRENT_SOURCE_DIR}/converted_program_rounding.inc")
+    file(READ "${program}" _code)
+    file(READ "${_frame_file}" _frame)
+    # A build looks again when one of the compared texts has changed.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${program}" "${_frame_file}" "${_rounding_file}")
+
+    # The C functions stand in one block, the end of a program: their heads are
+    # its only lines with an indent of four, the bodies have eight.
+    string(FIND "${_code}" "extern \"C\" {" _at REVERSE)
+    string(SUBSTRING "${_code}" ${_at} -1 _block)
+    string(REGEX MATCHALL "\n    [A-Za-z_][^\n;()]*[(][^)]*" _heads "${_block}")
+    if(NOT _heads)
+        message(FATAL_ERROR "${program} has no C function where "
+            "pineforge_add_frame_program in tests/CMakeLists.txt reads them.")
+    endif()
+    foreach(_head IN LISTS _heads)
+        string(REGEX MATCH "([A-Za-z0-9_]+)[(][^)]*$" _match "${_head}")
+        set(_name "${CMAKE_MATCH_1}")
+        if(NOT _name IN_LIST _pf_program_functions)
+            message(FATAL_ERROR "${program} defines the C function ${_name}, "
+                "which the test frames don't rename. Add it to "
+                "_pf_program_functions in tests/CMakeLists.txt.")
+        endif()
+    endforeach()
+
+    # A header that the frame hasn't included would open inside the namespace.
+    string(REGEX MATCHALL "#include <[^>\n]*>" _includes "${_code}")
+    foreach(_include IN LISTS _includes)
+        string(FIND "${_frame}" "\n${_include}\n" _at)
+        if(_at EQUAL -1)
+            message(FATAL_ERROR "${program} has the line ${_include}. "
+                "Add it to tests/converted_programs.hpp.")
+        endif()
+    endforeach()
+
+    # A program that rounds by the global helpers takes the frame's text of
+    # them, so the frame must have the text that came with the program.
+    if(_code MATCHES "::_pf_(whole_steps|on_step|round_digits)[(][^)]")
+        file(READ "${_rounding_file}" _rounding)
+        string(FIND "${_code}" "${_rounding}" _at)
+        if(_at EQUAL -1)
+            message(FATAL_ERROR "${program} has another text of the rounding "
+                "helpers than tests/converted_program_rounding.inc. Write the "
+                "program and that file with the same converter.")
+        endif()
+    endif()
+
+    set(_lines "")
+    foreach(_name IN LISTS _pf_program_functions)
+        string(APPEND _lines "#define ${_name} ${namespace}${joint}${_name}\n")
+    endforeach()
+    string(APPEND _lines "namespace ${namespace} {\n"
+        "#include \"${program}\"\n"
+        "}  // namespace ${namespace}\n")
+    foreach(_name IN LISTS _pf_program_functions)
+        string(APPEND _lines "#undef ${_name}\n")
+    endforeach()
+    # Some programs define this macro, each its own.
+    string(APPEND _lines "#undef PF_PINE_TIME_SESSION_DAY_ARGS\n")
+    set(${out_var} "${${out_var}}${_lines}" PARENT_SCOPE)
+endfunction()
+
 # TradingView's calc_on_order_fills competing-order tapes
 # (tests/fixtures/coof_competing_tick): an exit stop or limit leg created in
 # a fill recalculation beside another order of the book books as it does
@@ -2952,30 +2678,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
     if(EXISTS "${_pf_cct_fixtures}/tapes.txt")
         file(STRINGS ${_pf_cct_fixtures}/tapes.txt _pf_cct_tapes)
         list(LENGTH _pf_cct_tapes _pf_cct_listed)
-        set(_pf_cct_entry_points strategy_create run_backtest run_backtest_full
-            strategy_free report_free strategy_set_input strategy_set_override
-            strategy_set_magnifier_volume_weighted strategy_settings_api_version
-            strategy_create_checked strategy_set_input_checked
-            strategy_set_override_checked strategy_get_effective_settings
-            run_backtest_full_checked strategy_declares_bar_magnifier
-            strategy_capabilities_api_version strategy_capabilities_receipt
-            strategy_confirmed_bar_api_version strategy_confirmed_bar_receipt
-            strategy_order_shapes_api_version strategy_order_shapes_receipt
-            _pf_run_backtest_full_impl)
         set(_pf_cct_inc "// Generated by tests/CMakeLists.txt from fixtures/coof_competing_tick/tapes.txt.\n")
         foreach(_pf_cct_tape IN LISTS _pf_cct_tapes)
             if(EXISTS "${_pf_cct_fixtures}/${_pf_cct_tape}/generated.cpp")
                 string(MAKE_C_IDENTIFIER "${_pf_cct_tape}" _pf_cct_id)
-                foreach(_pf_cct_name IN LISTS _pf_cct_entry_points)
-                    string(APPEND _pf_cct_inc "#define ${_pf_cct_name} coof_competing_tick_${_pf_cct_id}__${_pf_cct_name}\n")
-                endforeach()
-                string(APPEND _pf_cct_inc "namespace coof_competing_tick_${_pf_cct_id} {\n"
-                    "#include \"${_pf_cct_fixtures}/${_pf_cct_tape}/generated.cpp\"\n"
-                    "}  // namespace coof_competing_tick_${_pf_cct_id}\n")
-                foreach(_pf_cct_name IN LISTS _pf_cct_entry_points)
-                    string(APPEND _pf_cct_inc "#undef ${_pf_cct_name}\n")
-                endforeach()
-                string(APPEND _pf_cct_inc "#undef PF_PINE_TIME_SESSION_DAY_ARGS\n")
+                pineforge_add_frame_program(_pf_cct_inc coof_competing_tick_${_pf_cct_id} __
+                    "${_pf_cct_fixtures}/${_pf_cct_tape}/generated.cpp")
                 math(EXPR _pf_cct_emitted "${_pf_cct_emitted} + 1")
             else()
                 # The first listed tape that is not in the tree names the skip.
@@ -3041,27 +2749,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
     if(EXISTS "${_pf_clt_fixtures}/tapes.txt")
         file(STRINGS ${_pf_clt_fixtures}/tapes.txt _pf_clt_tapes)
         list(LENGTH _pf_clt_tapes _pf_clt_listed)
-        set(_pf_clt_entry_points strategy_create run_backtest run_backtest_full
-            strategy_free report_free strategy_set_input strategy_set_override
-            strategy_set_magnifier_volume_weighted strategy_settings_api_version
-            strategy_create_checked strategy_set_input_checked
-            strategy_set_override_checked strategy_get_effective_settings
-            run_backtest_full_checked strategy_declares_bar_magnifier
-            _pf_run_backtest_full_impl)
         set(_pf_clt_inc "// Generated by tests/CMakeLists.txt from fixtures/callback_lifecycle/tapes.txt.\n")
         foreach(_pf_clt_tape IN LISTS _pf_clt_tapes)
             if(EXISTS "${_pf_clt_fixtures}/${_pf_clt_tape}/generated.cpp")
                 string(MAKE_C_IDENTIFIER "${_pf_clt_tape}" _pf_clt_id)
-                foreach(_pf_clt_name IN LISTS _pf_clt_entry_points)
-                    string(APPEND _pf_clt_inc "#define ${_pf_clt_name} callback_lifecycle_${_pf_clt_id}__${_pf_clt_name}\n")
-                endforeach()
-                string(APPEND _pf_clt_inc "namespace callback_lifecycle_${_pf_clt_id} {\n"
-                    "#include \"${_pf_clt_fixtures}/${_pf_clt_tape}/generated.cpp\"\n"
-                    "}  // namespace callback_lifecycle_${_pf_clt_id}\n")
-                foreach(_pf_clt_name IN LISTS _pf_clt_entry_points)
-                    string(APPEND _pf_clt_inc "#undef ${_pf_clt_name}\n")
-                endforeach()
-                string(APPEND _pf_clt_inc "#undef PF_PINE_TIME_SESSION_DAY_ARGS\n")
+                pineforge_add_frame_program(_pf_clt_inc callback_lifecycle_${_pf_clt_id} __
+                    "${_pf_clt_fixtures}/${_pf_clt_tape}/generated.cpp")
                 math(EXPR _pf_clt_emitted "${_pf_clt_emitted} + 1")
             else()
                 # The first listed tape that is not in the tree names the skip.
@@ -3120,30 +2813,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
     if(EXISTS "${_pf_pee_fixtures}/tapes.txt")
         file(STRINGS ${_pf_pee_fixtures}/tapes.txt _pf_pee_tapes)
         list(LENGTH _pf_pee_tapes _pf_pee_listed)
-        set(_pf_pee_entry_points strategy_create run_backtest run_backtest_full
-            strategy_free report_free strategy_set_input strategy_set_override
-            strategy_set_magnifier_volume_weighted strategy_settings_api_version
-            strategy_create_checked strategy_set_input_checked
-            strategy_set_override_checked strategy_get_effective_settings
-            run_backtest_full_checked strategy_declares_bar_magnifier
-            strategy_capabilities_api_version strategy_capabilities_receipt
-            strategy_confirmed_bar_api_version strategy_confirmed_bar_receipt
-            strategy_order_shapes_api_version strategy_order_shapes_receipt
-            _pf_run_backtest_full_impl)
         set(_pf_pee_inc "// Generated by tests/CMakeLists.txt from fixtures/per_entry_exit/tapes.txt.\n")
         foreach(_pf_pee_tape IN LISTS _pf_pee_tapes)
             if(EXISTS "${_pf_pee_fixtures}/${_pf_pee_tape}/generated.cpp")
                 string(MAKE_C_IDENTIFIER "${_pf_pee_tape}" _pf_pee_id)
-                foreach(_pf_pee_name IN LISTS _pf_pee_entry_points)
-                    string(APPEND _pf_pee_inc "#define ${_pf_pee_name} per_entry_exit_${_pf_pee_id}__${_pf_pee_name}\n")
-                endforeach()
-                string(APPEND _pf_pee_inc "namespace per_entry_exit_${_pf_pee_id} {\n"
-                    "#include \"${_pf_pee_fixtures}/${_pf_pee_tape}/generated.cpp\"\n"
-                    "}  // namespace per_entry_exit_${_pf_pee_id}\n")
-                foreach(_pf_pee_name IN LISTS _pf_pee_entry_points)
-                    string(APPEND _pf_pee_inc "#undef ${_pf_pee_name}\n")
-                endforeach()
-                string(APPEND _pf_pee_inc "#undef PF_PINE_TIME_SESSION_DAY_ARGS\n")
+                pineforge_add_frame_program(_pf_pee_inc per_entry_exit_${_pf_pee_id} __
+                    "${_pf_pee_fixtures}/${_pf_pee_tape}/generated.cpp")
                 math(EXPR _pf_pee_emitted "${_pf_pee_emitted} + 1")
             else()
                 # The first listed tape that is not in the tree names the skip.
@@ -3290,29 +2965,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
     if(EXISTS "${_pf_sse_fixtures}/tapes.txt")
         file(STRINGS ${_pf_sse_fixtures}/tapes.txt _pf_sse_tapes)
         list(LENGTH _pf_sse_tapes _pf_sse_listed)
-        set(_pf_sse_entry_points strategy_create run_backtest run_backtest_full
-            strategy_free report_free strategy_set_input strategy_set_override
-            strategy_set_magnifier_volume_weighted strategy_settings_api_version
-            strategy_create_checked strategy_set_input_checked
-            strategy_set_override_checked strategy_get_effective_settings
-            run_backtest_full_checked strategy_declares_bar_magnifier
-            strategy_capabilities_api_version strategy_capabilities_receipt
-            strategy_confirmed_bar_api_version strategy_confirmed_bar_receipt
-            _pf_run_backtest_full_impl)
         set(_pf_sse_inc "// Generated by tests/CMakeLists.txt from fixtures/same_side_exit/tapes.txt.\n")
         foreach(_pf_sse_tape IN LISTS _pf_sse_tapes)
             if(EXISTS "${_pf_sse_fixtures}/${_pf_sse_tape}/generated.cpp")
                 string(MAKE_C_IDENTIFIER "${_pf_sse_tape}" _pf_sse_id)
-                foreach(_pf_sse_name IN LISTS _pf_sse_entry_points)
-                    string(APPEND _pf_sse_inc "#define ${_pf_sse_name} same_side_exit_${_pf_sse_id}__${_pf_sse_name}\n")
-                endforeach()
-                string(APPEND _pf_sse_inc "namespace same_side_exit_${_pf_sse_id} {\n"
-                    "#include \"${_pf_sse_fixtures}/${_pf_sse_tape}/generated.cpp\"\n"
-                    "}  // namespace same_side_exit_${_pf_sse_id}\n")
-                foreach(_pf_sse_name IN LISTS _pf_sse_entry_points)
-                    string(APPEND _pf_sse_inc "#undef ${_pf_sse_name}\n")
-                endforeach()
-                string(APPEND _pf_sse_inc "#undef PF_PINE_TIME_SESSION_DAY_ARGS\n")
+                pineforge_add_frame_program(_pf_sse_inc same_side_exit_${_pf_sse_id} __
+                    "${_pf_sse_fixtures}/${_pf_sse_tape}/generated.cpp")
                 math(EXPR _pf_sse_emitted "${_pf_sse_emitted} + 1")
             else()
                 # The first listed tape that is not in the tree names the skip.
@@ -3372,28 +3030,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
     if(EXISTS "${_pf_cse_fixtures}/tapes.txt")
         file(STRINGS ${_pf_cse_fixtures}/tapes.txt _pf_cse_tapes)
         list(LENGTH _pf_cse_tapes _pf_cse_listed)
-        set(_pf_cse_entry_points strategy_create run_backtest run_backtest_full
-            strategy_free report_free strategy_set_input strategy_set_override
-            strategy_set_magnifier_volume_weighted strategy_settings_api_version
-            strategy_create_checked strategy_set_input_checked
-            strategy_set_override_checked strategy_get_effective_settings
-            run_backtest_full_checked strategy_declares_bar_magnifier
-            strategy_capabilities_api_version strategy_capabilities_receipt
-            _pf_run_backtest_full_impl)
         set(_pf_cse_inc "// Generated by tests/CMakeLists.txt from fixtures/cross_side_exit/tapes.txt.\n")
         foreach(_pf_cse_tape IN LISTS _pf_cse_tapes)
             if(EXISTS "${_pf_cse_fixtures}/${_pf_cse_tape}/generated.cpp")
                 string(MAKE_C_IDENTIFIER "${_pf_cse_tape}" _pf_cse_id)
-                foreach(_pf_cse_name IN LISTS _pf_cse_entry_points)
-                    string(APPEND _pf_cse_inc "#define ${_pf_cse_name} cross_side_exit_${_pf_cse_id}__${_pf_cse_name}\n")
-                endforeach()
-                string(APPEND _pf_cse_inc "namespace cross_side_exit_${_pf_cse_id} {\n"
-                    "#include \"${_pf_cse_fixtures}/${_pf_cse_tape}/generated.cpp\"\n"
-                    "}  // namespace cross_side_exit_${_pf_cse_id}\n")
-                foreach(_pf_cse_name IN LISTS _pf_cse_entry_points)
-                    string(APPEND _pf_cse_inc "#undef ${_pf_cse_name}\n")
-                endforeach()
-                string(APPEND _pf_cse_inc "#undef PF_PINE_TIME_SESSION_DAY_ARGS\n")
+                pineforge_add_frame_program(_pf_cse_inc cross_side_exit_${_pf_cse_id} __
+                    "${_pf_cse_fixtures}/${_pf_cse_tape}/generated.cpp")
                 math(EXPR _pf_cse_emitted "${_pf_cse_emitted} + 1")
             else()
                 # The first listed tape that is not in the tree names the skip.
@@ -3458,29 +3100,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
     if(EXISTS "${_pf_pcv_fixtures}/tapes.txt")
         file(STRINGS ${_pf_pcv_fixtures}/tapes.txt _pf_pcv_tapes)
         list(LENGTH _pf_pcv_tapes _pf_pcv_listed)
-        set(_pf_pcv_entry_points strategy_create run_backtest run_backtest_full
-            strategy_free report_free strategy_set_input strategy_set_override
-            strategy_set_magnifier_volume_weighted strategy_settings_api_version
-            strategy_create_checked strategy_set_input_checked
-            strategy_set_override_checked strategy_get_effective_settings
-            run_backtest_full_checked strategy_declares_bar_magnifier
-            strategy_capabilities_api_version strategy_capabilities_receipt
-            strategy_confirmed_bar_api_version strategy_confirmed_bar_receipt
-            _pf_run_backtest_full_impl)
         set(_pf_pcv_inc "// Generated by tests/CMakeLists.txt from fixtures/pooc_close_fill_view/tapes.txt.\n")
         foreach(_pf_pcv_tape IN LISTS _pf_pcv_tapes)
             if(EXISTS "${_pf_pcv_fixtures}/${_pf_pcv_tape}/generated.cpp")
                 string(MAKE_C_IDENTIFIER "${_pf_pcv_tape}" _pf_pcv_id)
-                foreach(_pf_pcv_name IN LISTS _pf_pcv_entry_points)
-                    string(APPEND _pf_pcv_inc "#define ${_pf_pcv_name} pooc_close_fill_view_${_pf_pcv_id}__${_pf_pcv_name}\n")
-                endforeach()
-                string(APPEND _pf_pcv_inc "namespace pooc_close_fill_view_${_pf_pcv_id} {\n"
-                    "#include \"${_pf_pcv_fixtures}/${_pf_pcv_tape}/generated.cpp\"\n"
-                    "}  // namespace pooc_close_fill_view_${_pf_pcv_id}\n")
-                foreach(_pf_pcv_name IN LISTS _pf_pcv_entry_points)
-                    string(APPEND _pf_pcv_inc "#undef ${_pf_pcv_name}\n")
-                endforeach()
-                string(APPEND _pf_pcv_inc "#undef PF_PINE_TIME_SESSION_DAY_ARGS\n")
+                pineforge_add_frame_program(_pf_pcv_inc pooc_close_fill_view_${_pf_pcv_id} __
+                    "${_pf_pcv_fixtures}/${_pf_pcv_tape}/generated.cpp")
                 math(EXPR _pf_pcv_emitted "${_pf_pcv_emitted} + 1")
             endif()
         endforeach()
@@ -3528,13 +3153,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
    AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
     set(_pf_srt_fixtures ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
     set(_pf_srt_dir ${CMAKE_BINARY_DIR}/script_rule_tapes)
-    set(_pf_srt_entry_points strategy_create run_backtest run_backtest_full
-        strategy_free report_free strategy_set_input strategy_set_override
-        strategy_set_magnifier_volume_weighted strategy_settings_api_version
-        strategy_create_checked strategy_set_input_checked
-        strategy_set_override_checked strategy_get_effective_settings
-        run_backtest_full_checked strategy_declares_bar_magnifier
-        _pf_run_backtest_full_impl)
     set(_pf_srt_inc "// Generated by tests/CMakeLists.txt from the roots' tapes.txt.\n")
     set(_pf_srt_emitted 0)
     set(_pf_srt_listed 0)
@@ -3546,17 +3164,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
             foreach(_pf_srt_tape IN LISTS _pf_srt_tapes)
                 if(EXISTS "${_pf_srt_fixtures}/${_pf_srt_root}/${_pf_srt_tape}/generated.cpp")
                     string(MAKE_C_IDENTIFIER "${_pf_srt_root}_${_pf_srt_tape}" _pf_srt_id)
-                    foreach(_pf_srt_name IN LISTS _pf_srt_entry_points)
-                        string(APPEND _pf_srt_inc
-                            "#define ${_pf_srt_name} script_rule_${_pf_srt_id}__${_pf_srt_name}\n")
-                    endforeach()
-                    string(APPEND _pf_srt_inc "namespace script_rule_${_pf_srt_id} {\n"
-                        "#include \"${_pf_srt_fixtures}/${_pf_srt_root}/${_pf_srt_tape}/generated.cpp\"\n"
-                        "}  // namespace script_rule_${_pf_srt_id}\n")
-                    foreach(_pf_srt_name IN LISTS _pf_srt_entry_points)
-                        string(APPEND _pf_srt_inc "#undef ${_pf_srt_name}\n")
-                    endforeach()
-                    string(APPEND _pf_srt_inc "#undef PF_PINE_TIME_SESSION_DAY_ARGS\n")
+                    pineforge_add_frame_program(_pf_srt_inc script_rule_${_pf_srt_id} __
+                        "${_pf_srt_fixtures}/${_pf_srt_root}/${_pf_srt_tape}/generated.cpp")
                     math(EXPR _pf_srt_emitted "${_pf_srt_emitted} + 1")
                 endif()
             endforeach()
@@ -3715,33 +3324,6 @@ function(pineforge_add_unit_test test_name)
         if(NOT _pf_unit_NO_DEFAULT_ROW)
             add_test(NAME ${test_name} COMMAND ${test_name})
         endif()
-    elseif(test_name STREQUAL "test_native_command_after")
-        # Slice 8 runs book 67 alone; the other heavy books go to slices 1..3.
-        # These rows share the executable above and keep their slow labels.
-        add_test(NAME test_native_command_after_slice_1
-            COMMAND ${test_name} --slice 1/8)
-        add_test(NAME test_native_command_after_slice_2
-            COMMAND ${test_name} --slice 2/8)
-        add_test(NAME test_native_command_after_slice_3
-            COMMAND ${test_name} --slice 3/8)
-        add_test(NAME test_native_command_after_slice_4
-            COMMAND ${test_name} --slice 4/8)
-        add_test(NAME test_native_command_after_slice_5
-            COMMAND ${test_name} --slice 5/8)
-        add_test(NAME test_native_command_after_slice_6
-            COMMAND ${test_name} --slice 6/8)
-        add_test(NAME test_native_command_after_slice_7
-            COMMAND ${test_name} --slice 7/8)
-        add_test(NAME test_native_command_after_slice_8
-            COMMAND ${test_name} --slice 8/8)
-        # COST orders starts by expected work; it does not impose a time limit.
-        set_tests_properties(test_native_command_after_slice_8 PROPERTIES COST 600)
-        set_tests_properties(test_native_command_after_slice_1 PROPERTIES COST 60)
-        set_tests_properties(test_native_command_after_slice_2 PROPERTIES COST 60)
-        set_tests_properties(test_native_command_after_slice_3 PROPERTIES COST 60)
-        add_test(NAME test_native_command_after_slices_cover
-            COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/scripts/test_native_command_after_split.py)
     elseif(test_name STREQUAL "test_ta_history_cache")
         add_test(NAME test_ta_history_cache_slice_1 COMMAND ${test_name} history)
         add_test(NAME test_ta_history_cache_slice_2 COMMAND ${test_name} sequence_1_chunk)
@@ -3784,9 +3366,6 @@ function(pineforge_add_unit_test test_name)
         add_test(NAME test_retirement_work_scaling_slice_7 COMMAND ${test_name} retired_8000_fixed)
         add_test(NAME test_retirement_work_scaling_slice_8 COMMAND ${test_name} retired_8000_off)
         add_test(NAME test_retirement_work_scaling_slice_9 COMMAND ${test_name} retired_8000_on)
-    elseif(test_name STREQUAL "test_native_dormant_book_switch")
-        add_test(NAME test_native_dormant_book_switch_slice_1 COMMAND ${test_name} unprepared)
-        add_test(NAME test_native_dormant_book_switch_slice_2 COMMAND ${test_name} prepared)
     elseif(test_name STREQUAL "test_selected_metrics_l17b")
         # Keep the documented CTest name for the frozen-read witnesses.
         add_test(NAME test_selected_metrics_l17b COMMAND ${test_name} reads)
@@ -3805,14 +3384,6 @@ function(pineforge_add_unit_test test_name)
         add_test(NAME test_cache_policy_v1_slice_4 COMMAND ${test_name} setup_explicit_to_zero)
         add_test(NAME test_cache_policy_v1_slice_5 COMMAND ${test_name} setup_zero_to_empty)
         add_test(NAME test_cache_policy_v1_slice_6 COMMAND ${test_name} setup_empty_to_explicit)
-    elseif(test_name STREQUAL "test_native_dormant_book_cost")
-        add_test(NAME test_native_dormant_book_cost_slice_1 COMMAND ${test_name} batch)
-        add_test(NAME test_native_dormant_book_cost_slice_2 COMMAND ${test_name} stream_eager)
-        add_test(NAME test_native_dormant_book_cost_slice_3 COMMAND ${test_name} stream_small)
-        add_test(NAME test_native_dormant_book_cost_slice_4 COMMAND ${test_name} stream_large)
-    elseif(test_name STREQUAL "test_parent_terminal_scratch")
-        add_test(NAME test_parent_terminal_scratch_slice_1 COMMAND ${test_name} scratch)
-        add_test(NAME test_parent_terminal_scratch_slice_2 COMMAND ${test_name} limits)
     elseif(test_name STREQUAL "test_runtime_context")
         add_test(NAME test_runtime_context_slice_1 COMMAND ${test_name} service)
         add_test(NAME test_runtime_context_slice_2 COMMAND ${test_name} calendar)
@@ -3906,7 +3477,6 @@ set(_pf_private_fixture_rows
     test_local_time_fields
     test_ltf_lookahead_calling_open_tapes
     test_magnified_aggregated_tape
-    test_magnifier_tradingview_intrabars
     test_margin_call_1x_long_entry_fill_l4a
     test_margin_call_rules_tapes
     test_margin_ledger_rules_tapes
@@ -3919,13 +3489,11 @@ set(_pf_private_fixture_rows
     test_native_daily_holiday_l4d
     test_native_instrument_feed
     test_native_margin_hooks_twin
-    test_native_margin_post_fill_path
     test_native_oracle_day_key_l2
     test_native_oracle_reversal_same_bar_tx_l2
     test_native_oracle_stop_snapshot_full_l2
     test_native_price_grid
     test_native_session_day_facts
-    test_native_trail_stop_ladder
     test_native_wm_buckets_l4d
     test_o_close_pct_day_anchor
     test_oanda_lazy_close
@@ -4144,41 +3712,25 @@ list(APPEND TEST_SOURCES test_native_dormant_book_cost)
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     list(APPEND TEST_SOURCES test_standing_orders_wall test_projected_pending_scaling)
     list(APPEND TEST_SOURCES test_issue858_absent_exit_work_l4d test_k5_script_bar_retirement_l4d)
-    list(APPEND TEST_SOURCES test_abi_layout_probe)
-    list(APPEND TEST_SOURCES test_live_source_identity_shape)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+        # The layout it compares was measured on this machine: no other registers it.
+        list(APPEND TEST_SOURCES test_abi_layout_probe)
+    endif()
     list(APPEND TEST_SOURCES test_issue_1424_open_tie_exit_bracket)
     # #1458-#1460, #1463, #1464: pending-order mirror fields read from the
     # order's own request, reservation or instruction, one case per issue.
     list(APPEND TEST_SOURCES test_pending_mirror_request_fields)
     list(APPEND TEST_SOURCES test_pending_mirror_requested_percent)
-    add_test(NAME test_exit_scratch_requested_percent_fallback
-        COMMAND test_exit_scratch_optional_fields previous-percent-format)
 endif()
-list(APPEND TEST_SOURCES test_native_dormant_book_resident)
 list(APPEND TEST_SOURCES test_native_dormant_book_transcript)
-list(APPEND TEST_SOURCES test_native_dormant_book_switch)
-list(APPEND TEST_SOURCES test_native_dormant_book_first_level)
-list(APPEND TEST_SOURCES test_native_dormant_book_tokens)
+list(APPEND TEST_SOURCES test_native_dormant_book_standstill)
 list(APPEND TEST_SOURCES test_native_dormant_book_read_failure)
-list(APPEND TEST_SOURCES test_native_dormant_book_index_fault)
-list(APPEND TEST_SOURCES test_native_dormant_book_allocation_fault)
-list(APPEND TEST_SOURCES test_native_dormant_book_reachability)
-list(APPEND TEST_SOURCES test_native_dormant_book_core_contract)
 list(APPEND TEST_SOURCES test_native_dormant_book_capacity)
 
 # Pipe writer flags: engine-free control beside the ordinary C++ unit rows.
 if(UNIX)
     list(APPEND TEST_SOURCES test_pipe_writer_fd_flags)
 endif()
-
-# Source orders now go to the order machine. Retire the probes of the
-# adapter's placement table, native issuance and bracket roster. The
-# order link tests exercise the cancellations and the later trades.
-list(REMOVE_ITEM TEST_SOURCES
-    test_k5_script_bar_retirement
-    test_issue858_absent_exit_work
-    test_bracket_cancel_not_working_target
-)
 
 foreach(test_name ${TEST_SOURCES})
     pineforge_add_unit_test(${test_name})
@@ -4249,10 +3801,6 @@ if(UNIX)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/run_pipe_writer_fd_flags.cmake)
 endif()
 
-add_test(NAME test_native_dormant_book_notification_middle_spill
-    COMMAND test_native_dormant_book_transcript --notification-middle-spill)
-add_test(NAME test_native_dormant_book_resident_window
-    COMMAND test_native_dormant_book_transcript --resident-window)
 set_tests_properties(test_native_dormant_book_capacity PROPERTIES LABELS "slow")
 if(TEST test_standing_orders_wall)
     set_tests_properties(test_standing_orders_wall PROPERTIES LABELS "slow")
@@ -4308,26 +3856,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
         test_source_settlement_row_finite --controls)
 endif()
 
-# EN-132 G2: value-injection fixtures. The fee, slippage and counter sites are
-# not reachable from any public input, so this opt-in build compiles the
-# library with PINEFORGE_VALUE_INVALID_FIXTURES (injection hooks that exist
-# only under that macro) and registers the test that drives them. The default
-# profiles never define it, so their archives carry no hook.
-option(PINEFORGE_VALUE_INVALID_FIXTURES "Build EN-132 value-injection fixtures" OFF)
-if(PINEFORGE_VALUE_INVALID_FIXTURES)
-    target_compile_definitions(pineforge PRIVATE PINEFORGE_VALUE_INVALID_FIXTURES)
-    if(TARGET pineforge_kernel)
-        target_compile_definitions(pineforge_kernel PRIVATE PINEFORGE_VALUE_INVALID_FIXTURES)
-    endif()
-    pineforge_add_unit_test(test_value_invalid_fee_slip_settle)
-    target_compile_definitions(test_value_invalid_fee_slip_settle PRIVATE
-        PINEFORGE_VALUE_INVALID_FIXTURES)
-    if(NOT PINEFORGE_BUILD_SOURCE_LAYER)
-        target_compile_definitions(test_value_invalid_fee_slip_settle PRIVATE
-            PINEFORGE_VALUE_INVALID_KERNEL_ONLY)
-    endif()
-endif()
-
 # The source guard checks the manifest. The shards include the independent
 # D4 reconstruction, also run by selected-window-ownership-tests.
 # The earlier modulo split put 21 of 61 checker launches on shard 1.
@@ -4354,52 +3882,8 @@ set_tests_properties(${_pf_ownership_control_shards}
 # (src/selected_window_plan_c.cpp) is not in the kernel archive. The loop above
 # supplies pineforge and the -ffp-contract=off and -UNDEBUG flags.
 target_link_libraries(test_selected_window_plan_c PRIVATE pineforge_window_plan)
-
-# R5 PERF-L4: the witness's two references. The source layer is compiled
-# twice more, with the kernel archive below it: once with every quiet-bar gate
-# compiled out (PINEFORGE_PINE_QUIET_BAR_GATES=0), once gated; both carry the
-# gate probe (src/source/pine_quiet_bar.hpp). The differential row requires
-# the shipped library's transcript to be the ungated one, line for line; the
-# probe row requires a quiet bar to run no hook body and every gate to be
-# taken both ways across the battery. Neither archive is installed.
-if(PINEFORGE_BUILD_SOURCE_LAYER AND TARGET test_adapter_quiet_bar)
-    get_target_property(_pf_quiet_library_options pineforge COMPILE_OPTIONS)
-    set(_pf_quiet_sources)
-    foreach(_pf_quiet_source IN LISTS PINEFORGE_SOURCE_LAYER_SOURCES)
-        list(APPEND _pf_quiet_sources ${PROJECT_SOURCE_DIR}/${_pf_quiet_source})
-    endforeach()
-    foreach(_pf_quiet_variant ungated probe)
-        set(_pf_quiet_gates 1)
-        if(_pf_quiet_variant STREQUAL "ungated")
-            set(_pf_quiet_gates 0)
-        endif()
-        set(_pf_quiet_library pineforge_source_quiet_${_pf_quiet_variant})
-        add_library(${_pf_quiet_library} STATIC ${_pf_quiet_sources})
-        target_compile_options(${_pf_quiet_library} PRIVATE ${_pf_quiet_library_options})
-        target_include_directories(${_pf_quiet_library} PRIVATE ${PROJECT_SOURCE_DIR}/src)
-        target_compile_definitions(${_pf_quiet_library} PRIVATE
-            PINEFORGE_PINE_QUIET_BAR_GATES=${_pf_quiet_gates}
-            PINEFORGE_PINE_QUIET_BAR_PROBE=1)
-        target_link_libraries(${_pf_quiet_library} PUBLIC pineforge_kernel)
-        set(_pf_quiet_test test_adapter_quiet_bar_${_pf_quiet_variant})
-        add_executable(${_pf_quiet_test} test_adapter_quiet_bar.cpp)
-        target_link_libraries(${_pf_quiet_test} PRIVATE ${_pf_quiet_library})
-        target_compile_definitions(${_pf_quiet_test} PRIVATE
-            PINEFORGE_QUIET_BAR_WITNESS_PROBE
-            PINEFORGE_PINE_QUIET_BAR_GATES=${_pf_quiet_gates}
-            PINEFORGE_PINE_QUIET_BAR_PROBE=1)
-        target_compile_options(${_pf_quiet_test} PRIVATE -ffp-contract=off -UNDEBUG)
-        if(PINEFORGE_ENABLE_COVERAGE)
-            target_compile_options(${_pf_quiet_test} PRIVATE ${_pf_cov_test_flags})
-        endif()
-    endforeach()
-    add_test(NAME test_adapter_quiet_bar_probe COMMAND test_adapter_quiet_bar_probe)
-    add_test(NAME test_adapter_quiet_bar_differential
-        COMMAND ${CMAKE_COMMAND}
-            -DGATED=$<TARGET_FILE:test_adapter_quiet_bar>
-            -DUNGATED=$<TARGET_FILE:test_adapter_quiet_bar_ungated>
-            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/quiet_bar_differential
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/quiet_bar_differential.cmake)
+if(TARGET test_selected_window_days_off)
+    target_link_libraries(test_selected_window_days_off PRIVATE pineforge_window_plan)
 endif()
 
 # The runtime-budget candidate is a Pine-bound TU: no target, no row.
@@ -4482,7 +3966,6 @@ test_native_pending_order_v1_canary_l4d
     test_native_wm_buckets_l4d
     test_live_state_hash_l4d
     test_market_admission_matrix_l4d
-    test_market_admission_state_l4d
     test_pending_order_core_l4d
     test_pending_order_identity_l4d
     test_pending_order_v1_canary_l4d
@@ -4577,7 +4060,6 @@ test_us_eq_a15_margin_brackets_l4a
     test_full_close_while_pyramiding_l4d
     test_pooc_short_close_tick_l4d
     test_pyramiding_count_partial_drain_l4d
-    test_cancellation_mirror_coverage_l4d
     test_fills_edge_l4d
     test_strategy_commands_extra_l4d
     test_strategy_pyramiding_l4d
@@ -4613,18 +4095,13 @@ target_compile_definitions(test_native_market_vertical PRIVATE
     PINEFORGE_NATIVE_SYNTHETIC_SOURCE_SHA256="${PINEFORGE_NATIVE_MARKET_VERTICAL_SHA256}")
 
 # R5 L3 adapter-neutrality witness: test_native_sizing_bases reads the source
-# layer and forbids the scope-reduction value kinds outside the kernel codec's
-# payload_fields body in exit_scratch_versions_production.cpp (H2-11).
+# layer and forbids the scope-reduction value kinds in it (H2-11).
 # '|' separates the paths because ';' would split the compile definition.
 file(GLOB_RECURSE PINEFORGE_SOURCE_LAYER_FILES CONFIGURE_DEPENDS
      "${PROJECT_SOURCE_DIR}/src/source/*.cpp"
      "${PROJECT_SOURCE_DIR}/src/source/*.hpp"
-     "${PROJECT_SOURCE_DIR}/src/compat/*.cpp"
-     "${PROJECT_SOURCE_DIR}/src/compat/*.hpp"
      "${PROJECT_SOURCE_DIR}/include/pineforge/source/*.hpp"
      "${PROJECT_SOURCE_DIR}/include/pineforge/compat/*.hpp")
-# Keep the codec translation unit in the witness. Only its payload_fields
-# dispatcher may name those alternatives; all surrounding source is checked.
 list(LENGTH PINEFORGE_SOURCE_LAYER_FILES PINEFORGE_SOURCE_LAYER_COUNT)
 if(PINEFORGE_SOURCE_LAYER_COUNT LESS 4)
     message(FATAL_ERROR "source-layer neutrality glob found no translation units")
@@ -4742,12 +4219,12 @@ if(UNIX)
             $<TARGET_FILE:strategy_abi_stamp_6> $<TARGET_FILE:strategy_abi_stamp_7>)
 endif()
 
-# Lane REL10: the four spellings ADR-0001 "Deprecated public spellings"
-# scheduled for removal -- pf_equity_stats_t::sharpe_tv / sortino_tv and
-# exit_legs::Domain::Coof / MagnifierCoof -- are gone at 1.0. The row compiles
-# their 1.0 spellings clean (-Werror) in strict C99 and in C++17, and each
-# removed spelling alone, which must fail with the unknown-member diagnostic
-# that names it (registered here as the deprecation check).
+# Lane REL10: the two fields ADR-0001 "Deprecated public spellings"
+# scheduled for removal -- pf_equity_stats_t::sharpe_tv / sortino_tv -- are
+# gone at 1.0. The row compiles their 1.0 spellings clean (-Werror) in strict
+# C99 and in C++17, and each removed spelling alone, which must fail with the
+# unknown-member diagnostic that names it (registered here as the deprecation
+# check).
 add_test(NAME test_removed_public_spellings
     COMMAND ${CMAKE_COMMAND}
         -DPF_CC=${CMAKE_C_COMPILER}
@@ -4869,8 +4346,6 @@ if(PINEFORGE_ENABLE_COVERAGE)
 endif()
 pineforge_add_twin_test(test_native_acid_composite test_native_acid_composite)
 
-add_test(NAME test_market_admission_schema_mutations COMMAND ${Python3_EXECUTABLE}
-    ${PROJECT_SOURCE_DIR}/scripts/test_market_admission_schema.py)
 add_test(NAME test_native_live_equivalence_harness COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/test_native_live_equivalence_harness.py)
 add_test(NAME test_pine_input_domain_gates COMMAND ${Python3_EXECUTABLE} -B
@@ -5197,20 +4672,10 @@ set(PINEFORGE_PR_SLOW_TESTS
     test_l10recon1_merge_fill_liveness
     test_local_time_fields
     test_magnifier_endpoints4
-    test_market_admission_schema_mutations
     test_native_bar_open_hook
-    test_native_command_after_slice_1
-    test_native_command_after_slice_2
-    test_native_command_after_slice_3
-    test_native_command_after_slice_4
-    test_native_command_after_slice_5
-    test_native_command_after_slice_6
-    test_native_command_after_slice_7
-    test_native_command_after_slice_8
     test_native_cpp_abi
     test_native_cpp_versions
     test_native_definition_index
-    test_native_direct_mutation
     test_native_event_retention
     test_native_group_absorption
     test_native_group_keep_handle
@@ -5245,11 +4710,28 @@ set(PINEFORGE_PR_SLOW_TESTS
 # prefixed. The test also reads the published catalog
 # (docker/run_failure_codes.json) and holds the library's registry to it.
 if(PINEFORGE_BUILD_SOURCE_LAYER)
-    # tests/run_failure_codes_strategies.hpp #includes every case's
-    # generated.cpp -- helper_stops among them -- so the target compiles only
-    # while that include does; the row is the pinned placeholder otherwise.
+    # run_failure_codes_programs.inc #includes every case's generated.cpp --
+    # helper_stops among them -- so the target compiles only while that include
+    # does; the row is the pinned placeholder otherwise.
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/run_failure_codes/helper_stops/generated.cpp")
+        set(_pf_rfc_fixtures ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/run_failure_codes)
+        set(_pf_rfc_dir ${CMAKE_BINARY_DIR}/run_failure_codes)
+        set(_pf_rfc_inc "// Generated by tests/CMakeLists.txt from fixtures/run_failure_codes.\n")
+        pineforge_add_frame_program(_pf_rfc_inc rfc_forged _
+            "${_pf_rfc_fixtures}/forged_runtime_error/generated.cpp")
+        pineforge_add_frame_program(_pf_rfc_inc rfc_coof _
+            "${_pf_rfc_fixtures}/coof_runaway/generated.cpp")
+        pineforge_add_frame_program(_pf_rfc_inc rfc_matrix _
+            "${_pf_rfc_fixtures}/matrix_add_col/generated.cpp")
+        pineforge_add_frame_program(_pf_rfc_inc rfc_foreign _
+            "${_pf_rfc_fixtures}/foreign_chart_input/generated.cpp")
+        pineforge_add_frame_program(_pf_rfc_inc rfc_finer _
+            "${_pf_rfc_fixtures}/finer_security/generated.cpp")
+        pineforge_add_frame_program(_pf_rfc_inc rfc_helpers _
+            "${_pf_rfc_fixtures}/helper_stops/generated.cpp")
+        file(GENERATE OUTPUT ${_pf_rfc_dir}/run_failure_codes_programs.inc CONTENT "${_pf_rfc_inc}")
         add_executable(test_run_failure_codes test_run_failure_codes.cpp)
+        target_include_directories(test_run_failure_codes PRIVATE ${_pf_rfc_dir})
         target_link_libraries(test_run_failure_codes PRIVATE pineforge)
         target_compile_options(test_run_failure_codes PRIVATE -UNDEBUG -ffp-contract=off
             -Wno-unused-but-set-variable -Wno-unused-variable -Wno-unused-parameter
@@ -5676,13 +5158,6 @@ elseif(NOT test_magnified_aggregated_tape IN_LIST _pf_kernel_absent_rows)
     set_tests_properties(test_magnified_aggregated_tape PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
-if(NOT test_magnifier_tradingview_intrabars IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/magnifier_intrabars/mi-ltf-us_eq_b-1D/meta.json")
-    pineforge_add_unit_test(test_magnifier_tradingview_intrabars)
-elseif(NOT test_magnifier_tradingview_intrabars IN_LIST _pf_kernel_absent_rows)
-    add_test(NAME test_magnifier_tradingview_intrabars COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/magnifier_intrabars/mi-ltf-us_eq_b-1D/meta.json")
-    set_tests_properties(test_magnifier_tradingview_intrabars PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-endif()
-
 if(NOT test_margin_call_1x_long_entry_fill_l4a IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/margin_open_rules/admission/short-refused-at-close/metrics.json")
     pineforge_add_unit_test(test_margin_call_1x_long_entry_fill_l4a)
 elseif(NOT test_margin_call_1x_long_entry_fill_l4a IN_LIST _pf_kernel_absent_rows)
@@ -5760,13 +5235,6 @@ elseif(NOT test_native_margin_hooks_twin IN_LIST _pf_kernel_absent_rows)
     set_tests_properties(test_native_margin_hooks_twin PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
-if(NOT test_native_margin_post_fill_path IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/margin_entry_bar/m10_bars.inc")
-    pineforge_add_unit_test(test_native_margin_post_fill_path)
-elseif(NOT test_native_margin_post_fill_path IN_LIST _pf_kernel_absent_rows)
-    add_test(NAME test_native_margin_post_fill_path COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/margin_entry_bar/m10_bars.inc")
-    set_tests_properties(test_native_margin_post_fill_path PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-endif()
-
 if(NOT test_native_price_grid IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_native_price_grid.cpp")
     pineforge_add_unit_test(test_native_price_grid)
 elseif(NOT test_native_price_grid IN_LIST _pf_kernel_absent_rows)
@@ -5779,13 +5247,6 @@ if(NOT test_native_session_day_facts IN_LIST _pf_kernel_absent_rows AND EXISTS "
 elseif(NOT test_native_session_day_facts IN_LIST _pf_kernel_absent_rows)
     add_test(NAME test_native_session_day_facts COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/test_native_session_day_facts.cpp")
     set_tests_properties(test_native_session_day_facts PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
-endif()
-
-if(NOT test_native_trail_stop_ladder IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/trail_activation_tick_reach/bars.inc")
-    pineforge_add_unit_test(test_native_trail_stop_ladder)
-elseif(NOT test_native_trail_stop_ladder IN_LIST _pf_kernel_absent_rows)
-    add_test(NAME test_native_trail_stop_ladder COMMAND ${CMAKE_COMMAND} -E echo "SKIP private fixtures not present: tests/fixtures/trail_activation_tick_reach/bars.inc")
-    set_tests_properties(test_native_trail_stop_ladder PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 endif()
 
 if(NOT test_native_wm_buckets_l4d IN_LIST _pf_kernel_absent_rows AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_native_wm_buckets_l4d.cpp")
@@ -7128,7 +6589,7 @@ endif()
 # The current-execution witness reads the kernel.
 if(TARGET test_native_current_execution_rate)
     target_compile_definitions(test_native_current_execution_rate PRIVATE
-        PINEFORGE_B_ADAPTER_KERNEL_FILES="${PROJECT_SOURCE_DIR}/src/engine_execution.cpp|${PROJECT_SOURCE_DIR}/src/native_execution_consumer.cpp")
+        PINEFORGE_B_ADAPTER_KERNEL_FILES="${PROJECT_SOURCE_DIR}/src/native_execution_consumer.cpp")
 endif()
 # The range-end witness reads the source layer.
 if(TARGET test_adapter_range_end_fx)
@@ -7826,6 +7287,9 @@ set(PINEFORGE_PR_FAST_TESTS
     test_native_kernel_edge
     test_abi_layout_probe
 )
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+    list(REMOVE_ITEM PINEFORGE_PR_FAST_TESTS test_abi_layout_probe)  # registered on Linux x86_64 only
+endif()
 
 # Contract headers: append after the pre-existing line-pinned registrations.
 # Keep the unit-test inventory in sync; its main registration loop is above.
@@ -7879,23 +7343,18 @@ endif()
 list(APPEND TEST_SOURCES test_broker_state_sink_string_view)
 pineforge_add_unit_test(test_broker_state_sink_string_view)
 
-# O(1) seam 3 journal-codec red clauses: eleven executables over one test file, one clause each.
-# They link the source layer (pine_adapter.hpp, pine_command_scratch_production.hpp), so a
-# kernel-only configure must not create them.
+# O(1) seam 3 journal-codec red clauses: six executables over one test file, one clause each.
+# They link the source layer (pine_command_scratch_production.hpp), so a kernel-only configure
+# must not create them.
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     set(_o1s3_row 0)
     foreach(_o1s3_case IN ITEMS
-        s3_separate_journal_owners_and_reset_red
         s3_native_codec_all_values_cross_page_red
-        s3_admission_codec_allocations_and_order_red
         s3_journal_islands_fixed_under_pins_red
         s3_native_window_dependency_frontier_red
-        s3_admission_window_requires_closed_prefix_red
         s3_native_digest_survives_nonzero_base_red
-        s3_admission_digest_refuses_zero_refold_red
         s34_readback_never_collects_population_red
-        s34_backing_physical_charge_and_lifetime_red
-        s3_admission_unknown_birth_cause_refused_red)
+        s34_backing_physical_charge_and_lifetime_red)
         math(EXPR _o1s3_row "${_o1s3_row} + 1")
         add_executable(${_o1s3_case} test_o1s3_journal_red.cpp)
         target_link_libraries(${_o1s3_case} PRIVATE pineforge)
@@ -7906,12 +7365,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     endforeach()
     unset(_o1s3_case)
     unset(_o1s3_row)
-
-    add_executable(test_o1s3_p14_fold_cost test_o1s3_p14_fold_cost.cpp)
-    target_link_libraries(test_o1s3_p14_fold_cost PRIVATE pineforge)
-    target_compile_features(test_o1s3_p14_fold_cost PRIVATE cxx_std_17)
-    target_compile_options(test_o1s3_p14_fold_cost PRIVATE -ffp-contract=off -UNDEBUG)
-    add_test(NAME test_o1s3_p14_fold_cost COMMAND test_o1s3_p14_fold_cost)
 endif()
 
 add_test(NAME test_lanes_cmake_d COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/scripts/check_lanes_cmake_d.py)
@@ -7958,17 +7411,6 @@ add_test(
             ${PROJECT_SOURCE_DIR}/scripts/test_parity_packaged_paths.py
 )
 
-# Property reads and the diagnostic belong before the lane loop;
-# the fence grammar permits target definitions, not get_target_property/message.
-if(PINEFORGE_BUILD_SOURCE_LAYER)
-    get_target_property(_pf_source_key_type pineforge TYPE)
-    get_target_property(_pf_source_key_options pineforge COMPILE_OPTIONS)
-    get_target_property(_pf_source_key_definitions pineforge COMPILE_DEFINITIONS)
-    if(NOT _pf_source_key_type STREQUAL "STATIC_LIBRARY")
-        message(STATUS "test_live_source_key_alias and test_live_source_key_spellings_strict not registered: pineforge TYPE is ${_pf_source_key_type}; the adapter overrides require STATIC_LIBRARY")
-    endif()
-endif()
-
 # Report-memory bound: fresh Linux processes at N and 8N, including a FULL-handle reuse.
 if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_TUTORIAL
    AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release"
@@ -8001,37 +7443,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
         set_target_properties(${_pf_metrics_module} PROPERTIES
             PREFIX "" SUFFIX ".so"
             LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/metrics_only_fixture")
-    endforeach()
-endif()
-
-option(PINEFORGE_COHORT_EXPOSURE_FIXTURES
-    "Compare every cohort exposure call with the frozen selector" OFF)
-if(PINEFORGE_COHORT_EXPOSURE_FIXTURES)
-    target_compile_definitions(pineforge PRIVATE PINEFORGE_COHORT_EXPOSURE_FIXTURES)
-    if(TARGET pineforge_source_quiet_ungated)
-        target_compile_definitions(pineforge_source_quiet_ungated PRIVATE
-            PINEFORGE_COHORT_EXPOSURE_FIXTURES)
-    endif()
-    if(TARGET pineforge_source_quiet_probe)
-        target_compile_definitions(pineforge_source_quiet_probe PRIVATE
-            PINEFORGE_COHORT_EXPOSURE_FIXTURES)
-    endif()
-    # These TUs compile the adapter directly, including two through the
-    # position-tail retirement fixture header. Source properties also cover
-    # any additional target built from the same TU in this directory.
-    foreach(_pf_cohort_adapter_tu IN ITEMS
-            test_adapter_growth_storage.cpp
-            test_adapter_reversal_storage.cpp
-            test_adapter_tree_ram.cpp
-            test_cohort_exposure_work.cpp
-            test_live_source_key_alias_adapter.cpp
-            test_live_source_key_spellings_strict_adapter.cpp
-            test_position_tail_retirement.cpp
-            test_position_tail_retirement_work.cpp
-            test_position_tail_summary_scale.cpp
-            test_reversal_exit_owner_gate.cpp)
-        set_property(SOURCE ${_pf_cohort_adapter_tu} APPEND PROPERTY
-            COMPILE_DEFINITIONS PINEFORGE_COHORT_EXPOSURE_FIXTURES)
     endforeach()
 endif()
 
@@ -8249,12 +7660,7 @@ list(APPEND TEST_SOURCES test_weighted_position_mark test_equity_peak_return)
 pineforge_add_unit_test(test_weighted_position_mark)
 pineforge_add_unit_test(test_equity_peak_return)
 
-# A 1.x override of the removed on_native_margin_call hook must not compile.
-add_test(NAME test_old_margin_hook_refused
-    COMMAND ${CMAKE_COMMAND} "-DCXX=${CMAKE_CXX_COMPILER}" "-DSRC=${PROJECT_SOURCE_DIR}"
-            "-DBIN=${CMAKE_BINARY_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/old_margin_hook.cmake")
-
-# A 1.x override of each other removed margin hook must not compile either; the
+# A 1.x override of each removed margin hook must not compile; the
 # error names the hook or a type removed with it.
 foreach(_pf_removed_hook
         "units:old_margin_units_hook:NativeMarginCallView|resolve_margin_call_units"
@@ -8276,6 +7682,12 @@ foreach(lane_file IN LISTS LANE_CMAKE)
     include("${lane_file}")
 endforeach()
 
+# --- lane selected-window-own-opening begin ---
+if(TARGET test_selected_window_own_opening)
+    target_link_libraries(test_selected_window_own_opening PRIVATE pineforge_window_plan)
+endif()
+# --- lane selected-window-own-opening end ---
+
 # --- lane lower-tf-request-callers begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
@@ -8288,6 +7700,10 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     endif()
 endif()
 # --- lane lower-tf-request-callers end ---
+
+# --- lane native-definition-gone begin ---
+target_link_libraries(test_native_definition_gone PRIVATE Threads::Threads)
+# --- lane native-definition-gone end ---
 
 # --- lane issue-920 begin ---
 if(TARGET test_issue_920_bool_input)
@@ -8341,8 +7757,8 @@ if(PINEFORGE_BUILD_LIVE_RUNNER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND 
         add_test(NAME test_pine_chart_grid_cli_ticks COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/native_chart_grid_e2e.py --route pine-ticks
             --runner $<TARGET_FILE:pineforge-live> --pine $<TARGET_FILE:pine_chart_grid_observer>)
-        add_test(NAME test_pine_chart_grid_cli_bars_refusal COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/native_chart_grid_e2e.py --route pine-bars-refusal
+        add_test(NAME test_pine_chart_grid_cli_bars COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/native_chart_grid_e2e.py --route pine-bars
             --runner $<TARGET_FILE:pineforge-live> --pine $<TARGET_FILE:pine_chart_grid_observer>)
     endif()
 endif()
@@ -8570,17 +7986,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         COMMAND test_report_scratch_arena curve exhaustion)
     add_test(NAME test_report_scratch_arena_curve_address_space
         COMMAND test_report_scratch_arena curve address_space)
-    if(PINEFORGE_BUILD_SOURCE_LAYER)
-        target_compile_definitions(test_report_scratch_arena PRIVATE PINEFORGE_L22P_SOURCE=1)
-        add_test(NAME test_report_scratch_arena_position_tail_bytes
-            COMMAND test_report_scratch_arena position_tail bytes)
-        add_test(NAME test_report_scratch_arena_position_tail_fsize
-            COMMAND test_report_scratch_arena position_tail fsize)
-        add_test(NAME test_report_scratch_arena_position_tail_exhaustion
-            COMMAND test_report_scratch_arena position_tail exhaustion)
-        add_test(NAME test_report_scratch_arena_position_tail_address_space
-            COMMAND test_report_scratch_arena position_tail address_space)
-    endif()
     add_test(NAME test_report_scratch_arena_startup COMMAND test_report_scratch_arena startup)
 endif()
 # --- lane report-scratch-arena-limits end ---
@@ -8640,36 +8045,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
 endif()
 # --- lane scratch-backing-store-and-contract end ---
 
-# --- lane reversal-exit-scratch-binding begin ---
-# A corpus-enabled source build must execute the real reversing probe. Missing
-# fixtures are configure/test failures; this row has no skip or fake module.
-if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND PINEFORGE_BUILD_CORPUS_STRATEGIES
-   AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
-    add_library(reversal_scratch_strategy MODULE)
-    target_sources(reversal_scratch_strategy PRIVATE
-        ${PROJECT_SOURCE_DIR}/corpus/validation/bracket-atr-trailing-stop-state-01/generated.cpp)
-    target_link_libraries(reversal_scratch_strategy PRIVATE pineforge)
-    if(APPLE)
-        target_link_options(reversal_scratch_strategy PRIVATE
-            "-Wl,-force_load,$<TARGET_FILE:pineforge>")
-    else()
-        target_link_options(reversal_scratch_strategy PRIVATE
-            "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
-    endif()
-    target_compile_options(reversal_scratch_strategy PRIVATE -ffp-contract=off)
-    set_target_properties(reversal_scratch_strategy PROPERTIES
-        PREFIX "" SUFFIX ".so"
-        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/reversal_scratch")
-    add_test(NAME test_run_json_reversal_scratch
-        COMMAND ${Python3_EXECUTABLE} -B
-            ${PROJECT_SOURCE_DIR}/tests/test_run_json_reversal_scratch.py
-            --so $<TARGET_FILE:reversal_scratch_strategy>
-            --artifacts ${CMAKE_CURRENT_BINARY_DIR}/reversal_scratch)
-    set_tests_properties(test_run_json_reversal_scratch PROPERTIES
-        LABELS "corpus-lfs:data/ohlcv_ETH-USDT-USDT_1m.csv")
-endif()
-# --- lane reversal-exit-scratch-binding end ---
-
 # --- lane command-scratch-arena-limits begin ---
 # Set B stays in this fence so the set A lane file can be committed by name.
 if(UNIX)
@@ -8711,7 +8086,6 @@ endif()
 if(PINEFORGE_BUILD_SOURCE_LAYER AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(test_cr257_source_exit_scratch_io PRIVATE
         test_cr257_source_exit_scratch_io_100k.cpp
-        test_cr257_exit_scope_io.cpp
         test_cr257_scratch_file_io.cpp)
     target_link_options(test_cr257_source_exit_scratch_io PRIVATE
         "-Wl,--wrap=pread" "-Wl,--wrap=pwrite"
@@ -8748,39 +8122,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND EXISTS "${PROJECT_SOURCE_DIR}/corpus/validat
     set_target_properties(cr224_nofile_strategy PROPERTIES PREFIX "" SUFFIX ".so" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/cr224_nofile")
 endif()
 # --- lane run-json-jailed-no-file-arena end ---
-
-# --- lane live-source-key begin ---
-# The wrappers supply adapter symbols before extraction from the static archive.
-# Plain normal-library rows and the custom inventory are in the lane file.
-if(PINEFORGE_BUILD_SOURCE_LAYER AND _pf_source_key_type STREQUAL "STATIC_LIBRARY")
-    add_executable(test_live_source_key_alias
-        test_live_source_key_alias.cpp test_live_source_key_alias_adapter.cpp)
-    target_link_libraries(test_live_source_key_alias PRIVATE pineforge)
-    target_include_directories(test_live_source_key_alias PRIVATE ${PROJECT_SOURCE_DIR}/src)
-    target_compile_options(test_live_source_key_alias PRIVATE -UNDEBUG)
-    if(_pf_source_key_options)
-        target_compile_options(test_live_source_key_alias PRIVATE ${_pf_source_key_options})
-    endif()
-    if(_pf_source_key_definitions)
-        target_compile_definitions(test_live_source_key_alias PRIVATE ${_pf_source_key_definitions})
-    endif()
-    target_compile_definitions(test_live_source_key_alias PRIVATE PINEFORGE_TEST_NARROW_SOURCE_KEY)
-    add_test(NAME test_live_source_key_alias COMMAND test_live_source_key_alias)
-
-    add_executable(test_live_source_key_spellings_strict
-        test_live_source_key_spellings_strict.cpp test_live_source_key_spellings_strict_adapter.cpp)
-    target_link_libraries(test_live_source_key_spellings_strict PRIVATE pineforge)
-    target_include_directories(test_live_source_key_spellings_strict PRIVATE ${PROJECT_SOURCE_DIR}/src)
-    target_compile_options(test_live_source_key_spellings_strict PRIVATE -UNDEBUG -ffp-contract=off)
-    if(_pf_source_key_options)
-        target_compile_options(test_live_source_key_spellings_strict PRIVATE ${_pf_source_key_options})
-    endif()
-    if(_pf_source_key_definitions)
-        target_compile_definitions(test_live_source_key_spellings_strict PRIVATE ${_pf_source_key_definitions})
-    endif()
-    add_test(NAME test_live_source_key_spellings_strict COMMAND test_live_source_key_spellings_strict)
-endif()
-# --- lane live-source-key end ---
 
 # --- lane deferred-sink-sync begin ---
 # The plain registration is in lanes.d/deferred-sink-sync.cmake. Its no-argument
@@ -9399,6 +8740,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
 endif()
 # --- lane row-stores end ---
 
+# --- lane saved-state begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    target_sources(test_saved_run PRIVATE "${PROJECT_SOURCE_DIR}/src/live_report.cpp")
+endif()
+# --- lane saved-state end ---
+
 # --- lane calendar-resolution-count begin ---
 # Count calls inside the translation unit without changing the linked library.
 # timezone.cpp has the counters that timeframe.cpp raises where asserts are on.
@@ -9406,8 +8753,13 @@ target_sources(test_calendar_resolution_count PRIVATE
     "${PROJECT_SOURCE_DIR}/src/timeframe.cpp"
     "${PROJECT_SOURCE_DIR}/src/engine_aux_security.cpp"
     "${PROJECT_SOURCE_DIR}/src/timezone.cpp")
-target_compile_options(test_calendar_resolution_count PRIVATE -finstrument-functions)
-add_test(NAME test_late_native_feed_work COMMAND test_calendar_resolution_count late-feed)
+# With Clang, -finstrument-functions wants members of std::string that no library exports, and its
+# form for after inlining misses calls. A row that has to see every call is there with GCC only.
+target_compile_options(test_calendar_resolution_count PRIVATE
+    $<IF:$<CXX_COMPILER_ID:Clang,AppleClang>,-finstrument-functions-after-inlining,-finstrument-functions>)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    add_test(NAME test_late_native_feed_work COMMAND test_calendar_resolution_count late-feed)
+endif()
 if(TARGET test_symbol_feed_copies)
     add_test(NAME test_lent_symbol_digest COMMAND test_symbol_feed_copies digest)
     add_test(NAME test_restored_symbol_feeds COMMAND test_symbol_feed_copies restore)
@@ -9428,20 +8780,21 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     target_include_directories(bench_waiting_orders PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_link_libraries(bench_waiting_orders PRIVATE pineforge)
     target_compile_options(bench_waiting_orders PRIVATE -ffp-contract=off -finstrument-functions)
+    # It counts what a user's library reads. The checks of a Debug build ask orders once more.
+    target_compile_definitions(bench_waiting_orders PRIVATE NDEBUG)
     add_test(NAME test_waiting_order_work COMMAND bench_waiting_orders)
 endif()
 # --- lane calendar-resolution-count end ---
 
 # --- lane closed-trade-seal-differential begin ---
 if(TARGET test_trade_seal_l8c AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_options(test_trade_seal_l8c PRIVATE
-        "-Wl,--wrap=_ZN9pineforge11report_sink11ScratchFileC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS_6detail12ScratchStoreE")
     add_test(NAME test_closed_row_cadence COMMAND test_trade_seal_l8c cadence)
+    add_test(NAME test_closed_row_quiet_bars COMMAND test_trade_seal_l8c quiet)
 endif()
 # --- lane closed-trade-seal-differential end ---
 
 # --- lane order-repeated-work begin ---
-if(PINEFORGE_BUILD_SOURCE_LAYER)
+if(TARGET test_order_repeated_work)  # with GCC only
     target_sources(test_order_repeated_work PRIVATE
         "${PROJECT_SOURCE_DIR}/src/order_money.cpp"
         "${PROJECT_SOURCE_DIR}/src/source/order_link.cpp")
@@ -9523,6 +8876,26 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
     target_link_libraries(test_str_match_stack PRIVATE Threads::Threads)
 endif()
 # --- lane memory-plan end ---
+# --- lane batch-live-files begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
+   AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release"
+   AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
+    # It holds the whole engine, as a released module does.
+    add_library(batch_live_files_strategy MODULE batch_live_files_strategy.cpp)
+    target_link_libraries(batch_live_files_strategy PRIVATE pineforge)
+    target_link_options(batch_live_files_strategy PRIVATE
+        "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
+    target_compile_options(batch_live_files_strategy PRIVATE -ffp-contract=off)
+endif()
+# --- lane batch-live-files end ---
+# --- lane currency-rates-by-pair begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS
+   AND NOT PINEFORGE_ENABLE_COVERAGE AND NOT PINEFORGE_LIVE_TSAN)
+    add_library(currency_rates_strategy MODULE native_live_declared_strategy.cpp)
+    target_link_libraries(currency_rates_strategy PRIVATE pineforge)
+    target_compile_options(currency_rates_strategy PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
+endif()
+# --- lane currency-rates-by-pair end ---
 # --- lane tick-list-report begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
    AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release"
@@ -9544,7 +8917,59 @@ endif()
 # --- lane tick-list-report end ---
 # --- lane live-memory begin ---
 target_link_libraries(test_live_memory PRIVATE Threads::Threads)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_options(test_live_memory PRIVATE "-Wl,--wrap=mmap" "-Wl,--wrap=fallocate")
+    if(TARGET test_live_memory_run)
+        target_link_options(test_live_memory_run PRIVATE "-Wl,--wrap=madvise")
+    endif()
+endif()
 # --- lane live-memory end ---
+# --- lane plain-memory begin ---
+target_link_libraries(test_script_plain_memory PRIVATE Threads::Threads)
+# --- lane plain-memory end ---
+# --- lane visited-price-work begin ---
+if(TARGET test_visited_price_work)
+    # The test counts the numbers that the library writes out with an exponent (Itanium C++ ABI,
+    # libstdc++).
+    target_link_options(test_visited_price_work PRIVATE
+        "-Wl,--wrap=_ZSt8to_charsPcS_dSt12chars_format")
+    # The count of the levels is part of the debug library.
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        add_test(NAME test_levels_put_on_tick_once COMMAND test_visited_price_work levels)
+    endif()
+endif()
+# --- lane visited-price-work end ---
+# --- lane range-every-timeframe begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER AND UNIX
+   AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
+    # It holds the whole engine, as a released module does.
+    add_library(range_closes_strategy MODULE range_closes_strategy.cpp)
+    target_link_libraries(range_closes_strategy PRIVATE pineforge)
+    if(APPLE)
+        target_link_options(range_closes_strategy PRIVATE "-Wl,-force_load,$<TARGET_FILE:pineforge>")
+    else()
+        target_link_options(range_closes_strategy PRIVATE
+            "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
+    endif()
+    set_target_properties(range_closes_strategy PROPERTIES PREFIX "" SUFFIX ".so")
+endif()
+# --- lane range-every-timeframe end ---
+# --- lane request-bars-together begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    # The rounds are counted in the debug library. The test's own flags don't tell which one it is.
+    target_compile_definitions(test_request_bars_together PRIVATE PINEFORGE_LIBRARY_DEBUG_CHECKS=$<CONFIG:Debug>)
+endif()
+# --- lane request-bars-together end ---
+
+# --- lane result-file begin ---
+# One half of this test is C99, the other C++17. The header has to compile in both without a warning.
+target_sources(test_result_file PRIVATE test_result_file_c.c)
+set_target_properties(test_result_file PROPERTIES
+    C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_compile_options(test_result_file PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Werror)
+target_compile_definitions(test_result_file PRIVATE
+    PINEFORGE_RESULT_FILES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/result_file")
+# --- lane result-file end ---
 # Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))

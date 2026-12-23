@@ -23,12 +23,13 @@ struct Path {
 constexpr Path F{50, 53, -30, -20}, R{-50, -53, 30, 20};
 constexpr Path N{-50, -47, -70, -65}, P{-50, -53, -30, -35};
 
-enum Kind { ExitStop, PlainStop, PlainLimit, EntryStop, EntryLimit };
+enum Kind { ExitStop, PlainStop, PlainLimit, EntryStop, EntryLimit, PlainStopLimit };
 struct Row {
     const char* id;
     Side side;
     Kind kind;
     int level, fill;
+    int limit = 0; // of a stop-limit, whose level is its stop
 };
 using Rows = std::vector<Row>;
 
@@ -36,9 +37,7 @@ struct Scenario final : Host {
     const Rows& rows;
     Market grid{1, tick};
     Account account{grid, {1'000'000, 1, 0, 0}};
-    pine::orders::Desk desk{grid, [](const std::string&, std::size_t, std::size_t) {
-        return std::size_t{0};
-    }, &account};
+    pine::orders::Desk desk{grid, &account};
     Run run{desk, {}, *this};
     int calculations = 0;
     std::map<std::string, std::vector<double>> fills;
@@ -61,7 +60,9 @@ struct Scenario final : Host {
                 }
             }
             const bool limit = row.kind == PlainLimit || row.kind == EntryLimit;
-            const Price price{limit ? Price::Limit : Price::Stop, level};
+            const Price price = row.kind == PlainStopLimit
+                ? Price{Price::StopLimit, level, row.limit * tick}
+                : Price{limit ? Price::Limit : Price::Stop, level};
             if (row.kind == EntryStop || row.kind == EntryLimit)
                 desk.entry(call, row.side, 1, cap, price);
             else
@@ -181,6 +182,31 @@ void waiting_orders() {
     check("18", {P}, {{"B", buy, ExitStop, -40, -40}});
 }
 
+// The stop of a stop-limit is one of the stops. A second smaller bar leads the price back, so that each
+// one that has been armed at the end of the way fills at its own limit.
+void stop_limits() {
+    // A hides B. Neither fills on the fall, and both do on the way back.
+    // measured, case 19
+    check("19", {F, {-20, -22, 5, 3}}, {
+        {"A", sell, PlainStopLimit, 0, -2, -2}, {"B", sell, PlainStopLimit, -5, -7, -7},
+    });
+    // C hides D. Neither fills on the rise (measured); the way back is derived.
+    // case 20
+    check("20", {R, {20, 22, -5, -3}}, {
+        {"C", buy, PlainStopLimit, 0, 2, 2}, {"D", buy, PlainStopLimit, 5, 7, 7},
+    });
+    // The stop-limit C hides the stop B3, which fills at the high.
+    // Derived, not measured
+    check("D3", {R, {20, 22, -5, -3}}, {
+        {"C", buy, PlainStopLimit, 0, 2, 2}, {"B3", buy, ExitStop, 3, 30},
+    });
+    // The stop S0 hides the stop-limit B. S0 fills at the low.
+    // Derived, not measured
+    check("D4", {F, {-20, -22, 5, 3}}, {
+        {"S0", sell, ExitStop, 0, -30}, {"B", sell, PlainStopLimit, -5, -7, -7},
+    });
+}
+
 void derived_hidden_limits() {
     // S0 and L0 hide both kinds. S0 fills at the low; L0 and Lm5 keep their levels.
     // Derived, not measured
@@ -203,6 +229,7 @@ void derived_hidden_limits() {
 int main() {
     chart_and_smaller_bars();
     waiting_orders();
+    stop_limits();
     derived_hidden_limits();
     return failures ? 1 : 0;
 }

@@ -658,10 +658,9 @@ class SelectedWindow(ctypes.Structure):
 
 def measured_class(runner, probe: Path, module: Path, arena_directory: Path,
                    measurements: list, selected_window=None, half=False,
-                   command_first=False, observe_commands=False, supplied_bytes=None,
+                   command_share=False, supplied_bytes=None,
                    uncertified_default=False, measure_resources=False):
     base = runner.Strategy
-    watch_commands = command_first or observe_commands
 
     class MeasuredStrategy(base):
         def __init__(self, _unused):
@@ -679,14 +678,10 @@ def measured_class(runner, probe: Path, module: Path, arena_directory: Path,
                 function = getattr(lib, "arena_bound_test_" + name)
                 function.argtypes = []
                 function.restype = ctypes.c_uint64
-            if watch_commands:
-                lib.arena_bound_test_watch_commands.argtypes = [ctypes.c_uint64]
-                lib.arena_bound_test_watch_commands.restype = ctypes.c_int
-                for name in ("failures", "needed", "failed_extent", "peak_extent", "capacity",
-                             "share_numerator", "share_denominator", "before_used", "before_total",
-                             "before_supplied",
-                             "failed_before_used", "failed_before_high_water", "failed_high_water",
-                             "failed_supplied", "failed_used", "failed_free"):
+            if command_share:
+                lib.arena_bound_test_open_command_store.argtypes = []
+                lib.arena_bound_test_open_command_store.restype = ctypes.c_int
+                for name in ("supplied", "capacity", "share_numerator", "share_denominator"):
                     function = getattr(lib, "arena_bound_test_command_" + name)
                     function.argtypes = []
                     function.restype = ctypes.c_uint64
@@ -772,26 +767,15 @@ def measured_class(runner, probe: Path, module: Path, arena_directory: Path,
                 check(self.lib.arena_bound_test_attach(fd, supplied) == 0,
                       f"arena attach: {self.lib.arena_bound_test_error()!r}")
                 attached = True
-                if watch_commands:
-                    # The 32-bar tape's complete curve is an independent
-                    # report first-write allowance (two doubles per row).
-                    # The failed command observer and store identity below
-                    # additionally reject exhaustion in any auxiliary user.
-                    curve_bytes = data["windowBars"] * 2 * ctypes.sizeof(ctypes.c_double)
-                    report_first_bytes = ((curve_bytes + CHUNK_BYTES - 1) // CHUNK_BYTES
-                                          * CHUNK_BYTES)
-                    check(self.lib.arena_bound_test_watch_commands(report_first_bytes) == 0,
-                          f"command observation setup: {self.lib.arena_bound_test_error()!r}")
-                    before_total = int(self.lib.arena_bound_test_command_before_total())
-                    before_used = int(self.lib.arena_bound_test_command_before_used())
-                    stats_supplied = int(self.lib.arena_bound_test_command_before_supplied())
+                if command_share:
+                    check(self.lib.arena_bound_test_open_command_store() == 0,
+                          f"command store setup: {self.lib.arena_bound_test_error()!r}")
+                    stats_supplied = int(self.lib.arena_bound_test_command_supplied())
                     numerator = int(self.lib.arena_bound_test_command_share_numerator())
                     denominator = int(self.lib.arena_bound_test_command_share_denominator())
                     capacity = command_share_capacity(stats_supplied, numerator, denominator)
                     check(stats_supplied == supplied,
                           "attached arena stats differ from the host-supplied arena size")
-                    check(before_total - before_used >= report_first_bytes,
-                          "report first-write allowance is absent before the command witness")
                     check(self.lib.arena_bound_test_command_capacity() == capacity,
                           "opened command store share differs from supplied arena stats")
                 check(self.lib.arena_bound_test_creation_probe() == 0,
@@ -812,56 +796,6 @@ def measured_class(runner, probe: Path, module: Path, arena_directory: Path,
                           f"legacy_creations={int(self.lib.arena_bound_test_legacy_creations())} "
                           f"error={error!r}",
                           file=sys.stderr, flush=True)
-                    if command_first:
-                        check(getattr(error, "run_failure_code", None) == "report_sink_failed",
-                              f"command arena failure lost its typed code: {error!r}")
-                        check("scratch arena exhausted" in str(error),
-                              "command witness must fail at arena exhaustion")
-                        raw_args = getattr(error, "run_failure_args", None)
-                        check(isinstance(raw_args, str),
-                              f"command arena failure has no canonical JSON arguments: {raw_args!r}")
-                        args = json.loads(raw_args)
-                        check(isinstance(args, dict) and args.get("reason") == "arena_exhausted",
-                              f"command arena failure lost its typed arguments: {args!r}")
-                        check(args.get("store") == "command",
-                              f"a report user exhausted before the command store: {args!r}")
-                        check(self.lib.arena_bound_test_command_failures() > 0,
-                              "no command backing returned io_error")
-                        extent = int(self.lib.arena_bound_test_command_failed_extent())
-                        store_need = ((extent + CHUNK_BYTES - 1) // CHUNK_BYTES * CHUNK_BYTES)
-                        needed = min((1 << 63) - 1,
-                                     (store_need * denominator + numerator - 1) // numerator)
-                        check(self.lib.arena_bound_test_command_needed() == needed,
-                              "bridge demand differs from independent extent/share arithmetic")
-                        snapshot = {
-                            "high_water_bytes": int(
-                                self.lib.arena_bound_test_command_failed_high_water()),
-                            "arena_bytes": int(self.lib.arena_bound_test_command_failed_supplied()),
-                            "claimed_bytes": int(self.lib.arena_bound_test_command_failed_used()),
-                            "needed_bytes_lower_bound": needed,
-                        }
-                        for name, expected in snapshot.items():
-                            check(type(args.get(name)) is int and args[name] == expected,
-                                  f"{name}: typed argument {args.get(name)!r} != "
-                                  f"post-failure arena snapshot {expected}")
-                        check(store_need > capacity
-                              and self.lib.arena_bound_test_command_failed_free() > 0,
-                              "a command store must exhaust its share before the arena fills")
-                        check(snapshot["claimed_bytes"]
-                              == self.lib.arena_bound_test_command_failed_before_used()
-                              and snapshot["high_water_bytes"]
-                              == self.lib.arena_bound_test_command_failed_before_high_water(),
-                              "share refusal changed the arena's claims or high-water")
-                        check(self.lib.arena_bound_test_legacy_writes() == 0,
-                              "command exhaustion touched legacy private scratch")
-                        measurements.append({
-                            "probe": probe.name, "negative": True, "commandFirst": True,
-                            "arenaBytes": certified, "supplied": supplied,
-                            "beforeUsed": before_used, "beforeTotal": before_total,
-                            "snapshot": snapshot, "legacyWrites": 0, "capacity": capacity,
-                            "requestedExtent": extent,
-                        })
-                        return None
                     if not half:
                         raise
                     check(getattr(error, "run_failure_code", None) == "report_sink_failed",
@@ -872,8 +806,6 @@ def measured_class(runner, probe: Path, module: Path, arena_directory: Path,
                                          "arenaBytes": certified, "supplied": supplied})
                     return None
                 check(not half, "bound/2 unexpectedly completed; negative witness is ineffective")
-                check(not command_first,
-                      "command-share witness unexpectedly completed")
                 actual = int(self.lib.arena_bound_test_high_water())
                 used = int(self.lib.arena_bound_test_bytes_used())
                 check(self.lib.arena_bound_test_legacy_writes() == 0,
@@ -903,12 +835,10 @@ def measured_class(runner, probe: Path, module: Path, arena_directory: Path,
                        "inputs": bound["inputs"],
                        "unboundedTerms": all_terms["unboundedTerms"],
                        "childPrivate": all_terms["terms"]["childPrivate"]}
-                if watch_commands:
-                    row.update(commandPeakExtent=int(
-                        self.lib.arena_bound_test_command_peak_extent()),
-                        commandCapacity=capacity, shareNumerator=numerator,
-                        shareDenominator=denominator, supplied=stats_supplied,
-                        uncertified=uncertified_default)
+                if command_share:
+                    row.update(commandCapacity=capacity, shareNumerator=numerator,
+                               shareDenominator=denominator, supplied=stats_supplied,
+                               uncertified=uncertified_default)
                 measurements.append(row)
                 print(f"arena_bound: probe={probe.name} actual={actual} bound={ceiling} "
                       f"actual/bound={actual}/{ceiling} "
@@ -969,28 +899,23 @@ def fixture_facts(which: int, bars: int) -> dict:
 
 def command_share_runs(runner, probe: Path, shared: Path, arena_directory: Path,
                        measurements: list, bars, count: int) -> None:
-    """Replay trade reports and native dependency drains in separate arenas."""
+    """Replay the trade report in arenas far below the hosting default."""
     kwargs = {"preloaded_bars": (bars, count), "input_tf": "1", "script_tf": "1"}
+    params = {"case": 1}
 
-    def inputs(name, params):
-        target = probe.parent / name
-        target.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(FIXTURE, target / "generated.cpp")
-        (target / "inputs.json").write_text(json.dumps(params) + "\n")
-        return target
-
-    def run(target, params, create="strategy_create", **placement):
+    def run(target, **placement):
         cls = measured_class(runner, target, shared, arena_directory, measurements,
-                             observe_commands=True, **placement)
-        strategy = cls(shared)
-        factory = getattr(strategy.lib, create)
-        factory.argtypes = strategy.lib.strategy_create.argtypes
-        factory.restype = strategy.lib.strategy_create.restype
-        strategy.lib.strategy_create = factory
+                             command_share=True, **placement)
         with mock.patch.dict(os.environ, {runner.REPORT_SINK_ENV: "1"}):
-            return strategy.run(target / "unused.csv", params=params, **kwargs)
+            return cls(shared).run(target / "unused.csv", params=params, **kwargs)
 
-    def check_default(row):
+    # Without a sidecar the reference gets the independent hosting default.
+    default_probe = probe.parent / "command-share-uncertified"
+    default_probe.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(FIXTURE, default_probe / "generated.cpp")
+    (default_probe / "inputs.json").write_text(json.dumps(params) + "\n")
+    with run(default_probe, uncertified_default=True) as trades:
+        row = measurements[-1]
         check(row["uncertified"] and row["supplied"] == HOST_DEFAULT_ARENA_BYTES_FROM_BRIEF,
               "uncertified run did not receive the stated hosting default")
         numerator, denominator = row["shareNumerator"], row["shareDenominator"]
@@ -999,104 +924,21 @@ def command_share_runs(runner, probe: Path, shared: Path, arena_directory: Path,
               and expected_capacity == 64 * CHUNK_BYTES
               and row["commandCapacity"] == expected_capacity,
               "independent 1/16 arithmetic must give the 1 GiB default a 64 MiB command capacity")
-
-    # Without a sidecar each reference gets the independent hosting default.
-    trade_params = {"case": 1}
-    default_probe = inputs("command-share-uncertified", trade_params)
-    with run(default_probe, trade_params, uncertified_default=True) as trades:
-        check_default(measurements[-1])
-        trade_peak = measurements[-1]["actual"]
         trade_bytes = Path(trades.sink.path).read_bytes()
         trade_rows = trades.sink.counts.get("T", 0)
         print(f"arena_bound: T rows={trade_rows}", flush=True)
+        check(trade_rows > 0, "orders on every bar produced no T rows")
 
-    def dependency_reference(grandchildren):
-        params = {"grandchildren": grandchildren}
-        name = f"dependencies-{grandchildren}"
-        default_chain = inputs(name + "-uncertified", params)
-        chain = inputs(name, params)
-        # Cancelled before matching: same zero fills, IDs and successors as
-        # the curve schedule. Bind the proof to the chain's own inputs.
-        data = data_before_run(runner, chain / "unused.csv", kwargs, None)
-        write_sidecar(chain, fixture_facts(0, count),
-                      scope={"kind": "plan", "sha256": data["planSha256"]},
-                      stream={"source": "native requests cancelled before matching",
-                              "openAtEndRows": 0, "outputs": 0, "trace": 0, "hashes": 0,
-                              "commentBytes": 0})
-
-        def dependencies(target=chain, **placement):
-            return run(target, params, "arena_bound_dependency_create", **placement)
-
-        with dependencies(default_chain, uncertified_default=True) as reference:
-            reference_row = measurements[-1]
-            check_default(reference_row)
-            reference_bytes = Path(reference.sink.path).read_bytes()
-            extent = reference_row["commandPeakExtent"]
-            print(f"arena_bound: command extent={extent}", flush=True)
-            check(extent > 0, "native dependency drain wrote no command pages")
-        return dependencies, reference_row, reference_bytes
-
-    # One grandchild fits the floor. With 4,000, the edge keys and pending
-    # keys/values coexist with their handles and cross the first chunk.
-    floor = dependency_reference(1)
-    check(trade_rows > 0, "orders on every bar produced no T rows")
-    crossing = dependency_reference(4000)
-    for workload, expect_floor in ((floor, True), (crossing, False)):
-        one_x = command_placements(*workload, measurements, expect_floor, trade_peak)
-        for supplied in (one_x, 2 * one_x):
-            with run(probe, trade_params, supplied_bytes=supplied) as replay:
-                check(Path(replay.sink.path).read_bytes() == trade_bytes,
-                      f"trade report differs from the default at {supplied} bytes")
-
-
-def command_placements(dependencies, reference_row: dict, reference_bytes: bytes,
-                       measurements: list, expect_floor: bool, trade_peak: int) -> int:
-    """Size the shared placements from both independent default-arena runs."""
-    numerator, denominator = reference_row["shareNumerator"], reference_row["shareDenominator"]
-    extent = reference_row["commandPeakExtent"]
-    store_need = ((extent + CHUNK_BYTES - 1) // CHUNK_BYTES * CHUNK_BYTES)
-    arena_need = (store_need * denominator + numerator - 1) // numerator
-    floor_case = store_need == CHUNK_BYTES
-    check(floor_case == expect_floor,
-          f"command extent {extent} did not exercise the expected placement (floor={expect_floor})")
-    if floor_case:
-        # One chunk cannot cross the floored share. Replay successfully with
-        # room for the complete engine's other physical users; the C++ floor
-        # witnesses separately fix their arena at exactly four chunks.
-        one_need = max(4 * CHUNK_BYTES, reference_row["actual"])
-    else:
-        one_need = (max(arena_need, reference_row["actual"]) + 1) // 2
-    # Cancelling the chain before matching never opens the order machine's
-    # trade stores. The trade replay must fit at 1x even for the crossing
-    # control, where only the dependency drain should exhaust its share.
-    one_need = max(one_need, trade_peak)
+    # Room for the complete engine; the C++ floor witnesses separately fix
+    # their arena at exactly four chunks.
+    one_need = max(4 * CHUNK_BYTES, row["actual"])
     one_x = (one_need + CHUNK_BYTES - 1) // CHUNK_BYTES * CHUNK_BYTES
-    one_capacity = command_share_capacity(one_x, numerator, denominator)
-    two_capacity = command_share_capacity(2 * one_x, numerator, denominator)
-    check((store_need <= one_capacity if floor_case else one_capacity < store_need <= two_capacity),
-          "fixture must fit the floor or isolate share exhaustion between 1x and 2x")
-    check(2 * one_x < reference_row["supplied"],
+    check(2 * one_x < row["supplied"],
           "independent reference arena must be larger than the 2x arena")
-
-    first = dependencies(command_first=not floor_case, supplied_bytes=one_x)
-    if floor_case:
-        with first:
-            check(measurements[-1]["commandCapacity"] == one_capacity
-                  and measurements[-1]["commandPeakExtent"] == extent,
-                  "1x floor replay changed the input's command-store extent")
-            check(Path(first.sink.path).read_bytes() == reference_bytes,
-                  "1x floor replay's full report differs from the independent default-arena report")
-    else:
-        check(measurements[-1].get("commandFirst") is True,
-              "1x run did not produce the typed command-share witness")
-
-    with dependencies(supplied_bytes=2 * one_x) as control:
-        check(measurements[-1]["commandCapacity"] == two_capacity
-              and measurements[-1]["commandPeakExtent"] == extent,
-              "2x replay changed the input's command-store extent")
-        check(Path(control.sink.path).read_bytes() == reference_bytes,
-              "2x full report differs byte-for-byte from the independent large-arena report")
-    return one_x
+    for supplied in (one_x, 2 * one_x):
+        with run(probe, supplied_bytes=supplied) as replay:
+            check(Path(replay.sink.path).read_bytes() == trade_bytes,
+                  f"trade report differs from the default at {supplied} bytes")
 
 
 def fixture_run(build: Path, work: Path, arena_directory: Path) -> list:

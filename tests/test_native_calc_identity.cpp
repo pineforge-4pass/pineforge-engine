@@ -70,7 +70,9 @@ int failures = 0;
 // the continuation added the declared tick, move and scale; the trade row
 // count did not move.
 // expectation corrected: continuation hash only; the trade row count holds.
-constexpr std::uint64_t kBaseContinuationHash = 1338051831669452914ULL;
+// expectation corrected: 1338051831669452914 -> 5017743511587920519, because
+// a run that rounds no money says so in its identity; the trade row count holds.
+constexpr std::uint64_t kBaseContinuationHash = 5017743511587920519ULL;
 constexpr std::size_t kBaseTradeRows = 1;
 
 class Host final : public NativeStrategyHost {

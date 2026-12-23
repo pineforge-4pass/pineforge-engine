@@ -34,41 +34,89 @@ fee reduces the pnl only).
 | `num_wins` / `num_losses` | Trades with `pnl > 0` / `pnl < 0` | — |
 | `num_even` | Trades with `pnl == 0.0` exactly; break both streaks, excluded from win/loss averages | — |
 | `percent_profitable` | `100 · num_wins / num_trades` | no trades |
-| `net_profit` | Σ closed pnl less paid entry fees on open lots | — |
+| `net_profit` | Σ pnl (account currency, net of commission), added up trade by trade; with `NativeRunSpec::ten_digit_money`, and in every Pine strategy, `gross_profit − gross_loss`, which can end in another last digit | — |
 | `net_profit_pct` | `net_profit / initial_capital · 100` | capital ≤ 0 |
 | `gross_profit` (+`_pct`) | Σ winning pnl; pct of initial capital | capital <= 0 (pct) |
-| `gross_loss` (+`_pct`) | Σ \|closed losing pnl\| plus open entry fees; pct of initial capital | capital <= 0 (pct) |
+| `gross_loss` (+`_pct`) | Σ \|losing pnl\|, a positive magnitude; pct of initial capital | capital <= 0 (pct) |
 | `profit_factor` | `gross_profit / gross_loss` | zero gross loss |
 | `avg_trade` (+`_pct`) | `net_profit / num_trades`; pct = mean `pnl_pct` | no trades |
 | `avg_win` (+`_pct`) | `gross_profit / num_wins`; pct = mean `pnl_pct` of trades that made money | no wins |
 | `avg_loss` (+`_pct`) | Mean absolute closed loss; pct = minus the mean `pnl_pct` of trades that lost money, which can give a negative average at negative cost | no losses |
-| `ratio_avg_win_avg_loss` | Average win divided by average loss; zero with losses but no wins | no positive average loss |
+| `ratio_avg_win_avg_loss` | `avg_win / avg_loss` | either side empty, or no positive average loss |
 | `largest_win` (+`_pct`) | Largest gain in money; `_pct` = largest positive `pnl_pct` among all closed trades in the block | no money gain; for `_pct`, no positive return |
 | `largest_loss` (+`_pct`) | Largest loss in money; `_pct` = magnitude of the most negative `pnl_pct` among all closed trades in the block | no money loss; for `_pct`, no negative return |
-| `commission_paid` | Closed commissions plus paid entry fees on open lots | — |
+| `commission_paid` | Σ `pf_trade_t::commission` (captured at close from actual deductions) | — |
 | `expectancy` | `(num_wins/n)·avg_win − (num_losses/n)·avg_loss`, currency per trade | no trades |
 | `max_consecutive_wins` / `_losses` | Longest run; even trades reset both | — |
-| `avg_bars_in_trade` / `_wins` / `_losses` | Mean of `exit_bar − entry_bar + 1` in script bars, **including** the entry bar; zero when the corresponding count is zero | never |
+| `avg_bars_in_trade` / `_wins` / `_losses` | Mean of `exit_bar − entry_bar + 1` in script bars, **including** the entry bar | empty set |
 
-Native settlement converts each percentage fee at the opening rate of the
-chart bar where it is paid. Each lot closed or opened takes its own rounded
+A native host can ask for the rows of a position it still holds at the end
+(`report_open_position_at_end`). They count like closed trades in every figure
+above, with an estimated exit fee.
+
+A converted Pine script is counted the way TradingView does it. A position
+still held at the end stays in the trade list and out of the counts and the
+averages. The entry fees its lots have paid are taken off `net_profit` and are
+part of `gross_loss` and `commission_paid`. An empty group shows 0 average
+bars, and with losses but no wins `ratio_avg_win_avg_loss` is 0.
+
+Native settlement converts each percentage fee at the account rate of the
+fill that pays it. Each lot closed or opened takes its own
 share of the execution fee by units. The opening lot keeps that share and its
 original quantity even when FX changes. A partial close and the surviving units
-each take a rounded share of that opening fee. The shared native close helper consumes these
-historical paid costs, and generated Pine strategies settle on the native
-kernel too since the legacy loop was retired (#254). A curve change within
-a chart bar first counts at the next chart open, including on magnified
-runs. Native confirmed-bar streams use the same rule. A path margin model
-offers `BarOpen` before `FxRoll` when the opening rate changes.
+each take a share of that opening fee. With `NativeRunSpec::ten_digit_money`, and
+in every Pine strategy, each share is rounded to ten significant digits. The
+shared native close helper consumes these historical paid costs, and generated Pine strategies settle on the native
+kernel too since the legacy loop was retired (#254). Each point of the equity
+curve converts at the rate of the bar's close, which has the time of the next
+chart open: a curve change within a chart bar counts there already. With
+`NativeRunSpec::account_fx_at_bar_open`, and in every Pine strategy, it first
+counts at the next chart open, including on magnified runs. Native
+confirmed-bar streams use the same rule.
 
 ## Equity statistics (`metrics.equity`, all-trades only)
 
-Each script bar's point shows equity right after its last fill at that
-fill's price, or at the close if there was no fill. The label is the bar's
-open time. `open_pl` and the final equity used for CAGR and Calmar use
-the closing mark even if the last bar had a fill.
-Account run-up and drawdown follow the execution path even
-when the report omits the curve. A selected window has its own observations.
+The equity curve samples `initial_capital + net_profit + open_profit` at
+every **script-bar close**, timestamped with the script-bar **open** time
+(magnifier-invariant). An entry's fee counts with its close. Drawdown and
+run-up are a walk over these points: what comes and goes inside a bar is in
+neither, and a second walk over the curve gives the same figures. A selected
+window has its own observations.
+
+A native host can set two things differently. With `report_every_look` both are
+also measured at every price the run looks at, while the curve keeps its one
+point per bar. With `report_entry_fee_when_paid` an entry's fee counts when its
+order fills.
+
+| Field | Definition | Undefined → NaN when |
+| --- | --- | --- |
+| `max_equity_drawdown` (+`_pct`) | Peak-to-trough equity drop, positive currency; pct vs the peak in effect | — (0 when flat); peak ≤ 0 (pct) |
+| `max_equity_runup` (+`_pct`) | Trough-to-peak rise, **trough resets on each new equity peak** (mirrors the engine's intra-run extremes); pct vs that trough | trough ≤ 0 (pct) |
+| `buy_hold_return` (+`_pct`) | `initial_capital · (last_close/first_open − 1)`; pct of initial capital | first open non-finite or ≤ 0; capital ≤ 0 (pct) |
+| `sharpe_monthly` / `sortino_monthly` | Month-end-resampled equity simple returns (chart tz, open-time bucketing), risk-free 2 %/yr (2/12 per month), annualized ×√12. Sharpe: sample (N−1) stddev. Sortino: population downside deviation vs the monthly risk-free. The pre-1.0 C spelling `sharpe_tv` / `sortino_tv` (the same `double` at the same offset) was removed for 1.0; the **serialized report key stays `sharpe_tv` / `sortino_tv`** (see @ref report_schema) | < 2 monthly returns, or zero deviation |
+| `sharpe_bar` / `sortino_bar` | Same construction over per-script-bar returns, annualized by **observed bar density** (`bars/yr = (len−1)/calendar span`) — not a fixed calendar formula | < 2 returns, or zero deviation |
+| `cagr` | `100 · ((final_equity/initial_capital)^(1/years) − 1)`, calendar span | span ≤ 0, or either side ≤ 0 |
+| `calmar` | `cagr / max_equity_drawdown_pct` (both percent → dimensionless) | zero drawdown |
+| `recovery_factor` | `net_profit / max_equity_drawdown` | zero drawdown |
+| `time_in_market_pct` | `100 ·` script bars with an open position at close `/ total script bars` | empty curve |
+| `open_pl` | Mark-to-market open profit at the final bar | — |
+
+@note `cagr` takes its simple proportional form, `100 · (final_equity/initial_capital − 1) / years`,
+when the measured span is under one day, and in place of the compounded value above when that value is
+not finite; the report names the form used (see @ref report_schema). `calmar` divides that `cagr`, so the
+report names the same form under its own key whenever `calmar` is defined.
+
+@note Metrics are only meaningful when `strategy_get_last_error()` returns
+an empty string: `run()` captures exceptions, so a failed run yields a
+truncated curve and metrics over the truncated prefix.
+
+### A converted Pine script
+
+A converted Pine script is measured the way TradingView does it. Each script
+bar's point shows equity right after its last fill at that fill's price, or at
+the close if there was no fill. `open_pl` and the final equity used for CAGR
+and Calmar use the closing mark even if the last bar had a fill. Run-up and
+drawdown follow the execution path, also when the report omits the curve.
 
 Closed money is starting capital plus realized gross profit less all charges
 paid so far. Open profit is gross. Both bounds start at initial capital.
@@ -95,29 +143,13 @@ Divide each rise by its ending high, even at or below zero, and multiply
 by 100. Keep the largest percentage seen so far. A fall cannot set a
 run-up record. Divide each drop by its peak and multiply by 100; a
 nonpositive peak contributes zero. Keep both percentage records separate
-from the largest cash moves. The same rules apply to the curve alone.
+from the largest cash moves.
 
-| Field | Definition | Undefined → NaN when |
-| --- | --- | --- |
-| `max_equity_drawdown` (+`_pct`) | Largest cash drop and largest percentage drop from the running peak | — |
-| `max_equity_runup` (+`_pct`) | Largest cash rise from the running low and largest rise as a percentage of its ending high | — |
-| `buy_hold_return` (+`_pct`) | Buy as many whole size steps as starting capital affords at the first fill, and at least one step, even when the capital cannot pay for one. Value the move to the last close using the fill's point value and exchange rate. Unspent cash earns nothing. Percentage = `100 · return / initial_capital`. Without a fill, use `initial_capital · (last_close/first_open − 1)`. | missing price or starting price ≤ 0; after a fill, percentage also needs positive capital |
-| `sharpe_monthly` / `sortino_monthly` | Month-end-resampled equity simple returns (chart tz, open-time bucketing), risk-free 2 %/yr (2/12 per month), annualized ×√12. Sharpe: sample (N−1) stddev. Sortino: population downside deviation vs the monthly risk-free. The pre-1.0 C spelling `sharpe_tv` / `sortino_tv` (the same `double` at the same offset) was removed for 1.0; the **serialized report key stays `sharpe_tv` / `sortino_tv`** (see @ref report_schema) | < 2 monthly returns, or zero deviation |
-| `sharpe_bar` / `sortino_bar` | Same construction over per-script-bar returns, annualized by **observed bar density** (`bars/yr = (len−1)/calendar span`) — not a fixed calendar formula | < 2 returns, or zero deviation |
-| `cagr` | `100 · ((final_equity/initial_capital)^(1/years) − 1)`, calendar span | span ≤ 0, or either side ≤ 0 |
-| `calmar` | `cagr / max_equity_drawdown_pct` (both percent → dimensionless) | zero drawdown |
-| `recovery_factor` | `net_profit / max_equity_drawdown` | zero drawdown |
-| `time_in_market_pct` | `100 ·` script bars with an open position at close `/ total script bars` | empty curve |
-| `open_pl` | Mark-to-market open profit at the final bar | — |
-
-@note `cagr` takes its simple proportional form, `100 · (final_equity/initial_capital − 1) / years`,
-when the measured span is under one day, and in place of the compounded value above when that value is
-not finite; the report names the form used (see @ref report_schema). `calmar` divides that `cagr`, so the
-report names the same form under its own key whenever `calmar` is defined.
-
-@note Metrics are only meaningful when `strategy_get_last_error()` returns
-an empty string: `run()` captures exceptions, so a failed run yields a
-truncated curve and metrics over the truncated prefix.
+Buying and holding starts at the first fill. It buys as many whole size steps
+as starting capital affords, and at least one step, even when the capital
+cannot pay for one. The move to the last close is valued with the fill's point
+value and exchange rate; unspent cash earns nothing. Without a fill it follows
+the first open, as in the table.
 
 ## Validation status
 
@@ -127,7 +159,7 @@ truncated curve and metrics over the truncated prefix.
 | Commission + slippage economics | Historical TradingView exports: 0.1% commission + 2 ticks via `strategy_set_override` ([archived inputs](https://github.com/pineforge-4pass/pineforge-engine/blob/a03ac6d3fb42df5af1db9e39727daf450b2fb71f/validation-adhoc/4emarsi-commission-slippage-ethusdt/inputs.json)) | Historical fixed-export validation only: 672 fill prices bit-exact and 335/336 commission rows reproduced to the cent after the documented USDT→USD conversion. A separate historical bracket export reproduced 396/396 trades and pinned limit/stop slippage rules. These archived receipts do not claim current dynamic-FX native settlement parity; current native settlement preserves paid entry costs and allocates one execution's costs across physical effects. |
 | TV risk panel (Sharpe, Sortino, drawdown/run-up rows, CAGR) | TV xlsx export (Performance + Risk-adjusted performance sheets) | Every panel value reproduced from the engine curve once TV's conventions are applied — see the definition-delta table below |
 | Equity statistics (max DD ±%, Sharpe/Sortino both variants, CAGR, Calmar, recovery) | quantstats 0.0.81 + empyrical-reloaded 0.5.12 (`scripts/crossvalidate_metrics.py --all`) | At its 2026-06-12 run all 246 corpus strategies of the time ran (the corpus holds 312 now), 0 skipped, 0 mismatches; worst engine-convention \|rel Δ\| = 1.886e-11 (`pyramid-cash-fractional-commission-01`, sharpe/sortino_bar vs empyrical); 3 degenerate NaN fields (`sharpe_monthly`, zero monthly variance) agree on degeneracy across engine/numpy/empyrical/quantstats; known library-convention deltas labelled in single-strategy mode |
-| Closed-form unit oracles | `tests/test_metrics.cpp` (e.g. monthly Sharpe 19/20, Sortino 114/61 exact rationals) | Bit-level |
+| Closed-form unit oracles | `tests/test_metrics_l4d.cpp` (e.g. monthly Sharpe 19/20, Sortino 114/61 exact rationals) | Bit-level |
 
 ### TV risk-panel definition deltas (arbitrated 2026-06-12, all reproduced)
 
@@ -139,8 +171,8 @@ exactly from the engine curve:
 | --- | --- | --- |
 | Sharpe ratio | Returns of **realized** equity, account-currency: each trade counts at its exit, and a position still open at the end counts on the last bar. One return per period, from the first entry's period to the last exit's; a period with no exit gives 0. A long range uses UTC months with rf 2 %/12, a short one (77 days, for example) UTC days with rf 2 %/365. **Population** stddev, **not annualized** | `sharpe_monthly` (report key `sharpe_tv`): mark-to-market equity, always calendar months, cut in the chart's timezone. The first return runs from the end of the first month to the end of the second, so the first month gives none. rf 2 %/12, sample stddev, ×√12 |
 | Sortino ratio | Same series and rf, population downside dev vs rf, not annualized | `sortino_monthly` (report key `sortino_tv`): the same months and returns as `sharpe_monthly`, population downside dev vs rf, ×√12. The two agree after dividing by √12 only when the monthly returns are the same |
-| Max/avg drawdown & run-up "(close-to-close)" | Realized equity sampled at **trade exits only**, split into alternating phases at the global max/min; phase value = endpoint-to-endpoint change (durations in days corroborate) | Both account extremes include open profit along the path |
-| Max DD / run-up "(intrabar)" | Settled realized curve (with entry-commission dips) vs per-trade excursion extremes | Both extremes use each lot's booked price and the position held at each account look |
+| Max/avg drawdown & run-up "(close-to-close)" | Realized equity sampled at **trade exits only**, split into alternating phases at the global max/min; phase value = endpoint-to-endpoint change (durations in days corroborate) | `max_equity_drawdown/runup`: per-script-bar curve with trough-reset walk. A converted script's extremes include open profit along the path |
+| Max DD / run-up "(intrabar)" | Settled realized curve (with entry-commission dips) vs per-trade excursion extremes | closest to a converted script's extremes, which use each lot's booked price and the position held at each account look |
 | CAGR | Net over the **configured backtesting range** day count, 365-day year | `cagr`: traded calendar span, 365.25 |
 | All currency rows | Converted to **account currency** at previous-UTC-day close of the quote-currency pair | engine reports symbol currency (USDT here) |
 

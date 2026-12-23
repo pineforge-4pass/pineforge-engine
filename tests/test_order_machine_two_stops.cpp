@@ -30,7 +30,7 @@ int main() {
             {"trail nearer by many ticks", {Price::Stop, at(-9), false, 0, Fixed}, trail, Trailing},
         };
         for (const auto& row : rows) {
-            pine::orders::Desk m({1, 0.25}, order_words::lot_rank);
+            pine::orders::Desk m({1, 0.25});
             m.jump(100);
             m.start();
             m.order({"L", "L"}, d > 0 ? Side::Buy : Side::Sell, 10);

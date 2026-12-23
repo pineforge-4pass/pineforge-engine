@@ -68,19 +68,21 @@ MACDResult MACD::compute(double src) {
 // --- ATR ---
 
 ATR::ATR(int length)
-    : rma(length), prev_close(na<double>()), bar_count(0),
+    : rma(length), bar_count(0),
       // Mirror the initial committed state (see RMA::RMA) so a recompute()
       // before the first compute() restores a well-defined pristine state.
-      saved_prev_close_(na<double>()), saved_bar_count_(0) {}
+      saved_bar_count_(0) {}
 
 double ATR::compute(double high, double low, double close) {
-    return compute(high, low, close, prev_close);
+    return sample(high, low, close, true);
 }
 
-// issue #178: sparse call site — the RMA advances on this execution, the
-// true range reads the previous CHART bar's close handed in by the caller.
+double ATR::sample(double high, double low, double close, bool advance) {
+    return close_.step(advance) ? compute(high, low, close, close_.value())
+                                : recompute(high, low, close, close_.value());
+}
+
 double ATR::compute(double high, double low, double close, double prev_chart_close) {
-    saved_prev_close_ = prev_close;
     saved_bar_count_ = bar_count;
     rma.save();
 
@@ -100,12 +102,11 @@ double ATR::compute(double high, double low, double close, double prev_chart_clo
                        std::abs(low - prev_chart_close)});
     }
 
-    prev_close = close;
+    close_.give(close);
     return rma.compute(tr);
 }
 
 double ATR::recompute(double high, double low, double close, double prev_chart_close) {
-    prev_close = saved_prev_close_;
     bar_count = saved_bar_count_;
     rma.restore();
     return compute(high, low, close, prev_chart_close);
@@ -113,17 +114,25 @@ double ATR::recompute(double high, double low, double close, double prev_chart_c
 
 // --- StdDev (Standard Deviation) ---
 
-StdDev::StdDev(int length, bool biased)
-    : length_(length), biased_(biased), sum_x_(length), sum_xx_(length) {
-    if (!biased_) buffer_.emplace();
+// The two sums share the indicator's allowance.
+static KahanWindowSum deviation_sum(int length, std::size_t part) {
+    const WindowCacheScope scope(detail::ta_share(2, part));
+    return KahanWindowSum(length);
 }
 
-// The biased (default) value from the two sliding sums: TradingView's
-// sqrt(Sxx / n - m * m) with m = Sx / n (see the class note in ta.hpp). The
-// argument never went negative on the pinned lane; the clamp only guards a
-// pathological cancellation from producing NaN.
-double StdDev::biased_value() const {
+StdDev::StdDev(int length, bool biased)
+    : length_(length), biased_(biased),
+      sum_x_(deviation_sum(length, 0)), sum_xx_(deviation_sum(length, 1)) {}
+
+// The value from the two sliding sums: TradingView's sqrt(Sxx / n - m * m)
+// with m = Sx / n (see the class note in ta.hpp). The unbiased form divides
+// the same sum of squares by n - 1 instead of n. The argument never went
+// negative on the pinned lane; the clamp only guards a pathological
+// cancellation from producing NaN.
+double StdDev::value() const {
     const double n = static_cast<double>(length_);
+    const double parts = biased_ ? n : n - 1.0;
+    if (parts <= 0.0) return na<double>();
     const double m = sum_x_.sum() / n;
     double squares = sum_xx_.sum();
     double divisor = n;
@@ -141,142 +150,100 @@ double StdDev::biased_value() const {
             divisor *= scale;
         }
     }
-    const double var = squares / divisor - m * m;
+    const double var = (squares / divisor - m * m) * (n / parts);
     return std::sqrt(var > 0.0 ? var : 0.0);
 }
 
-double StdDev::held_stdev() const {
-    const auto& buffer = *buffer_;
-    double sum = 0.0;
-    for (double v : buffer) sum += v;
-    const double mean = sum / length_;
-    double sq_sum = 0.0;
-    for (double v : buffer) {
-        const double diff = v - mean;
-        sq_sum += diff * diff;
-    }
-    const int denom = biased_ ? length_ : (length_ - 1);
-    return denom > 0 ? std::sqrt(sq_sum / denom) : na<double>();
+double StdDev::mean() const {
+    return length_ > 0 && sum_x_.seeded() ? sum_x_.sum() / length_ : na<double>();
 }
 
 double StdDev::compute(double src) {
-    if (biased_) {
-        // A length of zero or less has no window: nothing enters either sum
-        // (the window sum takes a positive length only) and the value is na
-        // on every bar, as on the sample path below.
-        if (length_ <= 0) return na<double>();
-        pushed_ = evicted_ = false;
-        if (is_na(src)) {
-            // na never enters; the seeded value is held (see below).
-            sum_x_.note_no_push();
-            sum_xx_.note_no_push();
-        } else {
-            sum_x_.push(src);
-            const double square = src * src;
-            // Keep the ordinary sum below overflow even with rounding.
-            // An individually nonfinite product still enters it as before.
-            const bool large = std::isfinite(square) &&
-                               square > (std::numeric_limits<double>::max() / 2) / length_;
-            sum_xx_.push(large ? 0.0 : square);
-
-            // The extra window starts at the first large square. Leading
-            // zeros need no storage once the last bar can no longer rewind.
-            if (buffer_) {
-                while (!buffer_->empty() && buffer_->front() == 0.0) buffer_->pop_front();
-                if (buffer_->empty()) buffer_.reset();
-            }
-            if (large && !buffer_) buffer_.emplace();
-            if (buffer_) {
-                buffer_->push_back(large ? square : 0.0);
-                pushed_ = true;
-                if (buffer_->size() > static_cast<std::size_t>(length_)) {
-                    evicted_value_ = buffer_->front();
-                    evicted_ = true;
-                    buffer_->pop_front();
-                }
-            }
-        }
-        return sum_x_.seeded() ? biased_value() : na<double>();
-    }
-    auto& buffer = *buffer_;
-    pushed_ = false;
-    evicted_ = false;
-    if (length_ <= 0) return na<double>(); // No sample can enter or be undone.
+    // A length of zero or less has no window: nothing enters either sum
+    // (the window sum takes a positive length only) and the value is na
+    // on every bar.
+    if (length_ <= 0) return na<double>();
+    pushed_ = evicted_ = false;
     if (is_na(src)) {
         // Pine ta.stdev, like ta.sma: an na input never enters the
         // compact last-N-valid window; once `length` valid values have been
-        // seen the window's population stdev is HELD and re-emitted on the
-        // na-input bar; before seeding it is still na. State untouched.
+        // seen the window's deviation is HELD and re-emitted on the
+        // na-input bar; before seeding it is still na.
         // Pinned 2026-09-04 on OANDA:XAUUSD 15 (ta.stdev(z2, 20) with z2 na
         // on every 5th bar: 310/310 with hold + population, 248/310 without
         // the hold; ta.sma(z2, 20) 310/310 likewise).
-        if (buffer.size() < static_cast<std::size_t>(length_)) return na<double>();
-        return held_stdev();
-    }
+        sum_x_.note_no_push();
+        sum_xx_.note_no_push();
+    } else {
+        sum_x_.push(src);
+        const double square = src * src;
+        // Keep the ordinary sum below overflow even with rounding.
+        // An individually nonfinite product still enters it as before.
+        // No int length brings the limit below 2^990.
+        const bool large = square > 0x1p990 && std::isfinite(square) &&
+                           square > (std::numeric_limits<double>::max() / 2) / length_;
+        sum_xx_.push(large ? 0.0 : square);
 
-    buffer.push_back(src);
-    pushed_ = true;
-    while (buffer.size() > static_cast<std::size_t>(length_)) {
-        evicted_value_ = buffer.front();
-        evicted_ = true;
-        buffer.pop_front();
+        // The extra window starts at the first large square. Leading
+        // zeros need no storage once the last bar can no longer rewind.
+        if (buffer_) {
+            while (!buffer_->empty() && buffer_->front() == 0.0) buffer_->pop_front();
+            if (buffer_->empty()) buffer_.reset();
+        }
+        if (large && !buffer_) buffer_.emplace();
+        if (buffer_) {
+            buffer_->push_back(large ? square : 0.0);
+            pushed_ = true;
+            if (buffer_->size() > static_cast<std::size_t>(length_)) {
+                evicted_value_ = buffer_->front();
+                evicted_ = true;
+                buffer_->pop_front();
+            }
+        }
     }
-
-    if (buffer.size() < static_cast<std::size_t>(length_)) {
-        return na<double>();
-    }
-
-    // Population standard deviation
-    double sum = 0.0;
-    for (double v : buffer) {
-        sum += v;
-    }
-    double mean = sum / length_;
-
-    double sq_sum = 0.0;
-    for (double v : buffer) {
-        double diff = v - mean;
-        sq_sum += diff * diff;
-    }
-    const int denom = biased_ ? length_ : (length_ - 1);
-    return denom > 0 ? std::sqrt(sq_sum / denom) : na<double>();
+    return sum_x_.seeded() ? value() : na<double>();
 }
 
 // --- Supertrend ---
 
 Supertrend::Supertrend(double factor, int atr_period)
-    : factor_(factor), atr_(atr_period),
-      prev_upper_(na<double>()), prev_lower_(na<double>()),
-      prev_st_(na<double>()), prev_direction_(1.0),
-      prev_close_(na<double>()), initialized_(false),
+    : factor_(factor), atr_period_(atr_period), atr_(atr_period),
+      prev_upper_(na<double>()), prev_lower_(na<double>()), prev_st_(0.0),
       // Mirror the initial committed state (see RMA::RMA) so a recompute()
       // before the first compute() restores a well-defined pristine state.
       saved_prev_upper_(na<double>()), saved_prev_lower_(na<double>()),
-      saved_prev_st_(na<double>()), saved_prev_direction_(1.0),
-      saved_prev_close_(na<double>()), saved_initialized_(false) {}
+      saved_prev_st_(0.0) {}
 
 SupertrendResult Supertrend::compute(double high, double low, double close) {
-    saved_prev_upper_ = prev_upper_;
-    saved_prev_lower_ = prev_lower_;
-    saved_prev_st_ = prev_st_;
-    saved_prev_direction_ = prev_direction_;
-    saved_prev_close_ = prev_close_;
-    saved_initialized_ = initialized_;
-    return step(high, low, close, false);
+    return sample(high, low, close, true);
 }
 
-// One computation of the bar: the first (compute) or a recalculation from the
-// previous bar's saved state (recompute), for the ATR inside as for the bands,
-// so the ATR advances once per bar whatever the number of recalculations.
-SupertrendResult Supertrend::step(double high, double low, double close, bool again) {
-    const double atr_val = again ? atr_.recompute(high, low, close)
-                                 : atr_.compute(high, low, close);
+// One computation of the bar: the first, or a recalculation from the previous
+// bar's saved state, for the ATR inside as for the bands, so the ATR advances
+// once per bar whatever the number of recalculations.
+SupertrendResult Supertrend::sample(double high, double low, double close, bool advance) {
+    const bool next = close_.step(advance);
+    if (next) {
+        saved_prev_upper_ = prev_upper_;
+        saved_prev_lower_ = prev_lower_;
+        saved_prev_st_ = prev_st_;
+        saved_missing_ = missing_;
+    } else {
+        prev_upper_ = saved_prev_upper_;
+        prev_lower_ = saved_prev_lower_;
+        prev_st_ = saved_prev_st_;
+        missing_ = saved_missing_;
+    }
+    const double prev_close = close_.value();
+    const double atr_val = next ? atr_.compute(high, low, close, prev_close)
+                                : atr_.recompute(high, low, close, prev_close);
 
     SupertrendResult result;
     result.value = na<double>();
     result.direction = na<double>();
 
     if (is_na(high) || is_na(low) || is_na(close)) {
+        detail::advance_observation_count(missing_);
         return result;
     }
 
@@ -289,18 +256,23 @@ SupertrendResult Supertrend::step(double high, double low, double close, bool ag
     //     na are false, so with no close[1] both bands keep nz's 0;
     //   direction 1 while atr[1] is na, then against the previous line;
     //   superTrend := direction == -1 ? lowerBand : upperBand.
-    // So bar 0 answers the line 0 and bars 1 .. atrPeriod - 1 na, with the
-    // direction 1 throughout (lab tv tape w11-st-warmup-eth15,
-    // tests/fixtures/supertrend_warmup). initialized_ holds whether atr[1]
-    // was valid; a direction of -1 is an uptrend, whose line trails the lower
-    // band.
+    // As recorded on TradingView, the line is 0 on bar 0 and na on
+    // bars 1 .. atrPeriod - 1. Direction stays at 1 throughout this
+    // warm-up. A direction of -1 indicates an uptrend, with the line
+    // trailing the lower band.
+    // Skipped bars count toward that warm-up, although the ATR moves with the
+    // calls alone, and the line before the first call counts as 0. So a site
+    // first reached later answers na and 1, then 0 and -1, in turn until its
+    // ATR has a value.
+    if (!initialized_) initialized_ = atr_period_ > 0 && close_.bars() - missing_ > atr_period_;
+
     const double hl2 = (high + low) / 2.0;
     double upper = hl2 + factor_ * atr_val;
     double lower = hl2 - factor_ * atr_val;
     const double prev_lower = is_na(prev_lower_) ? 0.0 : prev_lower_;
     const double prev_upper = is_na(prev_upper_) ? 0.0 : prev_upper_;
-    lower = (lower > prev_lower || prev_close_ < prev_lower) ? lower : prev_lower;
-    upper = (upper < prev_upper || prev_close_ > prev_upper) ? upper : prev_upper;
+    lower = (lower > prev_lower || prev_close < prev_lower) ? lower : prev_lower;
+    upper = (upper < prev_upper || prev_close > prev_upper) ? upper : prev_upper;
 
     double direction;
     if (!initialized_) {
@@ -318,9 +290,7 @@ SupertrendResult Supertrend::step(double high, double low, double close, bool ag
     prev_upper_ = upper;
     prev_lower_ = lower;
     prev_st_ = st_val;
-    prev_direction_ = direction;
-    prev_close_ = close;
-    initialized_ = !is_na(atr_val);
+    close_.give(close);
 
     return result;
 }
@@ -331,21 +301,30 @@ DMI::DMI(int di_length, int adx_smoothing)
     : rma_plus_(di_length), rma_minus_(di_length), rma_tr_(di_length),
       rma_adx_(adx_smoothing),
       prev_high_(na<double>()), prev_low_(na<double>()),
-      prev_close_(na<double>()), first_bar_(true),
       // Mirror the initial committed state (see RMA::RMA) so a recompute()
       // before the first compute() restores a well-defined pristine state.
-      saved_prev_high_(na<double>()), saved_prev_low_(na<double>()),
-      saved_prev_close_(na<double>()), saved_first_bar_(true) {}
+      saved_prev_high_(na<double>()), saved_prev_low_(na<double>()) {}
 
 DMIResult DMI::compute(double high, double low, double close) {
-    saved_prev_high_ = prev_high_;
-    saved_prev_low_ = prev_low_;
-    saved_prev_close_ = prev_close_;
-    saved_first_bar_ = first_bar_;
-    rma_plus_.save();
-    rma_minus_.save();
-    rma_tr_.save();
-    rma_adx_.save();
+    return sample(high, low, close, true);
+}
+
+DMIResult DMI::sample(double high, double low, double close, bool advance) {
+    if (close_.step(advance)) {
+        saved_prev_high_ = prev_high_;
+        saved_prev_low_ = prev_low_;
+        rma_plus_.save();
+        rma_minus_.save();
+        rma_tr_.save();
+        rma_adx_.save();
+    } else {
+        prev_high_ = saved_prev_high_;
+        prev_low_ = saved_prev_low_;
+        rma_plus_.restore();
+        rma_minus_.restore();
+        rma_tr_.restore();
+        rma_adx_.restore();
+    }
 
     DMIResult result;
     result.diplus = na<double>();
@@ -356,44 +335,38 @@ DMIResult DMI::compute(double high, double low, double close) {
         return result;
     }
 
-    if (first_bar_) {
-        prev_high_ = high;
-        prev_low_ = low;
-        prev_close_ = close;
-        first_bar_ = false;
-        return result;
-    }
+    // True range (Pine / ta.tr: max(high-low, |high-prev_close|, |low-prev_close|)),
+    // na and so not averaged where no close stands a bar back. The first call
+    // has no movement, but its range counts where one does.
+    const double prev_close = close_.value();
+    const double tr = is_na(prev_close) ? prev_close
+        : std::max({high - low, std::abs(high - prev_close), std::abs(low - prev_close)});
+    const double smoothed_tr = rma_tr_.compute(tr);
+    close_.give(close);
 
-    double up_move = high - prev_high_;
-    double down_move = prev_low_ - low;
+    const double up_move = high - prev_high_;
+    const double down_move = prev_low_ - low;
+    prev_high_ = high;
+    prev_low_ = low;
+    if (is_na(up_move)) return result;
 
-    // `up > down and up > 0` — the TOLERANT relational (|a - b| <=
-    // 1e-10 is equal, ta_compare_band.hpp), not IEEE strict: on the
-    // synthetic NYSE:US_EQ_B 15m bar up = 25.08 - 25.065 and down = 25.04
-    // - 25.025 are both 0.015 in decimal, 3.55e-15 apart in doubles, and
-    // TradingView's ta.dmi books plusDM = minusDM = 0 (`lab tv`
-    // probes confirm the tie rule). A strict model instead credits one
-    // side with the whole 0.015 move, changing the smoothed +DM and +DI,
-    // and therefore ADX at later signals of a third-party strategy.
-    // These are synthetic prices illustrating that tie. One bar's plusDM moves +DI for
-    // weeks, so the strict compare fired a whole ADX > 24 short late.
+    // `up > down and up > 0` treats |a - b| <= 1e-10 as a tie
+    // (ta_compare_band.hpp). Consider a synthetic 15-minute bar with
+    // up = 25.08 - 25.065 and down = 25.04 - 25.025. Both moves are
+    // 0.015 in decimal, but their doubles differ by 3.55e-15.
+    // As recorded on TradingView, ta.dmi gives neither side the move:
+    // plusDM = minusDM = 0.
+    //
+    // A strict comparison would credit one side with the whole 0.015.
+    // Smoothing can carry that difference in +DM and +DI for weeks,
+    // changing when ADX crosses a threshold such as ADX > 24.
     double plus_dm = (float_band_gt(up_move, down_move)
                       && float_band_gt(up_move, 0.0)) ? up_move : 0.0;
     double minus_dm = (float_band_gt(down_move, up_move)
                        && float_band_gt(down_move, 0.0)) ? down_move : 0.0;
 
-    // True range (Pine / ta.tr: max(high-low, |high-prev_close|, |low-prev_close|))
-    double tr = std::max({high - low,
-                          std::abs(high - prev_close_),
-                          std::abs(low - prev_close_)});
-
     double smoothed_plus = rma_plus_.compute(plus_dm);
     double smoothed_minus = rma_minus_.compute(minus_dm);
-    double smoothed_tr = rma_tr_.compute(tr);
-
-    prev_high_ = high;
-    prev_low_ = low;
-    prev_close_ = close;
 
     if (is_na(smoothed_plus) || is_na(smoothed_minus) || is_na(smoothed_tr) || smoothed_tr == 0.0) {
         return result;
@@ -532,17 +505,15 @@ double SAR::compute(double high, double low, double close) {
 
 // --- BB (Bollinger Bands) ---
 
-BB::BB(int length, double mult)
-    : mult_(mult), sma_(length), stdev_(length) {}
+BB::BB(int length, double mult) : mult_(mult), stdev_(length) {}
 
-BBResult BB::compute(double src) {
+BBResult BB::bands(double sd) const {
     BBResult result;
     result.middle = na<double>();
     result.upper = na<double>();
     result.lower = na<double>();
 
-    double mid = sma_.compute(src);
-    double sd = stdev_.compute(src);
+    const double mid = stdev_.mean();
 
     if (is_na(mid) || is_na(sd)) {
         return result;
@@ -553,6 +524,8 @@ BBResult BB::compute(double src) {
     result.lower = mid - mult_ * sd;
     return result;
 }
+
+BBResult BB::compute(double src) { return bands(stdev_.compute(src)); }
 
 // --- KC (Keltner Channels) ---
 
@@ -594,27 +567,32 @@ KC::KC(int length, double mult, bool use_true_range, const char* function)
     : mult_(mult), use_true_range_(use_true_range),
       ema_(check_channel_arguments(length, mult, function)), range_ema_(length) {}
 
-// The range of the current bar: the true range against the previous bar's
-// close, na when that close is (ta.tr with handle_na = false) -- the current
-// close is not an input -- or high - low without the true range.
+// The range of the current bar: the true range against the close one bar back,
+// na when that close is (ta.tr with handle_na = false) -- the current close is
+// not an input -- or high - low without the true range.
 double KC::range_of(double high, double low) const {
     if (!use_true_range_) return high - low;
-    if (is_na(high) || is_na(low) || is_na(prev_close_)) return na<double>();
+    const double prev_close = close_.value();
+    if (is_na(high) || is_na(low) || is_na(prev_close)) return na<double>();
     return std::max(high - low,
-                    std::max(std::abs(high - prev_close_), std::abs(low - prev_close_)));
+                    std::max(std::abs(high - prev_close), std::abs(low - prev_close)));
 }
 
 KCResult KC::compute(double src, double high, double low, double close) {
+    return sample(src, high, low, close, true);
+}
+
+KCResult KC::sample(double src, double high, double low, double close, bool advance) {
     KCResult result;
     result.middle = na<double>();
     result.upper = na<double>();
     result.lower = na<double>();
 
-    saved_prev_close_ = prev_close_;
-
-    double mid = ema_.compute(src);
-    double range_ema = range_ema_.compute(range_of(high, low));
-    prev_close_ = close;
+    const bool next = close_.step(advance);
+    const double range = range_of(high, low);
+    close_.give(close);
+    const double mid = next ? ema_.compute(src) : ema_.recompute(src);
+    const double range_ema = next ? range_ema_.compute(range) : range_ema_.recompute(range);
 
     // The middle band is the basis alone -- the EMA of src on every bar,
     // including the first, where the range EMA has no value yet. The bands
@@ -634,7 +612,8 @@ KCResult KC::compute(double src, double high, double low, double close) {
 Variance::Variance(int length, bool biased) : length_(length), biased_(biased) {}
 
 double Variance::compute(double src) {
-    if (!bar_.push(buffer_, src, length_) || (int)buffer_.size() < length_) {
+    bar_.push(buffer_, src, length_);
+    if (length_ <= 0 || (int)buffer_.size() < length_) {
         return na<double>();
     }
 
@@ -690,56 +669,53 @@ double KCW::compute(double src, double high, double low, double close) {
 // ============================================================================
 
 TR::TR(bool handle_na)
-    : prev_close_(na<double>()), bar_count_(0), handle_na_(handle_na),
+    : bar_count_(0), handle_na_(handle_na),
       // Mirror the initial committed state (see RMA::RMA) so a recompute()
       // before the first compute() restores a well-defined pristine state.
-      saved_prev_close_(na<double>()), saved_bar_count_(0) {}
+      saved_bar_count_(0) {}
 
 double TR::compute(double high, double low, double close) {
-    saved_prev_close_ = prev_close_;
-    saved_bar_count_ = bar_count_;
-    detail::advance_observation_count(bar_count_);
-    double tr;
-    if (is_na(prev_close_)) {
-        // First bar: TV v6 default returns na; legacy handle_na=true returns high - low.
-        tr = handle_na_ ? (high - low) : na<double>();
-    } else {
-        tr = std::max(high - low, std::max(std::abs(high - prev_close_), std::abs(low - prev_close_)));
-    }
-    prev_close_ = close;
-    return tr;
+    return sample(high, low, close, true);
 }
 
-// issue #178: sparse call site — true range against the previous CHART
-// bar's close handed in by the caller (na on the first chart bar).
+double TR::sample(double high, double low, double close, bool advance) {
+    return close_.step(advance) ? compute(high, low, close, close_.value())
+                                : recompute(high, low, close, close_.value());
+}
+
 double TR::compute(double high, double low, double close, double prev_chart_close) {
-    saved_prev_close_ = prev_close_;
     saved_bar_count_ = bar_count_;
     detail::advance_observation_count(bar_count_);
     double tr;
     if (is_na(prev_chart_close)) {
+        // First bar: TV v6 default returns na; legacy handle_na=true returns high - low.
         tr = handle_na_ ? (high - low) : na<double>();
     } else {
         tr = std::max(high - low, std::max(std::abs(high - prev_chart_close), std::abs(low - prev_chart_close)));
     }
-    prev_close_ = close;
+    close_.give(close);
     return tr;
 }
 
 double TR::recompute(double high, double low, double close, double prev_chart_close) {
-    prev_close_ = saved_prev_close_;
     bar_count_ = saved_bar_count_;
     return compute(high, low, close, prev_chart_close);
 }
 
 // --- Dev (Mean Absolute Deviation) ---
 double Dev::compute(double src) {
-    if (!bar_.push(buffer_, src, length_) || (int)buffer_.size() < length_) return na<double>();
+    return sample(src, true);
+}
+
+double Dev::sample(double src, bool advance) {
+    samples_.give(src, advance);
+    if (!samples_.full()) return na<double>();
     double mean = 0.0;
-    for (auto v : buffer_) mean += v;
+    for (auto v : samples_.numbers()) mean += v;
     mean /= length_;
+    // A missing value among the last bars makes the sum missing.
     double mad = 0.0;
-    for (auto v : buffer_) mad += std::abs(v - mean);
+    for (auto v : samples_.bars()) mad += std::abs(v - mean);
     return mad / length_;
 }
 
@@ -753,16 +729,14 @@ MACDResult MACD::recompute(double src) {
 
 // --- ATR ---
 double ATR::recompute(double high, double low, double close) {
-    return recompute(high, low, close, saved_prev_close_);
+    return sample(high, low, close, false);
 }
 
 // --- StdDev ---
 double StdDev::recompute(double src) {
-    if (biased_) {
-        sum_x_.unpush();
-        sum_xx_.unpush();
-        if (!buffer_) return compute(src);
-    }
+    sum_x_.unpush();
+    sum_xx_.unpush();
+    if (!buffer_) return compute(src);
     // Undo what this bar's compute() did (its value leaves, the value it
     // pushed out returns), then run the bar again, so the result is what a
     // run over the same final values gives whether the bar's value was, or
@@ -777,29 +751,12 @@ double StdDev::recompute(double src) {
 
 // --- Supertrend ---
 SupertrendResult Supertrend::recompute(double high, double low, double close) {
-    // Restore saved state
-    prev_upper_ = saved_prev_upper_;
-    prev_lower_ = saved_prev_lower_;
-    prev_st_ = saved_prev_st_;
-    prev_direction_ = saved_prev_direction_;
-    prev_close_ = saved_prev_close_;
-    initialized_ = saved_initialized_;
-
-    return step(high, low, close, true);
+    return sample(high, low, close, false);
 }
 
 // --- DMI ---
 DMIResult DMI::recompute(double high, double low, double close) {
-    prev_high_ = saved_prev_high_;
-    prev_low_ = saved_prev_low_;
-    prev_close_ = saved_prev_close_;
-    first_bar_ = saved_first_bar_;
-    rma_plus_.restore();
-    rma_minus_.restore();
-    rma_tr_.restore();
-    rma_adx_.restore();
-
-    return compute(high, low, close);
+    return sample(high, low, close, false);
 }
 
 // --- SAR ---
@@ -819,43 +776,11 @@ double SAR::recompute(double high, double low, double close) {
 }
 
 // --- BB ---
-BBResult BB::recompute(double src) {
-    BBResult result;
-    result.middle = na<double>();
-    result.upper = na<double>();
-    result.lower = na<double>();
-
-    double mid = sma_.recompute(src);
-    double sd = stdev_.recompute(src);
-
-    if (is_na(mid) || is_na(sd)) return result;
-
-    result.middle = mid;
-    result.upper = mid + mult_ * sd;
-    result.lower = mid - mult_ * sd;
-    return result;
-}
+BBResult BB::recompute(double src) { return bands(stdev_.recompute(src)); }
 
 // --- KC ---
 KCResult KC::recompute(double src, double high, double low, double close) {
-    KCResult result;
-    result.middle = na<double>();
-    result.upper = na<double>();
-    result.lower = na<double>();
-
-    // Restore per-bar committed state then recompute current bar candidate.
-    prev_close_ = saved_prev_close_;
-
-    double mid = ema_.recompute(src);
-    double range_ema = range_ema_.recompute(range_of(high, low));
-    prev_close_ = close;
-
-    result.middle = mid;
-    if (is_na(mid) || is_na(range_ema)) return result;
-
-    result.upper = mid + mult_ * range_ema;
-    result.lower = mid - mult_ * range_ema;
-    return result;
+    return sample(src, high, low, close, false);
 }
 
 // --- Variance ---
@@ -882,15 +807,12 @@ double KCW::recompute(double src, double high, double low, double close) {
 
 // --- TR ---
 double TR::recompute(double high, double low, double close) {
-    prev_close_ = saved_prev_close_;
-    bar_count_ = saved_bar_count_;
-    return compute(high, low, close);
+    return sample(high, low, close, false);
 }
 
 // --- Dev ---
 double Dev::recompute(double src) {
-    bar_.undo(buffer_);
-    return compute(src);
+    return sample(src, false);
 }
 
 } // namespace ta

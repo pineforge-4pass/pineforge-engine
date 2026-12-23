@@ -52,8 +52,8 @@ The excursion writers
 A row's two excursion fields, `max_runup` and `max_drawdown`, are held to more
 than a row. ADR-0001 names the order link as the one place where the source
 layer books a fill. It updates surviving lots before a calculation or fill
-notification. A closed trade gets its extremes from ordinary booking or from
-the booking of a matched group of children. A row's first cell matches a field
+notification. A closed trade gets its extremes from the cut that the account has
+booked. A row's first cell matches a field
 by its name alone, so it cannot distinguish the writers. EXCURSION_WRITERS names the
 functions per row struct that may write them, and the gate fails on
 
@@ -102,7 +102,7 @@ each of these passes it unseen:
 * for a `Trade`, a write into the row's serialized image;
 * a macro defined outside the source trees;
 * a file of any other suffix: `.inc`, `.ipp`, `.inl`
-  (`src/source/exit_payload_codec.inc` is one);
+  (`src/run_failure_registry.inc` is one);
 * a row typed through an alias: an explicit type that does not spell `Trade`
   or `PyramidEntry` is read as the source layer's own;
 * a declaration it does not parse: an explicit type with its `*` or `&` set

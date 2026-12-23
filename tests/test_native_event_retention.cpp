@@ -153,6 +153,8 @@ constexpr int kBooks = 3;
 // digests, because native fills land on the declared tick, so later orders differ
 // and with them the number of events. These rows are this test's own record of
 // three random native books.
+// expectation corrected: counts and digests of all three books, because "The
+// successor can trade the other side" (docs/pages/native-engine.md).
 const event_rows::Record kFullRecord[kBooks] = {
     {895u, 561u, 240u, 94u, 0x6d4383d3480046ceull},
     {3845u, 3157u, 160u, 528u, 0xb5b8613a3173c7aaull},
@@ -606,7 +608,7 @@ struct MarginHost final : NativeStrategyHost {
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         if (++bars == 1) (void)submit(no::Request{no::Transact{18.0}, "long", ""});
     }
-    void on_margin_call(const no::MarginCallEvent& event) override {
+    void on_native_margin_call(const no::MarginCallEvent& event) override {
         calls.push_back(event);
     }
 };
@@ -653,7 +655,9 @@ bool same_calls(const std::vector<no::MarginCallEvent>& a, const std::vector<no:
         if (a[i].id != b[i].id || a[i].bar_time_ms != b[i].bar_time_ms
             || a[i].units != b[i].units || a[i].fill_price != b[i].fill_price
             || a[i].equity != b[i].equity || a[i].required != b[i].required
-            || a[i].ticket != b[i].ticket) {
+            || a[i].ticket != b[i].ticket || a[i].ordinal != b[i].ordinal
+            || a[i].applied.ordinal != b[i].applied.ordinal
+            || a[i].liquidation_price != b[i].liquidation_price) {
             return false;
         }
     }

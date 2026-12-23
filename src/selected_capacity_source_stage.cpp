@@ -13,7 +13,7 @@ namespace {
 void add_count(std::uint64_t& count, std::uint64_t amount) {
     if (amount > std::numeric_limits<std::uint64_t>::max() - count)
         throw coded<std::runtime_error>(RunFailureCode::engine_invariant, {},
-                                         "Pine native run counter exhausted");
+                                         "run counter exhausted");
     count += amount;
 }
 

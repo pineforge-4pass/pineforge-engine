@@ -78,11 +78,9 @@ void identity_bytes() {
 void literal_sites_do_not_allocate() {
     const std::size_t before = global_allocation::allocations;
     pineforge::BrokerStateHashSink sink;
-    // These are representative production domain tags:
-    // src/engine_state_hash.cpp:66,
-    // src/source/pine_state_hash.cpp:73, and
-    // src/native_c_host.cpp:1730.
-    sink.s("pineforge-broker-state/v21");
+    // Representative production domain tags of src/engine_state_hash.cpp,
+    // src/source/pine_state_hash.cpp and src/native_c_host.cpp.
+    sink.s("pineforge-broker-state/v22");
     sink.s("pineforge-source-runtime-request/v1");
     sink.s("native-c-host:extension");
     CHECK(global_allocation::allocations - before == 0);

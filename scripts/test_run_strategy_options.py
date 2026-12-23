@@ -1,8 +1,15 @@
 """Runner compatibility checks, independent of a reference trade export."""
 
+import contextlib
 import csv
+import ctypes
+import io
 import json
+import math
 import os
+import random
+import struct
+import sys
 import tempfile
 import unittest
 from bisect import bisect_right
@@ -65,6 +72,86 @@ class InputTests(unittest.TestCase):
                 options = self.options(runtime_overrides={unit: "unknown"})
                 self.assertIsNone(options["syminfo_" + unit])
 
+    def test_every_field_of_the_market_is_taken(self):
+        texts = {"ticker": "LANTERN", "country": "NL", "session_kind": "extended", "sector": "Paper"}
+        numbers = {"pricescale": 100, "minmove": 5, "employees": 40.5}
+        settings = {"bar_magnifier": True, "magnifier_distribution": "UNIFORM", "timezone": "UTC",
+                    "mintick": 0.05}
+        nothing = {"industry": "", "root": None, "delisted": True, "aliases": ["LAMP"], "shares": float("inf")}
+        options = self.options(runtime_overrides={
+            **texts, **numbers, **settings, **nothing, "tickerid": 4321,
+            "variable_tick_size": "0.05 10 0.1", "syminfo_metadata": {"minmove": 10, "shareholders": 7}})
+        # An id of digits is a text all the same, and the table counts over the flat number.
+        self.assertEqual(options["syminfo_strings"], {**texts, "tickerid": "4321"})
+        self.assertEqual(options["syminfo_metadata"], {**numbers, "minmove": 10, "shareholders": 7})
+        self.assertEqual(options["syminfo_variable_tick_size"], "0.05 10 0.1")
+
+
+class OldSettingNameTests(unittest.TestCase):
+    """The setting names of 1.x that an inputs.json may still give."""
+
+    def options(self, runtime):
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            options = runner.inputs_run_kwargs({"runtime_overrides": runtime},
+                                               Path("."), Path("bars.csv"), env={})[1]
+        return options, said.getvalue().splitlines()
+
+    def take(self, given):
+        """What the run gets and what the screen says, in the table and beside it."""
+        (table, said), (flat, flat_said) = self.options({"syminfo_metadata": given}), self.options(given)
+        self.assertEqual((flat["syminfo_metadata"], flat_said), (table["syminfo_metadata"], said))
+        return table["syminfo_metadata"], said
+
+    def test_a_setting_without_effect_is_left_out_and_said(self):
+        for name in ("security_chart_only_range", "chart_ema_na_warmup"):
+            with self.subTest(name=name):
+                taken, said = self.take({name: 1, "series_origin_ms": 60_000})
+                self.assertEqual(taken, {"series_origin_ms": 60_000})
+                self.assertEqual(len(said), 1)
+                self.assertIn(name, said[0])
+
+    def test_a_renamed_setting_gets_its_new_name_and_is_said(self):
+        taken, said = self.take({"security_range_start_na_warmup": 120_000})
+        self.assertEqual(taken, {"security_range_start_ms": 120_000})
+        self.assertEqual(len(said), 1)
+        self.assertRegex(said[0], "security_range_start_na_warmup.*security_range_start_ms")
+
+    def test_a_range_start_of_zero_still_means_the_first_loaded_bar(self):
+        self.assertEqual(self.take({"security_range_start_na_warmup": 0})[0],
+                         {"security_range_start_ms": None})
+
+    def test_the_new_name_is_untouched_and_counts_beside_the_old_one(self):
+        self.assertEqual(self.take({"security_range_start_ms": 60_000}),
+                         ({"security_range_start_ms": 60_000}, []))
+        for given in ({"security_range_start_ms": 60_000, "security_range_start_na_warmup": 120_000},
+                      {"security_range_start_na_warmup": 120_000, "security_range_start_ms": 60_000}):
+            with self.subTest(first=next(iter(given))):
+                taken, said = self.take(given)
+                self.assertEqual(taken, {"security_range_start_ms": 60_000})
+                self.assertEqual(len(said), 1)
+
+    def test_the_text_that_split_a_session_into_days_is_left_out_and_said(self):
+        # A comma in the session text always begins a day now.
+        options, said = self.options({"session": "1500-0500,0845-1345", "session_legs": "leg"})
+        self.assertIsNone(options["syminfo_strings"])
+        self.assertEqual(len(said), 1)
+        self.assertIn("session_legs", said[0])
+
+    def test_every_other_name_goes_to_the_engine_as_it_is(self):
+        # The engine refuses what it no longer knows (tests/test_removed_settings.cpp).
+        # expectation corrected: session_legs is handed over -> it is left out, because
+        # an inputs.json of 1.x gave it for what every run does now.
+        given = {"day_starts_before_first_trade": 1, "series_end_ms": 1,
+                 "margin_zero_cover_full_liquidation": 1, "no_setting_of_ours": 2}
+        self.assertEqual(self.take(given), (given, []))
+
+    def test_the_hours_are_handed_over_as_they_are_written(self):
+        for session in ("1800-1700", "1700-1700", "1800-1700:23456", None):
+            with self.subTest(session=session):
+                options, said = self.options({"session": session})
+                self.assertEqual((options["syminfo_session"], said), (session, []))
+
 
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
@@ -88,6 +175,25 @@ class RuntimeTests(unittest.TestCase):
         self.lib.strategy_set_syminfo_metadata.assert_called_once_with(
             self.lib.strategy_create.return_value, b"qty_step", 0.5)
         self.lib.run_backtest_full.assert_called_once()
+
+    def test_a_table_of_price_steps_is_handed_over_as_prices_and_steps(self):
+        self.lib.strategy_set_syminfo_tick_table = setter = Mock(return_value=0)
+        self.execute(syminfo_variable_tick_size="0.05 10 0.1 50 0.5")
+        _, prices, steps, count = setter.call_args.args
+        self.assertEqual((list(prices), list(steps), count), ([10.0, 50.0], [0.05, 0.1, 0.5], 2))
+        for text in ("", "0.05", "0.05 10"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "variable_tick_size"):
+                self.execute(syminfo_variable_tick_size=text)
+        setter.assert_called_once()
+
+    def test_requested_series_begin_with_the_first_loaded_bar(self):
+        bars = (runner.BarC(timestamp=60_000), runner.BarC(timestamp=120_000))
+        with patch.dict(os.environ, {runner.REPORT_SINK_ENV: "0"}):
+            self.strategy.run(Path("bars.csv"), preloaded_bars=(bars, 2), syminfo_metadata={
+                "series_origin_ms": 120_000, "security_range_start_ms": None})
+        self.assertEqual(
+            [call.args[1:] for call in self.lib.strategy_set_syminfo_metadata.call_args_list],
+            [(b"series_origin_ms", 120_000.0), (b"security_range_start_ms", 60_000.0)])
 
     def test_terminal_time_before_epoch_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "report_terminal_quote"):
@@ -226,11 +332,23 @@ class AccountRateTests(unittest.TestCase):
 
     def test_the_pairs_hours_follow_its_local_clock(self):
         # New York puts its clocks forward on 8 March 2026: 17:00 there is 22:00 UTC
-        # on the 6th and 21:00 UTC on the 9th.
-        opens = _opens(_at("2026-03-05 00:00 +0000"), 6 * 24, 60)
-        closes = {"2026-03-06": 1.25, "2026-03-09": 1.6}
+        # on the 5th and 21:00 UTC on the 8th and the 9th.
+        # expectation corrected: 2026-03-06 22:00 -> 2026-03-08 21:00, because Friday's close
+        # counts from the opening of the pair's next day. Recorded on a chart that is open at the
+        # weekend: until Sunday evening, on Saturday too, the rate is Thursday's close.
+        opens = _opens(_at("2026-03-04 00:00 +0000"), 7 * 24, 60)
+        closes = {"2026-03-05": 1.5, "2026-03-06": 1.25, "2026-03-09": 1.6}
         self.assertEqual(self.steps(opens, {**self.NEW_YORK, "closes": closes}), [
-            (_at("2026-03-06 22:00 +0000"), 1.25), (_at("2026-03-09 21:00 +0000"), 1.6)])
+            (_at("2026-03-05 22:00 +0000"), 1.5), (_at("2026-03-08 21:00 +0000"), 1.25),
+            (_at("2026-03-09 21:00 +0000"), 1.6)])
+
+    def test_the_last_close_waits_for_the_pairs_next_day(self):
+        # The file ends with a Friday. The recording above: a pair's days open on Sunday,
+        # Monday, Tuesday, Wednesday and Thursday evening.
+        opens = _opens(_at("2026-01-07 00:00 +0000"), 6 * 24, 60)
+        closes = {"2026-01-08": 1.25, "2026-01-09": 1.6}
+        self.assertEqual(self.steps(opens, {**self.NEW_YORK, "closes": closes}), [
+            (_at("2026-01-08 22:00 +0000"), 1.25), (_at("2026-01-11 22:00 +0000"), 1.6)])
 
     def test_bars_loaded_before_the_declared_origin_do_not_count(self):
         # pineforge.h: the chart script starts on the first bar at or after
@@ -454,6 +572,220 @@ class TradingViewDigitsTests(unittest.TestCase):
                 with self.subTest(name=name), patch("sys.argv", arguments), \
                         self.assertRaisesRegex(SystemExit, "names a trade list"):
                     runner.main()
+
+
+class TradingViewPercentTests(unittest.TestCase):
+    def export(self, *rows, capital=200.0, win=math.nan, loss=math.nan):
+        usual = dict(is_long=True, entry_time=0, exit_time=60000, entry_price=5.0,
+                     exit_price=5.0, qty=2.0, pnl=0.0, pnl_pct=0.0, max_runup=0.0,
+                     max_drawdown=0.0)
+        trades = [{**usual, **row} for row in rows]
+        source = Mock(counts={"T": len(trades)})
+        source.records.return_value = trades
+        report = runner.ReportC()
+        report.metrics.all.largest_win_pct = win
+        report.metrics.all.largest_loss_pct = loss
+        outputs = []
+        for given in (trades, runner._SinkRows(source, "T", dict)):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "strategy.so").touch()
+                bars = root / "bars.csv"
+                bars.write_text("timestamp,open,high,low,close,volume\n0,5,5,5,5,1\n")
+                args = ["run_strategy.py", tmp, "--ohlcv", str(bars), "--no-trim-output",
+                        "-o", str(root / "custom.csv")]
+                with patch("sys.argv", args), patch.dict(os.environ, {}, clear=True), \
+                        patch.object(runner, "Strategy") as strategy:
+                    strategy.return_value.declares_bar_magnifier = False
+                    strategy.return_value.run.return_value = dict(
+                        runner._report_to_dict(report), trades=given, initial_capital=capital)
+                    self.assertEqual(runner.main(), 0)
+                outputs.append(((root / "custom_tv_percent.csv").read_bytes(),
+                                (root / "custom_tv_figures.json").read_bytes()))
+        self.assertEqual(*outputs)
+        return list(csv.reader(io.StringIO(outputs[0][0].decode()))), json.loads(outputs[0][1])
+
+    def test_excursions_use_the_converted_entry_value_and_shortest_float(self):
+        # A profit of 5.1 at 10% implies a cost of 51. The entry fee is 1,
+        # so 50 bought the position. Twice 6.17283945 rounds to 12.345679.
+        rows, _ = self.export(dict(pnl=5.1, pnl_pct=10.0, entry_commission=1.0,
+                                   max_runup=6.17283945, max_drawdown=0.625,
+                                   _engine_total=4.0))
+        self.assertEqual(rows, [
+            ["Trade #", "Favorable excursion %", "Adverse excursion %", "Cumulative PnL %"],
+            ["1", "12.345679", "-1.25", "2"],  # 4 of 200
+        ])
+
+    def test_only_missing_entry_values_leave_excursions_blank(self):
+        # A flat result still has an entry value: 5 times 2.
+        rows, _ = self.export(dict(max_runup=1.0), dict(entry_price=0.0), dict(qty=0.0))
+        self.assertEqual(rows[1:], [["3", "", "", "0"], ["2", "", "", "0"],
+                                    ["1", "10", "0", "0"]])
+
+    def test_cumulative_percent_rounds_once_across_blocks(self):
+        # At 2^24 the floats are two apart. Add both units before
+        # rounding the total, even on opposite sides of a block.
+        rows, _ = self.export(*[{}] * (runner._TRADES_IN_A_BLOCK - 1),
+                              dict(pnl=16777217.0), dict(pnl=1.0), capital=100.0)
+        self.assertEqual([row[-1] for row in rows[1:3]], ["16777218", "16777216"])
+
+    def test_run_figures_round_decimal_halves_away_from_zero(self):
+        # The thirteenth place is a 5. Keep all twelve places, including zeros.
+        _, figures = self.export(win=12.3456789012345, loss=1.9999999999995)
+        self.assertEqual(figures, {"largest_win_pct": "12.345678901235",
+                                   "largest_loss_pct": "2.000000000000"})
+
+
+class TradeBlockTests(unittest.TestCase):
+    """The writer takes the trades in blocks. What a cell says is defined for one cell."""
+
+    def trades(self, count):
+        """Trades with numbers of every kind, the same ones in every run."""
+        rng = random.Random(1)
+        # Beside a power of two the next floats lie unequally far.
+        powers = [sign * 2.0 ** power for sign in (1, -1) for power in range(-151, 130)]
+        kinds = (
+            lambda: round(rng.uniform(0.01, 70000), 2),
+            lambda: rng.uniform(-5000, 5000),
+            lambda: rng.gauss(0, 1) * 10.0 ** rng.randint(-20, 45),
+            lambda: struct.unpack("<f", rng.randbytes(4))[0],
+            lambda: rng.choice((0.0, -0.0, 1e-7, 1e16, math.nan, math.inf, -math.inf)),
+        )
+        numbers = ("entry_price", "exit_price", "qty", "pnl_pct", "max_runup", "max_drawdown")
+        trades = []
+        for index in range(count):
+            trade = {name: rng.choice(kinds)() for name in numbers}
+            trade.update(is_long=rng.random() < 0.5, pnl=powers[index % len(powers)],
+                         entry_time=rng.randrange(-10**11, 2 * 10**12),
+                         exit_time=rng.randrange(-10**11, 2 * 10**12))
+            if index % 3:
+                trade.update(_engine_total=rng.choice(kinds)(), open_at_end=index % 5 == 1,
+                             entry_incarnation=index % 7)
+            trades.append(trade)
+        return trades
+
+    def cell_by_cell(self, trades):
+        """The three lists, every cell made by itself."""
+        numbered, total = [], 0.0
+        for number, trade in enumerate(trades, 1):
+            total = trade["_engine_total"] if "_engine_total" in trade else total + trade["pnl"]
+            numbered.append((number, trade, total))
+        texts = [io.StringIO(newline="") for _ in range(3)]
+        writers = [csv.writer(text) for text in texts]
+        for writer in writers:
+            writer.writerow(runner._ENGINE_TRADES_HEADER)
+        for number, trade, total in reversed(numbered):
+            direction = "long" if trade["is_long"] else "short"
+            for side in ("exit", "entry"):
+                numbers = [trade[f"{side}_price"], trade["qty"], trade["pnl"], trade["pnl_pct"],
+                           trade["max_runup"], -trade["max_drawdown"] or 0.0, total]
+                fixed = [f"{each:.6f}" for each in numbers]
+                full = [repr(each) for each in numbers]
+                fixed[1] = runner.format_trade_qty(trade["qty"])
+                fixed[3] = full[3] = f"{trade['pnl_pct']:.4f}"
+                shown = [runner._tv_number(each, 64 if place == 1 else 32)
+                         for place, each in enumerate(numbers)]
+                start = [number, f"{side.title()} {direction}",
+                         runner._fmt_time_utc(trade[f"{side}_time"])]
+                if side == "exit":
+                    end = ["", "open" if trade.get("open_at_end") else ""]
+                else:
+                    end = [trade.get("entry_incarnation") or "", ""]
+                for writer, cells in zip(writers, (fixed, full, shown)):
+                    writer.writerow([*start, *cells, *end])
+        return [text.getvalue().encode() for text in texts]
+
+    def test_a_block_writes_the_bytes_of_its_cells(self):
+        block = runner._TRADES_IN_A_BLOCK
+        every = self.trades(3 * block)
+        for count in (0, 1, block, 3 * block - 1):
+            trades = every[:count]
+            expected = self.cell_by_cell(trades)
+            source = Mock(counts={"T": count})
+            source.records.return_value = trades
+            for given in (trades, runner._SinkRows(source, "T", dict)):
+                with self.subTest(count=count, road=type(given).__name__), \
+                        tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp) / "trades.csv"
+                    runner.write_engine_trades_csv(given, path)
+                    for each, content in zip(runner._trade_csv_paths(path), expected):
+                        self.assertEqual(each.read_bytes(), content, each.name)
+
+    def calls(self, trades):
+        """How many calls the writer makes for these trades."""
+        count = 0
+
+        def seen(_frame, event, _argument):
+            nonlocal count
+            count += event in ("call", "c_call")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            before = sys.getprofile()
+            sys.setprofile(seen)
+            try:
+                runner.write_engine_trades_csv(trades, Path(tmp) / "trades.csv")
+            finally:
+                sys.setprofile(before)
+        return count
+
+    def test_a_number_in_a_cell_costs_no_call(self):
+        trade = dict(is_long=True, entry_time=0, exit_time=60000, entry_price=2350.25,
+                     exit_price=2351.75, qty=0.4321, pnl=0.64815, pnl_pct=0.0638228,
+                     max_runup=1.2345678, max_drawdown=0.87654321, _engine_total=1234.56789)
+        each = (self.calls([trade] * 1280) - self.calls([trade] * 256)) / 1024
+        # A trade fills two rows with seven numbers each, in three lists.
+        self.assertLess(each, 2 * 7 * 3 / 2)
+
+
+class ReportArrayTests(unittest.TestCase):
+    """The report's arrays are read as blocks, not field by field."""
+
+    def test_a_trade_keeps_its_fields_their_order_and_their_types(self):
+        rows = (runner.TradeC * 3)()
+        for index, row in enumerate(rows):
+            for place, (name, kind) in enumerate(runner.TradeC._fields_, 1):
+                value = 100 * index + place
+                setattr(row, name, value + 0.25 if kind is ctypes.c_double else value)
+        rows[1].is_long = rows[1].open_at_end = 0
+        expected = [
+            {name: (bool if name in ("is_long", "open_at_end") else lambda value: value)(
+                getattr(row, name)) for name in (
+                    "entry_time", "exit_time", "entry_price", "exit_price", "pnl", "pnl_pct",
+                    "is_long", "max_runup", "max_drawdown", "qty", "commission",
+                    "entry_commission", "entry_bar_index", "exit_bar_index", "open_at_end")}
+            for row in rows]
+        trades = runner._report_to_dict(runner.ReportC(trades=rows, trades_len=3))["trades"]
+        # As text the order counts, and true is not 1.
+        self.assertEqual(json.dumps(trades), json.dumps(expected))
+
+    def steps(self, count):
+        """How many instructions Python takes to read a report with so many points."""
+        curve = (runner.EquityPointC * count)(
+            *[(1_700_000_000_000 + 60_000 * index, 0.5, -0.5) for index in range(count)])
+        report = runner.ReportC(equity_curve=curve, equity_curve_len=count)
+        taken = 0
+
+        def seen(frame, event, _argument):
+            nonlocal taken
+            frame.f_trace_opcodes = True
+            taken += event == "opcode"
+            return seen
+
+        before = sys.gettrace()
+        # Python 3.12 reports instructions only if a frame asked for them before the trace began.
+        sys._getframe().f_trace_opcodes = True
+        sys.settrace(seen)
+        try:
+            times = runner._report_to_dict(report)["equity_curve_time_ms"]
+        finally:
+            sys.settrace(before)
+        self.assertEqual(times, [point.time_ms for point in curve])
+        return taken
+
+    def test_the_times_of_the_curve_take_no_step_for_each_point(self):
+        few = self.steps(10)
+        self.assertGreater(few, 0)
+        self.assertEqual(self.steps(1000), few)
 
 
 if __name__ == "__main__":

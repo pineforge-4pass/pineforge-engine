@@ -770,8 +770,8 @@ inline Side side_of(const std::string& word) {
 
 inline QuantityIntent wish(const std::string& text, double step) {
     if (text == "all") return QuantityIntent::all();
-    if (text == "half") return QuantityIntent::fraction(1, 2);
-    if (text == "quarter") return QuantityIntent::fraction(1, 4);
+    if (text == "half") return QuantityIntent::fraction(1, 2).at_least_one_step();
+    if (text == "quarter") return QuantityIntent::fraction(1, 4).at_least_one_step();
     const auto units = number<double>(text);
     return units > 0 && pineforge::order_action::asked_step_count(units, step) == 0
         ? QuantityIntent::all() : QuantityIntent::units(units);
@@ -834,14 +834,6 @@ inline void remember(Machine& machine, const std::string& id, double step) {
         machine.order({id, id, 2, 0}, side, step);
         machine.jump(1);
     }
-}
-
-// In one slot the youngest id comes first, but lots of one id keep their order.
-inline std::size_t lot_rank(const std::string& id, std::size_t count, std::size_t younger) {
-    std::uint32_t hash = 0;
-    for (unsigned char c : id) hash = 31U * hash + c;
-    const auto slot = (hash ^ (hash >> 16)) & (pineforge::order_machine::State::places_for(count) - 1);
-    return slot * count + younger;
 }
 
 } // namespace order_words

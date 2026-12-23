@@ -13,12 +13,10 @@
 //     step with every command, is the old representation: the queue order
 //     (matching priority and tie order), every row's full value, the handle
 //     lookups, a re-price that keeps the handle, a plain replace, a cancel,
-//     a fill, the children a parent waits on and the arm of a spilled
-//     child must all agree with it;
-//   * the per-point allowance refresh reaches the rows outside the heap, and
-//     only the closes it is meant to reach;
-//   * a command prepared and abandoned leaves the book exactly as it was, and
-//     a spill that cannot be written fails the command that needed the room
+//     a fill and the arm of a spilled child must all agree with it;
+//   * a binding reaches the rows outside the heap, and only the close that it
+//     names;
+//   * a spill that cannot be written fails the command that needed the room
 //     before it changes anything.
 // The fixtures use the core's public API of the previous epoch only, so this
 // TU compiles against it. There they reach the same populations and fail on
@@ -96,7 +94,6 @@ no::EvaluationContext evaluation_at(std::uint64_t point) {
     context.cursor.point.effective_time_ms = 1000;
     context.cursor.point.provenance = pineforge::NativePriceProvenance::ObservedPrint;
     context.driver_class = no::DriverEligibilityClass::ObservedPrint;
-    context.existing_matching_bit = true;
     return context;
 }
 
@@ -112,34 +109,21 @@ struct Book {
         return *result.handle;
     }
 
-    void install(no::Preparation<no::PreparedMutation> preparation) {
-        REQUIRE(std::holds_alternative<no::PreparedMutation>(preparation));
-        auto installed = core.install_mutation(
-                std::get<no::PreparedMutation>(std::move(preparation)));
-        REQUIRE(std::holds_alternative<no::Installed>(installed));
-        ord += std::get<no::Installed>(installed).events.count;
+    void install(const no::Preparation<no::Installed>& step) {
+        REQUIRE(std::holds_alternative<no::Installed>(step));
+        ord += std::get<no::Installed>(step).events.count;
     }
 
-    // Binds an unbound close to the book position it observes (the evaluation
-    // that installs its BookClose authority), at a point past every ordinal the
+    // Binds an unbound close to a position, at a point past every ordinal the
     // core has committed.
     void bind(const no::RequestHandle& target, const no::PositionIdentity& position) {
-        no::TargetObservation observation;
-        observation.current_position = position;
-        install(core.prepare_evaluation(target, evaluation_at(ord + 1), observation, ord));
+        install(core.apply_book_binding(target, evaluation_at(ord + 1), position, ord));
     }
 
-    // Evaluates, then executes, one request at a point past every ordinal the
-    // core has committed.
+    // Executes one request at a point past every ordinal the core has committed.
     no::EventId fill(const no::RequestHandle& target, double units,
-                     const no::PositionIdentity& before, const no::PositionIdentity& after) {
+                     const no::PositionIdentity& before) {
         const std::uint64_t at = ord + 1;
-        no::TargetObservation observation;
-        observation.current_position = before;
-        auto evaluated = core.prepare_evaluation(target, evaluation_at(at), observation, ord);
-        if (std::holds_alternative<no::PreparedMutation>(evaluated)) {
-            install(std::move(evaluated));
-        }
         no::ExecutionProposal proposal;
         proposal.cursor.point.ordinal = at;
         proposal.cursor.point.effective_time_ms = 1000;
@@ -147,20 +131,14 @@ struct Book {
         proposal.resolved_price = 100;
         proposal.physical_action = no::Transact{units};
         proposal.pre_fill = before;
-        proposal.pre_target.current_position = before;
         proposal.inspected_opened_units = units;
         proposal.inspected_current_ticket = 1;
-        auto prepared = core.prepare_execution(target, proposal, ord);
-        REQUIRE(std::holds_alternative<no::PreparedExecution>(prepared));
         no::CommittedExecutionFacts facts;
         facts.result.status = pineforge::execution::Status::Applied;
         facts.result.opened_units = units;
         facts.result.current_ticket = 1;
         facts.cycle_after = 1;
-        facts.post_target.current_position = after;
-        facts.committed_action = no::Transact{units};
-        auto installed = core.install_execution(
-                std::get<no::PreparedExecution>(std::move(prepared)), facts);
+        const auto installed = core.apply_execution(target, proposal, facts, ord);
         REQUIRE(std::holds_alternative<no::Installed>(installed));
         ord += std::get<no::Installed>(installed).events.count;
         const auto* applied = std::get_if<no::ExecutionAppliedEvent>(&core.history().back());
@@ -175,14 +153,6 @@ std::vector<no::RequestHandle> queue(const no::WorkingRequestCore& core) {
     handles.reserve(core.live().size());
     for (const auto& row : core.live()) handles.push_back(row.handle());
     return handles;
-}
-
-// The same book as one word: its size and every row's full value, in order.
-std::uint64_t book_value(const no::WorkingRequestCore& core) {
-    ff::Fold fold;
-    fold.u(core.live().size());
-    for (const auto& row : core.live()) fold.u(ff::value(row));
-    return fold.h;
 }
 
 void erase_handle(std::vector<no::RequestHandle>& order, const no::RequestHandle& handle) {
@@ -310,10 +280,6 @@ void exercise_book(std::size_t population) {
     }
     CHECK(mismatches == 0);
 
-    // The children the parent waits on, found by the book's scan, in order.
-    CHECK(b.core.waiting_children(parent) == children);
-    CHECK(b.core.has_waiting_children(parent));
-
     // Commands that land on rows the heap does not hold. All of them sit before
     // the parent block, so a submission index is also the row's place in
     // `handles`.
@@ -321,8 +287,7 @@ void exercise_book(std::size_t population) {
     const std::size_t s2 = s1 + 40;                 // replaced
     const std::size_t s3 = s1 + 80;                 // cancelled
     const std::size_t s4 = s1 + 120;                // filled
-    const std::size_t s5 = s1 + 160;                // prepared, abandoned
-    REQUIRE(s5 < parent_at);
+    REQUIRE(s4 < parent_at);
     no::ReplaceOptions keep;
     keep.keep_handle = true;
     {
@@ -361,33 +326,11 @@ void exercise_book(std::size_t population) {
     check_book("after cancel");
     {
         const no::RequestHandle target = handles[s4];
-        const no::PositionIdentity flat = no::PositionFlat{};
-        const no::PositionIdentity long_book = no::PositionNonflat{1, no::Side::Long};
-        (void) b.fill(target, 1.0, flat, long_book);
+        (void) b.fill(target, 1.0, no::PositionFlat{});
         CHECK(b.core.find_live(target) == nullptr);                   // a terminal fill leaves
         erase_handle(order, target);
     }
     check_book("after fill");
-
-    // A command prepared and abandoned changes nothing a reader can see.
-    {
-        const std::uint64_t digest = book_value(b.core);
-        const std::size_t end = b.core.history_end();
-        const no::RequestHandle target = handles[s5];
-        {
-            auto abandoned = b.core.prepare_cancel(target, b.ord);
-            CHECK(static_cast<bool>(abandoned));
-        }
-        {
-            auto abandoned = b.core.prepare_replace(target, limit(5.0, 79.0, "never"),
-                                                    no::CommandContext{}, b.inc, b.ord);
-            CHECK(static_cast<bool>(abandoned));
-        }
-        CHECK(b.core.history_end() == end);                           // no partial journal row
-        CHECK(book_value(b.core) == digest);                          // no changed or lost row
-        CHECK(b.core.find_live(target) != nullptr);
-    }
-    check_book("after abandoned commands");
 
     // Every row's value, read by walking the queue and by handle, agree.
     {
@@ -407,153 +350,42 @@ void exercise_book(std::size_t population) {
     // Ownership: the parent fills, its fill arms each waiting child -- rows the
     // heap does not hold -- and the children leave the wait.
     {
-        const no::PositionIdentity flat = no::PositionFlat{};
-        const no::PositionIdentity long_book = no::PositionNonflat{1, no::Side::Long};
-        const no::EventId parent_fill = b.fill(parent, 1000.0, flat, long_book);
+        const no::EventId parent_fill = b.fill(parent, 1000.0, no::PositionFlat{});
         erase_handle(order, parent);
         CHECK(b.core.find_live(parent) == nullptr);
-        no::OpeningObservation opening;
-        opening.queried_opening = parent;
-        opening.queried_cycle = 1;
-        opening.current_position = long_book;
-        opening.has_live_matching_lot = true;
+        const auto opened = std::get<no::ExecutionAppliedEvent>(*b.core.event_at(parent_fill));
         for (const auto& child : children) {
-            b.install(b.core.prepare_owner_applied(parent_fill, child, opening, b.ord));
+            b.install(b.core.arm_child(opened, child, opened.opened_units, std::nullopt, b.ord));
             const no::LiveRequest* armed = b.core.find_live(child);
             REQUIRE(armed != nullptr);
             CHECK(std::holds_alternative<no::OpeningClose>(armed->authority));
             CHECK(std::get<no::RemainingUnits>(armed->remaining).q == 1000.0);
         }
-        CHECK(b.core.waiting_children(parent).empty());
-        CHECK(!b.core.has_waiting_children(parent));
     }
     check_book("after the parent's fill armed its children");
 }
 
-// The point an allowance stands at (0 for none).
-std::uint64_t allowance_point(const no::Allowance& allowance) {
-    if (const auto* units = std::get_if<no::AllowanceUnits>(&allowance)) return units->point_ordinal;
-    if (const auto* all = std::get_if<no::AllowanceAllScope>(&allowance)) return all->point_ordinal;
-    if (const auto* deferred = std::get_if<no::AllowanceDeferred>(&allowance)) {
-        return deferred->point_ordinal;
-    }
-    return 0;
-}
-
-// The per-driver-point allowance refresh walks the whole book: it re-allows
-// the closes bound to the sampled book position, whether or not the heap holds
-// them, and touches nothing else. Closes of two cycles are bound, a few
-// thousand of them (so many are outside the heap), and the book is refreshed
-// at three points against three positions.
-void refresh_reaches_spilled_rows() {
+// A binding reaches the close that it names, whether or not the heap holds it,
+// and touches nothing else. A few thousand closes (so many are outside the heap)
+// are bound to two cycles in turn. No row changes its place or its units.
+void a_binding_reaches_spilled_rows() {
     Book b;
     constexpr std::size_t kClosers = 6000;
-    const no::PositionIdentity long7 = no::PositionNonflat{7, no::Side::Long};
-    const no::PositionIdentity long8 = no::PositionNonflat{8, no::Side::Long};
-    const no::PositionIdentity flat = no::PositionFlat{};
-    std::vector<no::RequestHandle> sevens;
-    std::vector<no::RequestHandle> eights;
-    for (std::size_t i = 0; i != kClosers; ++i) {
-        const no::RequestHandle handle =
-                b.submit(no::Request{no::Reduce{no::ExplicitUnits{1.0}}, "close", ""});
-        (i % 2 == 0 ? sevens : eights).push_back(handle);
-    }
-    for (std::size_t i = 0; i != kClosers; ++i) {
-        // Submission order interleaves the two cycles.
-        b.bind(i % 2 == 0 ? sevens[i / 2] : eights[i / 2], i % 2 == 0 ? long7 : long8);
-    }
+    std::vector<no::RequestHandle> closes;
+    for (std::size_t i = 0; i != kClosers; ++i)
+        closes.push_back(b.submit(no::Request{no::Reduce{no::ExplicitUnits{1.0}}, "close", ""}));
+    const auto cycle = [](std::size_t i) { return i % 2 == 0 ? 7 : 8; };
+    for (std::size_t i = 0; i != kClosers; ++i)
+        b.bind(closes[i], no::PositionNonflat{cycle(i), no::Side::Long});
     REQUIRE(b.core.live().size() == kClosers);
-
-    // What every row stands at: its cycle (from the BookClose it was bound
-    // to) and the point of its allowance.
-    const auto survey = [&](std::uint64_t* at7, std::uint64_t* at8, std::size_t* units_ok) {
-        std::size_t sevens_seen = 0;
-        std::size_t eights_seen = 0;
-        *units_ok = 0;
-        std::uint64_t low7 = ~std::uint64_t{0};
-        std::uint64_t high7 = 0;
-        std::uint64_t low8 = ~std::uint64_t{0};
-        std::uint64_t high8 = 0;
-        for (const auto& row : b.core.live()) {
-            const auto* close = std::get_if<no::BookClose>(&row.authority);
-            REQUIRE(close != nullptr);
-            const std::uint64_t point = allowance_point(row.allowance);
-            const auto* units = std::get_if<no::AllowanceUnits>(&row.allowance);
-            if (units != nullptr && units->initial == 1.0 && units->left == 1.0) ++*units_ok;
-            if (close->cycle == 7) {
-                ++sevens_seen;
-                low7 = std::min(low7, point);
-                high7 = std::max(high7, point);
-            } else {
-                REQUIRE(close->cycle == 8);
-                ++eights_seen;
-                low8 = std::min(low8, point);
-                high8 = std::max(high8, point);
-            }
-        }
-        REQUIRE(sevens_seen == sevens.size() && eights_seen == eights.size());
-        // Within a cycle the rows are all at one point or at many: report the
-        // range so the caller can state what it expects of it.
-        at7[0] = low7;
-        at7[1] = high7;
-        at8[0] = low8;
-        at8[1] = high8;
-    };
-    std::uint64_t seven[2] = {0, 0};
-    std::uint64_t eight[2] = {0, 0};
-    std::size_t units_ok = 0;
-    survey(seven, eight, &units_ok);
-    CHECK(units_ok == kClosers);
-    const std::uint64_t bound_by = b.ord;        // every bind point is at most this
-    CHECK(seven[1] <= bound_by && eight[1] <= bound_by);
-
-    // A point past every bind: the cycle-7 position re-allows the cycle-7
-    // closes -- all of them -- and leaves the cycle-8 closes where they were.
-    const std::uint64_t first = b.ord + 1;
-    const std::uint64_t eight_low = eight[0];
-    const std::uint64_t eight_high = eight[1];
-    const auto refresh = [&](std::uint64_t point, const no::PositionIdentity& position) {
-        no::TargetObservation observation;
-        observation.current_position = position;
-        for (const auto* handles : {&sevens, &eights})
-            for (const auto& handle : *handles)
-                b.core.refresh_allowance(handle, evaluation_at(point), observation);
-    };
-    refresh(first, long7);
-    survey(seven, eight, &units_ok);
-    CHECK(seven[0] == first && seven[1] == first);       // every cycle-7 close, in or out of the heap
-    CHECK(eight[0] == eight_low && eight[1] == eight_high);
-    CHECK(units_ok == kClosers);                          // and the allowance is the full one
-
-    // A flat position re-allows no close.
-    refresh(first + 1, flat);
-    survey(seven, eight, &units_ok);
-    CHECK(seven[0] == first && seven[1] == first);
-    CHECK(eight[0] == eight_low && eight[1] == eight_high);
-
-    // The cycle-8 position now re-allows the other half, at a later point.
-    const std::uint64_t second = first + 2;
-    refresh(second, long8);
-    survey(seven, eight, &units_ok);
-    CHECK(seven[0] == first && seven[1] == first);
-    CHECK(eight[0] == second && eight[1] == second);
-    // The cycle-7 position at that later point re-allows the cycle-7 closes
-    // again (they stood at `first`); the cycle-8 closes, already at `second`,
-    // stay.
-    refresh(second, long7);
-    survey(seven, eight, &units_ok);
-    CHECK(seven[0] == second && seven[1] == second);
-    CHECK(eight[0] == second && eight[1] == second);
-    CHECK(units_ok == kClosers);
-    // The refresh changed no row's identity or place.
-    const std::vector<no::RequestHandle> now = queue(b.core);
-    CHECK(now.size() == kClosers);
-    std::size_t in_order = 0;
-    for (std::size_t i = 0; i != kClosers; ++i) {
-        const no::RequestHandle expect = i % 2 == 0 ? sevens[i / 2] : eights[i / 2];
-        if (now[i] == expect) ++in_order;
+    std::size_t place = 0, right = 0;
+    for (const auto& row : b.core.live()) {
+        const auto* close = std::get_if<no::BookClose>(&row.authority);
+        right += row.handle() == closes[place] && close && close->cycle == cycle(place)
+            && std::get<no::RemainingUnits>(row.remaining).q == 1.0;
+        ++place;
     }
-    CHECK(in_order == kClosers);
+    CHECK(right == kClosers);
 }
 
 // A spill that has to be written and cannot be (the scratch directory is gone)
@@ -622,7 +454,7 @@ int main() {
         constexpr std::size_t kSlack = 2u << 20;   // 2 MiB: the resident part's width, twice over
         CHECK(large.retained <= small.retained + kSlack);
         exercise_book(12000);
-        refresh_reaches_spilled_rows();
+        a_binding_reaches_spilled_rows();
         unwritable_spill_fails_before_commit();
     } catch (const std::exception& error) {
         ++failures;

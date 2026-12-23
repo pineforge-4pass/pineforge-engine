@@ -50,11 +50,15 @@ void host_sized_market() {
         put(h, {no::Transact{1}, "stop", "", no::Stop{105}});
         put(h, {no::HostSized{no::HostSizedKind::Open, no::Side::Long}, "top-up", ""});
     };
-    // rules :150 — collect the market buy on the flat book, before the reached buy stop.
+    // The open at 110 has reached the stop, and it was sent first. "The program
+    // hears of each fill in on_native_applied before the next order is taken"
+    // (docs/pages/native-engine.md), so the market buy counts one unit held.
+    // expectation corrected: top-up 3, then stop 1 -> stop 1, then top-up 3 - 1 = 2,
+    // because the one sent first has its turn first, as in version 1.16.0.
     run_at_opens(host, {100, 110});
     const auto fills = applied(host, 2);
-    CHECK(fills[0].request().label == "top-up" && fills[0].opened_units == 3);
-    CHECK(fills[1].request().label == "stop" && fills[1].opened_units == 1);
+    CHECK(fills[0].request().label == "stop" && fills[0].opened_units == 1);
+    CHECK(fills[1].request().label == "top-up" && fills[1].opened_units == 2);
 }
 
 void competing_selected_limits() {
@@ -76,11 +80,14 @@ void competing_selected_limits() {
             put(h, hard);
         }
     };
-    // rules :150 — the gap reaches both sells together. Take the harder limit, then look again.
+    // The gap reaches both sells together: "the one that was sent first, whatever
+    // its kind, its side and the distance of its price" (docs/pages/native-engine.md).
+    // expectation corrected: hard, easy -> easy, hard, because the easy one was
+    // sent first, as in version 1.16.0.
     run_at_opens(host, {100, 100, 110});
     const auto fills = applied(host, 4);
-    CHECK(fills[2].request().label == "hard" && fills[2].closed_units == 1);
-    CHECK(fills[3].request().label == "easy" && fills[3].closed_units == 1);
+    CHECK(fills[2].request().label == "easy" && fills[2].closed_units == 1);
+    CHECK(fills[3].request().label == "hard" && fills[3].closed_units == 1);
 }
 
 void armed_closing_limit() {
@@ -117,19 +124,23 @@ void collected_group_stops() {
         second.group = no::Member{7, 2, no::GroupEffect::Reduce};
         put(h, second);
     };
-    // rules :150, rules :186 — both buys are collected at 110. The two-unit fill
-    // cannot erase the one-unit turn already collected on its side.
+    // Both buys are collected at 110. "A fill in a reduce group takes its units
+    // off every other order of the group, whatever its side, also of one that
+    // the same price has reached" (docs/pages/native-engine.md). The second buy
+    // has one unit, and the first fill takes two.
     run_at_opens(host, {100, 110});
+    // expectation corrected: 3 units in 2 lots -> 2 units in 1 lot, because no
+    // unit is left of the second buy, as in version 1.16.0.
     const auto position = host.physical_position();
-    CHECK(position.signed_units == 3 && position.lot_count == 2);
+    CHECK(position.signed_units == 2 && position.lot_count == 1);
 }
 } // namespace
 
 int main() {
     using namespace r4_test;
-    test("the machine collects a host-sized market buy before a reached buy stop", host_sized_market);
-    test("the machine takes the harder sell limit first across selected openings", competing_selected_limits);
+    test("a host-sized market buy counts what an older stop has bought", host_sized_market);
+    test("the older of two reached sell limits trades first across selected openings", competing_selected_limits);
     test("the machine queues an armed closing stop-limit before a later equal limit", armed_closing_limit);
-    test("the machine keeps a collected buy stop at full size through a group reduction", collected_group_stops);
+    test("a group reduction reaches a buy stop that the machine has collected", collected_group_stops);
     return failures == 0 ? 0 : 1;
 }

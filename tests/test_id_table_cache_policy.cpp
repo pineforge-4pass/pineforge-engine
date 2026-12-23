@@ -46,30 +46,21 @@ std::optional<Tree::Offset> root_find(const Tree& tree, const std::string& key) 
 template<class Capacity>
 bool cold_workload_bound(Capacity capacity, Policy policy, const Result& actual) {
     auto tree = capacity.template make<Tree>(false);
-    auto cohorts = capacity.template make<Tree>(false);
-    tree.set_directory("."); cohorts.set_directory(".");
-    // Reproduce the unchanged workload's two AVL images. Equality with its
-    // complete images binds this reference to the actual input and tree shape,
+    tree.set_directory(".");
+    // Reproduce the unchanged workload's AVL image. Equality with its
+    // complete image binds this reference to the actual input and tree shape,
     // including every link, key, value and insertion-order edge.
     constexpr std::size_t count = 320;
     for (std::size_t i = 0; i < count; ++i) {
         const auto n = (i * 197) % count;
         tree.insert(key_for(n), 3 * n + 7);
-        cohorts.insert(key_for(n), 5 * n + 11);
     }
-    require(actual.images.size() >= 2
-            && sc412::image(descriptor(tree)) == actual.images[0]
-            && sc412::image(descriptor(cohorts)) == actual.images[1],
-            "cold reference uses the workload's exact tree and cohort images");
+    require(!actual.images.empty() && sc412::image(descriptor(tree)) == actual.images[0],
+            "cold reference uses the workload's exact tree image");
     (tree.*member(TreeCache{})).invalidate();
-    (cohorts.*member(TreeCache{})).invalidate();
     sc412::Measure measure;
-    const auto key = key_for(0);
-    const auto at = root_find(tree, key), cohort = root_find(cohorts, key);
+    const auto at = root_find(tree, key_for(0));
     require(at && tree.get(*at) == 7, "cold reference finds the original tree value");
-    // Restoring a spilled cohort reads its value and then its owned full key.
-    require(cohort && cohorts.get(*cohort) == 11 && cohorts.key(*cohort) == key,
-            "cold reference restores the original cohort value and full key");
     const auto reference = measure.finish()[sc412::ids];
     require(reference.reads > 0 && reference.read_bytes == reference.read_requests
             && reference.past_end == 0, "cold reference performs complete physical reads");
@@ -615,110 +606,6 @@ void ordered_insert_growth(bool descending, bool textual = false) {
     }
 }
 
-struct LiveFacts {
-    using Record = std::uint64_t;
-    std::uint64_t value = 0;
-    bool live = true;
-    Record retired_record() const noexcept { return value; }
-    static LiveFacts restore_record(Record record) { return {record, false}; }
-    bool spillable() const noexcept { return !live; }
-};
-using LiveCohorts = DiskResidentIdTable<LiveFacts>;
-
-void resident_lookup_growth() {
-    // Pending origins retain their facts. The existing resident key directory
-    // is sufficient even when reads jump far from the last inserted disk key.
-    // Zero cache lines ensure a disk search cannot masquerade as a RAM lookup.
-    sc412::reset_files();
-    LiveCohorts table;
-    table.set_directory(".");
-    constexpr std::array<std::size_t, 3> counts{{512, 2048, 8192}};
-    std::size_t inserted = 0;
-    for (const auto count : counts) {
-        while (inserted < count) {
-            const auto placed = table.emplace(ordered_key(inserted), LiveFacts{inserted + 17});
-            require(placed.second, "every live cohort has a distinct key");
-            // Deliberately dirty the resident value without changing backing.
-            placed.first->second.value += 100003;
-            ++inserted;
-        }
-        const auto probes = table.work_counters().find_resident_probes;
-        const auto allocations = global_allocation::allocations;
-        sc412::Measure measure;
-        const auto& read_only = table;
-        for (std::size_t i = 0; i < count; ++i) {
-            // Odd multiplier permutes every power-of-two population.
-            const auto n = (i * 197) % count;
-            const auto key = ordered_key(n);
-            const auto found = table.find(key);
-            const auto constant = read_only.find(key);
-            require(found != table.end() && constant != read_only.end()
-                    && read_only.contains(key)
-                    && found->second.value == n + 100020
-                    && constant->second.value == n + 100020,
-                    "const/nonconst membership returns every dirty resident value");
-        }
-        const auto io = measure.finish()[sc412::ids];
-        std::printf("ID_TABLE_RESIDENT N=%zu reads=%llu bytes=%llu probes=%llu\n",
-                    count, static_cast<unsigned long long>(io.reads),
-                    static_cast<unsigned long long>(io.read_bytes),
-                    static_cast<unsigned long long>(
-                        table.work_counters().find_resident_probes - probes));
-        std::fflush(stdout);
-        require(io.reads == 0 && io.writes == 0
-                && global_allocation::allocations == allocations,
-                "resident membership must not search backing as population grows");
-        require(table.work_counters().find_resident_probes > probes,
-                "resident lookup observes actual full-key directory comparisons");
-    }
-
-    const auto prefix = ordered_key(197);
-    require(!table.contains(prefix + '\0') && table.find(prefix + '\0') == table.end(),
-            "a proper binary-key extension cannot borrow a resident prefix match");
-    LiveCohorts moved(std::move(table));
-    require(table.size() == 0 && moved.size() == counts.back(),
-            "move transfers the complete resident directory");
-    require(table.emplace("reused-source", LiveFacts{31}).second
-            && !table.contains(prefix), "moved-from directory is independent");
-    for (auto& row : moved) row.second.live = false;
-    moved.spill();
-    require(moved.resident_size() == 0, "retired controls really leave residency");
-    {
-        sc412::Measure measure;
-        for (std::size_t n = 0; n < counts.back(); ++n) {
-            const auto key = ordered_key(n);
-            const auto found = std::as_const(moved).find(key);
-            require(found != std::as_const(moved).end()
-                    && found->second.value == n + 100020 && !found->second.live,
-                    "every spilled dirty value restores from its original offset");
-        }
-        const auto io = measure.finish()[sc412::ids];
-        require(io.reads > counts.back() && io.past_end == 0
-                && io.read_requests == io.read_bytes,
-                "retired control still performs complete physical backing reads");
-    }
-    moved.spill();
-    // File zero belongs to the original table; move keeps that file identity.
-    require(sc412::file_count >= 1, "observer captured the actual cohort index");
-    require(::ftruncate(sc412::files[0].fd, 0) == 0, "inject retired index EOF");
-    bool failed = false;
-    {
-        sc412::Measure measure;
-        try { (void)moved.find(prefix); }
-        catch (const AuxiliaryScratchIoError& error) {
-            failed = error.code().value() == EIO
-                && pineforge::classify_run_failure(error).code
-                    == pineforge::RunFailureCode::scratch_io_failed;
-        }
-        require(failed && measure.finish()[sc412::ids].reads > 0,
-                "a retired miss cannot hide backing EIO as resident success or absence");
-    }
-    moved.clear();
-    require(!moved.contains(prefix) && moved.emplace(prefix, LiveFacts{73}).second
-            && moved.find(prefix)->second.value == 73,
-            "clear discards the old borrowed directory before reusing its keys");
-}
-
 void mixed_insertion_controls() {
     std::vector<unsigned char> direct_image;
     for (const auto policy : {Policy{4096, 0}, Policy{17, 3}, Policy{4096, 16}}) {
@@ -830,7 +717,6 @@ int main() {
         ordered_insert_growth(true);
         ordered_insert_growth(false, true);
         ordered_insert_growth(true, true);
-        resident_lookup_growth();
         mixed_insertion_controls();
         std::puts("id table cache geometry, bypass, and complete-output sweep: OK");
     } catch (const std::exception& error) {

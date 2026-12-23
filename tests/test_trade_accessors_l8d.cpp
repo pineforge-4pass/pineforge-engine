@@ -1,7 +1,7 @@
 // Sealed report rows keep their global indices but have no C view.
 // Include the C declarations first: engine.hpp suppresses per-strategy decls.
 #include <pineforge/pineforge.h>
-#include <pineforge/engine.hpp>
+#include <pineforge/native_host.hpp>
 #include <pineforge/run_failure.hpp>
 
 #include <array>
@@ -41,10 +41,9 @@ void no_throw(const char* accessor, int index, F action) {
     }
 }
 
-class Probe final : public BacktestEngine {
+class Probe final : public pineforge::NativeStrategyHost {
 public:
-    Probe() : BacktestEngine(NativeConsumerBindTag{}) {}
-    void on_bar(const pineforge::Bar&) override {}
+    void on_native_bar(const pineforge::Bar&, const pineforge::NativeDecisionContext&) override {}
     void append(const Trade& trade) { trades_.push_back(trade); }
     void append_range_end(const Trade& trade) { range_end_trades_.push_back(trade); }
     void seal(std::size_t end) { trades_.seal(end); }

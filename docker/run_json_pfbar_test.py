@@ -271,16 +271,16 @@ def test_chart_negative_or_infinite_volume_is_value(pf, tmp_path, cell):
 
 
 def test_chart_missing_columns(pf, tmp_path):
-    refused(pf, tmp_path, "columns", header="timestamp,open,high,low,close",
-            rows=[(T0, 1, 2, .5, 1.5)])
+    refused(pf, tmp_path, "columns", header="timestamp,open,high,low,volume",
+            rows=[(T0, 1, 2, .5, 3)])
 
 
 def test_chart_short_row_is_value(pf, tmp_path):
     refused(pf, tmp_path, "value", rows=[(T0, 1)])
 
 
-def test_chart_empty_volume_is_value(pf, tmp_path):
-    refused(pf, tmp_path, "value", rows=[(T0, 1, 2, .5, 1.5, "")])
+def test_chart_empty_volume_is_nan(pf, tmp_path):  # as test_feed_empty_or_nan_volume says of a feed
+    assert math.isnan(BAR.unpack(convert(pf, tmp_path, [(T0, 1, 2, .5, 1.5, "")])[0].read_bytes())[4])
 
 
 def test_chart_noninteger_timestamp_is_value(pf, tmp_path):
@@ -787,3 +787,10 @@ def test_converted_corpus_source_values_sha256_matches_load_bars(pf, tmp_path):
     assert digest.hexdigest() == expected
     assert metadata["first_ts"] == bars[0].timestamp
     assert metadata["last_ts"] == bars[count - 1].timestamp
+
+
+def test_chart_without_a_volume_column_reads_nan_in_both_readers(pf, tmp_path):
+    output, _ = convert(pf, tmp_path, [(T0, 1, 2, .5, 1.5)], header="timestamp,open,high,low,close")
+    bars, count, _ = run_json.load_bars(tmp_path / "input.csv")
+    assert count == 1 and math.isnan(bars[0].volume)
+    assert bytes(bars) == output.read_bytes()

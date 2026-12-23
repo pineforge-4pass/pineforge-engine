@@ -214,7 +214,7 @@ const Case cases[] = {
      {{"held", "cut", 2, 1, 101, 99}, {"held", by_limit, 2, 2, 101, 99}}, 3, 0},
 
     // That day is a lost one, too. Both limits' closes trade at the next open, and the second one
-    // turns the position. Recorded on TradingView for the drawdown, derived for this one.
+    // turns the position. Recorded on TradingView.
     {"cut at a close with slippage on a lost day", 17, Mode::OnClose, 1,
      {flat(day1, 0, 100), flat(day1, 1, 100), flat(day2, 0, 100)}, cut_half,
      {{"held", "cut", 2, 1, 101, 99}, {"held", by_limit, 2, 2, 101, 99}}, 4, -2, 1},

@@ -37,7 +37,7 @@ ROLE_WORD_RE = re.compile(
     r'\b(?:[A-Z]+-TOP|[A-Z0-9]+-CX|CR-[0-9]{3}|LB-[0-9]+|'
     r'rj-20[0-9]{6}[a-z0-9]*(?:-[a-z0-9]+)*|CX-\w+-\w+)\b|'
     r'R[0-9]+ lane|PERF-D[0-9]+|\bINT[0-9]{2}\b|TRIAGE[0-9]+|AUDIT[0-9]+|'
-    r'supervisor call|owner call|lane brief|OWNER DECISION|Taipei'
+    r'supervisor call|owner call|lane brief|OWNER DECISION|(?<!Asia/)Taipei'
 )
 
 SCRIPT_WORD_RE = re.compile(r'[a-z0-9]+')

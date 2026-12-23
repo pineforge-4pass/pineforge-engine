@@ -1,6 +1,7 @@
 #pragma once
 // Independent literal host acceptance helpers. No generated source or tape.
 #include <pineforge/native_host.hpp>
+#include "closed_counts_fixture.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -42,7 +43,7 @@ struct Host : NativeStrategyHost {
         if(notification) notification(*this,event);
         --depth;
     }
-    const std::vector<PyramidEntry>& lots() const { return pyramid_entries_; }
+    const pineforge::detail::LotBook& lots() const { return pyramid_entries_; }
     const TradeLedger& rows() const { return trades_; }
     int64_t cycle() const { return position_cycle_seq_; }
     double net() const { return net_profit_sum_; }
@@ -53,23 +54,12 @@ struct Host : NativeStrategyHost {
     }
     void poison_gross(double value) { gross_profit_sum_=value; }
     void poison_loss(double value) { gross_loss_sum_=value; }
-    void poison_counter() { win_trades_count_=std::numeric_limits<int>::max(); }
+    void poison_counter() { set_closed_counts(trade_percent_totals(),std::numeric_limits<int>::max(),0,0); }
     void poison_fee() { commission_value_+=1; }
     double source_pnl() const { return source_pnl_value; }
     void poison_source() { source_pnl_value=std::numeric_limits<double>::max(); }
-    ex::AccountEffectProjection project_quote(const ex::Fill& fill, const ex::SelectedOpeningSet& selected) const {
-        return project_native_settlement_selected_v1(ex::Flatten{},fill,selected);
-    }
-    ex::Result settle_quote(const ex::Fill& fill, const ex::SelectedOpeningSet& selected) {
-        return settle_native_execution_selected_at(ex::Flatten{},fill,
-            ex::PhysicalExecutionContext{current_bar_.timestamp,bar_index_,{}},selected);
-    }
-    void seed(double q,double price,uint64_t incarnation,double paid=0) {
-        auto result=settle_native_execution_at(order_action::Transact{q},
-            ex::Fill{price,"literal","",incarnation,paid},
-            ex::PhysicalExecutionContext{current_bar_.timestamp,bar_index_,{}});
-        REQUIRE(result.status==ex::Status::Applied);
-    }
+    // A fill no order asked for. native_seeded_fixture.hpp has the body.
+    void seed(double q,double price,uint64_t incarnation,double paid=0);
 };
 inline NativeRunSpec spec(const char* key="r4-current",double fee=0) {
     NativeRunSpec s;

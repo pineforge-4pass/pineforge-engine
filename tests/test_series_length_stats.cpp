@@ -126,6 +126,185 @@ void require(bool condition, const char* subject, const char* message) {
     }
 }
 
+// TradingView values for length five, the 50th percentiles and two bars on
+// either side of a pivot. The mode counts floor(x / 20). Both series start
+// with (11*c*c + 17*c) % 101 + 1, where c counts calls from zero.
+struct GapRow {
+    double x, variance, median, mode, nearest, linear, high, low, correlation;
+};
+
+const double gap = missing();
+const GapRow periodic[] = {
+    // Missing when c % 3 == 2.
+    // x   variance median mode nearest linear high low correlation
+    {  1,     gap, gap, gap, gap, gap, gap, gap, gap},
+    { 29,     gap, gap, gap, gap, gap, gap, gap, gap},
+    {gap,     gap, gap, gap, gap, gap, gap, gap, gap},
+    { 50,     gap, gap, gap, gap, gap, gap, gap, gap},
+    { 43,     gap, gap, gap, gap, gap, gap, gap, gap},
+    {gap,     gap, gap, gap,  43,  43,  50, gap, gap},
+    { 95,  942.24,  43,   2,  50, gap, gap, gap,  0.5460357666},
+    { 53,  488.80,  50,   2, gap, gap, gap, gap, -0.0721180259},
+    {gap,  488.80,  50,   2,  53,  53,  95, gap,  0.1567481269},
+    { 35,  434.56,  50,   2,  53,  53, gap, gap, -0.2704934530},
+    { 59,  428.80,  53,   2,  59,  59, gap, gap, -1.0489140285},
+    {gap,  428.80,  53,   2,  59, gap, gap,  35, -2.2320018098},
+    { 72,  400.96,  59,   2, gap, gap, gap, gap, -2.6342816632},
+    { 61,  148.00,  59,   2, gap, gap, gap, gap, -1.9099999768},
+    {gap,  148.00,  59,   2,  61,  61,  72, gap,  1.0820383333},
+    {  4,  590.96,  59,   3,  61,  61, gap, gap, -0.2019953407},
+    { 59,  575.60,  59,   2,  61,  61, gap, gap, -0.0554219854},
+    {gap,  575.60,  59,   2,  61, gap, gap,   4,  0.3688323090},
+    { 33,  600.56,  59,   3,  59, gap, gap, gap,  0.2588569157},
+    { 53,  459.20,  53,   2,  53,  53, gap, gap, -0.1619319919},
+    {gap,  459.20,  53,   2,  59, gap, gap, gap,  0.8288502837},
+    { 58,  437.84,  53,   2,  58, gap, gap, gap,  2.6838923785},
+    { 43,   97.76,  53,   2,  53,  53, gap, gap,  5.0460347516},
+    {gap,   97.76,  53,   2,  58, gap, gap, gap,  1.3069088731},
+    { 79,  240.16,  53,   2, gap, gap, gap, gap,  0.3557538145},
+};
+
+const GapRow clustered[] = {
+    // Missing for c % 37 in [20,22], c % 53 in [30,36] or (5*c*c + 3*c) % 11 < 2.
+    // x   variance median mode nearest linear high low correlation
+    {gap,     gap, gap, gap, gap, gap, gap, gap, gap},
+    { 29,     gap, gap, gap, gap, gap, gap, gap, gap},
+    { 79,     gap, gap, gap, gap, gap, gap, gap, gap},
+    { 50,     gap, gap, gap, gap, gap, gap, gap, gap},
+    { 43,     gap, gap, gap,  43,  43,  79, gap, gap},
+    { 58,  275.76,  50,   2,  50,  50, gap, gap, -0.6958248988},
+    {gap,  275.76,  50,   2,  58,  58, gap, gap, -0.4640293782},
+    { 53,  149.04,  53,   2,  53,  53, gap, gap, -4.1504722599},
+    { 33,   75.44,  50,   2,  53,  53, gap, gap,  2.8613619373},
+    { 35,   95.84,  43,   2,  53,  53, gap, gap, -0.2357150358},
+    { 59,  127.84,  53,   2,  53, gap, gap,  33, -0.8356313793},
+    {gap,  127.84,  53,   2,  53,  53, gap, gap, -2.6541823546},
+    { 72,  217.44,  53,   1,  59, gap, gap, gap, -1.9169172012},
+    { 61,  236.00,  59,   1, gap, gap, gap, gap, -1.1363325942},
+    { 72,  182.96,  61,   3,  61,  61, gap, gap, -0.6324920940},
+    {  4,  644.24,  61,   3,  61,  61, gap, gap, -1.3157862580},
+    { 59,  644.24,  61,   3,  61,  61,  72, gap, -0.6319432636},
+    {gap,  644.24,  61,   3,  61,  61, gap,   4, -0.1551755590},
+    { 33,  600.56,  59,   3,  59,  59, gap, gap, -0.4227570968},
+    { 53,  562.16,  53,   2,  53,  53, gap, gap, -0.5747845303},
+    {gap,  562.16,  53,   2,  59, gap, gap, gap,  0.3637529782},
+    {gap,  562.16,  53,   2, gap, gap, gap, gap,  1.0408016942},
+    {gap,  562.16,  53,   2, gap, gap, gap, gap,  0.8903129833},
+    { 50,  394.96,  50,   2, gap, gap, gap, gap,  1.6313482899},
+    { 79,  220.96,  53,   2, gap, gap, gap, gap,  2.5393369718},
+};
+
+// Replace the current source twice, crossing the missing-value boundary
+// in each direction. The next call must inherit only the final value.
+template<class Site, class... Args>
+void check_gap_call(const char* name, int bar, int length, double expected, double tolerance,
+                    Site& site, double x, Args... args) {
+    const auto expect = [&](const char* step, double value) {
+        if (tolerance == 0 || is_missing(value) || is_missing(expected))
+            require_same(name, step, bar, length, value, expected);
+        else if (std::fabs(value - expected) > tolerance)
+            fail(name, step, bar, length, value, expected);
+    };
+    expect("compute", site.compute(x, args...));
+    site.recompute(is_missing(x) ? 7.0 : gap, args...);
+    expect("restore", site.recompute(x, args...));
+}
+
+void gap_rows(const GapRow (&rows)[25], bool in_branch = false) {
+    pf::ta::Variance variance(5);
+    pf::ta::Median median(5);
+    pf::ta::Mode mode(5);
+    pf::ta::PercentileNearestRank nearest(5);
+    pf::ta::PercentileLinearInterpolation linear(5);
+    pf::ta::Correlation correlation(5);
+    pf::ta::PivotHigh high(2, 2);
+    pf::ta::PivotLow low(2, 2);
+    pf::source::SeriesVariance sv;
+    pf::source::SeriesMedian sm;
+    pf::source::SeriesMode so;
+    pf::source::SeriesPercentileNearestRank sn;
+    pf::source::SeriesPercentileLinear sl;
+    pf::source::SeriesCorrelation sc;
+
+    // When (bar * 7) % 11 < 5, the calls have the same values, but the
+    // distances to their winning bars differ. TradingView reports the high
+    // from bar 22 on bar 24, and the lows from bars 19 and 33 on 21 and 35.
+    constexpr int bars[] = {0, 2, 5, 8, 10, 11, 13, 16, 19, 21, 22, 24, 27, 30, 32, 33, 35, 38};
+    for (int c = 0; c < (in_branch ? 18 : 25); ++c) {
+        const int bar = in_branch ? bars[c] : c;
+        const pf::ta::BarContextScope scope(bar, 0);
+        const auto& r = rows[c];
+        const double y = (5*c*c + 41*c) % 97 + 2;
+        const double bucket = std::floor(r.x / 20);
+        check_gap_call("variance", bar, 5, r.variance, 1e-9, variance, r.x);
+        check_gap_call("series variance", bar, 5, r.variance, 1e-9, sv, r.x, 5);
+        check_gap_call("median", bar, 5, r.median, 0, median, r.x);
+        check_gap_call("series median", bar, 5, r.median, 0, sm, r.x, 5);
+        check_gap_call("mode", bar, 5, r.mode, 0, mode, bucket);
+        check_gap_call("series mode", bar, 5, r.mode, 0, so, bucket, 5);
+        check_gap_call("nearest", bar, 5, r.nearest, 0, nearest, r.x, 50);
+        check_gap_call("series nearest", bar, 5, r.nearest, 0, sn, r.x, 5, 50);
+        check_gap_call("linear", bar, 5, r.linear, 0, linear, r.x, 50);
+        check_gap_call("series linear", bar, 5, r.linear, 0, sl, r.x, 50, 5);
+        check_gap_call("correlation", bar, 5, r.correlation, 1e-9, correlation, r.x, y);
+        check_gap_call("series correlation", bar, 5, r.correlation, 1e-9, sc, r.x, y, 5);
+        const double h = in_branch ? (bar == 24 ? 59 : gap) : r.high;
+        const double l = in_branch ? (bar == 21 ? 33 : bar == 35 ? 4 : gap) : r.low;
+        check_gap_call("pivot high", bar, 5, h, 0, high, r.x);
+        check_gap_call("pivot low", bar, 5, l, 0, low, r.x);
+    }
+}
+
+void short_gap_rows() {
+    pf::ta::Variance variance(2, true);
+    pf::source::SeriesVariance sv;
+    // Each pair of present values differs by two, so its variance is one.
+    int bar = 0;
+    for (double x : {1.0, 3.0, gap, 5.0}) {
+        const double expected = bar == 0 ? gap : 1.0;
+        check_gap_call("variance", bar, 2, expected, 0, variance, x);
+        check_gap_call("series variance", bar, 2, expected, 0, sv, x, true, 2);
+        ++bar;
+    }
+
+    pf::ta::Median median(3);
+    pf::ta::Mode mode(3);
+    pf::source::SeriesMedian sm;
+    pf::source::SeriesMode so;
+    pf::ta::PivotHigh high(1, 2);
+    // The gap leaves the middle of {1,9,4} and the winner of {2,2,9}
+    // in place. The high of 9 is two bars back on the last bar.
+    const double m[] = {1, 9, 4, gap, 8}, expected_m[] = {gap, gap, 4, 4, 8};
+    const double f[] = {2, 2, 9, gap, 9}, expected_f[] = {gap, gap, 2, 2, 9};
+    const double p[] = {1, 1, 9, gap, 1};
+    for (int i = 0; i < 5; ++i) {
+        check_gap_call("median", i, 3, expected_m[i], 0, median, m[i]);
+        check_gap_call("series median", i, 3, expected_m[i], 0, sm, m[i], 3);
+        check_gap_call("mode", i, 3, expected_f[i], 0, mode, f[i]);
+        check_gap_call("series mode", i, 3, expected_f[i], 0, so, f[i], 3);
+        check_gap_call("pivot high", i, 4, i == 4 ? 9 : gap, 0, high, p[i]);
+    }
+
+    pf::ta::PercentileNearestRank rank(3);
+    pf::source::SeriesPercentileNearestRank sn;
+    pf::ta::Correlation corr(3);
+    pf::source::SeriesCorrelation sc;
+    // The native window selects the first rank for a missing percentage.
+    // expectation corrected: 2 -> na, because the Pine call has no
+    // percentile to select when its percentage is missing.
+    // With a constant first source the correlation denominator is zero.
+    bar = 0;
+    for (double x : {2.0, 8.0, 5.0}) {
+        const double first = bar < 2 ? gap : 2;
+        const double flat = bar < 2 ? gap : 0;
+        check_gap_call("missing percentage", bar, 3, first, 0, rank, x, gap);
+        check_gap_call("series missing percentage", bar, 3, gap, 0, sn, x, 3, gap);
+        check_gap_call("flat correlation", bar, 3, flat, 0, corr, 2, x);
+        check_gap_call("series flat correlation", bar, 3, flat, 0, sc, 2, x, 3);
+        ++bar;
+    }
+}
+
 // --- the functions computed directly over their window -------------------
 
 // The last `length` non-na first sources, oldest first; empty when the tape
@@ -173,9 +352,9 @@ double stdev_model(const std::vector<Row>& seen, std::size_t length, bool biased
     return denominator > 0.0 ? std::sqrt(squares / denominator) : missing();
 }
 
-// ta.variance: the last `length` non-na sources; an na bar answers na.
+// expectation corrected: na -> the statistic of the last `length` present
+// values, because a missing source leaves variance, median and mode in place.
 double variance_model(const std::vector<Row>& seen, std::size_t length, bool biased) {
-    if (is_missing(seen.back().a)) return missing();
     const std::vector<double> window = last_valid(seen, length);
     if (window.empty()) return missing();
     const double mean = mean_of(window);
@@ -185,19 +364,22 @@ double variance_model(const std::vector<Row>& seen, std::size_t length, bool bia
     return denominator > 0.0 ? squares / denominator : missing();
 }
 
-// ta.dev: the mean absolute deviation of the last `length` non-na sources.
+// ta.dev: the mean of the last `length` non-na sources, and the mean distance
+// from it over the last `length` bars, na while one of these has no source.
+// expectation corrected: the distances of the last `length` non-na sources ->
+// of the last `length` bars (measured on TradingView with owned scripts,
+// 2026-12-22).
 double dev_model(const std::vector<Row>& seen, std::size_t length) {
-    if (is_missing(seen.back().a)) return missing();
     const std::vector<double> window = last_valid(seen, length);
     if (window.empty()) return missing();
     const double mean = mean_of(window);
     double deviation = 0.0;
-    for (double value : window) deviation += std::fabs(value - mean);
+    for (std::size_t i = seen.size() - length; i != seen.size(); ++i)
+        deviation += std::fabs(seen[i].a - mean);
     return deviation / static_cast<double>(length);
 }
 
 double median_model(const std::vector<Row>& seen, std::size_t length) {
-    if (is_missing(seen.back().a)) return missing();
     std::vector<double> window = last_valid(seen, length);
     if (window.empty()) return missing();
     std::sort(window.begin(), window.end());
@@ -207,7 +389,6 @@ double median_model(const std::vector<Row>& seen, std::size_t length) {
 
 // ta.mode: the most frequent value, the smallest of several.
 double mode_model(const std::vector<Row>& seen, std::size_t length) {
-    if (is_missing(seen.back().a)) return missing();
     const std::vector<double> window = last_valid(seen, length);
     if (window.empty()) return missing();
     double best = window.front();
@@ -243,18 +424,19 @@ double percentrank_model(const std::vector<Row>& seen, std::size_t length) {
     for (std::size_t i = seen.size() - 1 - length; i != seen.size() - 1; ++i) {
         if (seen[i].a <= current) ++count;
     }
-    return static_cast<double>(count) / static_cast<double>(length) * 100.0;
+    // expectation corrected: count / length * 100 -> 100 * count / length (recorded on TradingView).
+    return 100.0 * count / static_cast<double>(length);
 }
 
 // ta.percentile_linear_interpolation over the last `length` calls, ranked in
-// call order: each value enters before the first held value greater than it.
+// call order: the first equal value also marks an insertion point.
 double percentile_model(const std::vector<Row>& seen, std::size_t length) {
     if (seen.size() < length) return missing();
     std::vector<double> ranked;
     for (std::size_t i = seen.size() - length; i != seen.size(); ++i) {
         const double value = seen[i].a;
         const auto at = std::find_if(ranked.begin(), ranked.end(),
-                                     [&](double held) { return held > value; });
+                                     [&](double held) { return held >= value; });
         ranked.insert(at, value);
     }
     const double n = static_cast<double>(length);
@@ -265,23 +447,57 @@ double percentile_model(const std::vector<Row>& seen, std::size_t length) {
     return ranked[lower] * (1.0 - fraction) + ranked[lower + 1] * fraction;
 }
 
-// ta.correlation over the last `length` pairs, na pairs included.
+// The last `length` present x, y and products may start on different bars.
+// The inputs here are small multiples of 0.25, so even summing backwards
+// gives exact sums.
 double correlation_model(const std::vector<Row>& seen, std::size_t length) {
-    if (seen.size() < length) return missing();
     double sx = 0.0, sy = 0.0, sxx = 0.0, syy = 0.0, sxy = 0.0;
-    for (std::size_t i = seen.size() - length; i != seen.size(); ++i) {
-        const double x = seen[i].a;
-        const double y = seen[i].b;
-        sx += x;
-        sy += y;
-        sxx += x * x;
-        syy += y * y;
-        sxy += x * y;
+    std::size_t nx = 0, ny = 0, pairs = 0;
+    for (auto it = seen.rbegin(); it != seen.rend() && pairs < length; ++it) {
+        const double x = it->a, y = it->b;
+        if (!is_missing(x) && nx < length) {
+            sx += x;
+            sxx += x * x;
+            ++nx;
+        }
+        if (!is_missing(y) && ny < length) {
+            sy += y;
+            syy += y * y;
+            ++ny;
+        }
+        if (!is_missing(x) && !is_missing(y)) {
+            sxy += x * y;
+            ++pairs;
+        }
     }
+    if (pairs < length) return missing();
     const double n = static_cast<double>(length);
     const double denominator = std::sqrt((n * sxx - sx * sx) * (n * syy - sy * sy));
     if (denominator == 0.0) return 0.0;
     return (n * sxy - sx * sy) / denominator;
+}
+
+void correlation_across_one_sided_gaps() {
+    // The cap admits three values. A run of one-sided calls must not age
+    // the three products out, even when the length grows on a replacement.
+    pf::detail::TaLookbackScope cap(2);
+    pf::source::SeriesCorrelation series;
+    pf::ta::Correlation fixed(3);
+    const double x[] = {1, 2, 3, gap, 4, gap, 5};
+    const double y[] = {2, 4, 6, 8, gap, 9, gap};
+    std::vector<Row> seen;
+    for (int i = 0; i < 7; ++i) {
+        seen.push_back({x[i], y[i], 0});
+        const double expected = correlation_model(seen, 3);
+        require_same("correlation", "separate input histories", i, 3,
+                     fixed.compute(x[i], y[i]), expected);
+        fixed.recompute(7, 11);
+        require_same("correlation", "restore both sources", i, 3,
+                     fixed.recompute(x[i], y[i]), expected);
+        series.compute(7, 11, 1);
+        require_same("series correlation", "grow after replacement", i, 3,
+                     series.recompute(x[i], y[i], 3), expected);
+    }
 }
 
 // --- the checks every class gets ------------------------------------------
@@ -345,7 +561,14 @@ void check(const char* subject, MakeFixed make_fixed, SeriesCall series_call,
         }
         pf::OwnedStorage storage;
         series.observe_owned_storage(storage);
-        require(storage.usage().logical_payload_bytes > 0, subject,
+        // ta.correlation holds its values in the window itself, and the block
+        // of a window counts as resident payload. The other classes keep a
+        // history beside their window, which counts as logical payload.
+        const auto usage = storage.usage();
+        const std::uint64_t retained =
+            std::is_same_v<Series, pf::source::SeriesCorrelation>
+                ? usage.resident_payload_bytes : usage.logical_payload_bytes;
+        require(retained > 0, subject,
                 "the retained inputs are reported as owned storage");
     }
 
@@ -686,7 +909,7 @@ void range_gap_rows() {
     struct Bar { double source; int length; double range; };
     const auto fixed = [](std::initializer_list<Bar> bars) {
         const int length = bars.begin()->length;
-        pf::ta::Range range(length, pf::ta::ExtremeWindow::CallWindow);
+        pf::ta::Range range(length);
         int i = 0;
         for (const auto& bar : bars) {
             require_same("ta.range", "fixed present samples", i++, length,
@@ -754,11 +977,10 @@ void extreme_gap_rows() {
     struct Answers { double high, low, hb, lb; };
     const auto fixed = [](std::initializer_list<ExtremeBar> bars) {
         const int n = bars.begin()->length;
-        const auto policy = pf::ta::ExtremeWindow::CallWindow;
-        pf::ta::Highest high(n, policy);
-        pf::ta::Lowest low(n, policy);
-        pf::ta::HighestBars hb(n, policy);
-        pf::ta::LowestBars lb(n, policy);
+        pf::ta::Highest high(n);
+        pf::ta::Lowest low(n);
+        pf::ta::HighestBars hb(n);
+        pf::ta::LowestBars lb(n);
         check_extreme_bars(bars, [&](const ExtremeBar& b) {
             return Answers{high.compute(b.source), low.compute(-b.source),
                            hb.compute(b.source), lb.compute(-b.source)};
@@ -915,6 +1137,11 @@ int main() {
     !defined(PINEFORGE_HAS_PINE_SERIES_CORRELATION) || !defined(PINEFORGE_HAS_PINE_SERIES_MATHSUM)
 #error "pine_ta_series_stats.hpp must define one feature macro per class"
 #endif
+    gap_rows(periodic);
+    gap_rows(clustered);
+    gap_rows(clustered, true);
+    short_gap_rows();
+    correlation_across_one_sided_gaps();
     range_gap_rows();
     extreme_gap_rows();
     check_range_warmup();

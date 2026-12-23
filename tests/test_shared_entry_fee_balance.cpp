@@ -1,74 +1,54 @@
-#include <pineforge/engine.hpp>
+// SPDX-License-Identifier: Apache-2.0
+// Three units pay one fee of 20,000 and leave one by one. The trade of each shows its share in
+// ten digits, 6,666.666667, and three of these are 0.000001 more than the fee. The money pays
+// the fee and not the shares: behind each close it is less by the whole fees charged so far.
+#include "native_current_fixture.hpp"
+
+#include <pineforge/order_money.hpp>
 
 #include <cmath>
-#include <iomanip>
-#include <iostream>
-#include <optional>
+
+using namespace r4_test;
 
 namespace {
-using namespace pineforge;
 
 // Derived from rules (machine play); no outside check on these numbers.
-constexpr double capital = 150000;
-constexpr double fee = 20000;
-constexpr double price = 48;
+constexpr double capital = 150000, fee = 20000, price = 48, share = 6666.666667;
 
-struct Book final : BacktestEngine {
-    Book() : BacktestEngine(NativeConsumerBindTag{}) {
-        initial_capital_ = capital;
-        commission_type_ = CommissionType::CASH_PER_ORDER;
-        commission_value_ = fee;
-        qty_step_ = 1;
-    }
-    void on_bar(const Bar&) override {}
-    using BacktestEngine::marked_equity;
-    using BacktestEngine::net_profit;
-    using BacktestEngine::settle_native_execution_at;
-};
+void one_fee_over_three_closes() {
+    namespace om = pineforge::order_machine;
+    om::Account account({1, 1}, {capital, 1, 1, 1, om::Terms::PerOrder, fee});
+    account.booked({1, 3, price, true, 1, 3, {}}, 0);
+
+    Host host;
+    auto setup = spec("shared-entry-fee", fee);
+    setup.initial_capital = capital;
+    setup.ten_digit_money = true;
+    host.calculation = [&](Host& book) {
+        apply(book, put(book, tx(3)));
+        for (int closes = 1; closes <= 3; ++closes) {
+            apply(book, put(book, reduce(1)));
+            account.booked({1, 1, price, false, static_cast<om::Ticket>(closes + 1), 1, {}}, 0);
+            const auto cuts = account.closed();
+            REQUIRE(book.rows().size() == static_cast<std::size_t>(closes) && cuts.size() == 1);
+            const auto row = book.rows()[closes - 1];
+            CHECK(row.entry_commission == share && cuts.front().entry_fee == share);
+            CHECK(row.commission == share + fee && row.pnl == -row.commission);
+            // One fee for the opening and one for each close.
+            const double left = capital - (closes + 1) * fee;
+            CHECK(std::abs(book.native_marked_equity(price) - left) < 1e-9);
+            CHECK(std::abs(account.equity(price) - left) < 1e-9);
+        }
+    };
+    run(host, setup, {price});
+    completed(host);
+    CHECK(host.calculations == 1);
 }
 
+} // namespace
+
 int main() {
-    using namespace pineforge;
-    using namespace order_machine;
-    Book book;
-    Account account({1, 1}, {capital, 1, 1, 1, Terms::PerOrder, fee});
-    const auto opened = book.settle_native_execution_at(order_action::Transact{3},
-        {price, "open", "", 1}, {1, 0, std::nullopt, 1.0});
-    account.booked({1, 3, price, true, 1, 3, {}}, 0);
-    if (opened.status != execution::Status::Applied || account.state().lots.size() != 1) {
-        std::cerr << "NOT COMPARED: open applied " << (opened.status == execution::Status::Applied)
-                  << "/1 account lots " << account.state().lots.size() << "/1\n";
-        return 1;
-    }
-    bool ok = true;
-    for (int i = 1; i <= 3; ++i) {
-        const auto ticket = static_cast<Ticket>(i + 1);
-        const auto cut = book.settle_native_execution_at(order_action::Reduce{1},
-            {price, "cut", "", ticket}, {i + 1, i, std::nullopt, 1.0});
-        account.booked({1, 1, price, false, ticket, 1, {}}, 0);
-        const auto rows = account.closed();
-        if (cut.status != execution::Status::Applied || book.trade_count() != i || rows.size() != 1) {
-            std::cerr << "NOT COMPARED: cut applied " << (cut.status == execution::Status::Applied)
-                      << "/1 rows " << book.trade_count() << '/' << i << " account " << rows.size() << "/1\n";
-            return 1;
-        }
-        const auto row = book.get_trade(i - 1);
-        const double expected = capital - (i + 1) * fee;
-        const double equity = book.marked_equity(price);
-        const double funds = account.equity(price);
-        if (row.entry_commission != 6666.666667 || row.commission != 6666.666667 + fee
-            || rows.front().entry_fee != 6666.666667 || row.pnl != -row.commission
-            || !(std::abs(equity - expected) < 1e-9 && std::abs(funds - expected) < 1e-9)) {
-            std::cerr << std::setprecision(17) << "FAIL: cut " << i << " entry fees "
-                      << row.entry_commission << ", " << rows.front().entry_fee << "/6666.666667"
-                      << " commission " << row.commission << "/26666.666667 pnl " << row.pnl
-                      << "/-26666.666667 equity " << equity << ", " << funds << '/' << expected << '\n';
-            ok = false;
-        }
-    }
-    if (!(std::abs(book.net_profit() + 80000) < 1e-9)) {
-        std::cerr << std::setprecision(17) << "FAIL: net " << book.net_profit() << "/-80000\n";
-        ok = false;
-    }
-    return ok ? 0 : 1;
+    test("one fee over three closes", one_fee_over_three_closes);
+    std::printf("test_shared_entry_fee_balance: %d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
 }

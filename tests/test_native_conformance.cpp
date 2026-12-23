@@ -4,8 +4,8 @@ using namespace r4_test;
 
 namespace {
 
-// Rules 19 and 20: the call checks rounded cost before commission.
-// Each order takes its own price ceiling to the open.
+// Each fill is asked for the whole position it leaves and for its own fee
+// (docs/pages/native-engine.md, "Opening admission").
 void opening_funds() {
     auto setup = spec("opening funds", 1);
     setup.initial_capital = 1000;
@@ -17,12 +17,13 @@ void opening_funds() {
     };
     run(buyer, setup, {999.50, 999.50});
     completed(buyer);
-    const auto fills = events<no::ExecutionAppliedEvent>(buyer);
-    REQUIRE(fills.size() == 1);
-    CHECK(fills.front().opened_units == 1);
-    CHECK(fills.front().resolved_price == 999.50);
-    CHECK(fills.front().current_ticket == 1);
-    CHECK(buyer.native_marked_equity(999.50) == 999);
+    // expectation corrected: filled -> refused, because the fee comes off the
+    // equity at the fill, as in 1.16.0: 999.50 does not fit 1000 - 1.
+    CHECK(events<no::ExecutionAppliedEvent>(buyer).empty());
+    const auto beyond = events<no::MatchRejectedEvent>(buyer);
+    REQUIRE(beyond.size() == 1);
+    CHECK(beyond.front().reason == no::MatchRejectReason::InitialMargin);
+    CHECK(buyer.native_marked_equity(999.50) == 1000);
 
     setup.fee_value = 0;
     Host orders;
@@ -34,14 +35,21 @@ void opening_funds() {
     };
     run(orders, setup, {500, 600});
     completed(orders);
-    CHECK(orders.physical_position().signed_units == 2);
+    // expectation corrected: 2 held, 1 refused -> 1 held, 2 refused, because
+    // the first fill leaves too little for a second unit at the open, as in
+    // 1.16.0: 2 * 600 does not fit 1000.
+    CHECK(orders.physical_position().signed_units == 1);
     const auto refused = events<no::MatchRejectedEvent>(orders);
-    REQUIRE(refused.size() == 1);
-    CHECK(refused.front().request().label == "larger");
-    CHECK(refused.front().reason == no::MatchRejectReason::InitialMargin);
+    REQUIRE(refused.size() == 2);
+    CHECK(refused.front().request().label == "second");
+    CHECK(refused.back().request().label == "larger");
+    for (const auto& event : refused) CHECK(event.reason == no::MatchRejectReason::InitialMargin);
 
+    // 3 * 0.10 is 0.30000000000000004. Rounded to ten digits it fits 0.30
+    // (docs/pages/native-engine.md, "How the account reckons").
     Host rounded;
     setup.initial_capital = 0.30;
+    setup.ten_digit_money = true;
     rounded.calculation = [](Host& h) {
         if (h.calculations == 1) put(h, tx(3));
     };
@@ -192,7 +200,7 @@ void rested_limit_on_a_better_quote() {
 }
 
 int main() {
-    test("opening funds come from the call", opening_funds);
+    test("opening funds come from the fill", opening_funds);
     test("a stop starts its limit where it arms", stop_limit_booking);
     test("a shared crossing keeps the limit on the receipt", limit_receipt);
     test("a better quote crosses a live limit", limit_on_a_better_quote);

@@ -1,8 +1,8 @@
 #pragma once
 
-// Scope-B shared substrate contract. The shared substrate contract the A3/A4 lanes
-// code against; no engine/source policy, D3.7 sink fields or report schema
-// changes. docs/scratch-store.md states the same rules in prose and names the
+// The contract of the substrate that the stores of a run share. It holds no
+// policy of the engine or the source layer and nothing of the report's schema.
+// docs/scratch-store.md states the same rules in prose and names the
 // fixtures that hold them. A header-only definition of the class is included at
 // the end of this file from scratch_store_impl.hpp; the declarations here are
 // the contract and the definition can be replaced without touching them.
@@ -109,7 +109,7 @@ public:
     // begin snapshots logical state including handle allocation. Nested begin
     // is programming_error. Reads thereafter include successful pending edits.
     // A rollback-only transaction accepts nothing but rollback: begin, put,
-    // erase and commit return programming_error with no effect. A mutation
+    // overwrite, erase and commit return programming_error with no effect. A mutation
     // attempted from inside any read, comparison or source callback returns
     // programming_error with no effect at all (it does not poison the
     // transaction). So do a nested begin and a commit that names an unknown
@@ -131,6 +131,17 @@ public:
     // cannot damage the pre-begin state. Discard outputs from aborted puts.
     ScratchStatus put(const ScratchByteSource& key, const ScratchByteSource& value,
                       ScratchHandle& result) noexcept;
+
+    // Requires begin. Writes the bytes into the live record's value from this
+    // offset on, where they lie. The record keeps its handle, key, length and
+    // place in the backing; the backing grows at most by the page images that
+    // rollback needs. bytes is borrowed for this call only. An absent handle =>
+    // not_found; a range past the value's end or null nonempty bytes =>
+    // programming_error: both with no edit and no rollback-only effect. The
+    // state of the transaction is judged first, as for erase. Backing I/O
+    // failure => io_error, any other failure => programming_error; either one
+    // makes the transaction rollback-only, since some bytes may be written.
+    ScratchStatus overwrite(ScratchHandle, std::uint64_t offset, ScratchBytes bytes) noexcept;
 
     // Requires begin. An absent handle (including scratch_no_handle) => not_found
     // with no edit and no rollback-only effect. Backing I/O failure => io_error;

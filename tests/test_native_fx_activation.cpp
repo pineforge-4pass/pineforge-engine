@@ -72,7 +72,10 @@ void declared_curve_streams_confirmed_bars_only() {
     CHECK(host.last_error()
           == "a declared native FX curve requires confirmed-bar stream input");
     CHECK(host.native_state().kind == NativeLifecycleKind::Running);
-    CHECK(!host.stream_advance_time(T + 1));
+    // Expectation corrected: refused -> taken, because a time without trades converts
+    // nothing (docs/pages/native-engine.md, "Stream limitations"). It names T and no
+    // longer T + 1: a bar before the time said is refused.
+    CHECK(host.stream_advance_time(T));
     CHECK(host.native_state().kind == NativeLifecycleKind::Running);
 
     // The begin-time market order fills at the warmup bar's open, before the
@@ -201,10 +204,7 @@ void a_f2_curve_boundaries_hash_and_a_f6_reset_clock() {
         host.run(&bar, 1);
         completed(host);
         CHECK(seen.active_fx == expected_fx);
-        const auto [initialized, epoch, rate] = host.fx_clock_state();
-        CHECK(!initialized);
-        CHECK(epoch == 0);
-        CHECK(rate == account_fx);
+        CHECK(host.begun_fx_rate() == account_fx);
         return host.native_continuation_hash();
     };
     const auto fallback = run_with_curve("fx-fallback", NativeFxCurve{{T + 1}, {2.0}}, 1.5, 1.5);

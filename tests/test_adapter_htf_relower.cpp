@@ -35,6 +35,7 @@
 #include <pineforge/na.hpp>
 #include <pineforge/native_host.hpp>
 #include <pineforge/native_run_spec.hpp>
+#include <pineforge/runtime_context.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cmath>
@@ -392,7 +393,7 @@ const std::vector<Expected> kHarvest = {
     // forex intraday chart, daily request (OTC pins)
     Expected{480, {5}, {5}, {0}, {95},
              0xc1adcfca6bae4576ull, 0xb825bdbe99c1dd7bull, 0xcbf29ce484222325ull, 0},
-    // security_range_start_na_warmup
+    // security_range_start_ms
     Expected{64, {16}, {16}, {0}, {3},
              0xd3ca1a8617ac3664ull, 0x18304b67090dd080ull, 0xcbf29ce484222325ull, 0},
     // stream: warmup then a tick
@@ -533,9 +534,14 @@ void test_lookahead() {
 void test_lower_timeframe() {
     scenario = "request.security_lower_tf";
     const std::vector<Bar> bars = quarter_hour_bars(64);
+    // Fifteen minutes beside each chart bar, on the path of its four prices.
+    std::vector<Bar> minutes;
+    for (const Bar& bar : bars)
+        for (const Bar& minute : runtime_subdivide(bar, {15, 60})) minutes.push_back(minute);
     GeneratedShape host;
     host.sites = {Site{"1", false, false, false, true}};
     prime(host);
+    CHECK(host.set_aux_security_feed(minutes.data(), static_cast<int>(minutes.size()), "1"));
     run_batch(host, bars, "15", "15");
     expect(host, want(kLowerTimeframe));
     expect_route(host, false, 1);
@@ -577,12 +583,12 @@ void test_forex_daily() {
 }
 
 void test_range_start_warmup() {
-    scenario = "security_range_start_na_warmup";
+    scenario = "security_range_start_ms";
     const std::vector<Bar> bars = quarter_hour_bars(64);
     GeneratedShape host;
     host.sites = {Site{"60"}};
     prime(host);
-    host.set_syminfo_metadata("security_range_start_na_warmup",
+    host.set_syminfo_metadata("security_range_start_ms",
                               static_cast<double>(bars.front().timestamp));
     run_batch(host, bars, "15", "15");
     expect(host, want(kRangeStartWarmup));

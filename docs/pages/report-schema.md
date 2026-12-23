@@ -6,7 +6,8 @@
 meaning and units, and defines the opt-in `pineforge-report/v1` envelope for
 FULL, SUMMARY_ONLY and STREAMED reports. Native C++ mode selection and
 envelope reads are implemented, subject to the eligibility and completion
-limitations below.
+limitations below. A run can also leave the printed report and all of its rows in
+one small binary file: see [The result file](@ref result_file).
 
 @see #pf_report_t for the verbatim struct declaration.
 
@@ -110,7 +111,7 @@ this key order:
 | --- | --- | --- |
 | `initial_capital` | finite number | Effective capital operand used by the run's equity expressions. |
 | `pointvalue` | finite number | Effective symbol point value used by the run. |
-| `net_profit_sum` | finite number | Final raw whole-lot realized P&L, excluding capital and terminal report rows. |
+| `net_profit_sum` | finite number | Final raw realized P&L of every booked cut, excluding capital and terminal report rows. |
 
 The namespace is absent when the option is absent. An enabled
 zero-trade run carries a genuine `net_profit_sum` of `0.0`; a consumer must
@@ -128,8 +129,11 @@ verification. A sink-bound companion must carry a transport-only
 record is rejected by that reader.
 
 Each annotated trade also has `settlement_index` and `recut`; each equity
-point has `settlement_count`, `net_profit_sum`, `equity_basis` and
-`equity_term`. The companion carries one R per T and one Q per E. See
+point has `settlement_count`, `net_profit_sum`, `equity_basis`, `equity_term`
+and `open_fee_sum`. The last one is what the open lots have paid at their
+entries where the losses hold it, as in a converted script and in a run with
+`NativeRunSpec::ten_digit_money`. It is zero where each open lot carries its own
+fee. The companion carries one R per T and one Q per E. See
 [settlement and equity replay](report-replay-rq.md) for the fixed layouts,
 applicability, source operands, exact binary64 fold and unavailable verdict.
 The primary sink's schema, descriptors, counts and receipt stay independent.
@@ -296,8 +300,8 @@ SUMMARY_ONLY's resident-curve fold skips `present_report`; FULL presents, while 
 An eligible Pine terminal quote can date the last equity point without replacing its price. Report net already deducts paid entry fees before presentation.
 This is the gap behind the `PineStrategyHost` refusals above; capture refusals are described in the admission, legacy-control and begin paragraphs.
 
-Transport selection is `--report-mode FULL|SUMMARY_ONLY|STREAMED`. A missing
-provider must refuse before execution with `report_mode_unsupported`, args
+A host that takes a report mode from its caller must refuse it before execution
+when no provider can return it: `report_mode_unsupported`, args
 `{"mode":"SUMMARY_ONLY","contract":"pineforge-report/v1"}` for that request,
 and diagnostic `unsupported report mode: SUMMARY_ONLY`. It must never return
 FULL, accept an empty legacy array as evidence, or ignore the requested mode.
@@ -308,7 +312,7 @@ configured, and no report sink is enabled. The refusal precedes callbacks and
 bars. Drop the window or the observer, or select `FULL`; bounded capture uses
 `STREAMED` with a sink.
 
-On the `run_json.py` transport an explicit `--report-mode FULL` is the legacy route and adds none of
+`run_json.py` has no option for a report mode: its report is the full one and has none of
 these keys; they appear only on a host that fills the v1 envelope (C++ `fill_report_envelope_v1`).
 On such a host the JSON includes `report_contract: "pineforge-report/v1"` and `report_capture`,
 containing `version`, the mode name, `complete`, and all seven sequence objects above. Flags become
@@ -339,23 +343,23 @@ failures fail explicitly.
 
 The planned native engine accessors return caller-owned reader adapters by
 value; these entry points are not declared on `BacktestEngine`:
-`completed_trade_source_v1()` (**planned: provider owed by the ledger lane**)
+`completed_trade_source_v1()` (**planned, not in this version**)
 covers semantic completed history in every mode, excluding the range-end
-suffix; `report_trade_source_v1()` (**planned: provider owed by the ledger lane**)
+suffix; `report_trade_source_v1()` (**planned, not in this version**)
 covers the whole captured final report;
-`report_equity_source_v1()` (**planned: provider owed by the metrics lane**)
+`report_equity_source_v1()` (**planned, not in this version**)
 covers captured final presented points, including a selected anchor. Report
 readers require validated completion. SUMMARY_ONLY rejects the two omitted
 report sources explicitly rather than returning fictitious empty readers.
 
-`held_report_equity_point_v1()` (**planned: provider owed by the metrics lane**)
+`held_report_equity_point_v1()` (**planned, not in this version**)
 returns one final `HeldEquityPointV1` by value in every mode. `present=false`
 means zero logical points; otherwise `index` is the last logical index and
 `value` is the exact final presented point.
 This held value does not change SUMMARY_ONLY's `captured=0` or NULL/0 curve.
 During execution the metrics owner holds the editable tail and pre-tail
 fold snapshot until presentation finalizes it; summary/replay passes use
-the same point visitor without creating a private curve tape.
+the same point visitor without keeping a curve of their own.
 
 The [reader contract and old-draft name mapping](../design/o1-report-contract.md)
 define lifetimes, half-open ranges, backward traversal, cancellation and
@@ -430,6 +434,15 @@ It has an integer for each such end, with 0 for no end: `array_elements`,
 `matrix_elements` or `map_pairs`. `applied_runtime` has the same object, so it is
 also in `fingerprint.provenance.runtime`.
 
+`/diagnostics/price_step_not_given` is an object. It is present only when the
+file for the symbol names no price step (no `mintick`, no `variable_tick_size` and
+no `pricescale` with `minmove`) and one of the first 1,000 chart bars has a price that lies
+between two steps of 0.01, so that fills are rounded. `price_step` is that 0.01,
+a number; `price` is the first such price, a number, and `time_ms` the open time
+of its bar, an integer. The screen (stderr) says the same once. The object is not
+part of the fingerprint. A native module (`PINEFORGE_EXPORT_NATIVE_STRATEGY`)
+sets its own step and never has it.
+
 The host queries optional per-run diagnostics after report assembly and before
 strategy release for ordinary and selected runs. Cache counters require
 `pf_report_cache_stats`; warnings require `strategy_get_run_warnings`:
@@ -439,29 +452,90 @@ strategy release for ordinary and selected runs. Cache counters require
 | `/diagnostics/cache_resident_bytes` | integer | Present only with the getter and a positive allocation bypass count, together with the bypass fields: current live command-cache control/slabs plus the ledger's fixed workspace, allocated private directory and entry pages, each counted once. Separate from arena claims and backing-file bytes. |
 | `/diagnostics/cache_bypass_reason` | string | Present only with a positive bypass count; exactly `"alloc_failed"`. |
 | `/diagnostics/allocation_bypass_count` | integer | Present only when greater than zero: the admitted run's total optional command-slab and ledger-directory/page allocation bypasses, including released command owners. Repeated reads of a sticky bypass do not add events. |
-| `/diagnostics/warnings` | array of objects | Present only when the getter returns a nonempty valid warning list. Each element has `code` (string) and `args` (object), in engine order. The first code is `request_timeframe_not_multiple`, with `input_tf` (feed timeframe string), `requested_tf` (requested timeframe string) and `sec_id` (integer site identity) in `args`. |
-| `/diagnostics/dropped_input_rows` | integer | Present only when greater than zero: the rows of a price file that `pineforge-run` left out of the run. Chart rows cut before a selected window are counted in `report_window.preroll.trimmed_input_bars` instead. |
-| `/diagnostics/dropped_input_rows_reason` | string | Present only with `dropped_input_rows`; exactly `"after_window_end"`: auxiliary rows at or after the end of a selected window. |
+| `/diagnostics/warnings` | array of objects | Present only when the getter returns a nonempty valid warning list. Each element has `code` (string) and `args` (object), in engine order. For `request_timeframe_not_multiple`, `args` holds `input_tf` (feed timeframe string), `requested_tf` (requested timeframe string) and `sec_id` (integer site identity). |
+| `/diagnostics/notes` | array of strings | Present only when there is something to say about the chart, in plain words. Today it has one sentence for a chart without a volume on any bar: volume is na there, and TradingView writes it only when the volume is shown on the chart. |
 
 The timeframe warning covers same-symbol `request.security` sites only;
 other-symbol sites have their own exact-timeframe rules. A site whose requested
-timeframe is empty at setup is not warned. The bare `run(bars, n)` overload
-configures no security surface, so there is nothing to warn about. Since 1.14.0,
+timeframe is empty at setup is not warned. The bare `run(bars, n)` overload warns
+too, except over a single bar, which tells no timeframe. Since 1.14.0,
 the engine can use host-supplied bars for a higher fixed timeframe that is not
 a multiple of the chart timeframe. The warning still describes the requested
 timeframe's relationship to the evaluator's feed timeframe; providing native
 bars does not suppress it.
 
+`request_bars_not_loaded` warns once for each `request.security` or
+`request.security_lower_tf` of the chart's symbol that is finer than every bar the
+run was given. The value is `na`, the array is empty, and the run goes on. `args` has
+`symbol`, `requested_tf`, `input_tf` (the finest bars given) and `hint` (a sentence on
+how to hand finer bars in), all strings, and `sec_id` (integer).
+
 `currency_conversion_rate_unavailable` also warns when a `request.currency_rate`
 call using `ignore_invalid_currency` returns `na` because it could not read a
-rate. A run reports this once, for the first such request. The 1.14.0
+rate, and when a request with `currency =` gives `na` for a bar that opened
+before the first rate of its pair. A run reports this once, for the first such request. The 1.14.0
 `strategy_convert_identity_or_warn` helper uses the same
 code once per generated `strategy.convert_to_account` or
 `strategy.convert_to_symbol` call site when no rate is available: it returns
-`na` on a bar before the first point of a supplied rate curve, and the input
+`na` on a bar before the first rate of a supplied pair, and the input
 value otherwise. In both cases `args` are those of the run failure of the
 same name: `function`, `reason`, `from`, `to`, `account_currency`,
 `symbol_currency` (strings) and `time_ms` (integer, in Unix milliseconds).
+
+`order_size_not_counted` warns that an entry or a plain order of a script is gone
+because its book has no room to count the size, at the call or at the fill. A run
+reports this once, for the first such order, with `function` (`strategy.entry` or
+`strategy.order`) and `id` (strings) and `time_ms` (integer, the opening time of
+the chart bar in Unix milliseconds) in `args`.
+
+`session_days_not_named` is about the hours of the chart's symbol, or of another symbol
+that the script requests, for example
+`1900-0745,0830-1320`: the night before the day comes first, a comma splits the
+two, and no days are named. Friday's evening and Sunday's are then both open. If
+the market trades on Sunday evening, write U in place of the comma:
+`1900-0745U0830-1320`. If the night before Monday trades on Friday evening, keep
+the comma and name the days: `1500-0500,0845-1345:23456`. A run reports this
+once: for the chart's hours at its start, else for the first such requested symbol.
+`args` holds `session` (string): the chart's hours as the run's settings show them,
+those of a requested symbol as written.
+
+`quantity_step_missing` appears once when a Pine strategy's default size after
+overrides is a percent of equity or a cash amount and the run has no quantity
+step. `args.default_qty_type` is `"percent_of_equity"` or `"cash"`. Without a
+step the engine cuts sizes down to six significant digits, so trade quantities
+can differ from a chart. Set `mincontract` in the container's `--syminfo` JSON
+file or set `qty_step` in C++ or C. Use `1` for whole units.
+
+`request_ended_next_day` says that on some days the chart's bars stopped before the
+end of a requested bar, so that its value came with the first bar of the next day. A
+run reports it once for each request. `args` holds `days` (integer), how many days
+that were; `first_day` (string, `yyyy-mm-dd`), the first of them; `requested_tf`
+(string) and `sec_id` (integer). If these are short trading days, list them in
+`session_corrections`, and the value comes on the day itself. A week or a month can
+also wait because its last days have no bars: list days off in `session_holidays`.
+A bar of another symbol ends at the close that was given with it, so a short day
+needs its real close there. A live run goes on counting. Hours round the clock never
+give this warning, nor does a request with lookahead on. A native program gets it for
+its declared series, too, where these lie on the grid of a chart
+(`series_on_chart_grid`) and wait for their close.
+
+`weekday_without_bars_counted` appears once when a run over history counts several days,
+for a request, a chart or a call with a timeframe such as `8D`, and no bar came on a
+weekday that the hours name. That day counts all the same where the hours end the days:
+with a list of days off or of short days, and on the types `forex`, `cfd` and `crypto`.
+If the market was closed, name the day in `session_holidays`. `args` holds `days`
+(integer), how many days that were; `first_day` (string, `yyyy-mm-dd`), the first of
+them; `requested_tf` (string), the timeframe that met it first; and `hint` (string).
+
+`bars_outside_named_hours` appears once when an intraday chart bar opens
+outside every window of the run's `session` on a trading day.
+`args.session` is the session string the run used. With `0930-1600`,
+`time("D")` and `timeframe.change("D")` begin the day at the first bar
+inside those hours. A chart with bars from 04:00 to 20:00 sets the run's
+`session` to `0400-2000` and `session_kind` to `extended`: the day then
+begins with the first early bar, and early and late bars count in a
+requested daily value. Setting `extended_hours` alone does not move the
+start of the day.
 
 An absent getter or an empty list leaves the report byte-identical to the earlier
 shape, with no `warnings` key. Unknown codes and their argument objects are
@@ -495,6 +569,15 @@ present in exactly this order, matching `REFERENCE_KEYS` in
 `X` and `H` carry enabled trace/hash recording. The reference counts and digest
 match the complete trailer and engine receipt.
 
+With `--report-sink-format 2` the sink is a [result file](@ref result_file), and
+the same members describe that file. `schema` is `"pineforge-result"` and `version`
+is `1`. `counts` has the names of the tables in the place of the tags: `equity`,
+`trades`, `series`, `events`, `constant`, `trace` and `hashes`. `sha256` is the
+check sum of the file's first `end`. It covers all that the engine wrote, but not
+the printed report, which stands behind it. Such a report has `report_sink` with
+`--report-sink-fd N` too, without `path`; the text form in a descriptor is not named
+in the report.
+
 Every member of `summary` is present:
 
 | Member | JSON type | Meaning |
@@ -503,12 +586,18 @@ Every member of `summary` is present:
 | `wins` | integer | Closed trades with positive PnL. |
 | `losses` | integer | Closed trades with negative PnL. |
 | `win_rate_pct` | number | Wins divided by trade count times 100, rounded to four decimal places; zero for no trades. |
-| `net_pnl` | number | Closed PnL less paid entry fees on open lots. |
+| `net_pnl` | number | The report's net profit. A converted script's is closed PnL less the entry fees paid on open lots. |
 | `avg_trade` | number | Net profit divided by closed count; zero for no closes. |
 | `best_trade` | number or null | Maximum PnL of a closed trade; null when no trade has closed. |
 | `worst_trade` | number or null | Minimum PnL of a closed trade; null when no trade has closed. |
 | `max_drawdown` | number | Nonpositive ordered trade-PnL-prefix drawdown, not equity drawdown. |
 | `bars_processed` | integer | Evaluated input bars consumed, including selected-run preroll. |
+
+In `pf_report_sink_summary_v1`, the two `null` extrema correspond to NaN
+when `complete == 1` and `count_t == open_count`. This includes a run with
+no orders and one with only open trades. A single trade closed at break-even
+gives zero for both fields. Before a successful trailer, `complete` and the
+summary values are zero.
 
 Every `metrics` block is present as an object: `all`, `longs`, `shorts` and
 `equity`. Each field in the following table is present in **each** of `all`,
@@ -521,14 +610,14 @@ convention.
 | `num_trades`, `num_wins`, `num_losses`, `num_even` | integer | Present. |
 | `max_consecutive_wins`, `max_consecutive_losses` | integer | Present. |
 | `percent_profitable`, `net_profit`, `net_profit_pct`, `gross_profit`, `gross_profit_pct`, `gross_loss`, `gross_loss_pct`, `profit_factor`, `expectancy` | number or null | Present. |
-| `avg_trade`, `avg_trade_pct`, `avg_win`, `avg_win_pct`, `avg_loss`, `avg_loss_pct`, `ratio_avg_win_avg_loss` | number or null | The ratio is zero with losses but no wins, null without a positive average loss. |
+| `avg_trade`, `avg_trade_pct`, `avg_win`, `avg_win_pct`, `avg_loss`, `avg_loss_pct`, `ratio_avg_win_avg_loss` | number or null | The ratio is null without wins or without a positive average loss. A converted script's is zero with losses but no wins. |
 | `largest_win`, `largest_win_pct`, `largest_loss`, `largest_loss_pct`, `commission_paid` | number or null | Present. |
-| `avg_bars_in_trade`, `avg_bars_in_wins`, `avg_bars_in_losses` | number | Zero when the corresponding trade, win or loss count is zero. |
+| `avg_bars_in_trade`, `avg_bars_in_wins`, `avg_bars_in_losses` | number or null | Null when the corresponding trade, win or loss count is zero. A converted script shows zero there. |
 
 | Members in `metrics.equity` | JSON type | Presence |
 | --- | --- | --- |
 | `max_equity_drawdown`, `max_equity_drawdown_pct`, `max_equity_runup`, `max_equity_runup_pct` | number or null | Present. |
-| `buy_hold_return`, `buy_hold_return_pct`, `time_in_market_pct`, `open_pl` | number or null | Buy and hold uses whole size steps bought at the first fill and held to the last close, in account currency and as a percentage of starting capital. Without a fill it uses the price change from the first open on the full capital. |
+| `buy_hold_return`, `buy_hold_return_pct`, `time_in_market_pct`, `open_pl` | number or null | Buy and hold uses the price change from the first open to the last close on the full capital, in account currency and as a percentage of starting capital. A converted script with a fill uses whole size steps bought at the first fill and held to the last close. |
 | `sharpe_tv`, `sortino_tv`, `sharpe_bar`, `sortino_bar`, `cagr`, `calmar`, `recovery_factor` | number or null | Present. |
 
 With `--outputs`, its retained members occur in the following order, matching
@@ -557,7 +646,7 @@ remain in the sink's single `K` record when outputs are enabled.
 | `total_trades` | `int` | Logical row total, including range-end rows. Equals `trades_len` only on the owning-array route; remains T when SUMMARY_ONLY, STREAMED or a legacy sink returns no resident rows. |
 | `trades` | `pf_trade_t*` | Owning array in report order: script-driven closed rows, then report-only range-end rows. NULL in SUMMARY_ONLY/STREAMED. |
 | `trades_len` | `int` | Resident array length, independent of the logical total. |
-| `net_profit` | `double` | Closed PnL less paid entry fees on open lots, in account currency. |
+| `net_profit` | `double` | Sum of all trade PnL in account currency, range-end rows included. A converted script's is closed PnL less the entry fees paid on open lots. |
 
 ### pf_trade_t
 
@@ -588,7 +677,7 @@ typedef struct pf_trade_s {
 
 `max_runup` and `max_drawdown` are the trade's whole-position Maximum
 Favorable Excursion (MFE) and Maximum Adverse Excursion (MAE) in account
-currency, net of entry fees — already scaled by `qty` and the point value.
+currency, net of entry fees — already scaled by `qty` and the point value. A trade's own `max_runup` and `max_drawdown` count the bar's open, the price of every fill and, for a new lot, the price at which it opened as well.
 
 In JSON reports, each trade's `entry_price`, `exit_price`, `pnl`,
 `pnl_pct`, `max_runup`, `max_drawdown` and `commission`, and the summary's
@@ -598,6 +687,12 @@ In JSON reports, each trade's `entry_price`, `exit_price`, `pnl`,
 and a sum that meets such a value is `null` as well.
 A trade's `qty` is not a calculated value: `pineforge-run` and `run_json.py`
 print no trade without it and fail with `report_result_invalid`.
+
+The names and comments of a trade are not in this struct and not in the JSON
+report. A C host reads them with `strategy_closed_trade_entry_id`,
+`strategy_closed_trade_exit_id`, `strategy_closed_trade_entry_comment` and
+`strategy_closed_trade_exit_comment`. `pineforge-run --trade-text PATH` writes
+them to a file of their own.
 
 For path and fd report sinks, an `E` record with nonfinite `equity` or
 `open_profit` is written with `null` in that column.
@@ -616,22 +711,42 @@ TradingView shows fewer. In its trade list the entry and exit price, the profit,
 the run-up, the drawdown and the cumulative profit, as amounts and as
 percentages, are the nearest 32-bit float in its shortest form. The size, the
 value of the position and the commission keep all 64 bits. The largest winning
-and the largest losing trade in percent are rounded to 12 decimals. A CSV file
+and the largest losing trade in percent appear in `engine_trades_tv_figures.json`
+rounded to 12 decimals, with a tie rounded away from zero. A CSV file
 exported from TradingView can round its percentages to two decimals instead.
 
-`scripts/run_strategy.py` writes the trade list three times, with the same rows
-and columns:
+`scripts/run_strategy.py` writes three lists with the same rows and columns,
+then gives the other percentages in two files beside them. A renamed list
+uses its own name in place of `engine_trades` in all four companion files.
 
 | File | How it prints numbers |
 | --- | --- |
 | `engine_trades.csv` | Fixed decimals: six for prices and amounts, four for the percentage, at most eight for the quantity. |
 | `engine_trades_full.csv` | All digits of the report's numbers; the percentage has four decimals. |
 | `engine_trades_tv_digits.csv` | TradingView's digits: the quantity as a 64-bit float; prices, profits, percentages and excursions as 32-bit floats. |
+| `engine_trades_tv_percent.csv` | One row per trade, newest first: `Trade #`, `Favorable excursion %`, `Adverse excursion %`, `Cumulative PnL %`. Each percentage uses the shortest text for the nearest 32-bit float. |
+| `engine_trades_tv_figures.json` | The run's `metrics.all` values `largest_win_pct` and `largest_loss_pct` as text with 12 decimal places, or `null` for a missing value. |
+
+The first three lists name two columns `Favorable excursion USD` and
+`Adverse excursion USD` for every account. The amounts are in the account's
+currency.
 
 Use the third list to compare digit by digit. It writes no exponent, no decimal
 point after a whole number, and an empty cell for a missing number. Profits are
 added with all their digits and only the printed sum is rounded: profits that
 were rounded first can add up to another number.
+
+The two excursions are percentages of the entry value in account currency
+(price times quantity times point value, converted without the entry fee).
+The adverse percentage is negative or zero. Without an entry value both
+cells are empty. Cumulative profit uses the initial capital and is rounded
+only after adding the profits and taking the percentage. Without the capital
+that cell is empty.
+
+The largest losing trade in percent is the most negative return among the
+closed trades, also where that trade earned money because its entry price was
+below zero. The figures file gives the engine's result for the run, even when
+only part of its list is shown.
 
 ## Bar processing
 
@@ -649,6 +764,9 @@ were rounded first can add up to another number.
 | `script_tf_ratio` | `script_tf_seconds / input_tf_seconds`. |
 | `needs_aggregation` | `1` if input was aggregated up to script TF; `0` if pass-through. |
 | `bar_magnifier_enabled` | `1` if the magnifier ran on this backtest. |
+
+A month has no fixed number of seconds, so its seconds read `-1`. The ratio of
+a monthly chart is `1` on its own bars and `-1` if they were aggregated.
 
 See [Timeframes](@ref timeframes) for how the runtime resolves these
 values from the inputs to #run_backtest_full.
@@ -736,9 +854,10 @@ typedef struct pf_metrics_s {
 `expectancy`), per-trade averages and extremes (`avg_trade`,
 `avg_win`, `avg_loss`, `largest_win`, `largest_loss` plus their `_pct`
 twins), `commission_paid`, win/loss streaks, and bar-duration averages.
-Only closed rows contribute outcomes, durations and the `avg_trade` denominator.
-`metrics.all` counts each lot's entry fee once, even while the lot is open, plus the fees paid on exits.
-Its gross profit sums winning rows and its gross loss is gross profit minus account net profit.
+A range-end row counts like a closed one, and an entry's fee counts with its row.
+In a converted script only closed rows contribute outcomes, durations and the `avg_trade` denominator,
+and `metrics.all` counts each lot's entry fee once, even while the lot is open, plus the fees paid on exits.
+Its gross profit sums winning rows and its gross loss is gross profit minus net profit.
 The long and short blocks use rounded row shares, so their totals can differ from `metrics.all` after partial exits.
 Open P&L carries no fee.
 `avg_loss` and `largest_loss` use the **positive magnitudes** of individual losing rows. `_pct`
@@ -906,8 +1025,9 @@ for the field set and wire placement.
 
 ## Equity curve (ABI v2)
 
-Each script bar has one `pf_equity_point_t` showing equity right after its
-last fill at that fill's price, or at the close if there was no fill.
+Each script bar has one `pf_equity_point_t` showing equity at the bar's close.
+A converted script's shows equity right after the bar's last fill at that
+fill's price, or at the close if there was no fill.
 
 ```c
 typedef struct pf_equity_point_s {

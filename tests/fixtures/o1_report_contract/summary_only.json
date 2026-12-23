@@ -1,19 +1,17 @@
 {
-  "contract": "pineforge-report/v1",
-  "mode": "SUMMARY_ONLY",
+  "modes": ["FULL", "SUMMARY_ONLY", "STREAMED"],
   "population": {
     "input_bars": 8,
     "script_bars": 8,
     "trades": 3,
     "equity_points": 8
   },
-  "unsupported": {
-    "exit_status": 1,
-    "code": "report_mode_unsupported",
+  "refused": {
+    "exit_status": 2,
+    "code": "run_request_invalid",
     "args": {
-      "mode": "SUMMARY_ONLY",
-      "contract": "pineforge-report/v1"
+      "option": "arguments"
     },
-    "diagnostic": "unsupported report mode: SUMMARY_ONLY"
+    "diagnostic": "unrecognized arguments:"
   }
 }

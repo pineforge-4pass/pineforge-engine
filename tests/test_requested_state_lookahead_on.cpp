@@ -7,16 +7,11 @@
 // lookahead, and a request of the chart's own timeframe reads, on each chart
 // bar, that chart bar's value.
 //
-// The adapter evaluates a lookahead-on site more often than that. Fed from a
-// 1-minute request feed, a 15-minute request is evaluated on every minute, on
-// the requested bar as it stands so far; the fifteenth evaluation carries the
-// completed bar. The first evaluation of a requested bar opens its state
-// (security_series_slot_is_new answers true). Each of the other fourteen
-// answers false, and the expression starts over from the state the previous
-// requested bar left: a ta.* takes recompute() where it took compute(), and a
-// `var` is set back to its value before the bar and then advanced. The script
-// body of a chart bar runs after that bar's fifteen evaluations, so it reads
-// the state of the completed bar.
+// So the adapter evaluates such a request once on each chart bar, on the chart
+// bar itself, also when a 1-minute feed lies beside the 15-minute chart. That
+// evaluation opens the requested bar's state (security_series_slot_is_new
+// answers true) and carries the completed bar. The script body of a chart bar
+// runs after it, so it reads the state of the completed bar.
 //
 // Target (one): on every chart bar, a `var` counter and a ta.ema inside a
 // lookahead-on request of the chart's timeframe read the values that one
@@ -35,15 +30,14 @@
 // answer of security_series_slot_is_new for its site.
 //
 // The same two requests with lookahead off are the control, in a run of their
-// own: there each requested bar is evaluated once, completed, so nothing has
-// to start over. Both runs must read the same values on every chart bar, and
-// both must read the values worked out by hand below.
+// own. Both runs must read the same values on every chart bar, and both must
+// read the values worked out by hand below.
 //
 // Invented bars, a symbol that trades all day (UTC, type crypto): eight
 // 15-minute chart bars from Mon 2025-06-02 00:00Z. Minute k (0 .. 14) of
 // chart bar n (1 .. 8) trades at one price, 10 * n + 14 - k: a bar opens 14
-// above its close and comes down by one each minute, so the requested bar in
-// progress closes above the completed bar until its last minute. Chart bar n
+// above its close and comes down by one each minute, so a bar made of its
+// first minutes closes above the completed bar. Chart bar n
 // is exactly its fifteen minutes: open 10 * n + 14, high 10 * n + 14, low
 // 10 * n, close 10 * n, volume 15. The request feed starts with the first
 // chart bar, so the requested ta.ema warms up from its first three closes.
@@ -56,13 +50,11 @@
 //   ta.ema(close, 3) alpha = 2 / (3 + 1) = 0.5, closes 10, 20, .. 80:
 //     e1, e2 = na; e3 = (10 + 20 + 30) / 3 = 20
 //     e4 = (20 + 40) / 2 = 30; each further close raises the EMA by 10.
-// Every value is an exact double. State that advanced on every evaluation
-// would read a counter of 15, 30, .. 120 and an average of all 15 * n prices.
+// Every value is an exact double. State that advanced on every minute would
+// read a counter of 15, 30, .. 120 and an average of all 15 * n prices.
 //
-// The count control, per site and chart bar: with lookahead on, fifteen
-// evaluations, of which the first opens the state and the last, and only the
-// last, carries the completed bar; with lookahead off, one evaluation, which
-// does both.
+// The count control, per site and chart bar: one evaluation, which opens the
+// state and carries the completed bar, with lookahead on and off.
 //
 // Each run ends with
 //   summary lookahead=<on|off> chart_bars=.. counter_evaluations=..
@@ -323,7 +315,10 @@ std::vector<RequestedStateHost::Read> run_case(bool lookahead_on) {
     CHECK(where, host.reads.size() == bars);
 
     // The count control: the evaluations of each requested bar, per site.
-    const int per_bar = lookahead_on ? kMinutesPerChartBar : 1;
+    // expectation corrected: 15 -> 1 with lookahead on, because the request takes the
+    // chart bar itself and no longer the minutes beside it. TradingView runs the
+    // expression once per requested bar on historical bars (see the header).
+    const int per_bar = 1;
     const std::size_t want_evaluations = bars * static_cast<std::size_t>(per_bar);
     const std::size_t counter_counted = counted_bars(host.counter_evaluations, per_bar);
     const std::size_t ema_counted = counted_bars(host.ema_evaluations, per_bar);

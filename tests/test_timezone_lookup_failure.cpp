@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <initializer_list>
 #include <limits>
 #include <new>
@@ -24,6 +25,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 #endif
@@ -271,10 +273,11 @@ struct Outcome {
     bool escaped = false, report = false;
 };
 
-Outcome run(const char* zone = valid_zone) {
+Outcome run(const char* zone = valid_zone, const char* symbol_zone = nullptr, const char* chart_zone = "UTC") {
     ZonedHost host;
     host.zone = zone;
-    host.set_chart_timezone("UTC");
+    if (symbol_zone) host.set_syminfo_timezone(symbol_zone);
+    host.set_chart_timezone(chart_zone);
     Outcome result;
     try {
         host.run(bars, 4);
@@ -566,9 +569,86 @@ void missing_directory_rows(const Outcome& clean) {
 #endif
     same_trades(run(), clean);
 }
+
+// A whole zone file (RFC 8536) with one local time, New York's in winter: six
+// counts, the time, its name and the leap seconds. A version above 1 has this
+// twice, the second time with times of eight bytes, and a rule behind it.
+std::string zone_file(char version, int leap_seconds) {
+    const auto number = [](std::int64_t value, int bytes) {
+        std::string text;
+        while (bytes-- > 0) text += static_cast<char>((value >> (8 * bytes)) & 0xff);
+        return text;
+    };
+    const auto table = [&](int time_bytes) {
+        std::string text = "TZif";
+        text += version;
+        text += std::string(15, '\0');
+        for (const int count : {0, 0, leap_seconds, 0, 1, 4}) text += number(count, 4);
+        text += number(-5 * 3600, 4) + std::string("\0\0EST\0", 6);
+        // The first of January 2100, long after these bars.
+        for (int i = 0; i < leap_seconds; ++i) text += number(4102444800, time_bytes) + number(1, 4);
+        return text;
+    };
+    return version == '\0' ? table(4) : table(4) + table(8) + "\nEST5EDT,M3.2.0,M11.1.0\n";
+}
+
+void cut_file_rows(const Outcome& clean) {
+    scenario = "zone file that is cut short";
+    char pattern[] = "/tmp/pf-cut-zone-XXXXXX";
+    const char* const made = ::mkdtemp(pattern);
+    CHECK(made != nullptr);
+    if (made == nullptr) return;
+    const std::string root = made, area = root + "/America", path = area + "/New_York";
+    CHECK(::mkdir(area.c_str(), 0700) == 0);
+    const char* previous = std::getenv("TZDIR");
+    const bool was_set = previous != nullptr;
+    const std::string saved = previous ? previous : "";
+    CHECK(::setenv("TZDIR", root.c_str(), 1) == 0);
+    prepare(Call::None, 0);
+    const auto write = [&](const std::string& bytes) {
+        std::ofstream file(path, std::ios::binary);
+        file << bytes;
+        file.close();
+        CHECK(!file.fail());
+        evict_accepted_names();
+    };
+    const std::string said = "the file of time zone \"America/New_York\" is cut short: ";
+    for (const std::string& whole : {zone_file('\0', 0), zone_file('2', 0), zone_file('2', 1)}) {
+        write(whole);
+        same_trades(run(), clean);
+        for (std::size_t size = 4; size < whole.size(); ++size) {
+            write(whole.substr(0, size));
+            CHECK(!pineforge::native_calendar::timezone_accepted(valid_zone));
+            std::string text;
+            try {
+                (void)pineforge::tz_util::resolve_script_timezone(std::string(valid_zone), "hour");
+            } catch (const std::exception& error) {
+                CHECK(pineforge::classify_run_failure(error).code
+                      == pineforge::RunFailureCode::engine_unclassified_error);
+                text = error.what();
+            }
+            CHECK(text.rfind(said, 0) == 0 && text.find("/America/New_York", said.size()) != std::string::npos);
+        }
+    }
+    // Nothing but a header: a script's argument, the symbol's zone and the
+    // chart's zone each stop the run. libc would read the name as UTC.
+    for (const char version : {'\0', '2'}) {
+        write(std::string("TZif") + version + std::string(39, '\0'));
+        failure_is(run(), "engine_unclassified_error", said.c_str());
+        for (const Outcome& stopped : {run("UTC", valid_zone), run("UTC", nullptr, valid_zone)}) {
+            CHECK(!stopped.escaped && !stopped.report);
+            CHECK(stopped.code == "engine_unclassified_error");
+            CHECK(stopped.text.find(said) != std::string::npos);
+        }
+    }
+    const int restored = was_set ? ::setenv("TZDIR", saved.c_str(), 1) : ::unsetenv("TZDIR");
+    CHECK(restored == 0);
+    CHECK(std::remove(path.c_str()) == 0 && ::rmdir(area.c_str()) == 0 && ::rmdir(root.c_str()) == 0);
+    same_trades(run(), clean);
+}
 #else
 // Non-glibc libcs do not promise that TZDIR selects their timezone database.
-// The non-directory TZDIR row is compiled out on those platforms.
+// The rows that set TZDIR are compiled out on those platforms.
 #endif
 
 }  // namespace
@@ -653,6 +733,7 @@ int main() {
 #endif
 #if defined(__GLIBC__)
     missing_directory_rows(clean);
+    cut_file_rows(clean);
 #endif
     return failures == 0 ? 0 : 1;
 }

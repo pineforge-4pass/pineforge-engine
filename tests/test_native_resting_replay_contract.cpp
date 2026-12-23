@@ -227,7 +227,7 @@ struct Host final : NativeStrategyHost {
         REQUIRE(input(offset, price));
         REQUIRE(native_state().kind == NativeLifecycleKind::Running);
     }
-    const std::vector<PyramidEntry>& lots() const { return pyramid_entries_; }
+    const pineforge::detail::LotBook& lots() const { return pyramid_entries_; }
 };
 
 NativeRunSpec configuration(const char* key, uint64_t run = 1, double fee = 0) {
@@ -1001,7 +1001,7 @@ void replay_waiting_bind(double sign) {
     no::Request child_b = child; child_b.owner = no::WaitForApplied{pb};
     const auto ca = put(a, child), cb = put(b, child_b);
     auto f = tx(sign * 2, "A"); f.group = no::Member{7, 1, no::GroupEffect::Reduce};
-    f.trigger = no::Limit{100}; // Only priced peers join the group.
+    f.trigger = no::Limit{100};
     const auto aa = put(a, f), ab = put(b, f);
     f.label = "B";
     const auto ba = put(a, f), bb = put(b, f);
@@ -1228,9 +1228,9 @@ void replay_confirmed_bar(double sign) {
     CHECK(trail_b.incarnation == trail_a.incarnation);
 }
 
-// Both replays leave the order in the other group alone. Even a
-// zero deduction would leave a receipt in the event history.
-void replay_distinct_group_kinds(double sign) {
+// Both replays absorb a deduction too small to change the recipient's units
+// alike. The recipient ends the others itself, and the filler lowers it.
+void replay_absorbed_group(double sign) {
     Host a, b;
     const char* key = sign > 0 ? "P2-G5-L" : "P2-G5-S";
     start(a, key, 1, 2); start(b, key, 1, 2);
@@ -1244,12 +1244,21 @@ void replay_distinct_group_kinds(double sign) {
     const auto fa = put(a, emit), fb = put(b, emit);
     same_hosts("accepted", a, b);
     CHECK(a.input(0, 100)); CHECK(b.input(0, 100));
-    same_hosts("distinct group kinds", a, b);
+    same_hosts("absorbed", a, b);
     CHECK(a.native_state().kind == NativeLifecycleKind::Running);
     REQUIRE(fills(a, fa).size() == 1);
     CHECK(fills(a, fa)[0].terminal);
     CHECK(fills(a, ra).empty());
-    CHECK(events_of<no::ReservationReducedEvent>(a).empty());
+    // expectation corrected: 0 -> 1 reductions, because what happens to the others of a group is what
+    // the order that traded names (include/pineforge/native_order.hpp, GroupEffect), as in 1.16.0.
+    const auto reduced = events_of<no::ReservationReducedEvent>(a);
+    REQUIRE(reduced.size() == 1);
+    CHECK(reduced[0].recipient == ra);
+    CHECK(reduced[0].cause.ordinal == fills(a, fa)[0].ordinal);
+    same_d(reduced[0].requested_delta, 1e-8);
+    same_d(reduced[0].actual_deduction, 0);
+    same_d(reduced[0].before.q, 0x1p36);
+    same_remaining_proj(reduced[0].after, no::RemainingProjectionUnits{0x1p36});
     const auto working = a.native_working_requests();
     REQUIRE(working.size() == 1);
     REQUIRE(working[0].definition && working[0].definition->handle == ra);
@@ -1754,8 +1763,8 @@ int main() {
                  [&] { replay_owner_expiry_replace(sign); });
         run_case(sign > 0 ? "identical confirmed-bar long" : "identical confirmed-bar short",
                  [&] { replay_confirmed_bar(sign); });
-        run_case(sign > 0 ? "distinct group kinds long" : "distinct group kinds short",
-                 [&] { replay_distinct_group_kinds(sign); });
+        run_case(sign > 0 ? "absorbed group prefix long" : "absorbed group prefix short",
+                 [&] { replay_absorbed_group(sign); });
         run_case(sign > 0 ? "perturb fields long" : "perturb fields short",
                  [&] { perturb_one_field(sign); });
         run_case(sign > 0 ? "perturb owner long" : "perturb owner short",

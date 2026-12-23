@@ -134,8 +134,9 @@ std::uint64_t run_case(double tick, double expected_fill, double open = 100.0) {
     const auto fills = fills_for(host, host.stop);
     CHECK(fills.size() == 1);
     if (fills.size() == 1) {
-        // derived from the declared-tick rule: the crossing is at the working stop.
-        CHECK(fills[0].raw_price == expected_fill);
+        // Without a grid the crossing is at the stop as written, under either
+        // tick, as in 1.16.0's text of this row.
+        CHECK(fills[0].raw_price == kRawStop);
         CHECK(fills[0].resolved_price == expected_fill);
     }
     CHECK(host.trade_count() == 1);

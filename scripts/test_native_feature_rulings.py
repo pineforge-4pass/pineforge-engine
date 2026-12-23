@@ -76,12 +76,13 @@ class NativeFeatureRulings(unittest.TestCase):
         self.assertEqual(undeclared, [
             "price_grid", "grid_rounding", "max_abs_units", "max_open_lots",
             "initial_margin_fraction", "risk", "report_open_position_at_end",
-            "open_bar_view", "subscriptions", "auxiliary_feed", "quantity_tolerance"])
+            "calculate_unfinished_period", "open_bar_view", "subscriptions", "auxiliary_feed",
+            "quantity_tolerance"])
         kinds = {field: row.kind for row in rulings.parse_rulings(ADR) for field in row.fields}
         self.assertEqual({field for field, kind in kinds.items() if kind == "native-only"},
                          {"price_grid", "grid_rounding", "risk"})
         self.assertEqual({field for field, kind in kinds.items() if kind == "adapter-hook"},
-                         {"subscriptions"})
+                         {"calculate_unfinished_period", "subscriptions"})
 
     def test_a_new_spec_field_without_a_ruling_fails(self):
         mutated = HEADER.replace("    std::optional<NativeRiskLimits> risk;",
@@ -96,7 +97,8 @@ class NativeFeatureRulings(unittest.TestCase):
         begin = ADR.index(rulings.BEGIN_MARKER) + len(rulings.BEGIN_MARKER)
         end = ADR.index(rulings.END_MARKER)
         found = findings(adr=ADR[:begin] + "\n" + ADR[end:])
-        self.assertEqual(len(found), 11)
+        # expectation corrected: 13 -> 12, because project() sets series_wait_for_close now.
+        self.assertEqual(len(found), 12)
         self.assertTrue(all("no ruling row covers it" in finding for finding in found))
 
     def test_missing_markers_are_a_shape_error(self):
@@ -274,12 +276,13 @@ class PrivateTestCitations(unittest.TestCase):
         self.assertEqual(findings(), [])
         code, output = run_main()
         self.assertEqual(code, 0, output)
+        # expectation corrected: 12 -> 11 rulings, because project() sets series_wait_for_close now.
         if (ROOT / 'tests' / 'test_native_price_grid.cpp').is_file():
-            self.assertIn('10 of 10 rulings backed by an executed native consumer', output)
+            self.assertIn('11 of 11 rulings backed by an executed native consumer', output)
             self.assertNotIn('name consumers the tree does not carry', output)
             self.assertNotIn('private consumers:', output)
         else:
-            self.assertIn('9 of 10 rulings backed by an executed native consumer', output)
+            self.assertIn('10 of 11 rulings backed by an executed native consumer', output)
             self.assertIn('private consumers: 1: tests/test_native_price_grid.cpp', output)
 
     def test_red_a_name_that_is_neither_public_nor_pinned_fails(self):

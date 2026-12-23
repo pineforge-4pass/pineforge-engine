@@ -46,9 +46,6 @@ class IdTableReadCache {
 public:
     static constexpr std::size_t kPageBytes = 4096;
     static constexpr std::size_t kCacheBytes = 64 * 1024;
-    static constexpr std::size_t kSlots = kCacheBytes / kPageBytes;
-    static constexpr std::size_t kPairCacheBytes = kCacheBytes / 2;
-    static constexpr std::size_t kAdapterCacheBytes = 3 * kCacheBytes;
 
     struct Policy {
         std::size_t line_bytes = kPageBytes;

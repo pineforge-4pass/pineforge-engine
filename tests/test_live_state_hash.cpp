@@ -1,5 +1,5 @@
-// Equal books hash alike regardless of map insertion order. A single
-// change to a retained position, order, risk counter or trade must show up.
+// Two equal runs hash alike. A single change to an order, a risk counter
+// or a trade must show up.
 #include "../src/source/order_link_run.hpp"
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -16,15 +16,6 @@ namespace {
 using namespace pineforge;
 int failures = 0;
 #define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); ++failures; } } while (0)
-
-// Take member pointers through a derived type, then apply them to the
-// scheduler's actual position view. No copy participates in the hash.
-struct View : source::PineLanguageState {
-    static constexpr auto bar = &View::pos_view_freeze_bar_;
-    static constexpr auto side = &View::pos_view_frozen_side_;
-    static constexpr auto units = &View::pos_view_frozen_qty_;
-    static constexpr auto entries = &View::pos_view_frozen_entry_qty_;
-};
 
 class Probe final : public source::PineStrategyHost {
 public:
@@ -45,20 +36,6 @@ public:
         CHECK(broker_state_hash() == before);
     }
 
-    void check_view(Probe& other) {
-        auto& view = scheduler_.language();
-        vary("freeze bar", view.*View::bar, view.*View::bar + 1);
-        vary("frozen side", view.*View::side, PositionSide::LONG);
-        vary("frozen quantity", view.*View::units, 6.0);
-        const auto before = broker_state_hash();
-        auto& entries = view.*View::entries;
-        entries = {{"A", 1}, {"B", 2}, {"C", 3}};
-        other.scheduler_.language().*View::entries = {{"C", 3}, {"A", 1}, {"B", 2}};
-        CHECK(broker_state_hash() != before);
-        CHECK(broker_state_hash() == other.broker_state_hash());
-        vary("frozen entry quantity", entries.at("B"), 4.0);
-    }
-
     void check_working_order() {
         auto& desk = source::OrderLinkTest::active(link_).machine;
         CHECK(desk.orders().size() == 1);
@@ -72,31 +49,47 @@ public:
     }
 
     void check_risk() {
-        auto& book = source::OrderLinkTest::active(link_);
-        auto& risk = book.risk;
-        risk.limits.fills_per_day = 1;
+        auto& risk = source::OrderLinkTest::active(link_).risk;
+        auto limits = risk.limits();
+        limits.fills_per_day = 1;
+        risk.declare(limits);
         const auto empty = broker_state_hash();
-        risk.count_fill(0, 1000);
+        risk.filled(1000);
         const auto counted = broker_state_hash();
         CHECK(counted != empty);
         // One fill reaches the limit. The account look blocks further
         // orders without increasing the count a second time.
-        order_machine::Due margin{};
-        risk.passed(1000, false, margin, book.machine);
+        risk.passed(1000, false);
         CHECK(risk.fills() == 1 && risk.fills_reached());
         CHECK(broker_state_hash() != counted);
 
-        risk.limits.losing_days = 2;
+        limits.losing_days = 2;
+        risk.declare(limits);
         const auto equity = risk.previous_close();
-        risk.end_day(equity);
+        // Only a day that the account has looked at counts.
+        const auto end_day = [&risk](double left) {
+            risk.at_price(left, false);
+            return risk.next_day(left);
+        };
+        end_day(equity);
         const auto previous = broker_state_hash();
-        risk.end_day(equity - 1);
+        end_day(equity - 1);
         CHECK(broker_state_hash() != previous);
         CHECK(risk.losing_days() == 1);
         const auto loss = broker_state_hash();
-        risk.end_day(equity - 1);
+        end_day(equity - 1);
         CHECK(risk.losing_days() == 0);
         CHECK(broker_state_hash() != loss);
+
+        // A call lowers the limit to the count. The next end of a day reaches it, and neither the
+        // count nor the last close moves there.
+        end_day(equity - 2);
+        limits.losing_days = 1;
+        risk.declare(limits);
+        const auto lowered = broker_state_hash();
+        CHECK(end_day(equity) && risk.losing_days() == 1);
+        CHECK(risk.previous_close() == equity - 2);
+        CHECK(broker_state_hash() != lowered);
     }
 
     void check_trades() {
@@ -119,7 +112,6 @@ int main() {
     CHECK(a.last_error().empty() && b.last_error().empty());
     CHECK(a.broker_state_hash() == b.broker_state_hash());
     CHECK(a.broker_state_hash() != 0);
-    a.check_view(b);
     a.check_working_order();
     a.check_risk();
     b.check_trades();

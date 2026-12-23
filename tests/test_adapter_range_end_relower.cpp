@@ -188,7 +188,7 @@ void report_starts_at_declared_origin() {
                      static_cast<long long>(report.equity_curve_len));
         ++failed;
     } else {
-        // Source: derived: rules :251, the first open after hour 1 + 1 ms is hour 2, displayed as bar 0.
+        // docs/order-machine.md, rule 25 (recorded on TradingView): the first open after hour 1 + 1 ms is hour 2, displayed as bar 0.
         const auto& trade = report.trades[0];
         CHECK(trade.entry_time == tape.bars[2].timestamp && trade.entry_bar_index == 0);
         CHECK(trade.exit_time == tape.bars[4].timestamp && trade.exit_bar_index == 2);
@@ -310,10 +310,11 @@ int main() {
         verify(kRE1, run_adapter<TwoLots>(t, 0.0), run_kernel(kernel_spec("RE1", 0.0), t, plan));
     }
 
-    // RE2. At 0.1 %, the rows show the paid entry fees of 10 and 10.20.
-    // Each profit also deducts 10.50 for a possible exit at 105.
-    // The weighted entry is 101; the close of 105 gives 200 * (105 - 101)
-    // gross and 100000 + 200 * (105 - 101) - (10 + 10.20) equity.
+    // RE2. At 0.1 %, the entries pay 10 and 10.20, and each profit also
+    // deducts 10.50 for a possible exit at 105. The adapter's rows show the
+    // paid fee, the kernel's both. The weighted entry is 101; the close of 105
+    // gives 200 * (105 - 101) gross. The adapter's equity is 100000 + 200 *
+    // (105 - 101) - (10 + 10.20), the kernel's 100000 + 200 * (105 - 101).
     {
         Tape t(4);
         t.at(2, 102.0).at(3, 105.0);
@@ -323,7 +324,8 @@ int main() {
         verify(kRE2, run_adapter<TwoLots>(t, 0.1), run_kernel(kernel_spec("RE2", 0.1), t, plan));
     }
 
-    // Both hosts keep the execution extremes after a tail edit.
+    // RE3. The adapter keeps the extremes of its looks after a tail edit, the
+    // kernel those of the closes.
     {
         Tape t(6);
         t.at(1, 90.0).at(2, 102.0).at(3, 108.0).at(4, 96.0).at(5, 105.0);

@@ -64,9 +64,10 @@ void test_explicit_bracket() {
     double stop = kNaN, limit = kNaN, trail = kNaN;
     CHECK(near(strategy_position_avg_price(h), 100.0));
     CHECK(strategy_position_cycle_seq(h) == s1.position_cycle_seq());
-    // expectation corrected: 100 -> NaN, because neither bracket leg trails.
-    CHECK(std::isnan(strategy_trail_best_price(h)));
-    CHECK(std::isnan(s1.trail_best_price()));
+    // expectation corrected: NaN -> 100, because the best price since the fill needs no
+    // trailing leg. The file this is ported from: long: max(fill, bar.high).
+    CHECK(near(strategy_trail_best_price(h), 100.0));
+    CHECK(near(s1.trail_best_price(), 100.0));
     CHECK(strategy_pending_order_fill_qty(nullptr, 0, 100.0, &qty, &close_only, &partition) == -1);
     CHECK(strategy_pending_order_level_resolved(nullptr, 0) == -1);
     CHECK(strategy_pending_order_effective_levels(nullptr, 0, &stop, &limit, &trail) == -1);
@@ -103,8 +104,9 @@ void test_trail_activation_short() {
     // Short: dir = -1 -> limit = 100 - 3 = 97, stop = 100 + 2 = 102,
     // trail activation = 100 - 50 * 0.01 = 99.5.
     CHECK(near(limit, 97.0) && near(stop, 102.0) && near(trail, 99.5));
-    // expectation corrected: 100 -> NaN, because the short has not reached 99.5.
-    CHECK(std::isnan(s.trail_best_price()));
+    // expectation corrected: NaN -> 100, because it counts from the fill and not from the
+    // trail's start at 99.5. The file this is ported from: short: min(fill, bar.low).
+    CHECK(near(s.trail_best_price(), 100.0));
 }
 }  // namespace
 

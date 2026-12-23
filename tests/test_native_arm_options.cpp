@@ -6,11 +6,10 @@
 // close submitted from the entry's fill callback":
 //
 //   NativeArmFirstMatch  AtArmPrint (default): the armed child is a candidate
-//                        at the owner's fill print. AfterArmPrint: it has the
-//                        birth rule of a callback-born request -- the print
+//                        at the owner's fill print. AfterArmPrint: the print
 //                        that armed it is consumed, a later crossing on that
-//                        driver point still matches, the next point is
-//                        ordinary.
+//                        driver point still matches, from either side, the
+//                        next point is ordinary.
 //   NativeArmScope       OwnerLot (default): an armed closing child closes the
 //                        lot its owner opened. Book: it is bound, at the arm,
 //                        to the whole position that fill left -- the authority
@@ -29,6 +28,7 @@
 // namespace 'pineforge::native_order'`.
 #include "native_current_fixture.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
@@ -175,7 +175,13 @@ void first_match_after_the_arm_print() {
     CHECK(after.rows[0].entry_price == 101.0);
     CHECK(after.rows[0].exit_price > 101.0);
     CHECK(!same_rows(at.rows, after.rows));
-    // ...which is exactly the request born in the owner's fill callback.
+    // A limit that the owner's notice sends does not trade at the arm print either:
+    // "An order at a price that is sent inside a stretch of the way, at a price
+    // already beyond its level, is not traded there; it is met on the rest of that
+    // stretch at exactly its level, or from the next corner on"
+    // (docs/pages/native-engine.md). It leaves where AfterArmPrint does.
+    // expectation corrected: the exit of AtArmPrint -> the exit of AfterArmPrint,
+    // because it traded where it was sent before. Version 1.16.0 has the same row.
     CHECK(same_rows(after.rows, twin.rows));
     CHECK(after.position == 0.0 && twin.position == 0.0 && at.position == 0.0);
 }
@@ -219,6 +225,190 @@ void first_match_at_a_discrete_print() {
     CHECK(after.rows[0].exit_price == 100.0);
     CHECK(at.rows[0].exit_time == after.rows[0].exit_time);
     CHECK(at.position == 0.0 && after.position == 0.0);
+}
+
+// In a run on ticks the entry trades at the print at 100. The child's limit waits at 102
+// (98 for a short), and the next print, 104 (96), jumps over it. The default child has
+// met the print at 100: "a later print that jumps over the limit fills it at the limit's
+// own price" (docs/pages/native-engine.md). For the other one that print "is consumed"
+// (the same page), so 104 is the first price it meets and its own, as for a limit that
+// the entry's notice sends. All this holds at a bar's first print and at a later one.
+void first_match_between_two_prints(double side, bool first_of_bar, FirstMatchHost kind) {
+    Host host;
+    no::RequestHandle parent;
+    no::Request offer{no::Reduce{no::ExplicitUnits{1}}, "offer", ""};
+    offer.trigger = no::Limit{100 + side * 2};
+    host.notification = [&](Host& base, const no::ExecutionAppliedEvent& event) {
+        if (kind == FirstMatchHost::CallbackTwin && event.handle() == parent) put(base, offer);
+    };
+    REQUIRE(host.configure_native(arm_spec("between-prints")).status == NativeSetupStatus::Applied);
+    const Bar warmup = ohlc(0, 100, 100, 100, 100);
+    REQUIRE(host.stream_begin(&warmup, 1, "1", "1"));
+    int prints = 0;
+    const auto print = [&](double price) {
+        const TradeTick tick{kT + 60000 + prints, static_cast<std::uint64_t>(prints + 1), price, 1};
+        REQUIRE(host.stream_push_tick(tick));
+        ++prints;
+    };
+    if (!first_of_bar) print(100);
+    parent = put(host, tx(side, "entry"));
+    if (kind != FirstMatchHost::CallbackTwin) {
+        auto child = offer;
+        child.owner = no::WaitForApplied{parent, no::NativeArmVisibility::Working,
+                                         kind == FirstMatchHost::AfterArmPrint
+                                             ? no::NativeArmFirstMatch::AfterArmPrint
+                                             : no::NativeArmFirstMatch::AtArmPrint};
+        put(host, child);
+    }
+    print(100);
+    print(100 + side * 4);
+    REQUIRE(host.stream_end(false));
+    completed(host);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 2);
+    CHECK(fills[0].handle() == parent);
+    near(fills[0].resolved_price, 100);
+    CHECK(fills[1].request().label == "offer");
+    near(fills[1].resolved_price, 100 + side * (kind == FirstMatchHost::AtArmPrint ? 2 : 4));
+}
+
+void first_match_in_a_run_of_prints() {
+    for (const double side : {1., -1.})
+        for (const bool first_of_bar : {true, false})
+            for (const auto kind : {FirstMatchHost::AtArmPrint, FirstMatchHost::AfterArmPrint,
+                                    FirstMatchHost::CallbackTwin})
+                first_match_between_two_prints(side, first_of_bar, kind);
+}
+
+// The price that fills the entry has already reached the child's price. That
+// print does not count for the child, "a later crossing on that point still does"
+// (NativeArmFirstMatch in native_order.hpp), from either side. Version 1.16.0
+// trades at the same prices.
+struct ReachedCase {
+    const char* name;
+    no::Trigger entry, child;
+    double high, low, close;    // of the bar behind the call; it opens at 100
+    double price;               // where the child trades
+    int interval = 1;           // and in which bar; in none it is still there at the end
+    std::optional<no::Trigger> other = std::nullopt;    // one more entry
+    bool notice = false;        // the notice of the fill sends an order, too
+    double last = 100.0;        // where the last bar ends
+    no::NativeArmFirstMatch first = no::NativeArmFirstMatch::AfterArmPrint;
+};
+
+// With units below zero it is the same case for a short position, turned over at 100.
+void play_reached(const ReachedCase& c, double units, no::NativeArmScope scope) {
+    const auto at = [&](double price) { return units > 0 ? price : 200.0 - price; };
+    const auto turned = [&](no::Trigger trigger) {
+        if (auto* stop = std::get_if<no::Stop>(&trigger)) stop->price = at(stop->price);
+        if (auto* limit = std::get_if<no::Limit>(&trigger)) limit->price = at(limit->price);
+        if (auto* both = std::get_if<no::StopLimit>(&trigger)) *both = {at(both->stop), at(both->limit)};
+        if (auto* trail = std::get_if<no::Trail>(&trigger)) trail->arm_price = at(*trail->arm_price);
+        return trigger;
+    };
+    const auto bar = [&](int index, double open, double high, double low, double close) {
+        return units > 0 ? ohlc(index, open, high, low, close)
+                         : ohlc(index, at(open), at(low), at(high), at(close));
+    };
+    Host host;
+    no::RequestHandle parent;
+    host.calculation = [&](Host& base) {
+        if (base.calculations != 1) return;
+        no::Request entry = tx(units, "entry");
+        entry.trigger = turned(c.entry);
+        parent = put(base, entry);
+        no::Request child = reduce(1.0, "child");
+        child.trigger = turned(c.child);
+        child.owner = no::WaitForApplied{parent, no::NativeArmVisibility::Working, c.first, scope};
+        put(base, child);
+        if (!c.other) return;
+        no::Request other = tx(units, "other");
+        other.trigger = turned(*c.other);
+        put(base, other);
+    };
+    host.notification = [&](Host& base, const no::ExecutionAppliedEvent& fill) {
+        if (!c.notice || fill.handle() != parent) return;
+        no::Request resting = tx(units, "resting");
+        resting.trigger = turned(no::Limit{50.0});
+        put(base, resting);
+    };
+    REQUIRE(host.configure_native(arm_spec("reached-at-the-fill")).status
+            == NativeSetupStatus::Applied);
+    const std::vector<Bar> bars = {
+        bar(0, 100.0, 100.0, 100.0, 100.0),
+        bar(1, 100.0, c.high, c.low, c.close),
+        bar(2, c.close, std::max(c.close, c.last), std::min(c.close, c.last), c.last),
+    };
+    host.run(bars.data(), static_cast<int>(bars.size()));
+    CHECK(host.last_error().empty());
+    int trades = 0;
+    for (const auto& fill : events<no::ExecutionAppliedEvent>(host)) {
+        if (fill.request().label != "child") continue;
+        ++trades;
+        near(fill.resolved_price, at(c.price));
+        CHECK(fill.interval_index() == c.interval);
+    }
+    CHECK(trades == (c.interval ? 1 : 0));
+    if (!c.interval) near(host.physical_position().signed_units, units);
+}
+
+void a_price_reached_at_the_fill() {
+    const ReachedCase cases[] = {
+        // The path goes on through the child's price.
+        {"stop", no::Stop{101.0}, no::Stop{101.25}, 103.0, 100.0, 103.0, 101.25},
+        {"limit", no::Limit{99.0}, no::Limit{98.5}, 100.0, 97.0, 97.0, 98.5},
+        // A stop-limit meets its stop there, and its limit on the rest of the path.
+        {"stop-limit", no::Stop{101.0}, no::StopLimit{101.25, 102.0}, 103.0, 100.0, 103.0, 102.0},
+        // A trail starts there, with that price as its first best.
+        {"trail", no::Limit{99.0}, no::Trail{0.5, 98.5}, 100.0, 97.0, 97.0, 98.0},
+        // Neither another order's price on the way nor an order from the notice
+        // gives the child a turn before its own price.
+        {"stop behind another order", no::Stop{101.0}, no::Stop{101.5}, 103.0, 100.0, 103.0, 101.5, 1,
+         no::Stop{101.25}},
+        {"stop and a notice", no::Stop{101.0}, no::Stop{101.25}, 103.0, 100.0, 103.0, 101.25, 1,
+         std::nullopt, true},
+        // At a turn the price leaves the way it came. The child's first price is
+        // the start of the next stretch.
+        {"stop at a turn", no::Stop{103.0}, no::Stop{103.25}, 103.0, 100.0, 101.0, 103.0},
+        {"trail at a turn", no::Limit{99.0}, no::Trail{1.0, 98.5}, 104.0, 99.0, 102.0, 103.0},
+        // The fill's own price is no later crossing. The next bar brings one.
+        {"stop at the fill's price", no::Stop{101.0}, no::Stop{101.0}, 103.0, 100.0, 102.0, 101.0, 2},
+        // Bought at 98 on the way 100, 93, 108.5, 100. A price above the fill waits for
+        // the corner, one below it is met on the way down.
+        {"stop above the fill", no::Limit{98.0}, no::Stop{99.0}, 108.5, 93.0, 100.0, 93.0},
+        {"limit below the fill", no::Limit{98.0}, no::Limit{97.0}, 108.5, 93.0, 100.0, 97.0},
+        {"trail from below the fill", no::Limit{98.0}, no::Trail{1.0, 97.0}, 108.5, 93.0, 100.0, 96.0},
+        // A trail that starts at the fill's price starts when the price is back there. If
+        // it never comes back, the position stays.
+        {"trail from the fill's price", no::Limit{98.0}, no::Trail{1.0, 98.0}, 108.5, 93.0, 100.0, 107.5},
+        {"trail on falling bars", no::Limit{98.0}, no::Trail{1.0, 98.0}, 100.0, 97.5, 97.5, 0.0, 0,
+         std::nullopt, false, 94.0},
+        // By default the fill's price counts, for the start and for the best price.
+        {"trail from the fill's price, by default", no::Limit{98.0}, no::Trail{1.0, 98.0}, 108.5, 93.0,
+         100.0, 97.0, 1, std::nullopt, false, 100.0, no::NativeArmFirstMatch::AtArmPrint},
+        {"trail from below the fill, by default", no::Limit{98.0}, no::Trail{1.0, 97.0}, 108.5, 93.0,
+         100.0, 97.0, 1, std::nullopt, false, 100.0, no::NativeArmFirstMatch::AtArmPrint},
+        {"trail on falling bars, by default", no::Limit{98.0}, no::Trail{1.0, 98.0}, 100.0, 97.5, 97.5,
+         97.0, 2, std::nullopt, false, 94.0, no::NativeArmFirstMatch::AtArmPrint},
+        // A stop-limit that meets its stop on that way needs the way for its limit, too.
+        // The price at which the stop is met is none for a limit at the same price.
+        {"stop-limit on the way down", no::Limit{99.0}, no::StopLimit{98.5, 98.0}, 100.0, 97.0, 97.0, 98.0},
+        {"stop and limit at one price", no::Limit{99.0}, no::StopLimit{98.5, 98.5}, 100.0, 97.0, 97.0,
+         98.5, 2},
+        // Bought at 102 on the way 104, 101 to the close. Behind the close comes no other
+        // stretch but the next bar's first price.
+        {"stop beyond the close", no::StopLimit{103.0, 102.0}, no::Stop{102.5}, 104.0, 99.0, 101.0, 101.0, 2},
+        {"limit at the close", no::StopLimit{103.0, 102.0}, no::Limit{101.0}, 104.0, 99.0, 101.0, 101.0},
+    };
+    for (const auto& c : cases)
+        for (const double units : {1.0, -1.0})
+            for (const auto scope : {no::NativeArmScope::OwnerLot, no::NativeArmScope::Book}) {
+                const int before = failures;
+                play_reached(c, units, scope);
+                if (failures != before)
+                    std::printf("  %s, %s, %s\n", c.name, units > 0 ? "long" : "short",
+                                scope == no::NativeArmScope::Book ? "Book" : "OwnerLot");
+            }
 }
 
 // ── NativeArmScope ──────────────────────────────────────────────────────
@@ -475,6 +665,8 @@ void options_fold_only_when_set() {
 int main() {
     test("first match after the arm print", first_match_after_the_arm_print);
     test("first match at a discrete print", first_match_at_a_discrete_print);
+    test("first match in a run of prints", first_match_in_a_run_of_prints);
+    test("a price reached at the fill", a_price_reached_at_the_fill);
     test("book scope covers a later add", book_scope_covers_a_later_add);
     test("book scope arms into the book authority", book_scope_arms_into_the_book_authority);
     test("only closing legs accept arm options", only_closing_legs_accept_arm_options);

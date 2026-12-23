@@ -57,7 +57,7 @@ struct Client : PineStrategyHost {
         fills.push_back(event);
         calculations_at_fill.push_back(reads.size());
     }
-    bool cap_active() const { return adapter_.cap.active(); }
+    bool cap_active() const { return adapter_.capture_replay_risk_config().max_intraday_filled_orders > 0; }
     const auto& hashes() const { return broker_state_hashes_; }
     auto report_marks() const { return equity_curve_.size(); }
     double visible_size() const { return signed_position_size(); }
@@ -353,21 +353,28 @@ void projected_timing() {
         config.process_orders_on_close = config.calc_on_order_fills = true;
         const auto spec = adapter.project(config, {}, args);
         CHECK(spec.exact_waypoint_execution && spec.intrabar.is_none());
-        CHECK(spec.calculation == NativeCalculationTrigger::EveryModeledPoint);
+        // expectation corrected: EveryModeledPoint -> EachPointBeforeClose, because the first word
+        // asks for a calculation behind each fill as well ("EveryModeledPoint is
+        // EachFill | EachPoint", native_run_spec.hpp), and this run has none. Its closing
+        // calculation is the one of the last point ("at the price where the bar closes the
+        // closing calculation is the only one", the same header): twelve for three bars above.
+        CHECK(spec.calculation == NativeCalculationTrigger::EachPointBeforeClose);
         CHECK(spec.max_recalculations_per_point == 0);
-        CHECK(spec.close_execution == NativeCloseExecution::NextEligiblePoint);
+        // expectation corrected: NextEligiblePoint -> AfterCalculation, because "The Pine adapter
+        // projects process_orders_on_close onto AfterCalculation" (native_run_spec.hpp).
+        CHECK(spec.close_execution == NativeCloseExecution::AfterCalculation);
     }
     PineStrategyConfig omitted{};
     CHECK(!omitted.calc_on_every_history_tick);
     PineExecutionAdapter adapter;
     args.is_stream = true;
-    try {
-        (void)adapter.project(history_config(), {}, args);
-        CHECK(false);
-    } catch (const std::exception& e) {
-        CHECK(std::string(e.what()) == "close-only stream cannot honour compiled declaration: "
-                                       "calc_on_every_history_tick");
-    }
+    // The bars at the start of a live stream have history ticks, so each has its row. The order walk
+    // plays their four points; the driver, which the live bars use too, calculates once a bar.
+    const auto live = adapter.project(history_config(), {}, args);
+    CHECK(live.calculation == NativeCalculationTrigger::BarClose && !live.exact_waypoint_execution);
+    // expectation corrected: 0 rows -> one a bar, because these bars are history
+    // (docs/pages/streaming.md, "every confirmed historical input bar").
+    CHECK(adapter.history_tick_coverage().size() == chart.size());
     args.is_stream = false;
     StrategyOverrides overrides{};
     overrides.pyramiding = 2;
@@ -384,8 +391,10 @@ void projected_timing() {
         config.process_orders_on_close = true;
         config.calc_on_order_fills = true;
         const auto actual = adapter.project(config, staged, args);
-        CHECK(actual.close_execution == NativeCloseExecution::NextEligiblePoint);
-        CHECK(actual.calculation == NativeCalculationTrigger::EveryModeledPoint);
+        // expectation corrected: NextEligiblePoint -> AfterCalculation, and
+        // EveryModeledPoint -> EachPointBeforeClose, as above.
+        CHECK(actual.close_execution == NativeCloseExecution::AfterCalculation);
+        CHECK(actual.calculation == NativeCalculationTrigger::EachPointBeforeClose);
         CHECK(actual.max_recalculations_per_point == 0);
         CHECK(actual.exact_waypoint_execution);
         CHECK(adapter.history_tick_coverage().size() == chart.size());
@@ -652,10 +661,12 @@ void incomplete_or_unmeasured_window() {
     flat_intrabar_inside_chart_bar();
     // expectation corrected: missing lower feed -> four calculations, because the chart bar is one complete piece.
     // Derived from src/source/magnifier_intrabars.cpp:264; the old value had no TradingView reading.
-    Client chart_only(history_config());
-    chart_only.walk({{10, 10, 10, 10, 1, 0}}, "1", "1", true);
-    const auto& chart_rows = chart_only.history_tick_coverage();
-    if (expect_count("chart input rows", chart_rows.size(), 1)) {
+    // Sixty seconds are the chart's one minute in another word.
+    for (const char* input : {"1", "60S"}) {
+        Client chart_only(history_config());
+        chart_only.walk({{10, 10, 10, 10, 1, 0}}, input, "1", true);
+        const auto& chart_rows = chart_only.history_tick_coverage();
+        if (!expect_count("chart input rows", chart_rows.size(), 1)) continue;
         const auto& row = chart_rows.front();
         CHECK(chart_only.last_run_status() == 0 && chart_only.last_error().empty());
         CHECK(row.reason.empty() && row.path_kind == "chart OHLC only");

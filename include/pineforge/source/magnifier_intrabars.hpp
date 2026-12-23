@@ -1,7 +1,9 @@
 #pragma once
 
 #include <pineforge/bar.hpp>
+#include <pineforge/cache_policy.hpp>
 #include <pineforge/native_bar_views.hpp>
+#include <pineforge/session_time.hpp>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -45,8 +47,8 @@ std::string history_tick_coverage_json(const std::vector<HistoryTickCoverage>&);
 /// `timezone`), as bars for IntrabarPath::lower_tf on the input's own grid.
 ///
 /// TradingView's intrabars are the symbol's regular bars at the table's
-/// timeframe. Fixed slots count from the session open and restart after a comma.
-/// `1800-1700` counts from 17:00 but trades from 18:00; `0930-1200A0900U1300-1600`
+/// timeframe. Fixed slots count from the session open and restart after a comma:
+/// `1700-1700` from 17:00, also where nothing trades before 18:00. `0930-1200A0900U1300-1600`
 /// counts from 09:00 but opens its first bar at 09:30. Slots are cut at
 /// the session close and owned by the chart bar that holds their LAST minute,
 /// so on a 15-minute chart a 2-minute intrabar across a boundary belongs to the later
@@ -87,16 +89,19 @@ std::vector<HistoryTickCoverage> history_tick_window(
     const std::string& session, const std::string& timezone, bool magnified,
     const ChartLookup& lookup);
 // The same rows, handed over one after the other. Only the row being built is
-// held; the writer may change it or move it away.
+// held; the writer may change it or move it away. `own_hours` are the dates
+// with hours of their own, for the rows as for the path.
 void visit_history_tick_window(
     const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
     const std::string& session, const std::string& timezone, bool magnified,
     const ChartLookup& lookup, const std::vector<Bar>& chart_only,
-    const std::function<void(HistoryTickCoverage&)>& write);
+    const std::function<void(HistoryTickCoverage&)>& write,
+    const SessionCorrections& own_hours = {});
 std::unique_ptr<NativeLowerPathSource> make_magnifier_path_source(
     const Bar* bars, int n, const std::string& input_tf,
     const std::string& script_tf, const std::string& session,
-    const std::string& timezone, const ChartLookup& lookup);
+    const std::string& timezone, const ChartLookup& lookup,
+    const SessionCorrections& own_hours = {});
 
 /// The coverage of one run, a row for each chart bar, in the run's scratch
 /// store. Memory holds a fixed window of the rows and the one row that is
@@ -134,6 +139,7 @@ public:
     const_iterator end() const noexcept { return {this, count_}; }
 
     void push_back(const HistoryTickCoverage& row);
+    void pop_back();
     /// One row to change in place. Opening another one stores it.
     HistoryTickCoverage& open(std::size_t index);
     /// Gives up the stored rows and keeps their number.

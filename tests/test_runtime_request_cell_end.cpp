@@ -89,12 +89,14 @@ struct Host final : source::PineStrategyHost {
 bool batch(const char* row, const char* session, const char* chart, const std::vector<Bar>& bars,
            const std::vector<double>& expected, const std::vector<double>& history,
            const SessionDates& dates = {}, const char* target = "60", const char* type = nullptr,
-           bool gaps = false) {
+           bool gaps = false, bool another_date_listed = false) {
     Host host(session);
     host.target = target;
     host.gaps = gaps;
     if (type) host.set_syminfo_type(type);
-    if (!dates.empty() && !host.set_symbol_calendar(dates)) {
+    // A holiday after the bars.
+    if ((!dates.empty() && !host.set_symbol_calendar(dates))
+        || (another_date_listed && !host.add_session_holiday(19700202))) {
         std::cerr << "NOT COMPARED " << row << ": expected " << dates.size()
                   << " scheduled days, got calendar rejection: " << host.last_error() << '\n';
         return false;
@@ -107,29 +109,17 @@ bool uneven_hour() {
     constexpr auto session = "0900-1600";
     const std::vector<Bar> bars{at(540, 10), at(585, 20), at(630, 30), at(675, 40),
                                 at(720, 50), at(1440 + 540, 60)};
-    Host host(session);
-    host.set_syminfo_type("stock");
-    host.run(bars.data(), static_cast<int>(bars.size()), "45", "45");
-    if (!host.last_error().empty() || host.reads.size() != bars.size()) {
-        std::cerr << "NOT COMPARED 45 to 60: expected 6 reads without error, got "
-                  << host.reads.size() << ", '" << host.last_error() << "'\n";
+    // 09:45 < 10:00: one input cannot prove an hour.
+    TimeframeAggregator count("60", "45", "UTC", session);
+    if (count.feed(bars.front()).is_complete) {
+        std::cerr << "FAIL 45 to 60: expected the first input to leave its hour open\n";
         return false;
     }
-    // 09:45 < 10:00, so even without confirmation one input cannot
-    // prove an hour. The next three ends (10:30, 11:15, 12:00) each
-    // cross one hour. Tomorrow's open makes 12:00-12:45 the final cell.
-    TimeframeAggregator count("60", "45", "UTC", session);
-    const auto first = count.feed(bars.front());
-    const auto& reads = host.reads;
-    if (!first.is_complete && is_na(reads[0].runtime) && reads[1].runtime == 20
-        && reads[2].runtime == 30 && reads[3].runtime == 40 && reads[4].runtime == 50
-        && reads[5].runtime == 50 && host.runtime.history == std::vector<double>{20, 30, 40, 50})
-        return true;
-    std::cerr << "FAIL 45 to 60: expected first complete=0 and NA 20 30 40 50 50, got "
-              << first.is_complete << " and";
-    for (const auto& read : reads) std::cerr << ' ' << read.runtime;
-    std::cerr << " (" << host.runtime.history.size() << " completions, expected 4)\n";
-    return false;
+    // The run has no finer bars: an hour is put together from the chart bars
+    // that open in it (test_request_no_multiple.cpp). Their ends (10:30, 11:15,
+    // 12:00) each cross one hour, and tomorrow's open ends the last one.
+    return batch("45 to 60", session, "45", bars, {na<double>(), 20, 30, 40, 50, 50},
+                 {20, 30, 40, 50}, {}, "60", "stock");
 }
 
 bool live() {
@@ -177,6 +167,15 @@ int main() {
     ok &= batch("cfd close 1440", "0900-1600", "30", short_day,
                 {missing, missing, missing, missing, missing, missing, missing, missing, 80},
                 {80}, {}, "1440", "cfd");
+    // Nor for a stock whose list names another date.
+    ok &= batch("another date listed 1440", "0900-1600", "30", short_day,
+                {missing, missing, missing, missing, missing, missing, missing, missing, 80},
+                {80}, {}, "1440", "stock", false, true);
+    // Listed, 13:00 is that day's close: 12:30 publishes 80, and the reopen holds it.
+    ok &= batch("listed early close 1440", "0900-1600", "30", short_day,
+                {missing, missing, missing, missing, missing, missing, missing, 80, 80}, {80},
+                {{start + 540 * minute, start + 780 * minute},
+                 {start + day + 540 * minute, start + day + 960 * minute}}, "1440", "stock");
     // 09:30 + 390 minutes = 16:00, the clipped 1440 close. Each
     // input finishes its own day, so both closes appear even with gaps on.
     ok &= batch("one input per 1440", "0930-1600", "390",
@@ -210,6 +209,12 @@ int main() {
     ok &= batch("missing middle", "0900-1600", "15",
                 {at(540, 10), at(570, 20), at(585, 30), at(600, 40)},
                 {missing, missing, 30, 30}, {30});
+    // The 11:00 hour ends inside the joined break. A script reads its close
+    // of 11:15 (60) with the first bar after the break, 12:30, not at 11:15.
+    ok &= batch("hour cut by a joined break", "0900-1130U1230-1500", "15",
+                {at(600, 10), at(615, 20), at(630, 30), at(645, 40), at(660, 50), at(675, 60),
+                 at(750, 70), at(765, 80), at(780, 90)},
+                {missing, missing, missing, 40, 40, 40, 60, 80, 80}, {40, 60, 80});
     ok &= uneven_hour();
     ok &= live();
     return ok ? 0 : 1;

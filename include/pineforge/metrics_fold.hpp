@@ -280,6 +280,39 @@ struct EquityExtremes {
         score(equity, equity, low, peak);
     }
 
+    // Would halt() write nothing for any open result between these two? As long as low and
+    // peak stay, the lower end has the deepest fall and the upper end the highest rise. The
+    // percentage of a rise has its own end for a base, so on the way there it can come out
+    // some last bits above that of the upper end.
+    bool covers(double closed, double least, double most, double low, double peak) const {
+        const double worst = closed + least, best = closed + most;
+        const double drop = peak - worst, rise = best - low;
+        return low > 0.0 && (low <= closed || low <= worst) && (peak >= closed || peak >= best)
+            && drop <= drawdown && rise <= runup && drop / peak * 100.0 <= drawdown_pct
+            && (rise <= 0.0 || rise / best * 100.0 * (1.0 + 0x1p-48) <= runup_pct);
+    }
+
+    // Once per calculation, on the equity at the bar's close. A new peak
+    // starts the rise anew. Each percentage belongs to its largest amount:
+    // a drop is a part of the peak it fell from, a rise of the low it left.
+    // A base that is not positive gives no percentage.
+    void close(double equity, double& low, double& peak) {
+        const auto part = [](double amount, double basis) {
+            return basis > 0.0 ? amount / basis * 100.0
+                               : std::numeric_limits<double>::quiet_NaN();
+        };
+        if (equity > peak) peak = low = equity;
+        low = std::min(low, equity);
+        if (peak - equity > drawdown) {
+            drawdown = peak - equity;
+            drawdown_pct = part(drawdown, peak);
+        }
+        if (equity - low > runup) {
+            runup = equity - low;
+            runup_pct = part(runup, low);
+        }
+    }
+
 private:
     void score(double high, double deep, double low, double peak) {
         const double rise = high - low;
@@ -412,16 +445,12 @@ struct FirstPrefix {
         };
         const double eq = check(point.equity, "equity_curve.equity");
         check(point.open_profit, "equity_curve.open_profit");
-        if (eq > peak) { peak = eq; }
-        if (eq < trough) trough = eq;
-        const double dd = check(peak - eq, "metrics.equity.max_equity_drawdown");
-        s.max_drawdown = std::max(s.max_drawdown, dd);
-        s.max_drawdown_pct = std::max(s.max_drawdown_pct,
-            check(EquityExtremes::percent(dd, peak), "metrics.equity.max_equity_drawdown_pct"));
-        const double ru = check(eq - trough, "metrics.equity.max_equity_runup");
-        s.max_runup = std::max(s.max_runup, ru);
-        s.max_runup_pct = check(
-            EquityExtremes::best_runup_percent(s.max_runup_pct, ru, eq), "metrics.equity.max_equity_runup_pct");
+        EquityExtremes best{s.max_runup, s.max_drawdown, s.max_runup_pct, s.max_drawdown_pct};
+        best.close(eq, trough, peak);
+        s.max_drawdown = check(best.drawdown, "metrics.equity.max_equity_drawdown");
+        s.max_drawdown_pct = best.drawdown_pct;
+        s.max_runup = check(best.runup, "metrics.equity.max_equity_runup");
+        s.max_runup_pct = best.runup_pct;
         returns.fold(point, key,
             [&](double r) { s.bar_returns.fold(r); },
             [&](double r) { s.month_returns.fold(r); });
@@ -459,9 +488,8 @@ public:
     }
     const pf_equity_point_t* held_point() const { return have_held_ ? &held_ : nullptr; }
     std::int64_t held_month_key() const { return held_key_; }
-    bool held_observation() const { return held_observation_; }
-    bool held_exposed() const { return held_exposed_; }
 
+    // What a run saw between its points stands in for the walk over them.
     EquityFoldSnapshot first_pass(const EquityExtremes* path = nullptr) const {
         auto result = prefix_;
         if (have_held_)

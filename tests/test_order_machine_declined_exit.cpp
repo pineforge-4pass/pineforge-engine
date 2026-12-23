@@ -7,7 +7,7 @@
 
 static int declined_limit() {
     using namespace pineforge::order_machine;
-    Machine book({1, 1}, [](const auto&, auto, auto) { return 0u; });
+    Machine book({1, 1});
     book.jump(100);
     book.start();
     book.place(book.quote({"open", "lot"}, Side::Buy, 1, {}));
@@ -18,7 +18,7 @@ static int declined_limit() {
 
     book.start();
     book.protect({{"target", "lot"}, {"lot"}, pineforge::QuantityIntent::all(),
-                  {{Price::Limit, 105}}}, {{book.lots().front().number, 0}});
+                  {{Price::Limit, 105}}});
 
     int offers = 0;
     const auto decline = [&](const Order&, double, double, const Machine::Preferred&,
@@ -46,7 +46,7 @@ static int declined_limit() {
 
 static int declined_stop_with_peer() {
     using namespace pineforge::order_machine;
-    Machine book({1, 1}, [](const auto&, auto, auto) { return 0u; });
+    Machine book({1, 1});
     book.jump(100);
     book.start();
     book.place(book.quote({"open", "lot"}, Side::Buy, 2, {}));
@@ -56,10 +56,9 @@ static int declined_stop_with_peer() {
     }
 
     book.start();
-    const Machine::Targets lot{{book.lots().front().number, 0}};
     for (const char* key : {"defer", "peer"})
         book.protect({{key, "lot"}, {"lot"}, pineforge::QuantityIntent::units(1),
-                      {{Price::Stop, 95}}}, lot);
+                      {{Price::Stop, 95}}});
 
     // Both stops are collected together. Spending the peer's unit leaves
     // the declined stop's price and one-unit reservation unchanged.
@@ -93,19 +92,46 @@ static int declined_stop_with_peer() {
     return 0;
 }
 
-static int requeued_fill_notices() {
+// An order that is offered and not taken is gone. "The name finds the group while it has a
+// member." (docs/order-machine.md, rule 14.) So with the only member the name goes too, and
+// with one of two it stays.
+static int declined_order() {
     using namespace pineforge::order_machine;
-    struct Listener final : Machine {
-        using Machine::Machine;
-        std::string batch, notices;
-        void flush() {
-            if (batch.empty()) return;
-            notices += batch + '|';
-            batch.clear();
+    const Group pair{Group::Cancel, "pair"};
+    int offers = 0;
+    const auto decline = [&](const Order&, double, double, const Machine::Preferred&,
+                             const Machine::Take&, std::size_t) { ++offers; };
+    for (const auto side : {Side::Buy, Side::Sell}) {
+        const double far = side == Side::Buy ? 50 : 150;
+        for (const auto& price : {Price{}, Price{Price::Limit, 100}, Price{Price::Stop, 100}}) {
+            for (const bool partner : {false, true}) {
+                Machine book({1, 1});
+                book.jump(100);
+                book.start();
+                book.place(book.quote({"offered", "offered", From::NextPoint, pair}, side, 1, price));
+                if (partner)
+                    book.place(book.quote({"waits", "waits", From::NextPoint, pair}, side, 1, {Price::Limit, far}));
+                offers = 0;
+                const auto fills = book.jump(100, decline);
+                if (offers != 1 || !fills.empty() || book.orders().size() != std::size_t(partner)) {
+                    std::cerr << "NOT COMPARED: expected one offer and " << (partner ? "the partner" : "nobody")
+                              << " left, got " << offers << " offers and " << book.orders().size() << " orders\n";
+                    return 1;
+                }
+                if (book.state().groups.empty() == partner) {
+                    std::cerr << "Behind a declined order the name of its group is "
+                              << (partner ? "gone, but the partner waits\n" : "still in use without a member\n");
+                    return 1;
+                }
+            }
         }
-        void pass_ended() { flush(); }
-    };
-    Listener book({1, 1}, [](const auto&, auto, auto) { return 0u; });
+    }
+    return 0;
+}
+
+static int peers_of_a_requeued_fill() {
+    using namespace pineforge::order_machine;
+    Machine book({1, 1});
     book.start();
     const Group pair{Group::Reduce, "pair"};
     const Price stop{Price::Stop, 100};
@@ -123,8 +149,7 @@ static int requeued_fill_notices() {
     const auto listen = [&](const Order& order, double, double price, const Machine::Preferred& first,
                             const Machine::Take& take, std::size_t peers) {
         pending += std::to_string(peers);
-        book.batch += take(order.steps, price, first, order.terms.highest, {}, {}).terms.key;
-        if (!peers) book.flush();
+        take(order.steps, price, first, order.terms.highest, {});
     };
     const auto fills = book.jump(100, listen);
     // Q arms at 4 -> 7, loses one of three to A and goes to 8, then
@@ -146,9 +171,8 @@ static int requeued_fill_notices() {
             return 1;
         }
     }
-    if (pending != "31000" || book.notices != "AB|S|L|Q|") {
-        std::cerr << "Expected peers 31000 and notices AB|S|L|Q|, got " << pending << " and "
-                  << book.notices << '\n';
+    if (pending != "31000") {
+        std::cerr << "Expected peers 31000, got " << pending << '\n';
         return 1;
     }
     return 0;
@@ -156,7 +180,7 @@ static int requeued_fill_notices() {
 
 static int new_member_during_fill() {
     using namespace pineforge::order_machine;
-    Machine book({1, 1}, [](const auto&, auto, auto) { return 0u; });
+    Machine book({1, 1});
     book.start();
     const Group pair{Group::Reduce, "pair"};
     const Price bid{Price::Limit, 100};
@@ -189,7 +213,7 @@ static int armed_by_a_fill() {
         using Machine::Machine;
         using Machine::activate;
     };
-    Host book({1, 0.01}, [](const auto&, auto, auto) { return 0u; }); // step 1, tick 0.01
+    Host book({1, 0.01}); // step 1, tick 0.01
     book.set_slippage(0.02); // two ticks
     book.start();
     book.place(book.quote({"A", "A"}, Side::Buy, 1, {}));
@@ -217,6 +241,6 @@ static int armed_by_a_fill() {
 }
 
 int main() {
-    return declined_stop_with_peer() || declined_limit() || requeued_fill_notices() || new_member_during_fill()
-        || armed_by_a_fill();
+    return declined_stop_with_peer() || declined_limit() || declined_order() || peers_of_a_requeued_fill()
+        || new_member_during_fill() || armed_by_a_fill();
 }

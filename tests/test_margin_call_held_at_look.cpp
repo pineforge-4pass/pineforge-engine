@@ -5,6 +5,7 @@
 
 #include "order_words.hpp"
 
+#include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <stdexcept>
@@ -21,11 +22,11 @@ using pineforge::QuantityIntent;
 struct Desk final : Host {
     Market market{1, 1};
     Account account;
-    pine::orders::Desk machine{market, order_words::lot_rank, &account};
+    pine::orders::Desk machine{market, &account};
     Run run{machine, {}, *this};
     std::vector<Fill> fills;
 
-    explicit Desk(const Terms& terms) : account(market, terms) {}
+    explicit Desk(const Terms& terms, double step = 1) : market{step, 1}, account(market, terms) {}
 
     bool passed(double) override { return false; }
     void calculate(double, bool) override {}
@@ -113,6 +114,71 @@ void before_the_position_grows(bool fifo) {
     CHECK(d.called(105) == (fifo ? std::vector<Steps>{61} : std::vector<Steps>{61, 61}));
     CHECK(d.machine.held() == (fifo ? 70 : 9));
 }
+
+// What is held at a look counts by the units that the money takes, "cut to whole steps by their
+// decimal digits. In a very large position the last step can stay behind" (docs/order-machine.md,
+// "The margin call"). Recorded on TradingView.
+//   3230000000.0005 units: 32,300,000,000,005 steps of 0.0001 come to 3230000000.0004997. One stays.
+//   3230000000.0004 units: one step fewer comes to 3230000000.0004001, and none stays.
+//   124179356717 units:    steps of one unit come to 124179356716.99998. One stays.
+struct Large {
+    const char* name;
+    double step, units;
+    Steps held, left;
+};
+
+const Large large[] = {
+    {"steps of 0.0001", 0.0001, 3'230'000'000.0005, 32'300'000'000'005, 1},
+    {"one step fewer", 0.0001, 3'230'000'000.0004, 32'300'000'000'004, 0},
+    {"steps of one unit", 1, 124'179'356'717, 124'179'356'717, 1},
+};
+
+// 60 a unit carry the opening at 100 on half margin. At the extreme 70 a unit are lost, and the
+// call takes all that it may. Back at 100 the money of what is left is missing too, and it goes.
+void everything_held(const Large& row, Side side, bool fifo) {
+    const double extreme = side == Side::Buy ? 30 : 170;
+    Desk d({60 * row.units, 1, 0.5, 0.5, Terms::Percent, 0, fifo}, row.step);
+    d.machine.jump(100);
+    d.machine.start();
+    d.machine.order({"A", "A"}, side, row.units);
+    d.run.open(100);
+    CHECK(std::abs(d.machine.held()) == row.held);
+    d.run.move(extreme);
+    d.run.move(100);
+    CHECK(d.called(extreme) == std::vector<Steps>{row.held - row.left});
+    d.run.close(100);
+    CHECK(d.called(100) == std::vector<Steps>(row.left, 1));
+    CHECK(!d.machine.held());
+}
+
+// Once the call is made it is limited "once more, to what is held by now" (the same section), and
+// that is all of it. 120 a unit of A carry A from 10, or 200 for a short, and three times as many
+// units of B at 100. There C ends A and two thirds of B. The look behind A does not count its gain
+// yet: 120 against 150 for B. The 30 missing are the margin of 0.6 units for each of A's, and four
+// times that is 2.4. Behind C only as many units as A had are held, and nothing is missing. The
+// call takes them all, with the last step.
+void fewer_than_at_the_look(Side side, bool fifo) {
+    constexpr double units = 3'230'000'000.0005, three_times = 9'690'000'000.0015;
+    constexpr Steps steps = 32'300'000'000'005;
+    const double start = side == Side::Buy ? 10 : 200;
+    Desk d({120 * units, 1, 0.5, 0.5, Terms::Percent, 0, fifo}, 0.0001);
+    d.machine.jump(start);
+    d.machine.start();
+    d.machine.order({"A", "A"}, side, units);
+    d.run.open(start);
+    d.run.close(100);
+    d.machine.start();
+    d.machine.order({"B", "B"}, side, three_times);
+    d.run.open(100);
+    CHECK(std::abs(d.machine.held()) == 4 * steps && d.called(100).empty());
+    d.run.close(100);
+    d.machine.start();
+    d.machine.order({"C", "C"}, other_side(side), three_times);
+    d.run.open(100);
+    CHECK(std::abs(d.machine.held()) == steps);
+    d.run.close(100);
+    CHECK(d.called(100) == std::vector<Steps>{steps} && !d.machine.held());
+}
 } // namespace
 
 int main() {
@@ -132,6 +198,12 @@ int main() {
             check(shape.name + rule + ", not turned", [&] { after_the_last_lot(shape, fifo, false); });
         }
         check("position grows" + rule, [&] { before_the_position_grows(fifo); });
+        for (const auto side : {Side::Buy, Side::Sell}) {
+            const std::string where = (side == Side::Buy ? ", long" : ", short") + rule;
+            for (const auto& row : large)
+                check(row.name + where, [&] { everything_held(row, side, fifo); });
+            check("fewer than at the look" + where, [&] { fewer_than_at_the_look(side, fifo); });
+        }
     }
     return good ? 0 : 1;
 }

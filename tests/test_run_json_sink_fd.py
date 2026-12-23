@@ -425,8 +425,7 @@ def test_fd_matches_file_document_and_wire(tmp_path, transport, outputs, pnls):
     with Stream(transport) as stream:
         library = FdLibrary(pnls=pnls, outputs=outputs)
         actual = invoke(source, library,
-                        [*extra, "--report-sink-fd", str(stream.writer), "--run-id", RUN_ID,
-                         "--report-sink-format", "1"],
+                        [*extra, "--report-sink-fd", str(stream.writer), "--run-id", RUN_ID],
                         no_files=True)
         assert actual[0] == 0 and actual[2] == "", actual
         with pytest.raises(OSError) as closed:
@@ -573,7 +572,7 @@ def test_fd_summary_overflow_keeps_canonical_validation(tmp_path):
 
 
 @pytest.mark.parametrize("extra", [
-    ["--report-sink", "unused.sink"], ["--report-sink-format", "2"], ["--bench"],
+    ["--report-sink", "unused.sink"], ["--report-sink-format", "2", "--bench"], ["--bench"],
     ["--validate-window-only"], ["--capabilities-json"],
 ])
 def test_fd_exclusions_are_usage_errors_before_library_calls(tmp_path, extra):
@@ -584,8 +583,8 @@ def test_fd_exclusions_are_usage_errors_before_library_calls(tmp_path, extra):
     assert status == 2 and stderr == "" and library.calls == []
     document = json.loads(text)
     assert document["code"] == "run_request_invalid" and document["args"] == {"option": "arguments"}
-    if "2" in extra:
-        assert "transcoder" in document["error"]
+    if "--bench" in extra:
+        assert "--bench reuses the stream" in document["error"]
 
 
 @pytest.mark.parametrize("value", ["-1", "0", "1", "2", str(1 << 40), "word"])
@@ -613,7 +612,7 @@ def test_fd_five_is_reserved_by_admission_guard(profile):
     args = argparse.Namespace(
         profile=profile, report_sink_fd=5, report_sink=None, spill_dir=None,
         bench=False, validate_window_only=False, run_phase_fd=None,
-        report_sink_format=1, run_id="")
+        run_id="")
     with pytest.raises(run_json.RunFailure) as failure:
         run_json._validate_sink_options(args)
     assert failure.value.exit_status == 2
@@ -1301,6 +1300,66 @@ def child_main(argv):
         if "--report-sink-fd" in runner_argv:
             stack.enter_context(forbid_report_files())
         return run_json.main(runner_argv)
+
+
+class ResultFileLibrary(FdLibrary):
+    """Takes the descriptor of a result file and writes a few bytes in place of its rows.
+    `tables` is what its receipt says about the tables that not every run has."""
+
+    ROWS = b"the library's part"
+
+    def __init__(self, tables):
+        super().__init__(outputs=True)
+        self.tables = tables
+
+    def install_fd(self, state, ref):
+        blocks = ctypes.cast(ref, ctypes.POINTER(run_json.ReportSinkFdBlocksC)).contents
+        assert (blocks.sink.struct_size, blocks.sink.version) == (ctypes.sizeof(blocks), 2)
+        assert (blocks.more, blocks.reserved) == (1, 0)
+        assert list(json.loads(blocks.origin)) == ["codegen", "feed"]
+        self.fd, self.path = blocks.sink.fd, "<inherited-stream>"
+        return 0
+
+    def write_sink(self, path, rows, *, outputs=False, fault=None):
+        rows = list(rows)
+        self.trade_rows = [row[1:] for row in rows if row[0] == "T"]
+        self.equity_rows = [row[1:] for row in rows if row[0] == "E"]
+        os.write(self.fd, self.ROWS)
+        return ({tag: sum(row[0] == tag for row in rows) for tag in "ETOVKXH"},
+                hashlib.sha256(self.ROWS).hexdigest())
+
+    def receipt(self, state, ref):
+        ref._obj.reserved[0] = self.tables
+        return super().receipt(state, ref)
+
+    def free(self, state):
+        self.path = None  # its stream is closed by now
+
+
+@pytest.mark.parametrize("tables,code", [
+    (1, None), (0, "engine_invariant"), (8, "engine_invariant"),
+])
+def test_fd_result_file_is_closed_before_anything_is_printed(tmp_path, tables, code):
+    library = ResultFileLibrary(tables)
+    with Stream() as stream:
+        class Output(io.StringIO):
+            def write(self, text):
+                with pytest.raises(OSError) as closed:
+                    os.fstat(stream.writer)
+                assert closed.value.errno == errno.EBADF
+                return super().write(text)
+
+        status, text, _ = invoke(bars.csv_file(tmp_path), library,
+            ["--outputs", "--report-sink-fd", str(stream.writer), "--report-sink-format", "2"],
+            no_files=True, stdout=Output())
+    document = json.loads(text)
+    if code is None:
+        assert status == 0 and document["report_sink"]["counts"] == {
+            "equity": 5, "trades": 3, "series": 2, "events": 1, "constant": 1}
+        assert stream.data.startswith(library.ROWS) and text.encode() in stream.data
+    else:
+        # The receipt counts rows of tables that it does not name, or names one that nobody knows.
+        assert (status, document["code"]) == (1, code) and stream.data == library.ROWS
 
 
 if __name__ == "__main__":

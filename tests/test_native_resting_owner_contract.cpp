@@ -56,7 +56,7 @@ struct Host final : NativeStrategyHost {
         REQUIRE(input(offset, price));
         REQUIRE(native_state().kind == NativeLifecycleKind::Running);
     }
-    const std::vector<PyramidEntry>& lots() const { return pyramid_entries_; }
+    const pineforge::detail::LotBook& lots() const { return pyramid_entries_; }
 };
 
 NativeRunSpec configuration(const char* key, uint64_t run = 1, double fee = 0) {

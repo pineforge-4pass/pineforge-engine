@@ -2,8 +2,8 @@
 """Check the calendar chain of stage selected in pineforge-selected-admit.
 
 Named zones are classified against the zone database root, then libc applies
-their rules for each date. Check aligned windows and precise refusals when a
-boundary is unaligned or a named zone's database cannot be read.
+their rules for each date. Check windows on and beside the date's grid, and the
+precise refusal when a named zone's database cannot be read.
 
 Four-hour script bars are anchored at the session open, so the UTC instant of
 an aligned boundary changes with the daylight-saving rules. Hourly bars repeat
@@ -51,6 +51,12 @@ def grid_neighbours(start_ms, offset_hours):
 def aligned(start_ms, offset_hours):
     """Whether an instant is itself a bar open at the given UTC offset."""
     return grid_neighbours(start_ms, offset_hours)[0] == start_ms
+
+
+def bars_touched(start_ms, offset_hours):
+    """Count the bars that hold the supplied minutes, four hours on each side."""
+    return len({grid_neighbours(stamp, offset_hours)[0]
+                for stamp in range(start_ms - FOUR_HOURS_MS, start_ms + FOUR_HOURS_MS, MINUTE_MS)})
 
 
 def engine_reads_tzdir():
@@ -131,8 +137,8 @@ class HelperCase(unittest.TestCase):
             },
         }
 
-    def process(self, start_ms, zone, env):
-        data = primary_rows(start_ms - FOUR_HOURS_MS, start_ms + FOUR_HOURS_MS)
+    def process(self, start_ms, zone, env, rows_end=None):
+        data = primary_rows(start_ms - FOUR_HOURS_MS, rows_end or start_ms + FOUR_HOURS_MS)
         stream_fd = self.file(data)
         try:
             document = self.descriptor(stream_fd, data, start_ms, zone)
@@ -165,15 +171,13 @@ class HelperCase(unittest.TestCase):
 
 
 class SelectedCalendar(HelperCase):
-    def assert_admitted(self, process, document, start_ms):
+    def assert_admitted(self, process, document, start_ms, offset_hours):
         self.assertEqual(process.returncode, 0, process.stderr)
         self.assertEqual(document["outcome"], "admitted")
         self.assertEqual(document["status"], "completed")
         self.assertEqual(document["reason"], "none")
-        fed_start = start_ms - FOUR_HOURS_MS
-        end = start_ms + FOUR_HOURS_MS
-        expected_bars = (end - fed_start) // FOUR_HOURS_MS
-        self.assertEqual(document["state"]["script_bars"], str(expected_bars))
+        self.assertEqual(document["state"]["script_bars"],
+                         str(bars_touched(start_ms, offset_hours)))
 
     def assert_refused(self, process, document, reason, option, bound, value_ms,
                        previous_ms, next_ms):
@@ -209,10 +213,13 @@ class SelectedCalendar(HelperCase):
         for instant, offset, expected in pairs:
             with self.subTest(instant=instant, offset=offset):
                 self.assertEqual(grid_neighbours(instant, offset), expected)
+        # Eight hours of minutes fill two bars on the grid and touch three beside it.
         with self.subTest(alignment=True):
             self.assertTrue(aligned(utc_ms(2024, 1, 17, 14, 30), -5))
+            self.assertEqual(bars_touched(utc_ms(2024, 1, 17, 14, 30), -5), 2)
         with self.subTest(alignment=False):
             self.assertFalse(aligned(utc_ms(2024, 1, 17, 13, 30), -5))
+            self.assertEqual(bars_touched(utc_ms(2024, 1, 17, 13, 30), -5), 3)
 
     def test_session_open_each_date(self):
         """The named zone admits its own session open under each date's rules."""
@@ -220,22 +227,28 @@ class SelectedCalendar(HelperCase):
             with self.subTest(date=date, offset=offset, reason=reason):
                 start_ms = utc_ms(*date, OPEN_HOUR - offset, OPEN_MINUTE)
                 process, document = self.process(start_ms, ZONE, env={})
-                self.assert_admitted(process, document, start_ms)
+                self.assert_admitted(process, document, start_ms, offset)
 
     def test_other_season_open_each_date(self):
-        """The shifted feed end is refused with its true grid neighbours."""
+        """A window an hour beside the date's grid is admitted, and its bars lie on that grid."""
         for date, offset, reason in DATE_OFFSETS:
             with self.subTest(date=date, offset=offset, reason=reason):
                 other_offset = -4 if offset == -5 else -5
                 start_ms = utc_ms(*date, OPEN_HOUR - other_offset, OPEN_MINUTE)
-                end_ms = start_ms + FOUR_HOURS_MS
-                previous_ms, next_ms = grid_neighbours(end_ms, offset)
                 process, document = self.process(start_ms, ZONE, env={})
-                # derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
-                self.assert_refused(
-                    process, document, "boundary_unaligned", "end_ms", 1,
-                    end_ms, previous_ms, next_ms,
-                )
+                # expectation corrected: boundary_unaligned -> 3 bars, because no bound
+                # has to be a chart open (docs/pages/public-contract.md).
+                self.assert_admitted(process, document, start_ms, offset)
+
+    def test_whole_last_bar(self):
+        """The last bar of a window takes its minutes after the end, and a later bar none."""
+        # The window ends at 12:30. Its last bar goes from 09:30 to 13:30.
+        start_ms = utc_ms(2024, 7, 17, OPEN_HOUR - 1, OPEN_MINUTE)
+        bar_end = utc_ms(2024, 7, 17, OPEN_HOUR + 4, OPEN_MINUTE)
+        process, document = self.process(start_ms, "UTC", {}, bar_end)
+        self.assert_admitted(process, document, start_ms, 0)
+        process, document = self.process(start_ms, "UTC", {}, bar_end + MINUTE_MS)
+        self.assertEqual((process.returncode, document["reason"]), (31, "feed_range_invalid"), document)
 
     def test_zone_database_root(self):
         """Named zones require their database root and override the process zone."""
@@ -259,7 +272,7 @@ class SelectedCalendar(HelperCase):
             with self.subTest(env=env):
                 process, document = self.process(start_ms, ZONE, env=env)
                 if admitted:
-                    self.assert_admitted(process, document, start_ms)
+                    self.assert_admitted(process, document, start_ms, offset)
                 else:
                     # Zone classification precedes any dated boundary lookup.
                     self.assert_refused(
@@ -278,20 +291,16 @@ class SelectedCalendar(HelperCase):
                 process, document = self.process(
                     start_ms, "EST5EDT", env={"TZDIR": str(missing)},
                 )
-                self.assert_admitted(process, document, start_ms)
+                self.assert_admitted(process, document, start_ms, offset)
             with self.subTest(date=date, offset=offset, row="other_season"):
                 other_offset = -4 if offset == -5 else -5
                 start_ms = utc_ms(*date, OPEN_HOUR - other_offset, OPEN_MINUTE)
-                end_ms = start_ms + FOUR_HOURS_MS
-                previous_ms, next_ms = grid_neighbours(end_ms, offset)
                 process, document = self.process(
                     start_ms, "EST5EDT", env={"TZDIR": str(missing)},
                 )
-                # derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
-                self.assert_refused(
-                    process, document, "boundary_unaligned", "end_ms", 1,
-                    end_ms, previous_ms, next_ms,
-                )
+                # expectation corrected: boundary_unaligned -> 3 bars, because no bound
+                # has to be a chart open (docs/pages/public-contract.md).
+                self.assert_admitted(process, document, start_ms, offset)
         with self.subTest(date=(2024, 7, 17), offset=-4, row="named_zone"):
             start_ms = utc_ms(2024, 7, 17, OPEN_HOUR + 4, OPEN_MINUTE)
             process, document = self.process(start_ms, ZONE, env={"TZDIR": str(missing)})
@@ -301,30 +310,20 @@ class SelectedCalendar(HelperCase):
                     0, 0, 0,
                 )
             else:
-                self.assert_admitted(process, document, start_ms)
+                self.assert_admitted(process, document, start_ms, -4)
 
     def test_utc_calendar(self):
         """UTC keeps its session grid when the zone database root is missing."""
         open_ms = utc_ms(2024, 7, 17, OPEN_HOUR, OPEN_MINUTE)
         missing = self.root / "missing-utc-zoneinfo"
         self.assertFalse(missing.exists(), f"zone database directory must be absent: {missing}")
-        cases = (
-            (open_ms + FOUR_HOURS_MS, True),
-            (open_ms + FOUR_HOURS_MS + HOUR_MS, False),
-        )
-        for start_ms, admitted in cases:
+        # The second window begins an hour beside the grid.
+        # expectation corrected: boundary_unaligned -> 3 bars, because no bound
+        # has to be a chart open (docs/pages/public-contract.md).
+        for start_ms in (open_ms + FOUR_HOURS_MS, open_ms + FOUR_HOURS_MS + HOUR_MS):
             with self.subTest(start_ms=start_ms):
                 process, document = self.process(start_ms, "UTC", env={"TZDIR": str(missing)})
-                if admitted:
-                    self.assert_admitted(process, document, start_ms)
-                else:
-                    end_ms = start_ms + FOUR_HOURS_MS
-                    previous_ms, next_ms = grid_neighbours(end_ms, 0)
-                    # derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
-                    self.assert_refused(
-                        process, document, "boundary_unaligned", "end_ms", 1,
-                        end_ms, previous_ms, next_ms,
-                    )
+                self.assert_admitted(process, document, start_ms, 0)
 
 
 if __name__ == "__main__":

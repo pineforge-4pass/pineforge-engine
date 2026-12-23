@@ -9,8 +9,8 @@
 // compiled with -DPF_COOF_HARVEST against that library; the run prints each
 // scenario's trace. Amendments to those traces are marked below. The test then
 // re-runs the identical probes against the POST-lowering adapter, whose spec
-// selects NativeCalculationTrigger::BarCloseAndFills and whose recalculation
-// is delivered by the consumer as on_native_recalculate(..., OrderFill, cause).
+// selects NativeCalculationTrigger::EachStopWithFills and whose recalculation
+// comes from the walk of the order machine.
 // A trace is the whole observable cadence: one row per source callback with
 // the bar index, the position the script sees and the bar it is handed, then
 // every closed trade and every surviving lot.
@@ -148,8 +148,7 @@ source::PineStrategyConfig coof_config() {
 
 // (1) The L4c refill cascade over a retained lower-timeframe feed: each fill
 // recalculates, the recalculation opens the next lot, and TV's waypoint-only
-// refill rule (the adapter's PendingCoofRequest deferral) decides where that
-// newborn is presented.
+// refill rule decides where that newborn is presented.
 class RefillProbe final : public TraceProbe {
 public:
     RefillProbe() : TraceProbe(coof_config()) {}
@@ -477,7 +476,7 @@ void test_differential() {
 
     // Stream: calc_on_order_fills has no forward-execution cadence to move.
     // The Pine host refuses the pairing outright, before any spec is
-    // projected, so BarCloseAndFills never reaches a streaming run.
+    // projected, so EachStopWithFills never reaches a streaming run.
     CascadeProbe stream;
     scenario = "stream refusal";
     CHECK(!stream.stream_begin(kCascadeBars, 2, "15", "15"));
@@ -505,14 +504,17 @@ void test_the_kernel_drives_the_cadence() {
     const auto* spec = refill.spec();
     CHECK(spec != nullptr);
     if (spec) {
-        CHECK(spec->calculation == NativeCalculationTrigger::BarCloseAndFills);
+        // expectation corrected: BarCloseAndFills -> EachStopWithFills, because a script has one
+        // calculation for all fills of a stop: "once at each stop of the way that had fills, for
+        // all of them together" (native_run_spec.hpp).
+        CHECK(spec->calculation == NativeCalculationTrigger::EachStopWithFills);
         // The adapter's former kCoofLoopGuard allowed 2^20 recalculations per point.
         CHECK(spec->max_recalculations_per_point == (1U << 20));
         // CT4: the COOF callback reads the whole script bar.
         CHECK(spec->open_bar_view == NativeOpenBarView::Complete);
     }
     // Every calculation of the run is the kernel's: one per script bar, plus
-    // one per applied execution it recalculated on. This fixture has no Pine
+    // one per stop that had fills. This fixture has no Pine
     // refusal, so the source callbacks account for exactly those two, and the
     // TV bound never binds.
     CHECK(refill.recalculations() > 0);
@@ -554,7 +556,7 @@ void test_the_kernel_drives_the_cadence() {
 }
 
 // ---------------------------------------------------------------------------
-// 3. The native counter includes each fill. The script gets no extra
+// 3. The native counter is that of the calculations. The script gets no extra
 //    callback at the closing print and one for the stretch with both stops.
 // ---------------------------------------------------------------------------
 
@@ -564,11 +566,10 @@ void test_pine_refusals_compose_with_the_kernel_cadence() {
     pooc.run(kPoocBars, 4);
     CHECK(pooc.last_error().empty());
     // main's form; no TradingView reading
-    // expectation corrected: zero -> positive, because the native counter
-    // includes close fills even when the script has finished the bar.
-    CHECK(pooc.recalculations() > 0);
-    CHECK(pooc.callbacks()
-          < pooc.script_bars() + static_cast<std::int64_t>(pooc.recalculations()));
+    // expectation corrected: positive -> zero, because the counter says "how many
+    // recalculations the kernel has driven" (native_host.hpp), and a fill at the
+    // close brings the script none.
+    CHECK(pooc.recalculations() == 0);
     CHECK(pooc.callbacks() == pooc.script_bars());
     CHECK(pooc.recalculations_skipped() == 0);
 
@@ -579,11 +580,12 @@ void test_pine_refusals_compose_with_the_kernel_cadence() {
     // TradingView (2026-12-12) shows one script calculation for both stops
     // with the farther one sent first. Here the nearer one is sent first.
     // main's form; no TradingView reading
-    // expectation corrected: 2 -> positive and equal -> fewer, because
-    // the native counter includes both fills even for one script callback.
+    // expectation corrected: fewer -> equal, because the counter says "how many
+    // recalculations the kernel has driven" (native_host.hpp), and both fills
+    // bring the script one.
     CHECK(grouped.recalculations() > 0);
     CHECK(grouped.callbacks()
-          < grouped.script_bars() + static_cast<std::int64_t>(grouped.recalculations()));
+          == grouped.script_bars() + static_cast<std::int64_t>(grouped.recalculations()));
     CHECK(grouped.recalculations_skipped() == 0);
 }
 

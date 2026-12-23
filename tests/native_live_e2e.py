@@ -83,6 +83,8 @@ try:
                 '--script-tf', '3', '--symbol', 'TEST:MOCK', '--allow-insecure-http',
                 '--webhook-url', f'http://127.0.0.1:{server.server_port}/webhook',
                 '--webhook-secret-env', 'PINEFORGE_TEST_HMAC']
+        notice = 'pineforge-live: notice: before the first new input the strategy holds '
+        held = []  # What the last run wrote behind it.
 
         def invoke(extra, success=True, stdin=None):
             import os
@@ -91,6 +93,7 @@ try:
                                env=env)
             assert (p.returncode == 0) is success, (p.returncode, p.stdout, p.stderr)
             assert secret not in p.stdout + p.stderr
+            held[:] = [line[len(notice):] for line in p.stderr.splitlines() if line.startswith(notice)]
             return json.loads(p.stdout) if success else p
 
         bar_events = []
@@ -113,7 +116,10 @@ try:
             options = ['--mode', mode, '--feed', str(feed), '--ledger', str(ledger)]
             partial = invoke(options+['--max-events', '2'])
             assert partial['inputs_processed'] == 2
+            assert held == ['nothing'], held
             result = invoke(options)
+            # The entry ordered on bar 1 filled at the open of bar 2, 102. Two ticks stand inside bar 1.
+            assert held == ['long 1 at 102 "Long"' if mode == 'bars' else 'nothing'], held
             assert result['inputs_committed'] == len(events)
             assert result['webhooks_pending'] == 0
             assert len(received) == 4, received

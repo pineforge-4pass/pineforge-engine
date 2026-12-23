@@ -1,6 +1,7 @@
 #include "engine_internal.hpp"
 #include "native_execution_consumer.hpp"
 #include "cache_policy_validation.hpp"
+#include "setting_edits.hpp"
 #include "timezone.hpp"
 #include <pineforge/detail/script_store.hpp>
 #include <pineforge/execution_consumer.hpp>
@@ -54,11 +55,6 @@ StoreTable::StoreTable(
         fields[static_cast<unsigned>(store)] = {&bytes, floor};
     };
     add(Store::ledger, c.ledger_cache_max_bytes);
-    add(Store::trade, c.trade_pages.capacity_bytes);
-    add(Store::dependency, c.dependency_pages.capacity_bytes);
-    add(Store::exit, c.exit_pages.capacity_bytes);
-    add(Store::book, c.book_pages.capacity_bytes);
-    add(Store::position, c.position_tail_pages.capacity_bytes);
     add(Store::roots, c.successor_root_pages.capacity_bytes);
     add(Store::receipts, c.receipt_tail_pages.capacity_bytes);
     add(Store::segments, c.chain_segment_pages.capacity_bytes);
@@ -66,7 +62,6 @@ StoreTable::StoreTable(
     add(Store::history, c.ta_history_pages.capacity_bytes);
     add(Store::calendar, c.feed_calendar_pages.capacity_bytes);
     add(Store::recorded, c.recorded_series_pages.capacity_bytes);
-    add(Store::projection, c.projection_exit_pages.capacity_bytes);
     add(Store::orders, c.order_cache_bytes);
     add(Store::names, c.name_cache_bytes);
     add(Store::matches, c.match_cache_bytes);
@@ -76,11 +71,9 @@ StoreTable::StoreTable(
     add(Store::fill, t.fill_bar_pages.capacity_bytes);
     add(Store::opening, t.opening_pages.capacity_bytes);
     add(Store::report, t.report_trade_pages.capacity_bytes);
-    add(Store::desk, plan.desk.desk_owned_bytes);
     add(Store::events, n.event_cache_bytes, detail::StoreMemory::journal_minimum);
     add(Store::match, n.match_cache_bytes);
     add(Store::order, n.order_cache_bytes);
-    add(Store::lot, n.lot_cache_bytes);
     add(Store::subscriptions, n.subscription_cache_bytes);
     add(Store::spans, n.calendar_cache_bytes);
     add(Store::diagnostics, n.diagnostic_cache_bytes);
@@ -96,15 +89,11 @@ StoreTable::StoreTable(
     add(Store::days, n.calendar_window_bytes);
     add(Store::notes, l.note_window_bytes);
     add(Store::definitions, l.order_window_bytes);
-    add(Store::tickets, l.lot_window_bytes);
     add(Store::settlement, l.settlement_window_bytes);
     add(Store::inputs, l.input_window_bytes);
     add(Store::rates, l.fx_window_bytes);
-    add(Store::pending, l.snapshot_window_bytes);
-    add(Store::roster, l.roster_window_bytes);
     add(Store::intent, l.intent_window_bytes);
     add(Store::partitions, l.partition_cache_bytes);
-    add(Store::owners, l.owner_window_bytes);
     add(Store::script, plan.script.resident_bytes, detail::script_store_minimum);
     add(Store::pages, plan.pages, detail::ScratchRun::page_bytes + 32);
     add(Store::rows, plan.rows);
@@ -115,10 +104,10 @@ StoreTable::StoreTable(
         auto& [value, floor] = fields[i];
         if (!value) continue;
         sum = *value > most - sum ? most : sum + *value;
-        // Descriptor keys 6..10 are retired; the other store keys follow
-        // declaration order on either side of that gap.
-        const auto key = i < static_cast<unsigned>(Store::position) ? i + 1 : i + 6;
-        if (key <= PF_CACHE_KIND_PROJECTION_EXIT_PAGES && named[key]) {
+        // Descriptor keys 2..11 and 19 are retired. The first store has key 1, and
+        // those behind it have the keys from 12 on, in declaration order.
+        const auto key = i ? i + 11 : 1;
+        if (key <= PF_CACHE_KIND_RECORDED_SERIES_PAGES && named[key]) {
             floor = plan.limits[i] = *value;
             value = nullptr;
         }
@@ -165,7 +154,7 @@ std::unique_ptr<detail::MemoryPlan> distribute_memory(
         if (value) wants[stores++] = {std::max(*value, floor) - floor, i};
     }
     std::sort(wants.begin(), wants.begin() + stores);
-    auto remaining = total - minimum;
+    auto& remaining = plan->unused = plan->above_minimum = total - minimum;
     for (std::size_t at = 0; at < stores; ++at) {
         const auto [want, i] = wants[at];
         const auto share = std::min(want, remaining / (stores - at));
@@ -197,14 +186,14 @@ IExecutionConsumer& BacktestEngine::execution_consumer() {
     if (!execution_consumer_slot_.ptr) {
         execution_consumer_slot_.ptr = make_native_execution_consumer();
     }
-    return *execution_consumer_slot_.ptr;
+    return as_native_consumer(*execution_consumer_slot_.ptr);
 }
 
 const IExecutionConsumer& BacktestEngine::execution_consumer() const {
     if (!execution_consumer_slot_.ptr) {
         execution_consumer_slot_.ptr = make_native_execution_consumer();
     }
-    return *execution_consumer_slot_.ptr;
+    return as_native_consumer(*execution_consumer_slot_.ptr);
 }
 
 bool BacktestEngine::native_bound() const {
@@ -216,14 +205,6 @@ int BacktestEngine::execution_contract() const {
 }
 
 void BacktestEngine::guard_native_mutation(const char* operation) {
-    // ab9714be:src/engine_consumer.cpp LegacyCompatibilityConsumer::refuse
-    // was a no-op on the source-route handle. L8h made this guard inert only
-    // while stream_warmup_mode_ is set (cleared on the first realtime tick).
-    // Source hosts also set host_mutation_guard_inert_ for the handle
-    // lifetime so a C-ABI FX setter after the first realtime tick still
-    // returns false without latching UnsupportedSource. Native hosts never
-    // set either flag, so their in-run setter still throws (P1-22).
-    if (stream_warmup_mode_ || host_mutation_guard_inert_) return;
     execution_consumer().refuse_source_mutation(operation);
 }
 
@@ -251,6 +232,160 @@ void BacktestEngine::install_instrument_metadata(const std::string& key, double 
         // The rule of set_account_currency_fx_scalar: valid marks it supplied.
         (void)install_account_currency_fx_scalar(value);
     }
+}
+
+bool BacktestEngine::write_input(const std::string& key, const std::string& value) {
+    guard_native_mutation("set_input");
+    return write_setting("set_input", [this](const auto& k, const auto& v) {
+        auto& stored = inputs_[k];
+        stored = v;
+        return stored == v;
+    }, key, value);
+}
+
+void BacktestEngine::clear_inputs() {
+    guard_native_mutation("clear_inputs");
+    write_setting("clear_inputs", [this] { inputs_.clear(); });
+}
+
+void BacktestEngine::set_trade_start_time(int64_t timestamp_ms) {
+    guard_native_mutation("set_trade_start_time");
+    assign_setting("trade_start_time", trade_start_time_, timestamp_ms);
+}
+
+void BacktestEngine::set_chart_timezone(const std::string& tz) {
+    guard_native_mutation("set_chart_timezone");
+    assign_setting("chart_timezone", chart_timezone_, tz);
+}
+
+void BacktestEngine::set_syminfo_timezone(const std::string& tz) {
+    guard_native_mutation("set_syminfo_timezone");
+    assign_setting("instrument_timezone", syminfo_.timezone, tz);
+}
+
+void BacktestEngine::set_syminfo_session(const std::string& s) {
+    guard_native_mutation("set_syminfo_session");
+    assign_setting("session", syminfo_.session, s);
+}
+
+void BacktestEngine::set_syminfo_type(const std::string& t) {
+    guard_native_mutation("set_syminfo_type");
+    if (!t.empty()) assign_setting("instrument_type", syminfo_.type, t);
+}
+
+bool BacktestEngine::set_syminfo_string(const std::string& key, const std::string& value) {
+    guard_native_mutation("set_syminfo_string");
+    if (value.empty()) return false;
+    if (key == "session_kind" && value != "regular" && value != "extended") return false;
+    const auto [text, setting] = detail::symbol_text(key);
+    if (text) {
+        assign_setting(setting, syminfo_.*text, value);
+        return true;
+    }
+    // A number or a list of the record has a setter of its own.
+    for (const char* other : {"mintick", "pointvalue", "qty_step", "session_corrections",
+                              "session_holidays"})
+        if (key == other) return false;
+    return set_host_symbol_string(key, value);
+}
+
+bool BacktestEngine::add_session_correction(std::int32_t date, const char* session) {
+    guard_native_mutation("add_session_correction");
+    if (!session || !valid_session_date(date)) return false;
+    write_setting({"session_correction", 0}, [this](std::int32_t day, const std::string& hours) {
+        syminfo_.session_corrections.emplace_back(day, hours);
+    }, date, std::string(session));
+    return true;
+}
+
+bool BacktestEngine::add_session_holiday(std::int32_t date) {
+    guard_native_mutation("add_session_holiday");
+    if (!valid_session_date(date)) return false;
+    write_setting({"session_holiday", 0}, [this](std::int32_t day) {
+        syminfo_.session_holidays.push_back(day);
+    }, date);
+    return true;
+}
+
+void BacktestEngine::set_syminfo_mintick(double m) {
+    guard_native_mutation("set_syminfo_mintick");
+    if (!(m > 0.0))
+        throw coded<std::invalid_argument>(RunFailureCode::symbol_metadata_rejected,
+            {{"field", "price_tick"}},
+            "price tick must be positive, got " + std::to_string(m));
+    assign_setting("mintick", syminfo_.mintick, m);
+}
+
+void BacktestEngine::refuse_price_tick_table(const std::string& why) {
+    throw coded<std::invalid_argument>(RunFailureCode::symbol_metadata_rejected,
+        {{"field", "price_tick_table"}}, "price tick table: " + why);
+}
+
+void BacktestEngine::set_price_tick_table(const double* thresholds, const double* ticks,
+                                          int threshold_count) {
+    guard_native_mutation("set_price_tick_table");
+    if (threshold_count == 0) {
+        assign_setting("tick_table", syminfo_.tick_table, PriceTickTable{});
+        return;
+    }
+    if (threshold_count < 0)
+        refuse_price_tick_table("the threshold count must not be negative, got "
+                                + std::to_string(threshold_count));
+    if (thresholds == nullptr || ticks == nullptr)
+        refuse_price_tick_table("the thresholds and the ticks must both be given");
+    for (int i = 0; i <= threshold_count; ++i) {
+        if (!std::isfinite(ticks[i]) || !(ticks[i] > 0.0))
+            refuse_price_tick_table("tick " + std::to_string(i + 1)
+                                    + " must be positive and finite, got "
+                                    + std::to_string(ticks[i]));
+    }
+    for (int i = 0; i < threshold_count; ++i) {
+        if (!std::isfinite(thresholds[i]) || !(thresholds[i] > 0.0))
+            refuse_price_tick_table("threshold " + std::to_string(i + 1)
+                                    + " must be positive and finite, got "
+                                    + std::to_string(thresholds[i]));
+        if (i > 0 && !(thresholds[i] > thresholds[i - 1]))
+            refuse_price_tick_table("threshold " + std::to_string(i + 1)
+                                    + " must be above threshold " + std::to_string(i)
+                                    + ", got " + std::to_string(thresholds[i]));
+    }
+    PriceTickTable table;
+    table.thresholds.assign(thresholds, thresholds + threshold_count);
+    table.ticks.assign(ticks, ticks + threshold_count + 1);
+    assign_setting("tick_table", syminfo_.tick_table, std::move(table));
+}
+
+void BacktestEngine::set_syminfo_pointvalue(double pv) {
+    guard_native_mutation("set_syminfo_pointvalue");
+    if (!(pv > 0.0))
+        throw coded<std::invalid_argument>(RunFailureCode::symbol_metadata_rejected,
+            {{"field", "point_value"}},
+            "point value must be positive, got " + std::to_string(pv));
+    assign_setting("pointvalue", syminfo_.pointvalue, pv);
+}
+
+void BacktestEngine::set_path_order(int mode) {
+    guard_native_mutation("set_path_order");
+    if (mode < 0 || mode > 2)
+        throw coded<std::invalid_argument>(RunFailureCode::setting_rejected,
+            {{"input", "path_order"}, {"reason", "invalid_enum_option"}},
+            "path_order must be 0, 1 or 2, got " + std::to_string(mode));
+    assign_setting("path_order", path_order_mode_, mode);
+}
+
+void BacktestEngine::set_broker_state_hash_recording(bool on) {
+    guard_native_mutation("set_broker_state_hash_recording");
+    assign_setting("broker_state_hash_recording", broker_state_hash_recording_, on);
+}
+
+void BacktestEngine::set_magnifier_volume_weighted(bool on) {
+    guard_native_mutation("set_magnifier_volume_weighted");
+    assign_setting("magnifier_volume_weighted", magnifier_volume_weighted_, on);
+}
+
+void BacktestEngine::set_trace_enabled(bool on) {
+    guard_native_mutation("set_trace_enabled");
+    assign_setting("trace", trace_enabled_, on);
 }
 
 void BacktestEngine::set_cache_policy(const CacheDefaults& policy) {
@@ -357,7 +492,7 @@ const ScratchIoPolicy& BacktestEngine::scratch_io_policy_for_run() const {
 template<class Dispatch>
 auto NativeExecutionConsumer::with_run_scopes(BacktestEngine& engine,
                                                NativeFailureOperation operation,
-                                               Dispatch dispatch) -> decltype(dispatch()) {
+                                               Dispatch dispatch, int bars) -> decltype(dispatch()) {
     const auto invoke = [&](std::shared_ptr<detail::ScratchRun> run, auto store,
                             CacheCapacity pages, const ScratchIoPolicy& io) {
         const detail::ScratchRun::Scope scratch(run);
@@ -378,7 +513,6 @@ auto NativeExecutionConsumer::with_run_scopes(BacktestEngine& engine,
         }
         const detail::ScriptRunScope script(std::move(store));
         const tz_util::ZoneRestoreScope zone_scope;
-        const internal::DayRollScope day_roll(engine.get_syminfo_metadata(internal::day_roll_key()));
         const WindowCacheScope cache_scope(numeric_window_capacity(pages, io));
         return dispatch();
     };
@@ -395,16 +529,16 @@ auto NativeExecutionConsumer::with_run_scopes(BacktestEngine& engine,
                     state_ = NativeReady{std::move(*prior->spec)};
             }
             const auto pages = cache_policy_config().ta_history_pages;
-            // Streamed reports share one scratch window across all files.
+            // Streamed reports share one small window of pages across all files.
             // Spill older pages without changing the history owners' budgets.
             const auto& plan = link_config_->plan; // its page limit can only lower the window
             const auto window = engine.report_sink_state_.enabled
-                ? report_sink::kScratchWindowBytes : CacheDefaults::default_spill_bytes;
+                ? CacheDefaults::streamed_spill_bytes : CacheDefaults::default_spill_bytes;
             std::shared_ptr<detail::StoreMemory> memory;
             if (plan) memory = std::make_shared<detail::StoreMemory>(plan->limits);
             else if (detail::StoreMemory::observe) memory = std::make_shared<detail::StoreMemory>();
-            return invoke(std::make_shared<detail::ScratchRun>(
-                              pages.capacity_bytes, report_scratch_directory(engine), window, memory),
+            return invoke(std::make_shared<detail::ScratchRun>(pages.capacity_bytes,
+                              report_scratch_directory(engine), window, memory, living_limits(engine, bars)),
                           pages, pages, scratch_io_policy_config());
         }
         return invoke(scratch_run(), script_store(), cache_policy_for_run().ta_history_pages,
@@ -420,10 +554,14 @@ auto NativeExecutionConsumer::with_run_scopes(BacktestEngine& engine,
     }
 }
 
+void NativeExecutionConsumer::within_run(BacktestEngine& engine, const std::function<void()>& work) {
+    with_run_scopes(engine, NativeFailureOperation::Stream, [&] { work(); });
+}
+
 void BacktestEngine::run(const Bar* bars, int n) {
     NativeExecutionConsumer::bound(*this).with_run_scopes(*this, NativeFailureOperation::Begin, [&] {
         execution_consumer().run_simple(*this, bars, n);
-    });
+    }, n);
 }
 
 void BacktestEngine::run(const Bar* input_bars, int n_input,
@@ -435,7 +573,7 @@ void BacktestEngine::run(const Bar* input_bars, int n_input,
     NativeExecutionConsumer::bound(*this).with_run_scopes(*this, NativeFailureOperation::Begin, [&] {
         execution_consumer().run_tf(*this, input_bars, n_input, input_tf, script_tf,
                                     bar_magnifier, magnifier_samples, magnifier_dist);
-    });
+    }, n_input);
 }
 
 void BacktestEngine::run(const Bar* input_bars, int n_input,
@@ -456,7 +594,7 @@ void BacktestEngine::run(const Bar* input_bars, int n_input,
         execution_consumer().run_rich(*this, input_bars, n_input, input_tf, script_tf,
                                       inputs, syminfo, overrides, bar_magnifier,
                                       magnifier_samples, magnifier_dist);
-    });
+    }, n_input);
 }
 
 bool BacktestEngine::stream_begin(const Bar* warmup_bars, int n_warmup,
@@ -464,7 +602,7 @@ bool BacktestEngine::stream_begin(const Bar* warmup_bars, int n_warmup,
                                   const std::string& script_tf) {
     return NativeExecutionConsumer::bound(*this).with_run_scopes(*this, NativeFailureOperation::Begin, [&] {
         return execution_consumer().stream_begin(*this, warmup_bars, n_warmup, input_tf, script_tf);
-    });
+    }, n_warmup);
 }
 
 bool BacktestEngine::stream_push_bar(const Bar& bar) {
@@ -525,8 +663,8 @@ int BacktestEngine::observe_pending_effective_levels(int, double*, double*, doub
 }
 double BacktestEngine::observe_trail_best_price_v1() const {
     const auto* consumer = execution_consumer_slot_.ptr.get();
-    return order_machine::trail_best_price(
-        consumer ? as_native_consumer(*consumer).order_state() : nullptr);
+    return consumer ? as_native_consumer(*consumer).best_price()
+                    : std::numeric_limits<double>::quiet_NaN();
 }
 
 // Host run-mode overrides behind the frozen C setters (engine.hpp): the
@@ -593,6 +731,19 @@ bool BacktestEngine::set_recorded_series(const std::string&, const int64_t*, con
     guard_native_mutation("set_recorded_series");
     return false;
 }
+// Rates by pairs of currencies are a source host's as well. A host with no
+// source layer states the one rate of its account in its run spec or curve.
+bool BacktestEngine::set_currency_rate_series(const std::string&, const std::string&,
+                                              const std::int64_t*, const double*,
+                                              std::int64_t) {
+    guard_native_mutation("set_currency_rate_series");
+    return false;
+}
+// The chart's own bars beside a finer input: the same shape.
+bool BacktestEngine::set_chart_bars(const Bar*, int) {
+    guard_native_mutation("set_chart_bars");
+    return false;
+}
 
 double BacktestEngine::initial_capital() const {
     // Configure stages the accepted spec; begin copies its capital into
@@ -615,8 +766,11 @@ std::pair<std::size_t, std::size_t> NativeExecutionConsumer::store_sizes() const
     sizes.pages = 0; // without a total the history size also pays for the shared pages
     auto policy = cache_policy_config_;
     const StoreTable table(sizes, policy, link_config_->named);
+    // What a total has above all these sizes is for the tables of orders and lots.
+    constexpr auto tables = detail::LiveMemory::default_limit;
+    const auto most = table.sum + std::min(tables, std::numeric_limits<std::size_t>::max() - table.sum);
     const auto& plan = link_config_->plan;
-    return {table.minimum, plan ? plan->total : table.sum};
+    return {table.minimum, plan ? plan->total : most};
 }
 
 }  // inline namespace engine_script_run_v23

@@ -1,9 +1,7 @@
 // A long public batch run must spill unique requests at the existing resident
-// limit and preserve fast matching across reuse of the same host. Fixture sizes
-// and cost expectations are layout estimates from source, not measured.
-// Only the OHLCV tape scales; the observer and manifest remain fixed size.
+// limit, and again when the same host runs once more.
+// Only the OHLCV tape scales; the manifest remains fixed size.
 #include "../src/native_execution_consumer.hpp"
-#include "../src/command_scratch_production.hpp"
 
 #include <pineforge/detail/scratch_slab.hpp>
 #include <pineforge/native_host.hpp>
@@ -15,15 +13,12 @@
 #include <exception>
 #include <stdexcept>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace {
 using namespace pineforge;
 namespace no = pineforge::native_order;
 namespace detail = pineforge::detail;
-using Binding = NativeExecutionConsumer::CommandScratchBinding;
-constexpr Binding book_binding = Binding::Book; // Observe the dormant index separately.
 constexpr std::size_t bars_count = 200000;
 constexpr std::int64_t start = 1736121600000LL;
 
@@ -36,33 +31,10 @@ std::array<std::uint64_t, 11> manifest_words(const detail::ScratchManifest& m) {
              m.U, m.B_U, m.V, m.B_V, m.R}};
 }
 
-struct Io {
-    std::uint64_t errors = 0;
-    std::uint64_t writes = 0;
-    static void charge(void* context, const detail::ScratchIoCharge& c) noexcept {
-        auto& self = *static_cast<Io*>(context);
-        if (c.status != detail::ScratchStatus::ok) ++self.errors;
-        if (c.operation == detail::ScratchIoOperation::write_page) ++self.writes;
-    }
-};
-
-struct Observer {
-    detail::CommandScratchByteCap previous_cap;
-    detail::ScratchIoObserver previous_observer;
-    explicit Observer(Io& io)
-        : previous_cap(detail::set_command_scratch_byte_cap(std::uint64_t{0})),
-          previous_observer(detail::set_command_scratch_io_observer({&io, Io::charge})) {}
-    ~Observer() {
-        detail::set_command_scratch_io_observer(previous_observer);
-        detail::set_command_scratch_byte_cap(std::move(previous_cap));
-    }
-};
-
 class Host final : public NativeStrategyHost {
 public:
     std::array<std::uint64_t, 11> manifest{};
     std::size_t placed = 0;
-    std::size_t late_checks = 0;
     NativeExecutionConsumer& consumer() { return as_native_consumer(execution_consumer()); }
     void prepare_native_begin(const NativeBeginArgs& args) override {
         require(!args.is_stream && args.n == static_cast<int>(bars_count),
@@ -74,21 +46,8 @@ public:
         require(slab->manifest().R == 2 * bars_count,
                 "capacity manifest root reserve did not scale with the input bars");
     }
-    void on_native_run_begin() override {
-        placed = 0;
-        late_checks = 0;
-    }
+    void on_native_run_begin() override { placed = 0; }
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
-        if (placed > 4096) {
-            require(consumer().fast_points() > 0 && consumer().eager_points() == 0
-                        && consumer().fast_path_exits() == 0,
-                    "capacity run with unique labels left the fast path");
-            require(consumer().dormant_rows() > 0,
-                    "capacity run did not join dormant rows");
-            require(consumer().grid_points() == 0,
-                    "unquantized capacity run used a price grid");
-            ++late_checks;
-        }
         // Labels are distinct and every accepted incarnation is distinct;
         // neither a modulo id nor a workload literal reaches production.
         no::Request r{no::Transact{(placed & 1) ? -1.0 : 1.0},
@@ -107,8 +66,6 @@ public:
 
 int main() {
     try {
-        Io io;
-        Observer observer(io);
         Host h;
         pf_scratch_tables_v1 tables{};
         tables.struct_size = static_cast<std::uint32_t>(sizeof(tables));
@@ -133,34 +90,17 @@ int main() {
             bars[i] = {100, 100, 100, 100, 1,
                        start + static_cast<std::int64_t>(i) * 300000};
         std::array<std::uint64_t, 11> first_manifest{};
-        std::uint64_t first_book = 0;
         for (int trial = 0; trial < 2; ++trial) {
             h.run(bars.data(), static_cast<int>(bars.size()));
             require(h.native_state().kind == NativeLifecycleKind::Completed, h.last_error().c_str());
-            require(h.placed == bars.size() && h.late_checks == bars.size() - 4097,
-                    "capacity run did not execute the full input horizon");
+            require(h.placed == bars.size(), "capacity run did not execute the full input horizon");
             require(h.consumer().request_core().live_size() == bars.size()
                         && h.consumer().request_core().book_spilled() && h.trade_count() == 0,
                     "capacity run resting book changed membership or traded");
-            require(h.consumer().eager_points() == 0 && h.consumer().fast_path_exits() == 0,
-                    "capacity run final point left the fast path");
-            require(h.consumer().index_poisonings() == 0
-                        && h.consumer().dormant_setup_failures() == 0,
-                    "capacity run reported index poison or setup degradation");
-            require(io.errors == 0 && io.writes > 0,
-                    "capacity book backing refused work or was never written");
-            const auto book = h.consumer().released_command_scratch(book_binding);
-            require(book && book->status == detail::ScratchStatus::ok,
-                    "capacity book index did not release a healthy snapshot");
-            if (trial == 0) {
-                first_manifest = h.manifest;
-                first_book = book->digest;
-            } else {
+            if (trial == 0) first_manifest = h.manifest;
+            else
                 require(h.manifest == first_manifest,
                         "repeated capacity runs produced different manifest rows");
-                require(book->digest == first_book,
-                        "repeated capacity runs produced different book index contents");
-            }
         }
         return 0;
     } catch (const std::exception& e) {

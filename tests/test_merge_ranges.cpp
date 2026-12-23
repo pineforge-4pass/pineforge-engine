@@ -22,6 +22,10 @@
 // asks about every input: over breaks, nights and weekends, holes in the feed,
 // prints out of hours, both changes of the clock and listed days. The hours,
 // dates and prices are made up.
+//
+// Each row is played twice: as a requested bar, and as a series of a program's
+// own. There the hours end the bar that they cut, every print counts in a day,
+// and a week or a month is dated by its first day with a bar.
 
 namespace {
 using namespace pineforge;
@@ -46,6 +50,8 @@ struct Row {
     int days;
     int width;  // of an input, in minutes
     std::vector<Listed> dates = {};
+    unsigned outside = 100;  // one print of so many out of hours is there
+    bool charted = false;    // the bars themselves date the days, as on a chart
 };
 
 const Row rows[] = {
@@ -70,6 +76,15 @@ const Row rows[] = {
      {{20301128}, {20301129, "0930-1300"}}},
     {"listed nights", "America/New_York", "1800-1700:23456", midnight(2030, 11, 25), 10, 15,
      {{20301128}, {20301129, "1800-1300"}}},
+    {"listed days beside their evenings", "Asia/Taipei", "1500-0500,0845-1345", midnight(2030, 1, 24), 14, 15,
+     {{20300129, "1500-0500,0845-1200"}, {20300131, "0845-1200"}, {20300205, "1500-0230"}}},
+    {"prints through a break and the night", "America/New_York", "0900-1130U1400-1600",
+     midnight(2030, 1, 24), 14, 5, {}, 1},
+    {"an evening beside its day, dated by the bars", "Asia/Taipei", "1500-0500,0845-1345",
+     midnight(2030, 1, 24), 40, 15, {}, 100, true},
+    {"listed days beside their evenings, dated by the bars", "Asia/Taipei", "1500-0500,0845-1345",
+     midnight(2030, 1, 24), 14, 15,
+     {{20300129, "1500-0500,0845-1200"}, {20300131, "0845-1200"}, {20300205, "1500-0230"}}, 100, true},
 };
 
 const char* const targets[] = {"2", "3", "7", "45", "60", "240", "D", "3D", "W", "2W", "M"};
@@ -86,6 +101,7 @@ constexpr Way ways[] = {
     {"in a run that confirms its closes", true, true, true, 0},
     {"for quotes below an hourly chart", true, true, false, 60 * minute},
     {"without a next input", false, false, true, 0},
+    {"without a next input below an hourly chart", false, false, true, 60 * minute},
 };
 
 std::vector<Bar> inputs_of(const Row& row, const native_calendar::SessionCalendar& hours) {
@@ -95,7 +111,7 @@ std::vector<Bar> inputs_of(const Row& row, const native_calendar::SessionCalenda
     std::vector<Bar> bars;
     for (Stamp ms = row.first; ms < row.first + row.days * day_ms; ms += row.width * minute) {
         if (one_in(300)) ms += up_to(40) * row.width * minute;
-        if (one_in(20) || (!native_calendar::in_session(hours, ms) && !one_in(100))) continue;
+        if (one_in(20) || (!native_calendar::in_session(hours, ms) && !one_in(row.outside))) continue;
         const double open = 100 + up_to(80) / 8.0, close = 100 + up_to(80) / 8.0;
         const double high = std::max(open, close) + up_to(8) / 8.0, low = std::min(open, close) - up_to(8) / 8.0;
         bars.push_back({open, high, low, close, static_cast<double>(up_to(90)), ms});
@@ -135,8 +151,8 @@ std::ostream& operator<<(std::ostream& out, const Shown& shown) {
                << (shown.partial ? ", not given out" : "");
 }
 
-bool same_bars(const Row& row, std::size_t number) {
-    const auto hours = native_calendar::parse_session(row.hours, row.zone);
+bool same_bars(const Row& row, std::size_t number, bool own_series) {
+    const auto hours = native_calendar::parse_session(row.hours, row.zone, native_calendar::as_written);
     if (!hours) {
         std::cerr << "NOT COMPARED " << row.name << ": expected hours that can be read, got '" << row.hours << "'\n";
         return false;
@@ -150,9 +166,21 @@ bool same_bars(const Row& row, std::size_t number) {
     }
     internal::EarlyOpenings openings;
     openings.hours = &*hours;
-    const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol, &openings);
+    internal::TradingCalendarScope dates(nullptr, nullptr, &symbol, &openings);
+    if (own_series) dates.count_every_bar();
 
     const auto inputs = inputs_of(row, *hours);
+    NativeDayPartition days;
+    if (row.charted) {
+        const auto count = static_cast<int>(inputs.size());
+        const auto stamps = internal::two_leg_trading_day_stamps(row.zone, row.hours, inputs.data(), count);
+        if (!build_native_day_partition(days, row.zone, row.hours, stamps, inputs.data(), count)) {
+            std::cerr << "NOT COMPARED " << row.name << ": expected bars that date their days, got none\n";
+            return false;
+        }
+        days.last_bound = stamps.back();
+    }
+    const NativeDayPartitionScope in_force(row.charted ? &days : nullptr);
     const auto width = std::to_string(row.width);
     std::size_t fed = 0, merged = 0;
     bool ok = true;
@@ -167,11 +195,13 @@ bool same_bars(const Row& row, std::size_t number) {
         const auto feed = [&](TimeframeAggregator& bars, std::size_t i) {
             const Stamp ms = inputs[i].timestamp;
             const auto close = way.chart ? std::optional((ms / way.chart + 1) * way.chart) : std::nullopt;
-            return bars.feed(inputs[i], next(i), close, width, target, {way.confirm, false});
+            return bars.feed(inputs[i], next(i), close, width, target, {way.confirm, false, false, own_series});
         };
-        TimeframeAggregator asking(target, width, row.zone, row.hours), told = asking;
+        TimeframeAggregator asking(target, width, row.zone, row.hours, native_calendar::as_written), told = asking;
         asking.set_early_close_completes(way.early);
         told.set_early_close_completes(way.early);
+        asking.set_hours_end_bars(own_series);
+        told.set_hours_end_bars(own_series);
 
         // Outside an engine call nothing is kept: each input has its questions.
         std::vector<Shown> want;
@@ -204,8 +234,8 @@ bool same_bars(const Row& row, std::size_t number) {
             if (same(want[i], got)) continue;
             ok = false;
             std::cerr << "FAIL " << row.name << ", " << width << " to " << target << ' ' << way.name
-                      << ", the input at " << inputs[i].timestamp << (merges ? ", merged" : ", fed") << ": expected "
-                      << want[i] << "; got " << got << '\n';
+                      << (own_series ? ", a series of its own" : "") << ", the input at " << inputs[i].timestamp
+                      << (merges ? ", merged" : ", fed") << ": expected " << want[i] << "; got " << got << '\n';
             break;
         }
     }
@@ -220,6 +250,7 @@ bool same_bars(const Row& row, std::size_t number) {
 
 int main() {
     bool ok = true;
-    for (const auto& row : rows) ok = same_bars(row, static_cast<std::size_t>(&row - rows)) && ok;
+    for (const bool own_series : {false, true})
+        for (const auto& row : rows) ok = same_bars(row, static_cast<std::size_t>(&row - rows), own_series) && ok;
     return ok ? 0 : 1;
 }

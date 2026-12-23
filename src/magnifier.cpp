@@ -49,8 +49,10 @@ EndpointPathCounts endpoint_path_counts() noexcept {
 
 // ─── path_at ─────────────────────────────────────────────────────────────────
 
-double path_at(double t, double p0, double p1, double p2, double p3,
-               double len0, double len1, double len2, double total) {
+namespace {
+
+inline double price_at(double t, double p0, double p1, double p2, double p3,
+                       double len0, double len1, double len2, double total) {
     if (total <= 0.0) return p0;  // degenerate: all points equal
 
     double d = t * total;  // distance along the path
@@ -73,9 +75,7 @@ double path_at(double t, double p0, double p1, double p2, double p3,
 }
 
 // ─── sample_price_path helpers (file-local) ──────────────────────────────────
-
-namespace {
-
+//
 // Bundles the four OHLC waypoints + the three segment lengths + total path
 // length so ``compute_ohlc_path_legs`` can return them as one struct, sparing
 // ``sample_price_path`` from juggling eight independent locals.
@@ -162,8 +162,11 @@ void fill_endpoints_t_values(std::vector<double>& t_values, int N,
         t_values[filled] = mandatory[filled];
     for (int i = 1; i <= remaining; ++i) {
         double t = static_cast<double>(i) / (remaining + 1);
-        // Avoid duplicating mandatory points
-        if (std::find(mandatory, mandatory + kept, t) == mandatory + kept)
+        // Avoid duplicating mandatory points. A turn's time is a quotient of
+        // price differences, so an even time that lies on it is seldom the
+        // same number to the last bit.
+        if (std::none_of(mandatory, mandatory + kept,
+                         [t](double turn) { return std::fabs(t - turn) < 1e-12; }))
             t_values[filled++] = t;
     }
     // If we still need more (because some uniform pts coincided
@@ -177,78 +180,99 @@ void fill_endpoints_t_values(std::vector<double>& t_values, int N,
 
 }  // namespace
 
+double path_at(double t, double p0, double p1, double p2, double p3,
+               double len0, double len1, double len2, double total) {
+    return price_at(t, p0, p1, p2, p3, len0, len1, len2, total);
+}
+
+// ─── the finer bars that a coarse one stands for ─────────────────────────────
+
+#ifndef NDEBUG
+namespace internal { thread_local std::uint64_t child_time_quotients_for_test = 0; }
+#endif
+
+namespace {
+// Every time of the walk is one quotient. A Debug build counts them.
+inline double quotient(double part, double whole) {
+#ifndef NDEBUG
+    ++internal::child_time_quotients_for_test;
+#endif
+    return part / whole;
+}
+}  // namespace
+
 RuntimeChildren::RuntimeChildren(const Bar& bar, RuntimeSubdivision subdivision)
-    : bar_(bar), subdivision_(subdivision), high_first_(internal::bar_path_uses_high_first(bar)) {
+    : bar_(bar), subdivision_(subdivision) {
     if (subdivision.ratio <= 0 || subdivision.seconds <= 0)
         throw std::invalid_argument("invalid runtime bar subdivision");
 #ifndef NDEBUG
     ++internal::lower_tf_syntheses_for_test;
 #endif
-    if (subdivision.ratio == 1) { subdivision_.ratio = 0; return; }
-    const auto legs = compute_ohlc_path_legs(bar, high_first_);
-    const auto n = static_cast<std::int64_t>(subdivision.ratio) + 1;
-    mandatory_[kept_++] = 0.0;
+    const int ratio = subdivision.ratio;
+    if (ratio == 1) { subdivision_.ratio = 0; return; }
+    const auto legs = compute_ohlc_path_legs(bar, internal::bar_path_uses_high_first(bar));
+    point_[0] = legs.p0; point_[1] = legs.p1; point_[2] = legs.p2; point_[3] = legs.p3;
+    leg_[0] = legs.len0; leg_[1] = legs.len1; leg_[2] = legs.len2;
+    length_ = legs.total;
+    slice_ = bar.volume / static_cast<double>(ratio);
+    last_volume_ = bar.volume - slice_ * (ratio - 1);
+
+    // The turning points inside the path, each once. Two children have room
+    // for one time between them, so two turning points are both left out.
+    double turns[2]{};
+    int inside = 0;
     if (legs.total > 0) {
-        mandatory_[kept_++] = legs.len0 / legs.total;
-        mandatory_[kept_++] = (legs.len0 + legs.len1) / legs.total;
-    }
-    mandatory_[kept_++] = 1.0;
-    std::sort(mandatory_, mandatory_ + kept_);
-    kept_ = static_cast<int>(std::unique(mandatory_, mandatory_ + kept_) - mandatory_);
-    if (n < kept_) {
-        kept_ = 2;
-        mandatory_[1] = 1.0;
-    }
-    uniform_count_ = static_cast<int>(n - kept_);
-    // fill_endpoints_t_values adds one finer value per collision. Count
-    // those before the merge so its first finer numerator is identical.
-    first_extra_ = n;
-    for (int i = 1; i <= uniform_count_; ++i) {
-        const double t = static_cast<double>(i) / (uniform_count_ + 1);
-        if (std::find(mandatory_, mandatory_ + kept_, t) != mandatory_ + kept_) --first_extra_;
-    }
-}
-
-double RuntimeChildren::iterator::next_time() {
-    const auto& p = *parent_;
-    const auto n = static_cast<std::int64_t>(p.subdivision_.ratio) + 1;
-    double uniform = 2;
-    while (uniform_ <= p.uniform_count_) {
-        const double t = static_cast<double>(uniform_) / (p.uniform_count_ + 1);
-        if (std::find(p.mandatory_, p.mandatory_ + p.kept_, t) == p.mandatory_ + p.kept_) {
-            uniform = t;
-            break;
+        for (const double along : {legs.len0, legs.len0 + legs.len1}) {
+            const double t = quotient(along, legs.total);
+            if (t > 0 && t < 1 && (inside == 0 || t != turns[0])) turns[inside++] = t;
         }
-        ++uniform_;
     }
-    const double extra = extra_ < n ? static_cast<double>(extra_) / (n + 1) : 2;
-    if (mandatory_ < p.kept_ && p.mandatory_[mandatory_] <= std::min(uniform, extra))
-        return p.mandatory_[mandatory_++];
-    if (extra < uniform) { ++extra_; return extra; }
-    ++uniform_;
-    return uniform;
+    if (inside >= ratio) inside = 0;
+    parts_ = ratio - inside;
+
+    // A turning point that is an equal time as well stands in that row
+    // already, and fill_endpoints_t_values's finer time takes its place. Only
+    // the nearest whole number can give the turning point as its quotient.
+    int met = 0, single = 0;
+    for (int i = 0; i < inside; ++i) {
+        const int nearest = static_cast<int>(turns[i] * parts_ + 0.5);
+        if (quotient(nearest, parts_) == turns[i]) ++met;
+        else single_times_[single++] = turns[i];
+    }
+    const double times = static_cast<double>(ratio) + 1;
+    for (; met > 0; --met) single_times_[single++] = quotient(times - met, times + 1);
+    if (single_times_[1] < single_times_[0]) std::swap(single_times_[0], single_times_[1]);
 }
 
-RuntimeChildren::iterator::iterator(const RuntimeChildren* parent, int index)
-    : parent_(parent), index_(index), extra_(parent->first_extra_) {
-    if (index_ == parent->subdivision_.ratio) return;
-    next_time();
-    child_.close = parent->bar_.open;
-    index_ = -1;
-    ++*this;
+RuntimeChildren::iterator RuntimeChildren::begin() const {
+    iterator first(this, 0);
+    if (subdivision_.ratio == 0) return first;
+    first.index_ = -1;
+    first.equal_time_ = quotient(1, parts_);
+    first.child_.close = bar_.open;
+    ++first;
+    return first;
 }
 
 RuntimeChildren::iterator& RuntimeChildren::iterator::operator++() {
     const auto& p = *parent_;
-    const auto ratio = p.subdivision_.ratio;
-    if (++index_ == ratio) return *this;
-    const auto legs = compute_ohlc_path_legs(p.bar_, p.high_first_);
+    const int last = p.subdivision_.ratio - 1;
+    if (++index_ > last) return *this;
     const double open = child_.close;
-    const double close = index_ == ratio - 1 ? p.bar_.close
-        : path_at(next_time(), legs.p0, legs.p1, legs.p2, legs.p3,
-                  legs.len0, legs.len1, legs.len2, legs.total);
-    const double slice = p.bar_.volume / static_cast<double>(ratio);
-    const double volume = index_ == ratio - 1 ? p.bar_.volume - slice * (ratio - 1) : slice;
+    double close = p.bar_.close, volume = p.last_volume_;
+    if (index_ < last) {
+        // The two rows of times rise. Only the time that is taken is replaced.
+        double t = p.single_times_[single_];
+        if (t < equal_time_) {
+            ++single_;
+        } else {
+            t = equal_time_;
+            equal_time_ = quotient(++equal_, p.parts_);
+        }
+        close = price_at(t, p.point_[0], p.point_[1], p.point_[2], p.point_[3],
+                         p.leg_[0], p.leg_[1], p.leg_[2], p.length_);
+        volume = p.slice_;
+    }
     child_ = {open, std::max(open, close), std::min(open, close), close, volume,
               p.bar_.timestamp + static_cast<std::int64_t>(index_) * p.subdivision_.seconds * 1000};
     return *this;

@@ -81,17 +81,17 @@ def grows_by_its_bars(script, work):
 def no_memory_for_the_list(command, program):
     """The list stays in the engine's file. So neither the closed profile nor a descriptor for
     the rows of the run adds its text to the memory of a bar."""
-    usual, closed, beside = (plan([*command, *options])["formula"]["chart_bar_bytes"]
-                             for options in ([], JAILED, DESCRIPTOR))
+    usual, closed, beside = (formula["chart_bar_bytes"] + formula["closed_trade_bytes"] for formula in (
+        plan([*command, *options])["formula"] for options in ([], JAILED, DESCRIPTOR)))
     # In the closed profile the order tables have two places of 16 bytes for each bar, and
     # pineforge-run keeps the text of the bar, 64 bytes, and of a trade, 640, until the end.
     more = {"runner": 2 * 16 + 64 + 640, "harness": 2 * 16}[program]
     assert (closed - usual, beside - usual) == (more, 0), (usual, closed, beside)
 
 
-def files_fit(command, work, settings, least):
+def files_fit(command, work, settings, least, names=0):
     """So does the program's own limit for its work files, which stops a run above it."""
-    _, trades, fits = left_in_files(command, work, MANY, settings)
+    _, trades, fits = left_in_files(command, work, MANY, settings, names=names)
     assert trades >= least, f"NOT COMPARED: {trades} closed trades"
     rows_of(json.loads((work / "report.json").read_bytes())["diagnostics"]["warnings"], MANY)
     assert fits, "more in files than the plan has room for"
@@ -141,7 +141,9 @@ if __name__ == "__main__":
         elif case == "report":
             counts_its_report(script, work)
         elif case == "files":
-            files_fit(command, work, TRADES, MANY - 1)
+            # The library doesn't say how long its names are, so each closed trade has room for new
+            # ones of 64 letters. This run closes all trades under one short name.
+            files_fit(command, work, TRADES, MANY - 1, names=1_132)
         else:
             assert case == "orders", case
             files_fit(command, work, {}, 0)

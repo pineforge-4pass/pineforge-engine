@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-// A host can send an entry and a close at the same time and give the close
-// no owner.
-// The close has no side while nothing is held. The first lot gives it one at
-// the print that opens the position, and from there the close belongs to that
-// position. Every row runs as a long and as its mirror image.
+// A host can send a market entry and behind it a close at a price with no owner.
+// The close has no side while nothing is held. "A close without an owner meets its
+// lots at its first turn, at the first price after its call", and "With nothing held
+// at that turn it ends with `NoEffectEvent`, whatever opens behind it"
+// (docs/pages/native-engine.md). Its first turn is the next opening, behind the
+// entry. The lot that the entry opens there gives it a side, and from there the
+// close belongs to that position. Every row runs as a long and as its mirror image.
+// expectation corrected: entries that wait at 2 or -2 -> entries at market, because
+// a close no longer waits past its first turn for an order that opens.
 #include "native_current_fixture.hpp"
 
 #include <algorithm>
@@ -56,16 +60,16 @@ const Size sizes[] = {
 // joins that round at once. Rule 13: a stop, and a limit the price stands
 // beyond, are booked at the price of that point. So a close at the entry or
 // behind it trades at the entry's own price.
-// Distances count from 100 towards a gain. An entry below 100 is a limit.
-struct Place { const char* name; double entry, exit, end; std::optional<double> stop, limit; };
+// Distances count from 100, where the entry trades, towards a gain.
+struct Place { const char* name; double exit, end; std::optional<double> stop, limit; };
 const Place places[] = {
-    {"stop", -2, -5, -6, -5, {}},
-    {"limit", 2, 5, 6, {}, 5},
-    {"stop-limit", -2, -5, -6, -5, -7},
-    {"stop at the entry", 2, 2, 6, 2, {}},
-    {"stop behind the entry", 2, 2, 6, 6, {}},
-    {"limit behind the entry", 2, 2, 6, {}, 1},
-    {"stop-limit behind the entry", 2, 2, 6, 6, 1},
+    {"stop", -5, -6, -5, {}},
+    {"limit", 5, 6, {}, 5},
+    {"stop-limit", -5, -6, -5, -7},
+    {"stop at the entry", 0, 6, 0, {}},
+    {"stop behind the entry", 0, 6, 4, {}},
+    {"limit behind the entry", 0, 6, {}, -1},
+    {"stop-limit behind the entry", 0, 6, 4, -1},
 };
 
 // `side` is the side of the position, and all prices mirror around 100.
@@ -80,8 +84,7 @@ void check_pair(double side, const Place& place, const Size& size) {
     no::RequestHandle opening, closing;
     host.calculation = [&](Host& h) {
         if (h.calculations != 1) return;
-        opening = put(h, priced(tx(side), place.entry < 0 ? no::Trigger{no::Limit{at(place.entry)}}
-                                                          : no::Trigger{no::Stop{at(place.entry)}}));
+        opening = put(h, tx(side));
         closing = put(h, priced(size.request, close()));
     };
     one_stretch(host, at(place.end), at(place.end));
@@ -89,7 +92,7 @@ void check_pair(double side, const Place& place, const Size& size) {
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(fills.size() == 2);
     CHECK(fills[0].handle() == opening && fills[0].opened_units == side);
-    near(fills[0].resolved_price, at(place.entry));
+    near(fills[0].resolved_price, 100);
     CHECK(fills[1].handle() == closing && fills[1].opened_units == 0);
     near(fills[1].closed_units, size.units);
     near(fills[1].resolved_price, at(place.exit));
@@ -104,7 +107,7 @@ void check_trail(double side) {
     no::RequestHandle opening, closing;
     host.calculation = [&](Host& h) {
         if (h.calculations != 1) return;
-        opening = put(h, priced(tx(side), no::Stop{at(2)}));
+        opening = put(h, tx(side));
         closing = put(h, priced(reduce(1), no::Trail{1, at(4)}));
     };
     one_stretch(host, at(6), 100);
@@ -112,13 +115,13 @@ void check_trail(double side) {
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(fills.size() == 2);
     CHECK(fills[0].handle() == opening && fills[1].handle() == closing);
-    near(fills[0].resolved_price, at(2));
+    near(fills[0].resolved_price, 100);
     near(fills[1].resolved_price, at(5));
     near(host.physical_position().signed_units, 0);
 }
 
-// A target and a stop wait for one entry. The target ends the position on the
-// same stretch. The stop belonged to that position, so it ends there too and
+// A target and a stop are sent behind one entry. The target ends the position on
+// the first stretch. The stop belonged to that position, so it ends there too and
 // doesn't wait for another one.
 void check_two_closes(double side, const Size& size) {
     const auto at = [&](double distance) { return 100 + side * distance; };
@@ -126,7 +129,7 @@ void check_two_closes(double side, const Size& size) {
     no::RequestHandle opening, target, stop;
     host.calculation = [&](Host& h) {
         if (h.calculations != 1) return;
-        opening = put(h, priced(tx(side), no::Stop{at(2)}));
+        opening = put(h, tx(side));
         target = put(h, priced(flat(), no::Limit{at(4)}));
         stop = put(h, priced(size.request, no::Stop{at(-5)}));
     };
@@ -134,7 +137,7 @@ void check_two_closes(double side, const Size& size) {
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(fills.size() == 2);
     CHECK(fills[0].handle() == opening && fills[1].handle() == target);
-    near(fills[0].resolved_price, at(2));
+    near(fills[0].resolved_price, 100);
     near(fills[1].resolved_price, at(4));
     const auto gone = events<no::CancelledEvent>(host);
     REQUIRE(gone.size() == 1);
@@ -152,7 +155,7 @@ void check_group(double side, const Size& size) {
     no::RequestHandle first, second, closing;
     host.calculation = [&](Host& h) {
         if (h.calculations != 1) return;
-        first = put(h, priced(tx(side, "first"), no::Stop{at(2)}));
+        first = put(h, tx(side, "first"));
         second = put(h, member(priced(tx(side, "second"), no::Stop{at(4)}), 1));
         closing = put(h, member(priced(size.request, no::Stop{at(-5)}), 2));
     };
@@ -160,7 +163,7 @@ void check_group(double side, const Size& size) {
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(fills.size() == 2);
     CHECK(fills[0].handle() == first && fills[1].handle() == second);
-    near(fills[0].resolved_price, at(2));
+    near(fills[0].resolved_price, 100);
     near(fills[1].resolved_price, at(4));
     near(host.physical_position().signed_units, 2 * side);
     // The second entry traded, so its group ends the close, and only then.
@@ -172,14 +175,15 @@ void check_group(double side, const Size& size) {
 
 // The entry that opens the position is in the close's own group. Its fill ends
 // the close, which never gets to the price on the way back. The same for every
-// waiting close that stands: a stop, a stop-limit and a limit the move goes through.
+// waiting close: a stop, a stop-limit, a limit the move goes through, and a
+// trail that has not started, because a program declares its group itself.
 void check_entry_in_group(double side, const Size& size, no::Trigger trigger) {
     const auto at = [&](double distance) { return 100 + side * distance; };
     Host host;
     no::RequestHandle opening, closing;
     host.calculation = [&](Host& h) {
         if (h.calculations != 1) return;
-        opening = put(h, member(priced(tx(side), no::Stop{at(2)}), 1));
+        opening = put(h, member(tx(side), 1));
         closing = put(h, member(priced(size.request, trigger), 2));
     };
     one_stretch(host, at(6), at(-8));
@@ -194,71 +198,48 @@ void check_entry_in_group(double side, const Size& size, no::Trigger trigger) {
     near(host.physical_position().signed_units, side);
 }
 
-// A trail that has not started is no member of its group, so the entry's fill
-// leaves it alone. It starts on the new lot and follows it, as in check_trail.
-void check_trail_in_entry_group(double side, const Size& size) {
-    const auto at = [&](double distance) { return 100 + side * distance; };
-    Host host;
-    no::RequestHandle opening, closing;
-    host.calculation = [&](Host& h) {
-        if (h.calculations != 1) return;
-        opening = put(h, member(priced(tx(side), no::Stop{at(2)}), 1));
-        closing = put(h, member(priced(size.request, no::Trail{1, at(4)}), 2));
-    };
-    one_stretch(host, at(6), at(-8));
-    const auto fills = events<no::ExecutionAppliedEvent>(host);
-    REQUIRE(fills.size() == 2);
-    CHECK(fills[0].handle() == opening && fills[1].handle() == closing);
-    near(fills[0].resolved_price, at(2));
-    near(fills[1].resolved_price, at(5));
-    near(fills[1].closed_units, size.units);
-    for (const auto& event : events<no::CancelledEvent>(host)) CHECK(event.handle() != closing);
-    CHECK(events<no::NoEffectEvent>(host).empty());
-    near(host.physical_position().signed_units, side * (1 - size.units));
-}
-
 // A call replaces another member of the close's group while the close still
-// waits for a side. An order of another kind with no units ends the group, and
-// the waiting close with it. A replace with units and the same function, kind
-// and group keeps the group, and the close keeps waiting. A trail that has not
-// started is no member, so the end of the group leaves it alone.
-void check_replace_member(double side, no::Trigger trigger, bool kept, bool stands) {
+// waits for its first turn. A replace names one order, so it never cancels the
+// close, whether the entry moves or a market close takes its place. The close ends
+// at that turn, for nothing is held.
+// expectation corrected: the market close cancelled the waiting limit, 1 -> 0
+// (docs/pages/native-engine.md, and 1.16.0).
+// expectation corrected: replaced one calculation later -> in the same one, because
+// the close waits for its first turn alone.
+void check_replace_member(double side, no::Trigger trigger, bool moves) {
     const auto at = [&](double distance) { return 100 + side * distance; };
     Host host;
     no::RequestHandle entry, closing;
     no::ReplaceStatus status = no::ReplaceStatus::InvalidHandle;
     host.calculation = [&](Host& h) {
-        if (h.calculations == 1) {
-            entry = put(h, member(priced(tx(side, "second"), no::Stop{at(10)}), 1));
-            closing = put(h, member(priced(reduce(1), trigger), 2));
-        } else if (h.calculations == 2) {
-            const no::Request next = kept ? member(priced(tx(side, "second"), no::Stop{at(11)}), 1)
-                                          : flat("second");
-            status = h.replace(entry, next).status;
-        }
+        if (h.calculations != 1) return;
+        entry = put(h, member(priced(tx(side, "second"), no::Stop{at(10)}), 1));
+        closing = put(h, member(priced(reduce(1), trigger), 2));
+        const no::Request next = moves ? member(priced(tx(side, "second"), no::Stop{at(11)}), 1)
+                                       : flat("second");
+        status = h.replace(entry, next).status;
     };
     one_stretch(host, 100, 100);
     CHECK(status == no::ReplaceStatus::Replaced);
     CHECK(events<no::ExecutionAppliedEvent>(host).empty());
-    std::size_t gone = 0;
-    for (const auto& event : events<no::CancelledEvent>(host)) {
-        if (event.handle() != closing) continue;
-        ++gone;
-        CHECK(event.reason == no::CancelReason::Group);
-    }
-    CHECK(gone == (kept || !stands ? 0u : 1u));
+    for (const auto& event : events<no::CancelledEvent>(host)) CHECK(event.handle() != closing);
+    const auto none = events<no::NoEffectEvent>(host);
+    CHECK(std::count_if(none.begin(), none.end(),
+                        [&](const no::NoEffectEvent& event) { return event.handle() == closing; }) == 1);
 }
 
-// Rule 14: at the entry's fill the close is on the opposite side. Its group
-// cuts it to zero, even for two units or a size still to be bound. The trip
-// back through the stop therefore leaves the entry's one unit in the book.
-void check_reduce_group(double side, no::Request close) {
+// "A fill in a reduce group takes its units off every other order of the group,
+// whatever its side. An order for everything has no units to lose and stays"
+// (docs/pages/native-engine.md). The entry buys one unit. A close of two has one
+// left and sells it, and a close of everything sells what is held. Half of the
+// one unit is less than the group has to take, so that close ends at its turn.
+void check_reduce_group(double side, no::Request close, double sold) {
     const auto at = [&](double distance) { return 100 + side * distance; };
     Host host;
     no::RequestHandle opening, closing;
     host.calculation = [&](Host& h) {
         if (h.calculations != 1) return;
-        auto entry = priced(tx(side), no::Stop{at(2)});
+        auto entry = tx(side);
         entry.group = no::Member{7, 1, no::GroupEffect::Reduce};
         close.group = no::Member{7, 2, no::GroupEffect::Reduce};
         opening = put(h, entry);
@@ -266,18 +247,38 @@ void check_reduce_group(double side, no::Request close) {
     };
     one_stretch(host, at(6), at(-8));
     const auto fills = events<no::ExecutionAppliedEvent>(host);
-    REQUIRE(fills.size() == 1);
-    CHECK(fills[0].handle() == opening && fills[0].opened_units == side);
-    near(fills[0].resolved_price, at(2));
     const auto gone = events<no::CancelledEvent>(host);
-    REQUIRE(gone.size() == 1);
+    // expectation corrected: 1 -> 2 fills for two units and for everything,
+    // because the entry's fill no longer ends the close, as in version 1.16.0
+    // for two units.
+    REQUIRE(fills.size() == (sold ? 2u : 1u));
+    CHECK(fills[0].handle() == opening && fills[0].opened_units == side);
+    near(fills[0].resolved_price, 100);
+    near(host.physical_position().signed_units, side * (1 - sold));
+    if (sold) {
+        CHECK(gone.empty());
+        CHECK(fills[1].handle() == closing && fills[1].closed_units == sold);
+        near(fills[1].resolved_price, at(-5));
+        return;
+    }
+    // expectation corrected: ended by the entry's fill -> by its own size,
+    // because the cut of an open size waits until the size is known.
+    const auto open = events<no::TermsResolvedEvent>(host);
+    REQUIRE(open.size() == 1 && gone.size() == 1);
+    CHECK(open[0].handle() == closing);
+    near(open[0].pending_total, 1);
+    near(open[0].effective_deduction, 0.5);
     CHECK(gone[0].handle() == closing && gone[0].reason == no::CancelReason::Group);
-    CHECK(gone[0].cause && gone[0].cause->ordinal == fills[0].ordinal);
-    near(host.physical_position().signed_units, side);
+    CHECK(gone[0].cause && gone[0].cause->ordinal == open[0].ordinal);
 }
 
-// Rule 16 gives the stop to the first lot, even within a calculation. Rule
-// 15 ends it on the immediate flatten, so crossing it cannot close lot two.
+// "`execute_current` trades synchronously at the hook's quote, and is no turn of any
+// other order" (docs/pages/native-engine.md). So the first lot comes and goes without
+// the stop. Its first turn is the next opening, ahead of the second order, and
+// nothing is held there. Crossing its price can't close lot two.
+// expectation corrected: ended by the immediate flatten -> no effect at the next
+// opening, because the stop met the first lot at once before. Version 1.16.0 does
+// the same.
 void check_immediate(double side) {
     const auto at = [&](double distance) { return 100 + side * distance; };
     Host host;
@@ -297,40 +298,48 @@ void check_immediate(double side) {
     CHECK(fills[0].handle() == first && fills[1].handle() == flatten);
     CHECK(fills[2].handle() == second && fills[2].opened_units == side);
     CHECK(fills[2].interval_index() > fills[1].interval_index());
-    const auto gone = events<no::CancelledEvent>(host);
-    REQUIRE(gone.size() == 1);
-    CHECK(gone[0].handle() == closing && gone[0].reason == no::CancelReason::OwnerGone);
-    CHECK(gone[0].cause && gone[0].cause->ordinal == fills[1].ordinal);
+    const auto none = events<no::NoEffectEvent>(host);
+    REQUIRE(none.size() == 1);
+    CHECK(none[0].handle() == closing);
+    CHECK(none[0].ordinal > fills[1].ordinal && none[0].ordinal < fills[2].ordinal);
+    CHECK(events<no::CancelledEvent>(host).empty());
     near(host.physical_position().signed_units, side);
 }
+
+// The entry goes on a roster, and the close behind it is for all that the roster holds.
+struct RosterHost : Host {
+    no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
+        auto terms = Host::resolve_execution_terms(facts);
+        if (std::holds_alternative<no::HostSized>(facts.definition->request.intent))
+            terms.units = facts.scope_exposure_units;
+        return terms;
+    }
+
+    void send(const no::Request& entry, no::Trigger price) {
+        const auto roster = cohort_open();
+        opening = put(*this, entry);
+        cohort_add(roster, opening);
+        no::Request close{no::HostSized{no::HostSizedKind::Close, {}}, "close", ""};
+        close.owner = no::BindCohort{roster};
+        closing = put(*this, priced(close, price));
+    }
+
+    no::RequestHandle opening, closing;
+};
 
 // Rule 16 puts the roster's limit to work at the opening print (distance 2).
 // By rule 13 a limit at 1 already trades there; a limit at 5 trades at 5 on
 // this same stretch, before the bar reaches 6.
 void check_cohort(double side, double limit, double exit) {
     const auto at = [&](double distance) { return 100 + side * distance; };
-    struct RosterHost : Host {
-        no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
-            auto terms = Host::resolve_execution_terms(facts);
-            if (std::holds_alternative<no::HostSized>(facts.definition->request.intent))
-                terms.units = facts.scope_exposure_units;
-            return terms;
-        }
-    } host;
-    no::RequestHandle opening, closing;
+    RosterHost host;
     host.calculation = [&](Host& h) {
-        if (h.calculations != 1) return;
-        const auto roster = h.cohort_open();
-        opening = put(h, priced(tx(side), no::Stop{at(2)}));
-        h.cohort_add(roster, opening);
-        no::Request close{no::HostSized{no::HostSizedKind::Close, {}}, "close", ""};
-        close.owner = no::BindCohort{roster};
-        closing = put(h, priced(close, no::Limit{at(limit)}));
+        if (h.calculations == 1) host.send(priced(tx(side), no::Stop{at(2)}), no::Limit{at(limit)});
     };
     one_stretch(host, at(6), at(6));
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(fills.size() == 2);
-    CHECK(fills[0].handle() == opening && fills[1].handle() == closing);
+    CHECK(fills[0].handle() == host.opening && fills[1].handle() == host.closing);
     CHECK(fills[1].interval_index() == fills[0].interval_index());
     near(fills[0].resolved_price, at(2));
     near(fills[1].resolved_price, at(exit));
@@ -338,8 +347,44 @@ void check_cohort(double side, double limit, double exit) {
     near(host.physical_position().signed_units, 0);
 }
 
-// Send c1 at the second open, before the fill there. Its first chance to
-// trade is the next price, even though the transaction can trade at once.
+// A minute opens in which nobody trades: "market orders and limits can fill there,
+// while a stop, a stop-limit and a trail wait for the next print"
+// (docs/pages/native-engine.md). So the entry fills, and the stop on its roster has
+// no turn. It stands without a side through the calculation that ends the minute.
+// The next print is at its price, and there it closes the lot.
+void check_quiet_opening(double side) {
+    constexpr std::int64_t minute = 60000;
+    const double level = 100 - 5 * side;
+    RosterHost host;
+    host.calculation = [&](Host& h) {
+        if (h.calculations == 1) return host.send(tx(side), no::Stop{level});
+        CHECK(h.physical_position().signed_units == side);
+        CHECK(h.native_working_request(host.closing));
+    };
+    auto setup = spec("close-waits-for-side");
+    setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+    REQUIRE(host.configure_native(setup).status == NativeSetupStatus::Applied);
+    const Bar first{100, 100, 100, 100, 1, T};
+    REQUIRE(host.stream_begin(&first, 1, "1", "1"));
+    REQUIRE(host.stream_advance_time(T + 2 * minute));
+    REQUIRE(host.stream_push_tick(TradeTick{T + 2 * minute + 1000, 1, level, 1}));
+    REQUIRE(host.stream_end(false));
+    completed(host);
+    CHECK(host.calculations == 2);
+    CHECK(events<no::NoEffectEvent>(host).empty());
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 2);
+    CHECK(fills[0].handle() == host.opening && fills[1].handle() == host.closing);
+    CHECK(fills[0].cursor.point.provenance == NativePriceProvenance::CarriedOpen);
+    near(fills[0].resolved_price, 100);
+    near(fills[1].resolved_price, level);
+    near(fills[1].closed_units, 1);
+    near(host.physical_position().signed_units, 0);
+}
+
+// Send c1 at the second open, before the fill there. "A market order sent from it
+// takes part in that pass. An order at a price has its first turn behind it, where
+// the bar's way begins, at the same price" (docs/pages/native-engine.md).
 struct OpenHost : Host {
     OpenHost(double start, double end, no::Trigger price)
         : before(start), after(end), level(price) {
@@ -360,8 +405,8 @@ struct OpenHost : Host {
     no::RequestHandle c1, opening;
 };
 
-// Rule 16 puts c1 to work on the two new units before the fill notice
-// sends c2. At their common level rule 13 gives the older close first turn.
+// c1 is sent before the fill of the two units and c2 from its notice. Both meet
+// them where the bar's way begins. At their common level the older close goes first.
 template<class Price>
 void check_older_first(double side, Price level) {
     OpenHost host(0, 2 * side, level);
@@ -387,18 +432,22 @@ void check_older_first(double side, Price level) {
     near(host.physical_position().signed_units, 0);
 }
 
-// Rules 9 and 15: a price covering the whole position ends with the fill
-// that takes its last lot, even before the price can trade.
-void check_gone(const OpenHost& host, const no::ExecutionAppliedEvent& end) {
-    const auto gone = events<no::CancelledEvent>(host);
-    REQUIRE(gone.size() == 1);
-    CHECK(gone[0].handle() == host.c1 && gone[0].reason == no::CancelReason::OwnerGone);
-    CHECK(gone[0].cause && gone[0].cause->ordinal == end.ordinal);
-    CHECK(events<no::NoEffectEvent>(host).empty());
+// The market orders that were sent with c1 have left nothing where its first turn
+// comes, so it ends there without effect.
+// expectation corrected: at the point of the opening -> at the one behind it, because
+// an order at a price has its first turn behind the opening's round.
+no::NoEffectEvent check_no_effect(const OpenHost& host, const no::ExecutionAppliedEvent& last) {
+    const auto none = events<no::NoEffectEvent>(host);
+    REQUIRE(none.size() == 1);
+    CHECK(none[0].handle() == host.c1 && none[0].ordinal > last.ordinal);
+    CHECK(none[0].cursor.point.ordinal > last.cursor.point.ordinal);
+    CHECK(none[0].cursor.point.interval_index == last.cursor.point.interval_index);
+    return none[0];
 }
 
-// Rule 15 ends c1 on the turn. By rule 16 the two new units belong to a
-// new position. Only c2, sent from the turn's notice, takes one of them.
+// c1 is sent before the order that turns the position. But its first turn comes
+// behind the opening's round, so it works for the two new units as c2 does, which
+// is sent from the turn's notice. At their common level the older close goes first.
 template<class Price>
 void check_turn(double side, Price level) {
     OpenHost host(-side, 2 * side, level);
@@ -408,17 +457,26 @@ void check_turn(double side, Price level) {
     };
     one_stretch(host, level.price, level.price);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
-    REQUIRE(fills.size() == 3);
+    // expectation corrected: 3 -> 4 fills, because c1 is not the old position's.
+    REQUIRE(fills.size() == 4);
     CHECK(fills[1].handle() == host.opening && fills[1].closed_units == 1);
     CHECK(fills[1].opened_units == 2 * side);
-    check_gone(host, fills[1]);
-    CHECK(fills[2].handle() == c2 && fills[2].closed_units == 1);
-    near(fills[2].resolved_price, level.price);
-    near(host.physical_position().signed_units, side);
+    CHECK(events<no::CancelledEvent>(host).empty() && events<no::NoEffectEvent>(host).empty());
+    CHECK(fills[2].handle() == host.c1 && fills[3].handle() == c2);
+    for (std::size_t j = 2; j < fills.size(); ++j) {
+        near(fills[j].resolved_price, level.price);
+        near(fills[j].closed_units, 1);
+    }
+    near(host.physical_position().signed_units, 0);
 }
 
-// Rule 15 leaves nothing to replace after a turn. From flat, rule 16
-// gives c1 the new lot: only its closing side keeps the order's direction.
+// c1 still waits for its first turn when the notice of the opening comes, from flat
+// and after a turn at market alike. The order that replaces it can close the new
+// lot or add to it.
+// expectation corrected: after a turn NotWorking -> as from flat, because a
+// close without an owner meets its lots after the round's market orders.
+// expectation corrected: ReplaceRejected -> Replaced for the order that adds,
+// because "The successor can trade the other side" (docs/pages/native-engine.md).
 void check_replace(double before, double side, double units) {
     OpenHost host(before, side, no::Limit{100 + 4 * side});
     no::ReplaceResult result;
@@ -428,21 +486,13 @@ void check_replace(double before, double side, double units) {
         result = h.replace(host.c1, priced(tx(units, "c1"), no::Limit{100 - 4 * units}));
     };
     one_stretch(host, 100, 100);
-    if (before != 0) {
-        const auto fills = events<no::ExecutionAppliedEvent>(host);
-        REQUIRE(fills.size() == 2 && fills[1].handle() == host.opening);
-        check_gone(host, fills[1]);
-        CHECK(result.status == no::ReplaceStatus::NotWorking && !result.successor);
-    } else if (units == -side) {
-        CHECK(result.status == no::ReplaceStatus::Replaced && result.successor);
-    } else {
-        CHECK(result.status == no::ReplaceStatus::ReplaceRejected && !result.successor);
-        CHECK(result.reason == no::RequestRejectReason::PlacementAdmission);
-    }
+    CHECK(result.status == no::ReplaceStatus::Replaced && result.successor);
 }
 
-// Rule 16 gives c1 the first lot. Rule 15 ends it on the very same
-// print, so even a trip through its price leaves the next lot intact.
+// The lot is opened and closed at one print by two market orders. Even a trip
+// through c1's price leaves the next lot intact.
+// expectation corrected: owner cancellation -> no effect, because c1 meets its
+// lots after the round's market orders, and these have left none.
 void check_round_trip(double side) {
     struct RoundTrip : OpenHost {
         using OpenHost::OpenHost;
@@ -464,14 +514,16 @@ void check_round_trip(double side) {
     CHECK(fills[0].handle() == host.opening && fills[0].opened_units == side);
     CHECK(fills[1].handle() == host.flatten && fills[1].closed_units == 1);
     CHECK(fills[0].cursor.point.ordinal == fills[1].cursor.point.ordinal);
-    check_gone(host, fills[1]);
+    check_no_effect(host, fills[1]);
+    CHECK(events<no::CancelledEvent>(host).empty());
     CHECK(fills[2].handle() == next && fills[2].opened_units == -side);
     near(host.physical_position().signed_units, -side);
 }
 
-// Rules 9 and 15: the close already covers the held lot. When the
-// opening print takes the last unit, the close goes with it. Its waiting
-// child loses its parent at the cancellation, not at the original fill.
+// The market order takes the held unit before c1 has met it. The waiting child
+// loses its parent when c1 ends, not at the fill.
+// expectation corrected: owner cancellation -> no effect for c1, because it
+// meets its lots after the round's market orders, and this one has left none.
 void check_held_close(double side) {
     struct Held : OpenHost {
         using OpenHost::OpenHost;
@@ -489,18 +541,20 @@ void check_held_close(double side) {
     REQUIRE(fills.size() == 2);
     CHECK(fills[1].handle() == host.opening && fills[1].closed_units == 1);
     CHECK(fills[1].cursor.point.path_phase == NativePathPhase::Open);
+    const auto none = check_no_effect(host, fills[1]);
     const auto gone = events<no::CancelledEvent>(host);
-    REQUIRE(gone.size() == 2);
-    CHECK(gone[0].handle() == host.c1 && gone[0].reason == no::CancelReason::OwnerGone);
-    CHECK(gone[0].cause && gone[0].cause->ordinal == fills[1].ordinal);
-    CHECK(gone[1].handle() == host.child && gone[1].reason == no::CancelReason::OwnerGone);
-    CHECK(gone[1].cause && gone[1].cause->ordinal == gone[0].ordinal);
+    REQUIRE(gone.size() == 1);
+    CHECK(gone[0].handle() == host.child && gone[0].reason == no::CancelReason::OwnerGone);
+    CHECK(gone[0].cause && gone[0].cause->ordinal == none.ordinal);
     near(host.physical_position().signed_units, 0);
 }
 
-// Rule 9 keeps the close waiting for the pending entry over two flat
-// bars. Rule 16 gives it that first lot, which it closes at its limit.
-void check_wait_for_first(double side) {
+// An entry waits at 2, over two flat bars. The close doesn't wait for it: "With
+// nothing held at that turn it ends with `NoEffectEvent`, whatever opens behind it"
+// (docs/pages/native-engine.md). Its first turn is the first opening of the run.
+// expectation corrected: the close trades at 4 -> it ends at the first opening and
+// the unit stays, because it waited for the entry before.
+void check_entry_that_waits(double side) {
     Host host;
     no::RequestHandle c1, entry;
     host.beginning = [&](Host& h) {
@@ -508,18 +562,18 @@ void check_wait_for_first(double side) {
         entry = put(h, priced(tx(side), no::Stop{100 + 2 * side}));
     };
     host.calculation = [&](Host& h) {
-        if (h.calculations <= 2) {
-            CHECK(h.physical_position().signed_units == 0);
-            CHECK(h.native_working_request(c1));
-        }
+        if (h.calculations != 1) return;
+        CHECK(!h.native_working_request(c1));
+        CHECK(h.native_working_request(entry));
     };
     one_stretch(host, 100, 100 + 6 * side);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
-    REQUIRE(fills.size() == 2);
+    REQUIRE(fills.size() == 1);
     CHECK(fills[0].handle() == entry && fills[0].opened_units == side);
-    CHECK(fills[1].handle() == c1 && fills[1].closed_units == 1);
-    near(fills[1].resolved_price, 100 + 4 * side);
-    near(host.physical_position().signed_units, 0);
+    const auto none = events<no::NoEffectEvent>(host);
+    REQUIRE(none.size() == 1);
+    CHECK(none[0].handle() == c1 && none[0].cursor.point.interval_index == 0);
+    near(host.physical_position().signed_units, side);
 }
 
 // Rule 15 leaves the position alive after one of two units goes.
@@ -568,32 +622,38 @@ int main() {
             test((name + "entry's group, stop-limit").c_str(),
                  [&] { check_entry_in_group(side, size, stop_limit); });
             test((name + "entry's group, limit").c_str(), [&] { check_entry_in_group(side, size, limit); });
-            test((name + "entry's group, trail").c_str(), [&] { check_trail_in_entry_group(side, size); });
+            // expectation corrected: the trail starts at 104 and sells at 105 -> the
+            // entry's fill ends it, because "a completed leg ends its siblings"
+            // (native_toolkit.hpp), started or not. Version 1.16.0 does the same.
+            test((name + "entry's group, trail").c_str(), [&] { check_entry_in_group(side, size, trail); });
         }
-        for (const bool kept : {false, true}) {
-            const std::string replaced = label + (kept ? "kept replace, " : "replace ends the group, ");
-            test((replaced + "limit").c_str(), [&] { check_replace_member(side, limit, kept, true); });
-            test((replaced + "trail").c_str(), [&] { check_replace_member(side, trail, kept, false); });
+        for (const bool moves : {false, true}) {
+            const std::string replaced = label + (moves ? "entry moves, " : "entry becomes a close, ");
+            test((replaced + "limit").c_str(), [&] { check_replace_member(side, limit, moves); });
+            test((replaced + "trail").c_str(), [&] { check_replace_member(side, trail, moves); });
         }
         test((label + "trail").c_str(), [&] { check_trail(side); });
         test((label + "close alone").c_str(), [&] { check_alone(side); });
-        const Size group_sizes[] = {{"two ", reduce(2), 2}, sizes[1], sizes[2]};
+        // The units that each close still sells: 2 - 1, 0.5 - 1, and all of one.
+        const Size group_sizes[] = {{"two ", reduce(2), 1}, {"half ", sizes[1].request, 0}, sizes[2]};
         for (const auto& size : group_sizes)
-            test((label + size.name + "reduce group").c_str(), [&] { check_reduce_group(side, size.request); });
+            test((label + size.name + "reduce group").c_str(),
+                 [&] { check_reduce_group(side, size.request, size.units); });
         test((label + "immediate round trip").c_str(), [&] { check_immediate(side); });
         test((label + "cohort limit ahead").c_str(), [&] { check_cohort(side, 5, 5); });
         test((label + "cohort limit behind").c_str(), [&] { check_cohort(side, 1, 2); });
+        test((label + "cohort stop, a minute without a trade").c_str(), [&] { check_quiet_opening(side); });
         test((label + "older limit first").c_str(), [&] { check_older_first(side, limit); });
         test((label + "older stop first").c_str(), [&] { check_older_first(side, stop); });
-        test((label + "limit ends at turn").c_str(), [&] { check_turn(side, limit); });
-        test((label + "stop ends at turn").c_str(), [&] { check_turn(side, stop); });
+        test((label + "limit beside a turn at market").c_str(), [&] { check_turn(side, limit); });
+        test((label + "stop beside a turn at market").c_str(), [&] { check_turn(side, stop); });
         test((label + "replace after turn, new side").c_str(), [&] { check_replace(-side, side, -side); });
         test((label + "replace after turn, old side").c_str(), [&] { check_replace(-side, side, side); });
         test((label + "replace on new close side").c_str(), [&] { check_replace(0, side, -side); });
         test((label + "replace on opposite side").c_str(), [&] { check_replace(0, side, side); });
         test((label + "opened and closed at one print").c_str(), [&] { check_round_trip(side); });
         test((label + "sent while held, closed at the same print").c_str(), [&] { check_held_close(side); });
-        test((label + "waits for the first position").c_str(), [&] { check_wait_for_first(side); });
+        test((label + "an entry that waits for its price").c_str(), [&] { check_entry_that_waits(side); });
         test((label + "partial close").c_str(), [&] { check_partial(side); });
     }
     return failures != 0;

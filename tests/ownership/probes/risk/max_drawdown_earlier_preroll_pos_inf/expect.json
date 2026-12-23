@@ -1,12 +1,9 @@
 {
-  "outcome": "failed",
-  "code": "strategy_value_invalid",
-  "args": {
-    "field": "risk.max_drawdown",
-    "reason": "nonfinite"
-  },
-  "min_trades": 0,
-  "label": "S",
-  "pinned_by": "revision 3 section 4 Appendix B risk setters; EN-132 D1 (NaN absence), D2 (risk live in pre-roll)",
+  "outcome": "completed",
+  "code": null,
+  "args": {},
+  "min_trades": 1,
+  "label": "control",
+  "pinned_by": "TradingView's recordings of December 2026: a loss limit of plus infinity, in cash or in percent, is no limit",
   "native_boundary_control": "tests/test_value_admission_risk.cpp"
 }

@@ -58,6 +58,18 @@ Opens quarters(const std::vector<std::pair<int, int>>& days) {
     return opens;
 }
 
+// The 15-minute opens of a day part and of the night that opens on its date,
+// from and to in minutes of that date.
+Opens day_and_night(int from, int to, int night_from, int night_to, const std::vector<int>& days) {
+    Opens opens;
+    for (int day : days) {
+        for (int at = from; at < to; at += 15) opens.push_back(kMonday + day * kDay + at * kHour / 60);
+        for (int at = night_from; at < night_to; at += 15)
+            opens.push_back(kMonday + day * kDay + at * kHour / 60);
+    }
+    return opens;
+}
+
 Opens without(Opens opens, std::size_t index) {
     opens.erase(opens.begin() + static_cast<std::ptrdiff_t>(index));
     return opens;
@@ -125,8 +137,12 @@ void check_warmup(const Row& row) {
     host.configure_native(spec_for(row, NativeSlotLabelPolicy::Canonical));
     const bool begun = host.stream_begin(bars.data(), static_cast<int>(bars.size()), "", "");
     const std::string text = begun ? "" : host.last_error();
+    // expectation corrected: this clause alone -> the missing bar behind it, because the
+    // refusal of a warmup names the first one too. A sentence about the run's lists follows.
     const std::string gap = "bar[" + std::to_string(row.refused) + "].timestamp follows an in-session gap";
-    expect(row.refused < 0 ? begun : !begun && text == gap, row, "warmup",
+    const std::string named = gap + ": the first missing bar opens at " + row.missing + " (UTC). ";
+    const bool right = *row.missing ? text.rfind(named, 0) == 0 : text == gap;
+    expect(row.refused < 0 ? begun : !begun && right, row, "warmup",
            begun ? "all taken" : "'" + text + "'");
 }
 
@@ -160,6 +176,13 @@ void check_pushed(const Row& row, NativeSlotLabelPolicy policy) {
 
 int main() {
     const std::string open = "1700-1600", named = "1700-1600:23456", always = "24x7";
+    // 76 bars a date for "0845-1345,1500-0500", 71 for "1900-0745,0830-1320".
+    const auto night_behind = [](const std::vector<int>& days) {
+        return day_and_night(525, 825, 900, 1740, days);
+    };
+    const auto night_ahead = [](const std::vector<int>& days) {
+        return day_and_night(510, 800, 1140, 1905, days);
+    };
     const std::vector<Row> rows = {
         {"every day fed", "1700-1600", "60", "60",
          hourly(open, {Thu, Fri, Sat, Sun, NextMon, NextTue}), -1, 23},
@@ -184,6 +207,15 @@ int main() {
          daily({Thu, Fri, Sat, Sun, NextMon, NextTue}), -1, 1},
         {"daily chart of hourly bars, every day fed", "1700-1600", "60", "1D",
          hourly(open, {Thu, Fri, Sat, Sun, NextMon, NextTue}), -1, 23},
+        {"a night behind the day, every day fed", "0845-1345,1500-0500", "15", "15",
+         night_behind({Thu, Fri, Sat, Sun, NextMon}), -1, 76},
+        {"a night ahead of the day, every day fed", "1900-0745,0830-1320", "15", "15",
+         night_ahead({Thu, Fri, Sat, Sun, NextMon}), -1, 71},
+        // Saturday's first slot, then its third.
+        {"a night behind the day, a slot missing on a Saturday", "0845-1345,1500-0500", "15", "15",
+         without(night_behind({Fri, Sat}), 77), 77, 76, "2030-01-19 09:00"},
+        {"a night behind the day, a Saturday beside the named days", "0845-1345,1500-0500:23456",
+         "15", "15", night_behind({Fri, Sat}), 76, 76},
     };
     for (const Row& row : rows) {
         check_warmup(row);

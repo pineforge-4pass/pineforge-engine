@@ -167,18 +167,17 @@ def test_decimal_limits_use_the_value_after_leading_zeroes(convert):
         assert convert(text) == expected
 
 
-@pytest.mark.parametrize("mode", ["SUMMARY_ONLY", "STREAMED"])
-def test_unsupported_report_mode_matches_catalogue(tmp_path, monkeypatch, mode):
-    status, stdout, stderr, library = ordinary.invoke(
-        tmp_path, monkeypatch, extra=["--report-mode", mode])
-    assert status == 1 and stderr == ""
-    failure = json.loads(stdout)
-    assert failure["code"] == "report_mode_unsupported"
-    assert failure["args"] == {"mode": mode, "contract": "pineforge-report/v1"}
-    catalogue = json.loads((ROOT / "docker/run_failure_codes.json").read_text())
-    entry = catalogue["codes"][failure["code"]]
-    assert entry["class"] == "unsupported" and entry["retryable"] is False
-    assert set(entry["args"]) == set(failure["args"])
-    for name, value in failure["args"].items():
-        assert entry["args"][name]["kind"] == "string" and isinstance(value, str)
-    assert not library.installed
+# docs/pages/public-contract.md, "Options that 2.0.0 removed": "A batch program refuses an
+# option that it does not know before it reads an input or loads the library, with exit
+# status 2."
+@pytest.mark.parametrize("option", [
+    ["--report-mode", "FULL"], ["--report-mode", "SUMMARY_ONLY"], ["--report-mode", "STREAMED"]])
+def test_removed_option_is_refused_by_its_name(monkeypatch, option):
+    status, failure, stderr, library = ordinary.bars.invoke(
+        monkeypatch, "--ohlcv", "unread.csv", *option)
+    assert status == 2 and library.calls == []
+    assert failure["code"] == "run_request_invalid"
+    assert failure["args"] == {"option": "arguments"}
+    assert catalogued(failure["code"], failure["args"])
+    assert failure["error"].endswith("unrecognized arguments: " + " ".join(option))
+    assert stderr.endswith(failure["error"] + "\n")

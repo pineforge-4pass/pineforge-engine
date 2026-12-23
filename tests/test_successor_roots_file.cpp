@@ -22,7 +22,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
-#include <variant>
+#include <vector>
 
 namespace no = pineforge::native_order;
 
@@ -49,6 +49,7 @@ struct Driver {
         : core({"roots", 1}, root_cache,
                pineforge::CacheDefaults{}.receipt_tail_pages,
                pineforge::CacheDefaults{}.chain_segment_pages) {}
+    explicit Driver(no::TailWindowConfig windows) : core({"roots", 1}, windows) {}
 
     no::RequestHandle submit() {
         const auto result = core.submit(request(), 0, incarnation, ordinal);
@@ -57,22 +58,9 @@ struct Driver {
         return *result.handle;
     }
 
-    no::RequestHandle replace(no::RequestHandle target, bool direct, no::ReplaceOptions options = {}) {
-        no::ReplaceResult result;
-        if (direct) {
-            auto installed = core.apply_replace(target, request(), context, incarnation, ordinal, options);
-            result = std::move(installed.result);
-        } else {
-            auto prepared = core.prepare_replace(target, request(), context, incarnation, ordinal, options);
-            // Installing a prepared replacement remains allocation-free,
-            // including at a spill boundary.
-            global_allocation::refusing = true;
-            auto installed = core.install_replace(std::move(prepared));
-            global_allocation::refusing = false;
-            require(std::holds_alternative<no::CommandInstalled<no::ReplaceResult>>(installed),
-                    "prepared replacement installed");
-            result = std::move(std::get<no::CommandInstalled<no::ReplaceResult>>(installed).result);
-        }
+    no::RequestHandle replace(no::RequestHandle target, no::ReplaceOptions options = {}) {
+        const auto result =
+            core.apply_replace(target, request(), context, incarnation, ordinal, options).result;
         require(result.status == no::ReplaceStatus::Replaced, "replace accepted");
         ++incarnation;
         ++ordinal;
@@ -89,21 +77,20 @@ struct Recording {
     ~Recording() { global_allocation::recording = false; }
 };
 
-void replacement_heap_is_flat(bool direct) {
+void replacement_heap_is_flat() {
     Recording recording;
     Driver driver;
     const auto root = driver.submit();
     auto tail = root;
     no::RequestHandle old_successor;
     for (std::size_t i = 0; i < 1024; ++i) {
-        tail = driver.replace(tail, direct);
+        tail = driver.replace(tail);
         if (i == 0) old_successor = tail;
     }
     const std::size_t low = global_allocation::live_bytes;
-    for (std::size_t i = 1024; i < 16384; ++i) tail = driver.replace(tail, direct);
+    for (std::size_t i = 1024; i < 16384; ++i) tail = driver.replace(tail);
     const std::size_t high = global_allocation::live_bytes;
-    std::printf("successor roots %s: 1024=%zu 16384=%zu retained bytes\n",
-                direct ? "direct" : "prepared", low, high);
+    std::printf("successor roots: 1024=%zu 16384=%zu retained bytes\n", low, high);
     // Other core state is bounded here: one live request, one dense issued
     // range, no group/cohort receipts, and an empty journal after each step.
     // The base retains >= 16 * (16384 - 1024) bytes of successor pairs.
@@ -126,7 +113,7 @@ void sorted_lookup_preserves_interleaved_roots() {
     for (std::size_t i = 0; i < 2054; ++i) {
         const std::size_t slot = i % tails.size();
         previous[slot] = tails[slot];
-        tails[slot] = driver.replace(tails[slot], i % 2 == 0);
+        tails[slot] = driver.replace(tails[slot]);
         if (i < tails.size()) oldest[slot] = tails[slot];
         if (i == 99) {
             plain = driver.submit();
@@ -199,7 +186,7 @@ void file_layout_cursor_and_ownership() {
     auto tail = driver.submit();
     no::RequestHandle first;
     for (std::size_t i = 0; i < 65; ++i) {
-        tail = driver.replace(tail, i % 2 == 0);
+        tail = driver.replace(tail);
         if (i == 0) first = tail;
     }
     const int fd = root_file_descriptor(64 * 16);
@@ -217,24 +204,10 @@ void file_layout_cursor_and_ownership() {
     require(driver.core.cohort_contains(cohort, first), "pread finds old root");
     require(::lseek(fd, 0, SEEK_CUR) == 7, "lookup leaves shared file cursor unchanged");
 
-    auto abandoned = driver.core.prepare_replace(tail, request(), driver.context,
-                                                 driver.incarnation, driver.ordinal);
-    auto chosen = driver.core.prepare_replace(tail, request(), driver.context,
-                                              driver.incarnation, driver.ordinal);
-    const auto stale = driver.core.install_replace(std::move(abandoned));
-    require(std::holds_alternative<no::InstallError>(stale), "abandoned preparation is stale");
-    global_allocation::refusing = true;
-    auto installed = driver.core.install_replace(std::move(chosen));
-    global_allocation::refusing = false;
-    require(std::holds_alternative<no::CommandInstalled<no::ReplaceResult>>(installed),
-            "chosen preparation installs without allocation");
-    tail = *std::get<no::CommandInstalled<no::ReplaceResult>>(installed).result.successor;
-    ++driver.incarnation;
-    ++driver.ordinal;
-    driver.core.retire_history(driver.core.last_ordinal());
+    tail = driver.replace(tail);
     no::ReplaceOptions kept;
     kept.keep_handle = true;
-    const auto same = driver.replace(tail, true, kept);
+    const auto same = driver.replace(tail, kept);
     require(same == tail, "keep-handle reprice emits no successor");
     require(driver.core.cohort_contains(cohort, first), "reprice preserves old roots");
 
@@ -257,6 +230,82 @@ void file_layout_cursor_and_ownership() {
     require(driver.core.history_end() == 0, "moved-from core can start a new run");
 }
 
+// Two orders are replaced again and again in the same turn. Behind the first batch the turn
+// stands in the tail once, with a count, so the file stays as long as that batch.
+void same_turn_adds_no_rows() {
+    ScratchDirectory scratch;
+    Driver driver;
+    driver.core.set_successor_roots_directory(scratch.path);
+    std::array<no::RequestHandle, 2> tails;
+    tails[0] = driver.replace(driver.submit());
+    tails[1] = driver.submit();
+    for (std::size_t i = 0; i < 4096; ++i) tails[i % 2] = driver.replace(tails[i % 2]);
+    (void)root_file_descriptor(64 * 16);
+}
+
+// Each replaced order names the first one of its own chain, whatever turn a program keeps: a
+// turn has one to five orders or the same order twice, it breaks off in the middle, a number
+// goes to another order in between, and a batch of `rows` rows ends anywhere in it.
+void every_turn_keeps_its_roots(std::size_t rows) {
+    Driver driver(no::TailWindowConfig{rows});
+    std::array<no::RequestHandle, 5> tails;
+    std::array<no::CohortHandle, 5> chains;
+    for (std::size_t chain = 0; chain < tails.size(); ++chain) {
+        tails[chain] = driver.submit();
+        chains[chain] = driver.core.cohort_open();
+        driver.core.cohort_add(chains[chain], tails[chain]);
+    }
+    std::vector<std::pair<no::RequestHandle, std::size_t>> replaced;
+    std::vector<no::RequestHandle> others;
+    const auto keep_turn = [&](const std::vector<std::size_t>& turn, std::size_t replaces) {
+        for (std::size_t i = 0; i < replaces; ++i) {
+            const auto chain = turn[i % turn.size()];
+            replaced.emplace_back(tails[chain], chain);
+            tails[chain] = driver.replace(tails[chain]);
+        }
+    };
+    const std::vector<std::vector<std::size_t>> turns{
+        {0}, {0, 1}, {2, 1, 0}, {0, 0, 1}, {4, 3, 2, 1, 0}, {3}, {1, 2}};
+    for (const auto& turn : turns) {
+        keep_turn(turn, 70);
+        keep_turn(turn, 3);
+        others.push_back(driver.submit());
+        (void)driver.core.cancel(others.back(), driver.ordinal);
+        driver.core.retire_history(driver.core.last_ordinal());
+        keep_turn(turn, 41);
+    }
+    for (std::size_t chain = 0; chain < chains.size(); ++chain) {
+        for (const auto& [order, own] : replaced)
+            require(driver.core.cohort_contains(chains[chain], order) == (own == chain),
+                    "a replaced order names the first one of its own chain");
+        for (const auto& order : others)
+            require(!driver.core.cohort_contains(chains[chain], order),
+                    "an order that replaced none belongs to no chain");
+    }
+}
+
+// Somebody asks about orders that are long gone while two others are still replaced in turn.
+// The turn goes on behind the question, and the next one gets the same answers.
+void a_turn_answers_while_it_goes_on() {
+    Driver driver;
+    std::array<no::RequestHandle, 2> tails{driver.submit(), driver.submit()};
+    std::array<no::CohortHandle, 2> chains;
+    for (std::size_t chain = 0; chain < tails.size(); ++chain) {
+        chains[chain] = driver.core.cohort_open();
+        driver.core.cohort_add(chains[chain], tails[chain]);
+    }
+    std::vector<no::RequestHandle> gone;
+    for (std::size_t i = 0; i < 400; ++i) {
+        gone.push_back(tails[i % 2]);
+        tails[i % 2] = driver.replace(tails[i % 2]);
+        if (i % 57 != 0) continue;
+        for (std::size_t order = 0; order < gone.size(); ++order)
+            require(driver.core.cohort_contains(chains[order % 2], gone[order])
+                        && !driver.core.cohort_contains(chains[(order + 1) % 2], gone[order]),
+                    "an order of a turn that goes on names the first one of its own chain");
+    }
+}
+
 void failed_create_does_not_commit() {
     ScratchDirectory scratch;
     Driver driver;
@@ -264,7 +313,7 @@ void failed_create_does_not_commit() {
     auto tail = driver.submit();
     no::RequestHandle first;
     for (std::size_t i = 0; i < 64; ++i) {
-        tail = driver.replace(tail, true);
+        tail = driver.replace(tail);
         if (i == 0) first = tail;
     }
     const auto cohort = driver.core.cohort_open();
@@ -276,7 +325,7 @@ void failed_create_does_not_commit() {
     const auto last_ordinal = driver.core.last_ordinal();
     bool failed = false;
     try {
-        (void)driver.replace(tail, true);
+        (void)driver.replace(tail);
     } catch (const std::system_error& error) {
         failed = error.code().value() == ENOENT;
     }
@@ -287,7 +336,7 @@ void failed_create_does_not_commit() {
             "create failure precedes all logical mutation");
     require(driver.core.cohort_contains(cohort, first), "failed create retains authoritative tail");
     driver.core.set_successor_roots_directory(scratch.path);
-    tail = driver.replace(tail, false);
+    tail = driver.replace(tail);
     require(driver.core.cohort_contains(cohort, tail), "create can be retried");
     require(driver.core.cohort_contains(cohort, first), "retry preserves old root identity");
 }
@@ -320,7 +369,7 @@ void partial_write_is_retryable() {
     auto tail = driver.submit();
     no::RequestHandle first;
     for (std::size_t i = 0; i < 64; ++i) {
-        tail = driver.replace(tail, false);
+        tail = driver.replace(tail);
         if (i == 0) first = tail;
     }
     const auto cohort = driver.core.cohort_open();
@@ -334,7 +383,7 @@ void partial_write_is_retryable() {
     {
         FileSizeLimit limit;
         try {
-            (void)driver.replace(tail, false);
+            (void)driver.replace(tail);
         } catch (const std::system_error& error) {
             failed = error.code().value() == EFBIG;
         }
@@ -346,7 +395,7 @@ void partial_write_is_retryable() {
             && driver.core.history_end() == events && driver.core.find_live(tail),
             "partial write precedes all logical mutation");
     require(driver.core.cohort_contains(cohort, first), "partial batch is not published to readers");
-    tail = driver.replace(tail, false);
+    tail = driver.replace(tail);
     require(root_file_descriptor(64 * 16) == fd, "retry overwrites the partial batch in place");
     require(driver.core.cohort_contains(cohort, first)
             && driver.core.cohort_contains(cohort, tail), "retry preserves both disk and tail lookups");
@@ -363,7 +412,7 @@ void truncated_read_fails() {
     auto tail = driver.submit();
     no::RequestHandle last_on_disk;
     for (std::size_t i = 0; i < 65; ++i) {
-        tail = driver.replace(tail, true);
+        tail = driver.replace(tail);
         if (i == 63) last_on_disk = tail;
     }
     const auto cohort = driver.core.cohort_open();
@@ -393,17 +442,18 @@ void truncated_read_fails() {
 
 int main() {
     try {
-        replacement_heap_is_flat(true);
-        replacement_heap_is_flat(false);
+        replacement_heap_is_flat();
         sorted_lookup_preserves_interleaved_roots();
         file_layout_cursor_and_ownership();
+        same_turn_adds_no_rows();
+        for (const std::size_t rows : {1, 2, 3, 5, 64}) every_turn_keeps_its_roots(rows);
+        a_turn_answers_while_it_goes_on();
         failed_create_does_not_commit();
         partial_write_is_retryable();
         truncated_read_fails();
         std::puts("successor roots file: PASS");
         return 0;
     } catch (const std::exception& error) {
-        global_allocation::refusing = false;
         std::fprintf(stderr, "successor roots file: %s\n", error.what());
         return 1;
     }

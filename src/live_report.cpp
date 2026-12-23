@@ -4,10 +4,12 @@
 #include "report_scratch.hpp"
 #include "report_trade_rows.hpp"
 #include "report_value_invalid.hpp"
+#include "save_engine.hpp"
 #include <pineforge/metrics_stream.hpp>
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 
@@ -18,9 +20,9 @@ struct LiveReportAccumulator::State {
     const BacktestEngine* owner = nullptr;
     const NativeExecutionConsumer* consumer = nullptr;
     std::uint64_t generation = 0, cursor = 0, interval;
+    std::uint64_t first = 0; // the input of the first read; not 0 in a run that was loaded
     std::size_t closed = 0, hashes = 0, names = 0, reported_points = 0;
     double capital = 0.0;
-    internal::ProfitSums profit_prefix;
     std::unique_ptr<metrics::TradeStatsAccumulator> all, longs, shorts;
     metrics::EquityMetricsFold equity_fold;
     // Raw engine points staged so far, including its held point. Presentation
@@ -82,6 +84,38 @@ const report::LiveReportWork& LiveReportAccumulator::work() const noexcept { ret
 std::uint64_t LiveReportAccumulator::ratios_as_of_input() const noexcept {
     return state_->ratios_cursor;
 }
+pf_equity_stats_t& LiveReportAccumulator::committed_ratios(std::uint64_t input_index) noexcept {
+    state_->ratios_cursor = input_index;
+    return state_->ratios;
+}
+LiveReportPlace LiveReportAccumulator::place() const noexcept {
+    const auto& ratios = state_->ratios;
+    return {state_->cursor, state_->have_ratios, state_->ratios_cursor, ratios.sharpe_monthly,
+            ratios.sortino_monthly, ratios.sharpe_bar, ratios.sortino_bar};
+}
+void LiveReportAccumulator::go_on_from(const LiveReportPlace& place) noexcept {
+    state_->first = state_->cursor = place.cursor;
+    state_->have_ratios = place.has_ratios;
+    state_->ratios_cursor = place.ratios_cursor;
+    auto& ratios = state_->ratios;
+    ratios.sharpe_monthly = place.sharpe_monthly;
+    ratios.sortino_monthly = place.sortino_monthly;
+    ratios.sharpe_bar = place.sharpe_bar;
+    ratios.sortino_bar = place.sortino_bar;
+}
+std::size_t LiveReportAccumulator::released_points() const noexcept { return state_->retired; }
+void LiveReportAccumulator::visit_released(const std::function<void(const pf_equity_point_t&)>& visit) const {
+    if (!state_->retired) return;
+    const auto region = state_->writer().region();
+    pf_equity_point_t points[256];
+    for (std::size_t at = 0; at < state_->retired;) {
+        const auto count = std::min(std::size(points), state_->retired - at);
+        report_sink::read_scratch_points(region, static_cast<std::int64_t>(at), points,
+                                         static_cast<std::int64_t>(count));
+        for (std::size_t i = 0; i < count; ++i) visit(points[i]);
+        at += count;
+    }
+}
 report::LiveReportPatch LiveReportAccumulator::update(
         const BacktestEngine& engine, std::uint64_t input_index, bool final_input) {
     return NativeExecutionConsumer::fill_live_report_patch(engine, *this, input_index, final_input);
@@ -119,8 +153,10 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
         throw std::logic_error("live report scratch is bound to another engine");
     // Use the report's gross open profit once, with the balance and fees
     // after every fill, even when the curve still shows the previous bar.
-    const auto marked_equity = [&engine](double open) {
-        return report::number(engine.current_equity() + engine.net_open_profit(open));
+    // Measured at the closes only, the account is shown at its last point.
+    const auto marked_equity = [&engine](double open, const pf_equity_point_t* last) {
+        if (!engine.report_every_look()) return last ? report::number(last->equity) : 0.0;
+        return report::number(engine.reported_equity(open, engine.report_entry_fee_when_paid()));
     };
     const auto fallback = [&] {
         if (state.retired) {
@@ -128,7 +164,7 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
             // reader took back in front of the ones the engine still holds.
             const auto prefix = state.writer().region();
             auto& stores = NativeExecutionConsumer::bound(engine).row_stores();
-            auto& curve = state.released->equity_curve_;
+            auto& curve = state.released->equity_curve_.points_;
             const auto suffix = stores.equity.view(curve);
             internal::RowPrefix<pf_equity_point_t> cold;
             auto restored = cold.restore(state.retired + suffix.size(), stores.bytes,
@@ -150,7 +186,8 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
         ++state.work.fallback_report_reads;
         fill_snapshot_report(engine, &full);
         report::LiveReportPatch result;
-        result.marked_equity = marked_equity(full.metrics.equity.open_pl);
+        result.marked_equity = marked_equity(full.metrics.equity.open_pl,
+            full.equity_curve_len ? &full.equity_curve[full.equity_curve_len - 1] : nullptr);
         std::memcpy(&result.scalars, &full, sizeof result.scalars);
         result.scalars.trades = nullptr; result.scalars.equity_curve = nullptr;
         result.scalars.security_diag = nullptr; result.scalars.broker_state_hash = nullptr;
@@ -215,21 +252,13 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
             {{"shape", "live_selected_sink"}},
             "native selected report: a live sink report is unavailable before capture");
     }
-    // A running host that marks its own points presents only the held
-    // point. Its whole-curve terminal presenter runs after completion.
-    const auto presents_tail = [&] {
-        if (engine.report_presenter_supports_non_full()) return true;
-        const auto view = consumer ? consumer->view() : NativeStateView{};
-        return view.spec && view.spec->report_policy == NativeReportPolicy::KernelRecordedAtHostMarks
-            && view.kind == NativeLifecycleKind::Running;
-    };
     // A snapshot does not extend the incremental folds. They can only
     // describe a stream read as deltas continuously from its first row.
     if (state.work.fallback_report_reads || !engine.stream_is_realtime()
         || engine.report_mode_ != ReportMode::FULL
         || engine.active_equity_report_mode_ != ReportMode::FULL
         || engine.report_sink_state_.enabled || engine.report_sink_state_.receipt.complete
-        || engine.trades_.base() != 0 || !presents_tail()) {
+        || engine.trades_.base() != 0 || !engine.report_presenter_supports_non_full()) {
         return fallback();
     }
     if (!engine.trace_buffer_.empty())
@@ -248,18 +277,19 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
             "report trade count exceeds the report row limit");
     if (!state.owner) {
-        if (input_index != 0)
+        if (input_index != state.first)
             throw std::logic_error("carried live report must begin at the warmup cursor");
         state.owner = &engine;
         state.consumer = consumer;
         state.generation = generation;
         state.capital = engine.initial_capital_;
+        const auto how = engine.arithmetic();
         state.all = std::make_unique<metrics::TradeStatsAccumulator>(
-            metrics::TradeFilter::ALL, state.capital);
+            metrics::TradeFilter::ALL, state.capital, how);
         state.longs = std::make_unique<metrics::TradeStatsAccumulator>(
-            metrics::TradeFilter::LONG, state.capital);
+            metrics::TradeFilter::LONG, state.capital, how);
         state.shorts = std::make_unique<metrics::TradeStatsAccumulator>(
-            metrics::TradeFilter::SHORT, state.capital);
+            metrics::TradeFilter::SHORT, state.capital, how);
     } else if (state.owner != &engine || state.consumer != consumer
                || state.generation != generation || input_index < state.cursor
                || closed < state.closed || engine_points < state.points
@@ -276,19 +306,13 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     const auto staged = state.visitor && closed ? closed - 1 : trade_start, row_count = closed + open - staged;
     internal::ReportTradeRows staging(row_count,{engine.cache_policy_for_run().output_cache_bytes},
         engine.report_scratch_directory(),engine.scratch_io_policy_for_run());
-    auto sums = state.profit_prefix;
     const auto append = [&](const Trade& row) {
         ++state.work.trade_rows_materialized;
         staging.append(internal::report_trade_row(row));
     };
     // For a visitor the closed rows before the last one are not staged: they go
     // over in small groups below.
-    for (std::size_t i = staged; i < closed; ++i) {
-        const Trade row = engine.trades_.numeric_at(i);
-        append(row);
-        sums.add(row.pnl);
-        ++state.work.trade_rows_folded;
-    }
+    for (std::size_t i = staged; i < closed; ++i) append(engine.trades_.numeric_at(i));
     engine.range_end_trades_.visit_marks(append);
     std::unique_ptr<TradeC[],internal::ReportTradeRows::Deleter> rows(staging.finish());
 
@@ -307,7 +331,7 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
             state.stage_last(point);
             ++state.work.ratio_points_supplied;
         } else {
-            state.equity_fold.fold(point, key);
+            state.equity_fold.fold(point, key, true, false);
             state.stage_append(point, stores.equity.capacity(stores.bytes));
             ++state.work.ratio_points_supplied;
         }
@@ -326,7 +350,7 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     presented.total_trades = static_cast<int>(closed + open);
     presented.trades = rows.get();
     presented.trades_len = static_cast<int>(row_count);
-    presented.net_profit = engine.report_closed_net_profit();
+    presented.net_profit = engine.report_net_profit();
     presented.input_bars_processed = engine.diag_input_bars_processed_;
     presented.script_bars_processed = engine.diag_script_bars_processed_;
     presented.magnifier_sub_bars_total = engine.diag_magnifier_sub_bars_processed_;
@@ -372,8 +396,6 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
         shorts.fold(row); ++state.work.trade_rows_folded;
     };
     const auto seal_trade = [&](const TradeC& row) {
-        state.profit_prefix.add(row.pnl);
-        ++state.work.trade_rows_folded;
         fold_trade(*state.all, *state.longs, *state.shorts, row);
     };
     // The rows a visitor takes before the staged ones, in report order. Each
@@ -405,6 +427,8 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     }
     for (std::size_t i = staged; i + 1 < closed; ++i) seal_trade(rows[i - staged]);
     auto all = *state.all, longs = *state.longs, shorts = *state.shorts;
+    for (auto* block : {&all, &longs, &shorts})
+        block->count_open_rows(engine.range_end_trades_.counted());
     const auto unsealed = closed ? closed - 1 : 0;
     for (std::size_t i = unsealed; i < closed + open; ++i)
         fold_trade(all, longs, shorts, rows[i - staged]);
@@ -417,7 +441,7 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
         equity.replace_last(tail, metrics::equity_month_key(tail.time_ms, engine.chart_timezone_));
         ++state.work.equity_rows_folded;
     }
-    auto first = equity.first_pass(&extremes);
+    auto first = equity.first_pass(engine.report_every_look() ? &extremes : nullptr);
     if (equity_count) ++state.work.equity_rows_folded;
     first.bars_in_market = engine.bars_in_market_;
     const auto* fill = engine.first_fill();
@@ -426,8 +450,9 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
                                             engine.current_bar_.close, presented.net_profit};
     presented.metrics.equity = metrics::finalize_equity_metrics(
         first, inputs, nullptr, engine.closing_equity(), fill);
-    engine.account_unmarked_entries(presented.metrics);
-    patch.marked_equity = marked_equity(presented.metrics.equity.open_pl);
+    engine.account_unmarked_entries(presented);
+    patch.marked_equity = marked_equity(presented.metrics.equity.open_pl,
+                                        equity_count ? &tail : nullptr);
     const bool boundary = input_index % state.interval == 0 || final_input;
     if (!state.have_ratios || (boundary && state.ratios_cursor != input_index)) {
         // Use precisely the batch routine, including both generated-return
@@ -557,7 +582,7 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
         // only (last_equity_point, src/native_execution_consumer.cpp).
         if (!engine.stream_is_realtime())
             throw std::logic_error("live report released equity points before the stream is realtime");
-        auto& curve = state.released->equity_curve_;
+        auto& curve = state.released->equity_curve_.points_;
         const auto taken = recorded.size() - 1;
         curve.erase(curve.begin(), curve.end() - 1);
         stores.equity.clear();
@@ -569,6 +594,27 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
         && classify_run_failure(error).code == RunFailureCode::report_result_invalid)
         throw coded<std::runtime_error>(run_failure_value_of(engine), engine.last_error());
     throw;
+}
+
+}
+
+namespace save {
+
+PF_SAVED(LiveReportPlace, cursor, has_ratios, ratios_cursor, sharpe_monthly, sortino_monthly, sharpe_bar,
+         sortino_bar);
+
+void save_run(const BacktestEngine& run, FileWriter& file, const LiveReportAccumulator& reader) {
+    save_run(run, file, [&reader](Writer& out) {
+        out.count(reader.released_points());
+        reader.visit_released([&out](const pf_equity_point_t& point) { save::write(out, point); });
+    });
+    file.part("reader", [&reader](Writer& out) { save::write(out, reader.place()); });
+}
+
+LiveReportPlace load_reader(FileReader& file) {
+    LiveReportPlace place;
+    file.part("reader", [&place](Reader& in) { save::read(in, place); });
+    return place;
 }
 
 }

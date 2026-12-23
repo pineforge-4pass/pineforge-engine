@@ -10,6 +10,11 @@ namespace pineforge::detail {
 
 inline constexpr std::size_t script_store_minimum = 2 * 4096 + o1::kStoreReadCacheBytes;
 
+// When nobody set a limit, all that a run keeps alive may take so many bytes of
+// memory together: its orders, its lots, and what the script keeps in its store.
+// What of the store doesn't fit into the rest goes to the scratch file.
+inline constexpr std::uint64_t script_live_default = std::uint64_t{256} << 20;
+
 // Compatibility owner for map.new() without an explicit run Store scope.
 // Uses the existing scratch-file medium selection, with no logical byte cap.
 // Run owners should instead bind their one shared o1::Store with MapStoreScope.
@@ -37,7 +42,7 @@ struct ScriptElements {
 // One store plus its backing.  Maps created while a holder is current share it;
 // the store is not thread-safe, so every map operation holds the mutex.
 struct MapStoreHolder {
-    MapStoreHolder() : MapStoreHolder(make_script_scratch_backing()) {}
+    MapStoreHolder() : MapStoreHolder(make_script_scratch_backing(), in_memory()) {}
     explicit MapStoreHolder(CacheCapacity allowance)
         : store(nullptr), run_shape(ElementStore::shape(allowance)), budget(script_cache_slot()) {}
     explicit MapStoreHolder(std::unique_ptr<ScratchBacking> supplied,
@@ -48,6 +53,11 @@ struct MapStoreHolder {
     explicit MapStoreHolder(o1::Store& borrowed) noexcept : store(&borrowed) {}
     MapStoreHolder(const MapStoreHolder&) = delete;
     MapStoreHolder& operator=(const MapStoreHolder&) = delete;
+
+    static o1::Shape in_memory(o1::Shape shape = {}) noexcept {
+        shape.plain_bytes = script_live_default;
+        return shape;
+    }
 
     std::unique_ptr<ScratchBacking> backing; // declared first: destroyed last
     std::unique_ptr<o1::Store> owned_store;
@@ -64,6 +74,8 @@ struct MapStoreHolder {
             const auto used = budget->used.load(std::memory_order_relaxed);
             *run_shape = ElementStore::shape({limit - std::min(used, limit)});
         }
+        // A run with a memory plan has room for the store's fixed pages only.
+        if (!budget->memory) *run_shape = in_memory(*run_shape);
         auto medium = make_script_scratch_backing();
         auto opened = o1::Store::open(*run_shape, *medium);
         auto next = std::make_unique<ScriptElements>(*opened, budget);

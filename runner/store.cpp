@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "store.hpp"
 #include "report_delta.hpp"
+#include "report_reader.hpp"
 #include "report_spool.hpp"
 #include "ratio_report.hpp"
 #include "json.hpp"
@@ -16,10 +17,12 @@
 #include <filesystem>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <new>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 
 #include <fcntl.h>
 #include <sys/file.h>
@@ -49,13 +52,60 @@ void exec(sqlite3* db, const char* sql) {
     if (const int rc = sqlite3_exec(db, sql, nullptr, nullptr, nullptr); rc != SQLITE_OK) database_error(rc, db);
 }
 
+// Each connection owns its compiled statements. A lease lasts exactly as long
+// as the old one-shot Statement, including when a caller stops on the first row.
+struct StatementSlot {
+    StatementSlot() = default;
+    StatementSlot(const StatementSlot&) = delete;
+    StatementSlot& operator=(const StatementSlot&) = delete;
+    sqlite3_stmt* statement = nullptr;
+    bool leased = false;
+    ~StatementSlot() { sqlite3_finalize(statement); }
+};
+using StatementPool = std::multimap<std::string, StatementSlot, std::less<>>;
+
+struct Queries {
+    sqlite3* db;
+    StatementPool* pool;
+    Queries(sqlite3* db, StatementPool* pool = nullptr) : db(db), pool(pool) {}
+};
+
 class Statement {
 public:
-    Statement(sqlite3* db, const char* sql) {
-        if (const int rc = sqlite3_prepare_v2(db, sql, -1, &stmt_, nullptr); rc != SQLITE_OK)
-            database_error(rc, db);
+    Statement(Queries queries, const char* sql) {
+        if (queries.pool) {
+            auto& pool = *queries.pool;
+            const auto range = pool.equal_range(std::string_view(sql));
+            auto it = range.first;
+            while (it != range.second && it->second.leased) ++it;
+            if (it == range.second)
+                it = pool.emplace_hint(it, std::piecewise_construct,
+                    std::forward_as_tuple(sql), std::tuple<>());
+            slot_ = &it->second;
+            stmt_ = slot_->statement;
+        }
+        if (!stmt_) {
+            if (const int rc = sqlite3_prepare_v2(queries.db, sql, -1, &stmt_, nullptr);
+                rc != SQLITE_OK) database_error(rc, queries.db);
+        }
+        if (slot_) {
+            slot_->statement = stmt_;
+            slot_->leased = true;
+        }
     }
-    ~Statement() { sqlite3_finalize(stmt_); }
+    ~Statement() {
+        if (!slot_) {
+            sqlite3_finalize(stmt_);
+            return;
+        }
+        const int reset = sqlite3_reset(stmt_);
+        const int cleared = sqlite3_clear_bindings(stmt_);
+        if (reset != SQLITE_OK || cleared != SQLITE_OK) {
+            sqlite3_finalize(stmt_);
+            slot_->statement = nullptr;
+        }
+        slot_->leased = false;
+    }
     Statement(const Statement&) = delete;
     Statement& operator=(const Statement&) = delete;
     void bind(int col, const std::string& value) {
@@ -96,26 +146,27 @@ public:
         return static_cast<std::uint64_t>(value);
     }
 private:
+    StatementSlot* slot_ = nullptr;
     sqlite3_stmt* stmt_ = nullptr;
 };
 
 class Transaction {
 public:
-    explicit Transaction(sqlite3* db, std::function<void()> admission = {})
-        : db_(db), admission_(std::move(admission)) { exec(db_, "BEGIN IMMEDIATE"); }
-    ~Transaction() { if (!committed_) sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr); }
+    explicit Transaction(Queries db, std::function<void()> admission = {})
+        : db_(db), admission_(std::move(admission)) { Statement(db_, "BEGIN IMMEDIATE").done(); }
+    ~Transaction() { if (!committed_) sqlite3_exec(db_.db, "ROLLBACK", nullptr, nullptr, nullptr); }
     void commit() {
         if (admission_) admission_();
-        exec(db_, "COMMIT");
+        Statement(db_, "COMMIT").done();
         committed_ = true;
     }
 private:
-    sqlite3* db_;
+    Queries db_;
     std::function<void()> admission_;
     bool committed_ = false;
 };
 
-std::uint64_t scalar(sqlite3* db, const char* sql) {
+std::uint64_t scalar(Queries db, const char* sql) {
     Statement q(db, sql);
     if (!q.row()) database_error();
     return q.integer(0);
@@ -127,19 +178,27 @@ bool has_column(sqlite3* database, const char* table, const char* column) {
     return false;
 }
 
-std::string report_integrity(sqlite3* database, std::uint64_t cursor,
-                             const std::string& payload, const std::string& previous_hash) {
+std::string report_integrity(Queries database, std::uint64_t cursor,
+                             const std::string& payload, const std::string& previous_hash,
+                             const RecordedInput* replay = nullptr) {
     Statement metadata(database, "SELECT identity FROM metadata WHERE singleton=1");
     if (!metadata.row()) database_error();
     auto material = Json::object({{"schema_version", Json::string("pineforge-ledger-report-integrity/v1")},
         {"deployment", Json::string(metadata.text(0))}, {"cursor", Json::number(std::to_string(cursor))},
         {"previous_hash", Json::string(previous_hash)}, {"report", Json::string(payload)}});
     if (cursor) {
-        Statement input(database, "SELECT canonical_json,state_hash FROM inputs WHERE input_index=?");
-        input.bind(1, cursor - 1);
-        if (!input.row()) throw std::runtime_error("native ledger report integrity mismatch");
-        material.members["input"] = Json::string(input.text(0));
-        material.members["state_hash"] = Json::string(input.text(1));
+        if (replay) {
+            material.members["input"] = Json::string(replay->canonical_json);
+            material.members["state_hash"] = Json::string(replay->state_hash);
+        } else {
+            Statement input(database, "SELECT canonical_json,state_hash FROM inputs WHERE input_index=?");
+            input.bind(1, cursor - 1);
+            if (!input.row()) throw std::runtime_error("native ledger report integrity mismatch");
+            material.members["input"] = Json::string(input.text(0));
+            material.members["state_hash"] = Json::string(input.text(1));
+        }
+        // The integrity witness also checks positions and missing routes, which
+        // the runner's list of routed events alone cannot establish.
         Json actions;
         actions.kind = Json::Kind::Array;
         Statement events(database, "SELECT e.ordinal,e.input_position,e.event_id,e.payload,r.target_id,r.delivery_id "
@@ -157,14 +216,15 @@ std::string report_integrity(sqlite3* database, std::uint64_t cursor,
     return sha256_hex(material.dump());
 }
 
-void verify_report_integrity(sqlite3* database, std::uint64_t cursor, const std::string& payload) {
+void verify_report_integrity(Queries database, std::uint64_t cursor, const std::string& payload,
+                             const RecordedInput* replay = nullptr) {
     std::string previous_hash;
     if (cursor) {
         Statement previous(database, "SELECT digest FROM report_integrity WHERE input_cursor=?");
         previous.bind(1, cursor - 1);
         if (previous.row()) previous_hash = previous.text(0);
     }
-    const auto digest = report_integrity(database, cursor, payload, previous_hash);
+    const auto digest = report_integrity(database, cursor, payload, previous_hash, replay);
     Statement stored(database, "SELECT digest FROM report_integrity WHERE input_cursor=?");
     stored.bind(1, cursor);
     if (stored.row()) {
@@ -183,7 +243,70 @@ struct CheckpointRow {
     std::string payload;
 };
 
-std::optional<std::string> stored_report_digest(sqlite3* database, std::uint64_t cursor) {
+constexpr std::uint64_t max_json_frame_bytes = 1024 * 1024;
+
+using ReportBlob = std::unique_ptr<sqlite3_blob, int (*)(sqlite3_blob*)>;
+
+ReportBlob open_report_blob(sqlite3* database, const char* table, std::uint64_t cursor,
+                            bool writable = false) {
+    sqlite3_blob* raw = nullptr;
+    const auto opened = sqlite3_blob_open(database, "main", table, "payload",
+        static_cast<sqlite3_int64>(cursor), writable ? 1 : 0, &raw);
+    ReportBlob blob(raw, sqlite3_blob_close);
+    if (opened != SQLITE_OK) database_error(opened);
+    return blob;
+}
+
+// sqlite3_blob_read works for both the original TEXT rows and streamed BLOBs.
+class BlobReader {
+public:
+    explicit BlobReader(sqlite3_blob* blob) : blob_(blob), size_(sqlite3_blob_bytes(blob)) {}
+    std::string_view next() {
+        if (offset_ == size_) return {};
+        const int count = std::min<int>(size_ - offset_, sizeof buffer_);
+        const int rc = sqlite3_blob_read(blob_, buffer_, count, offset_);
+        if (rc != SQLITE_OK) database_error(rc);
+        offset_ += count;
+        return {buffer_, static_cast<std::size_t>(count)};
+    }
+    void copy_to(ReportByteSink& sink) {
+        while (offset_ < size_) sink.write(next());
+    }
+private:
+    sqlite3_blob* blob_;
+    int size_, offset_ = 0;
+    char buffer_[65536];
+};
+
+// The small tree fold keeps its original behavior. A large first row or
+// checkpoint moves the growing arrays to the same spools as the live report.
+struct ReportDocument {
+    Json tree;
+    std::unique_ptr<SpooledReportDocument> spooled;
+    std::optional<Json> first_envelope;
+
+    Json& fields() { return spooled ? spooled->scalars() : tree; }
+    void spool(sqlite3* database) {
+        const auto path = std::filesystem::path(sqlite3_db_filename(database, "main"));
+        spooled = std::make_unique<SpooledReportDocument>(path.parent_path().string());
+    }
+    void refresh(const std::string& timezone) {
+        if (spooled) refresh_report_ratios(*spooled, timezone);
+        else refresh_report_ratios(tree, timezone);
+    }
+    std::string text(std::string_view before = {}, std::string_view after = {}) const {
+        if (!spooled && before.empty() && after.empty()) return tree.dump();
+        ReportStringSink result;
+        if (spooled) result.text.reserve(before.size() + spooled->serialized_bytes() + after.size());
+        result.write(before);
+        if (spooled) spooled->write(result);
+        else result.write(tree.dump());
+        result.write(after);
+        return std::move(result.text);
+    }
+};
+
+std::optional<std::string> stored_report_digest(Queries database, std::uint64_t cursor) {
     Statement query(database, "SELECT digest FROM report_integrity WHERE input_cursor=?");
     query.bind(1, cursor);
     return query.row() ? std::optional<std::string>(query.text(0)) : std::nullopt;
@@ -192,39 +315,61 @@ std::optional<std::string> stored_report_digest(sqlite3* database, std::uint64_t
 std::optional<CheckpointRow> nearest_checkpoint(sqlite3* database, std::uint64_t target,
                                                 ReportReadStats* stats) {
     Statement query(database,
-        "SELECT input_cursor,report_integrity_digest,previous_integrity_digest,payload_hash,payload "
+        "SELECT input_cursor,report_integrity_digest,previous_integrity_digest,payload_hash "
         "FROM report_checkpoints WHERE input_cursor<=? ORDER BY input_cursor DESC LIMIT 1");
     query.bind(1, target);
     if (!query.row()) return std::nullopt;
     if (stats) ++stats->checkpoint_rows;
-    return CheckpointRow{query.integer(0), query.text(1), query.text(2), query.text(3), query.text(4)};
+    return CheckpointRow{query.integer(0), query.text(1), query.text(2), query.text(3), {}};
 }
 
 std::optional<CheckpointRow> checkpoint_at(sqlite3* database, std::uint64_t cursor) {
     Statement query(database,
-        "SELECT input_cursor,report_integrity_digest,previous_integrity_digest,payload_hash,payload "
+        "SELECT input_cursor,report_integrity_digest,previous_integrity_digest,payload_hash "
         "FROM report_checkpoints WHERE input_cursor=?");
     query.bind(1, cursor);
     if (!query.row()) return std::nullopt;
-    return CheckpointRow{query.integer(0), query.text(1), query.text(2), query.text(3), query.text(4)};
+    return CheckpointRow{query.integer(0), query.text(1), query.text(2), query.text(3), {}};
 }
 
-Json verify_checkpoint(sqlite3* database, const CheckpointRow& checkpoint,
-                       ReportReadStats* stats = nullptr) {
+bool matches_blob(sqlite3_blob* blob, const ReportPayloadSource& source);
+
+ReportDocument verify_checkpoint(sqlite3* database, const CheckpointRow& checkpoint,
+                                 ReportReadStats* stats, bool retain,
+                                 const ReportPayloadSource& replay = {}) {
     if (!checkpoint.cursor)
         throw CheckpointFailure(CheckpointFailureCode::invalid_payload, checkpoint.cursor,
                                 "native ledger report checkpoint has an invalid cursor");
-    if (sha256_hex(checkpoint.payload) != checkpoint.payload_hash)
+    auto blob = open_report_blob(database, "report_checkpoints", checkpoint.cursor);
+    const auto size = static_cast<std::size_t>(sqlite3_blob_bytes(blob.get()));
+    const bool large = size > max_json_frame_bytes;
+    std::string bytes;
+    Sha256 hash;
+    if (large) {
+        BlobReader reader(blob.get());
+        for (auto chunk = reader.next(); !chunk.empty(); chunk = reader.next()) hash.update(chunk);
+    } else {
+        bytes.resize(size);
+        if (const int rc = sqlite3_blob_read(blob.get(), bytes.data(), static_cast<int>(size), 0);
+            rc != SQLITE_OK) database_error(rc);
+        hash.update(bytes);
+    }
+    if (hash.hex() != checkpoint.payload_hash)
         throw CheckpointFailure(CheckpointFailureCode::payload_hash_mismatch, checkpoint.cursor,
                                 "native ledger report checkpoint payload hash mismatch");
-    Json document;
+    ReportDocument document;
     try {
-        document = parse_json(checkpoint.payload);
+        if (large) {
+            if (retain) document.spool(database);
+            BlobReader reader(blob.get());
+            document.fields() = StoredReportReader([&] { return reader.next(); })
+                .read(document.spooled.get(), false);
+        } else document.tree = parse_json(bytes);
     } catch (const std::exception&) {
         throw CheckpointFailure(CheckpointFailureCode::invalid_payload, checkpoint.cursor,
                                 "native ledger report checkpoint payload is invalid");
     }
-    if (document.kind != Json::Kind::Object)
+    if (document.fields().kind != Json::Kind::Object)
         throw CheckpointFailure(CheckpointFailureCode::invalid_payload, checkpoint.cursor,
                                 "native ledger report checkpoint payload is not an object");
 
@@ -263,36 +408,104 @@ Json verify_checkpoint(sqlite3* database, const CheckpointRow& checkpoint,
     if (expected != checkpoint.integrity_digest)
         throw CheckpointFailure(CheckpointFailureCode::integrity_mismatch, checkpoint.cursor,
                                 "native ledger report checkpoint integrity chain mismatch");
+    if (replay) {
+        // Existing small checkpoints compare their parsed, canonical text.
+        // The large writer already emits that text in order.
+        if (large) {
+            if (!matches_blob(blob.get(), replay))
+                throw std::runtime_error("native replay report checkpoint mismatch");
+        } else {
+            ReportStringSink sink;
+            replay(sink);
+            if (document.tree.dump() != sink.text)
+                throw std::runtime_error("native replay report checkpoint mismatch");
+        }
+    }
     return document;
 }
 
-void apply_report_snapshot(Json& document, const std::string& bytes) {
+void apply_report_snapshot(ReportDocument& document, const std::string& bytes) {
     auto payload = parse_json(bytes);
     if (payload.members.count("schema_version") &&
         (payload.at("schema_version").text() == "pineforge-native-report-delta/v1" ||
-         payload.at("schema_version").text() == "pineforge-native-report-delta/v2"))
-        apply_report_delta(document, payload);
-    else
-        document = std::move(payload);
+         payload.at("schema_version").text() == "pineforge-native-report-delta/v2")) {
+        if (document.spooled) document.spooled->apply(payload);
+        else apply_report_delta(document.tree, payload);
+    } else if (document.spooled) document.spooled->assign(std::move(payload));
+    else document.tree = std::move(payload);
 }
 
-Json read_full_report(sqlite3* database, std::uint64_t target, ReportReadStats* stats) {
+std::uint64_t first_report_bytes(sqlite3* database);
+std::string first_report_integrity(sqlite3* database, const ReportPayloadSource& report);
+
+// The first delta has no earlier items to replace. The reader already appended
+// its items to the spools. Validate the patch headers, then merge just the
+// scalar fields with the same ratio and schema checks as a small delta.
+void read_large_first_report(ReportDocument& document, sqlite3_blob* blob, bool keep_envelope) {
+    BlobReader reader(blob);
+    auto payload = StoredReportReader([&] { return reader.next(); }).read(document.spooled.get(), true);
+    const auto* schema = payload.find("schema_version");
+    if (schema && (schema->text() == "pineforge-native-report-delta/v1" ||
+                   schema->text() == "pineforge-native-report-delta/v2")) {
+        auto& fields = document.fields();
+        const bool v2 = apply_report_delta_fields(fields, payload);
+        for (const auto& [name, patch] : payload.at("arrays").members) {
+            check_report_array_patch(v2, name, patch);
+            if (patch.at("offset").integer<std::size_t>() != 0 ||
+                patch.at("items").kind != Json::Kind::Array)
+                throw std::runtime_error("invalid cumulative report delta offset");
+            auto& owner = name == "closed_trades" ? fields : fields.members["report"];
+            owner.kind = Json::Kind::Object;
+            owner.members.erase(name);
+        }
+        if (keep_envelope) document.first_envelope = std::move(payload);
+    } else {
+        if (keep_envelope) {
+            document.first_envelope = Json::object({});
+            if (schema) document.first_envelope->members["schema_version"] = *schema;
+        }
+        document.fields() = std::move(payload);
+    }
+}
+
+ReportDocument read_full_report(sqlite3* database, std::uint64_t target, ReportReadStats* stats,
+                                const std::string* spool_directory = nullptr) {
+    StatementPool statements;
+    const Queries queries(database, &statements);
     const auto committed = scalar(database, "SELECT COALESCE(MAX(input_index)+1,0) FROM inputs");
-    Json document;
+    ReportDocument document;
+    const bool large_first = first_report_bytes(database) > max_json_frame_bytes;
+    if (spool_directory)
+        document.spooled = std::make_unique<SpooledReportDocument>(*spool_directory);
+    else if (large_first) document.spool(database);
     bool found = false;
     std::uint64_t expected_cursor = 0;
     std::string previous_hash;
-    Statement report(database,
-        "SELECT input_cursor,payload FROM report_snapshots ORDER BY input_cursor");
+    // Selecting the column would materialize even a value we never access.
+    Statement report(database, large_first
+        ? "SELECT input_cursor,CASE WHEN input_cursor<>0 THEN payload END "
+          "FROM report_snapshots ORDER BY input_cursor"
+        : "SELECT input_cursor,payload FROM report_snapshots ORDER BY input_cursor");
     while (report.row()) {
         const auto cursor = report.integer(0);
         if (cursor != expected_cursor++)
             throw std::runtime_error("cumulative report delta hole");
-        const auto bytes = report.text(1);
-        const auto stored = stored_report_digest(database, cursor);
+        const auto stored = stored_report_digest(queries, cursor);
         if (!stored)
             throw std::runtime_error("resume this ledger with run before exporting reports");
-        const auto digest = report_integrity(database, cursor, bytes, previous_hash);
+        if (!cursor && large_first) {
+            const auto blob = open_report_blob(database, "report_snapshots", 0);
+            previous_hash = first_report_integrity(database, [&](ReportByteSink& sink) {
+                BlobReader(blob.get()).copy_to(sink);
+            });
+            if (*stored != previous_hash) throw std::runtime_error("native ledger report integrity mismatch");
+            if (stats) ++stats->delta_rows;
+            read_large_first_report(document, blob.get(), target == 0);
+            found = target == 0;
+            continue;
+        }
+        const auto bytes = report.text(1);
+        const auto digest = report_integrity(queries, cursor, bytes, previous_hash);
         if (*stored != digest) throw std::runtime_error("native ledger report integrity mismatch");
         previous_hash = digest;
         if (stats) ++stats->delta_rows;
@@ -307,9 +520,11 @@ Json read_full_report(sqlite3* database, std::uint64_t target, ReportReadStats* 
     return document;
 }
 
-Json read_checkpointed_report(sqlite3* database, std::uint64_t target,
-                              const CheckpointRow& checkpoint, ReportReadStats* stats) {
-    auto document = verify_checkpoint(database, checkpoint, stats);
+ReportDocument read_checkpointed_report(sqlite3* database, std::uint64_t target,
+                                       const CheckpointRow& checkpoint, ReportReadStats* stats) {
+    StatementPool statements;
+    const Queries queries(database, &statements);
+    auto document = verify_checkpoint(database, checkpoint, stats, true);
     std::string previous_hash = checkpoint.integrity_digest;
     std::uint64_t expected_cursor = checkpoint.cursor + 1;
     Statement report(database,
@@ -322,10 +537,10 @@ Json read_checkpointed_report(sqlite3* database, std::uint64_t target,
         if (cursor != expected_cursor++)
             throw std::runtime_error("cumulative report delta hole");
         const auto bytes = report.text(1);
-        const auto stored = stored_report_digest(database, cursor);
+        const auto stored = stored_report_digest(queries, cursor);
         if (!stored)
             throw std::runtime_error("resume this ledger with run before exporting reports");
-        const auto digest = report_integrity(database, cursor, bytes, previous_hash);
+        const auto digest = report_integrity(queries, cursor, bytes, previous_hash);
         if (*stored != digest) throw std::runtime_error("native ledger report integrity mismatch");
         apply_report_snapshot(document, bytes);
         previous_hash = digest;
@@ -336,8 +551,8 @@ Json read_checkpointed_report(sqlite3* database, std::uint64_t target,
     return document;
 }
 
-Json read_report_document(sqlite3* database, std::uint64_t target, bool use_checkpoints,
-                          bool checkpoints_available, ReportReadStats* stats) {
+ReportDocument read_report_document(sqlite3* database, std::uint64_t target, bool use_checkpoints,
+                                    bool checkpoints_available, ReportReadStats* stats) {
     if (use_checkpoints && checkpoints_available) {
         if (const auto checkpoint = nearest_checkpoint(database, target, stats))
             return read_checkpointed_report(database, target, *checkpoint, stats);
@@ -351,57 +566,8 @@ bool report_checkpoint_boundary(std::uint64_t cursor, std::uint64_t interval) {
     return (multiple & (multiple - 1)) == 0;
 }
 
-// The largest text parse_json accepts. A checkpoint payload above it is still
-// written (no reader may assume a cap), but no reader can parse it back.
-constexpr std::uint64_t max_json_frame_bytes = 1024 * 1024;
-// Up to this cursor a checkpoint is folded as a tree, as it always was, unless
-// the run streams large checkpoints (--native-event-retention window). Above it
-// the fold spools its arrays, so its memory does not grow with the cursor.
+// A small first report can use the tree fold up to this boundary.
 constexpr std::uint64_t max_tree_fold_cursor = 512;
-
-void apply_report_snapshot(SpooledReportDocument& document, const std::string& bytes) {
-    auto payload = parse_json(bytes);
-    if (payload.members.count("schema_version") &&
-        (payload.at("schema_version").text() == "pineforge-native-report-delta/v1" ||
-         payload.at("schema_version").text() == "pineforge-native-report-delta/v2"))
-        document.apply(payload);
-    else
-        document.assign(std::move(payload));
-}
-
-// read_full_report into a spooled document: every row from cursor 0, each one
-// checked against the integrity chain. The process keeps the scalar members
-// and one row; settled array items go to anonymous files in `directory`.
-std::unique_ptr<SpooledReportDocument> fold_full_report(
-        sqlite3* database, std::uint64_t target, const std::string& directory) {
-    const auto committed = scalar(database, "SELECT COALESCE(MAX(input_index)+1,0) FROM inputs");
-    auto document = std::make_unique<SpooledReportDocument>(directory);
-    bool found = false;
-    std::uint64_t expected_cursor = 0;
-    std::string previous_hash;
-    Statement report(database,
-        "SELECT input_cursor,payload FROM report_snapshots ORDER BY input_cursor");
-    while (report.row()) {
-        const auto cursor = report.integer(0);
-        if (cursor != expected_cursor++)
-            throw std::runtime_error("cumulative report delta hole");
-        const auto bytes = report.text(1);
-        const auto stored = stored_report_digest(database, cursor);
-        if (!stored)
-            throw std::runtime_error("resume this ledger with run before exporting reports");
-        const auto digest = report_integrity(database, cursor, bytes, previous_hash);
-        if (*stored != digest) throw std::runtime_error("native ledger report integrity mismatch");
-        previous_hash = digest;
-        if (cursor > target) continue;
-        apply_report_snapshot(*document, bytes);
-        found = cursor == target;
-    }
-    if (expected_cursor != committed + 1)
-        throw std::runtime_error("cumulative report delta hole");
-    if (!found)
-        throw std::runtime_error("no cumulative report at requested input cursor");
-    return document;
-}
 
 class DigestSink final : public ReportByteSink {
 public:
@@ -418,15 +584,12 @@ struct PreparedCheckpoint {
     std::unique_ptr<SpooledReportDocument> document;
 };
 
-std::uint64_t first_report_bytes(sqlite3* database); // beside open_first_report
-
 PreparedCheckpoint prepare_report_checkpoint(sqlite3* database, std::uint64_t cursor,
                                              const std::string& spool_directory,
                                              bool stream_large) {
-    // Every fold begins at the first report, and no reader parses one above the
-    // JSON frame: give the parser's answer before a fold loads the whole text.
-    if (first_report_bytes(database) > max_json_frame_bytes)
-        throw std::runtime_error("JSON frame exceeds 1 MiB");
+    // A large first row previously prevented any checkpoint. Stream these new
+    // checkpoints even in the default mode, preserving existing TEXT writers.
+    stream_large = stream_large || first_report_bytes(database) > max_json_frame_bytes;
     const auto digest = stored_report_digest(database, cursor);
     if (!digest) throw std::runtime_error("native ledger report checkpoint lacks its integrity digest");
     std::optional<std::string> previous;
@@ -440,19 +603,19 @@ PreparedCheckpoint prepare_report_checkpoint(sqlite3* database, std::uint64_t cu
     // may exceed the JSON frame at any cursor, and the tree would hold all of it
     // (and its serialized copy) in memory. The fold below writes the same bytes.
     if (cursor <= max_tree_fold_cursor && !stream_large) {
-        Json document;
+        ReportDocument document;
         try {
             document = read_report_document(database, cursor, true, true, nullptr);
         } catch (const CheckpointFailure&) {
             document = read_report_document(database, cursor, false, false, nullptr);
         }
-        payload = document.dump();
+        payload = document.text();
         if (payload.empty())
             throw std::runtime_error("native ledger report checkpoint payload is empty");
         payload_hash = sha256_hex(payload);
         prepared.payload_bytes = payload.size();
     } else {
-        auto document = fold_full_report(database, cursor, spool_directory);
+        auto document = read_full_report(database, cursor, nullptr, &spool_directory).spooled;
         prepared.payload_bytes = document->serialized_bytes();
         // Without stream_large every payload is one string, stored as TEXT
         // (as in 1.13.0); with it a payload above the JSON frame is streamed.
@@ -526,45 +689,18 @@ void write_report_checkpoint(sqlite3* database, const PreparedCheckpoint& prepar
         insert.bind(5, prepared.payload_bytes);
         insert.done();
     }
-    sqlite3_blob* raw = nullptr;
-    const auto opened = sqlite3_blob_open(database, "main", "report_checkpoints", "payload",
-        static_cast<sqlite3_int64>(checkpoint.cursor), 1, &raw);
-    std::unique_ptr<sqlite3_blob, int (*)(sqlite3_blob*)> blob(raw, sqlite3_blob_close);
-    if (opened != SQLITE_OK) database_error();
-    CheckpointBlobSink sink(raw);
+    const auto blob = open_report_blob(database, "report_checkpoints", checkpoint.cursor, true);
+    CheckpointBlobSink sink(blob.get());
     prepared.document->write(sink);
     if (sink.written() != prepared.payload_bytes) database_error();
 }
 
-// The byte length of a stored checkpoint payload, read from its row header:
-// the payload itself is not loaded. Zero when the row or its value is absent.
-std::uint64_t checkpoint_payload_bytes(sqlite3* database, std::uint64_t cursor) {
-    sqlite3_blob* raw = nullptr;
-    const auto opened = sqlite3_blob_open(database, "main", "report_checkpoints", "payload",
-        static_cast<sqlite3_int64>(cursor), 0, &raw);
-    std::unique_ptr<sqlite3_blob, int (*)(sqlite3_blob*)> blob(raw, sqlite3_blob_close);
-    if (opened != SQLITE_OK) return 0;
-    const auto bytes = sqlite3_blob_bytes(raw);
-    return bytes > 0 ? static_cast<std::uint64_t>(bytes) : 0;
-}
-
-// sha256_hex of a stored checkpoint payload, read in fixed pieces.
-std::string checkpoint_payload_hash(sqlite3* database, std::uint64_t cursor) {
-    sqlite3_blob* raw = nullptr;
-    const auto opened = sqlite3_blob_open(database, "main", "report_checkpoints", "payload",
-        static_cast<sqlite3_int64>(cursor), 0, &raw);
-    std::unique_ptr<sqlite3_blob, int (*)(sqlite3_blob*)> blob(raw, sqlite3_blob_close);
-    if (opened != SQLITE_OK) database_error(opened);
-    Sha256 digest;
-    char buffer[65536];
-    const auto total = sqlite3_blob_bytes(raw);
-    for (int offset = 0; offset < total;) {
-        const auto chunk = std::min<int>(total - offset, static_cast<int>(sizeof buffer));
-        if (const int rc = sqlite3_blob_read(raw, buffer, chunk, offset); rc != SQLITE_OK) database_error(rc);
-        digest.update(std::string_view(buffer, static_cast<std::size_t>(chunk)));
-        offset += chunk;
-    }
-    return digest.hex();
+Json report_envelope(sqlite3* database, std::uint64_t target, ReportDocument& document) {
+    if (document.first_envelope) return std::move(*document.first_envelope);
+    Statement snapshot(database, "SELECT payload FROM report_snapshots WHERE input_cursor=?");
+    snapshot.bind(1, target);
+    if (!snapshot.row()) database_error();
+    return parse_json(snapshot.text(0));
 }
 
 std::string export_report(sqlite3* database, std::optional<std::uint64_t> cursor,
@@ -585,21 +721,18 @@ std::string export_report(sqlite3* database, std::optional<std::uint64_t> cursor
     if (stats) *stats = {};
     auto document = read_report_document(database, target, use_checkpoints && target <= committed,
                                          checkpoints_available, stats);
-    if (document.find("ratios_as_of_input")) {
-        refresh_report_ratios(document, document.at("ratio_context").at("chart_timezone").text());
-        document.members["ratios_as_of_input"] = Json::number(std::to_string(target));
+    if (document.fields().find("ratios_as_of_input")) {
+        document.refresh(document.fields().at("ratio_context").at("chart_timezone").text());
+        document.fields().members["ratios_as_of_input"] = Json::number(std::to_string(target));
     } else {
-        Statement snapshot(database, "SELECT payload FROM report_snapshots WHERE input_cursor=?");
-        snapshot.bind(1, target);
-        if (!snapshot.row()) database_error();
-        const auto payload = parse_json(snapshot.text(0));
+        const auto payload = report_envelope(database, target, document);
         const auto* schema = payload.find("schema_version");
         if (schema && schema->text() == "pineforge-native-report-delta/v2")
             if (const auto& ratios = report_v2_ratios(payload, target);
                 ratios.at("as_of_input").integer<std::uint64_t>() != target)
-                refresh_report_ratios(document, ratios.at("chart_timezone").text());
+                document.refresh(ratios.at("chart_timezone").text());
     }
-    return document.dump();
+    return document.text();
 }
 
 std::uint64_t commit_time() {
@@ -913,28 +1046,20 @@ void validate_ledger_budget(bool service_enabled, std::uint64_t limit, bool unbo
 }
 #endif
 
-void refuse_legacy_ledger(const std::string& path, const std::string& legacy_identity) {
-    if (!std::filesystem::exists(path))
-        return;
-    sqlite3* database = nullptr;
-    const auto opened = sqlite3_open_v2(path.c_str(), &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nullptr);
-    struct CloseDatabase {
-        sqlite3* database;
-        ~CloseDatabase() { if (database) sqlite3_close_v2(database); }
-    } close_database{database};
-    if (opened != SQLITE_OK)
-        throw std::runtime_error("existing ledger cannot be inspected");
-    sqlite3_busy_timeout(database, lock_wait_ms);
-    Statement tables(database, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='metadata'");
-    if (!tables.row() || tables.integer(0) != 1)
-        return;
-    Statement identity(database, "SELECT identity FROM metadata WHERE singleton=1");
-    if (identity.row() && identity.text(0) == legacy_identity)
-        throw std::runtime_error("legacy input-tf 1 < script-tf ledger cannot resume with chart delivery; redeploy with chart-timeframe warmup/feed and a new ledger");
-}
-
 struct Ledger::Impl {
     sqlite3* db = nullptr;
+    mutable StatementPool statements;
+    Queries queries() const { return {db, &statements}; }
+    std::weak_ptr<const RecordedInput> replay;
+    std::optional<unsigned> replay_version;
+    // BEGIN IMMEDIATE refreshes the pager's view of commits on other
+    // connections. The pager also counts this connection's own writes.
+    std::optional<unsigned> data_version() const {
+        unsigned version = 0;
+        if (sqlite3_file_control(db, "main", SQLITE_FCNTL_DATA_VERSION, &version) != SQLITE_OK)
+            return std::nullopt;
+        return version;
+    }
     int lock_fd = -1;
     int database_fd = -1;
     std::string path;
@@ -955,6 +1080,7 @@ struct Ledger::Impl {
     mutable std::exception_ptr budget_failure;
     mutable std::recursive_mutex mutex;
     ~Impl() {
+        statements.clear();
         if (db) sqlite3_close_v2(db);
         if (database_fd >= 0) close(database_fd);
         if (lock_fd >= 0) close(lock_fd);
@@ -1064,7 +1190,7 @@ struct Ledger::Impl {
                                                std::uint64_t reserved_limit = 0) const {
         if (budget_failure) std::rethrow_exception(budget_failure);
         if (!max_bytes) return {};
-        const auto prior_pages = scalar(db, "PRAGMA page_count");
+        const auto prior_pages = scalar(queries(), "PRAGMA page_count");
         return [this, extra_payload_bytes, prior_pages, reserved_limit] {
             admit(extra_payload_bytes, prior_pages, reserved_limit);
         };
@@ -1075,7 +1201,7 @@ struct Ledger::Impl {
             std::uint64_t& reserved_limit) const {
         if (budget_failure) std::rethrow_exception(budget_failure);
         if (!max_bytes) return {};
-        const auto prior_pages = scalar(db, "PRAGMA page_count");
+        const auto prior_pages = scalar(queries(), "PRAGMA page_count");
         return [this, extra_payload_bytes = std::move(extra_payload_bytes),
                 prior_pages, &reserved_limit] {
             reserved_limit = admit(extra_payload_bytes(), prior_pages);
@@ -1089,10 +1215,10 @@ struct Ledger::Impl {
         const auto wal = file_bytes(path + "-wal");
         const auto shm = file_bytes(path + "-shm");
         const auto used = saturated_add(main, saturated_add(wal, shm));
-        const auto page = scalar(db, "PRAGMA page_size");
-        const auto pages = scalar(db, "PRAGMA page_count");
+        const auto page = scalar(queries(), "PRAGMA page_size");
+        const auto pages = scalar(queries(), "PRAGMA page_count");
         auto dirty = pages;
-        const auto auto_vacuum = scalar(db, "PRAGMA auto_vacuum");
+        const auto auto_vacuum = scalar(queries(), "PRAGMA auto_vacuum");
         // This only evicts clean, unpinned pages; unlike cacheflush it never
         // writes dirty pages or changes the WAL reader mark. The underlying
         // cache implementation still owns every page buffer and its metadata.
@@ -1249,7 +1375,7 @@ Ledger::Ledger(const std::string& path, const std::string& deployment_identity,
     {
         Statement q(impl_->db, "SELECT schema_version,identity FROM metadata WHERE singleton=1");
         if (!q.row() || q.integer(0) != 1 || q.text(1) != deployment_identity)
-            throw std::runtime_error("native ledger deployment identity or schema mismatch (including webhook routing); reconcile the old deployment and redeploy with a new ledger");
+            throw std::runtime_error("native ledger deployment identity or schema mismatch (including webhook routing, and one-minute input under a coarser chart); reconcile the old deployment and redeploy with a new ledger");
         if (q.row() || scalar(impl_->db, "SELECT COUNT(*) FROM metadata") != 1) database_error();
     }
     exec(impl_->db,
@@ -1340,30 +1466,42 @@ void Ledger::set_byte_budget(std::uint64_t max_bytes) {
 
 std::uint64_t Ledger::input_count() const {
     std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
-    return scalar(impl_->db, "SELECT COALESCE(MAX(input_index)+1,0) FROM inputs");
+    return scalar(impl_->queries(), "SELECT COALESCE(MAX(input_index)+1,0) FROM inputs");
 }
 
 std::uint64_t Ledger::report_cursor() const {
     std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
-    return scalar(impl_->db, "SELECT COALESCE(MAX(input_cursor),0) FROM report_snapshots");
+    return scalar(impl_->queries(), "SELECT COALESCE(MAX(input_cursor),0) FROM report_snapshots");
 }
 
 std::optional<RecordedInput> Ledger::input(std::uint64_t index) const {
     std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
-    Statement q(impl_->db, "SELECT canonical_json,state_hash FROM inputs WHERE input_index=?");
+    const auto queries = impl_->queries();
+    Statement q(queries, "SELECT canonical_json,state_hash FROM inputs WHERE input_index=?");
     q.bind(1, index);
     if (!q.row()) return std::nullopt;
     RecordedInput result;
     result.index = index;
     result.canonical_json = q.text(0);
     result.state_hash = q.text(1);
-    Statement report(impl_->db, "SELECT payload FROM report_snapshots WHERE input_cursor=?");
+    Statement report(queries, "SELECT payload FROM report_snapshots WHERE input_cursor=?");
     report.bind(1, index + 1);
     if (report.row()) result.report_json = report.text(0);
-    Statement e(impl_->db, "SELECT e.ordinal,e.event_id,e.payload,e.attempts,r.target_id,r.delivery_id FROM events e "
+    Statement e(queries, "SELECT e.ordinal,e.event_id,e.payload,e.attempts,r.target_id,r.delivery_id FROM events e "
                            "JOIN event_routes r ON r.ordinal=e.ordinal WHERE input_index=? ORDER BY input_position");
     e.bind(1, index);
     while (e.row()) result.events.push_back(read_routed_event(e));
+    return result;
+}
+
+std::shared_ptr<const RecordedInput> Ledger::replay_input(std::uint64_t index) const {
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    const auto version = impl_->data_version();
+    auto row = input(index);
+    if (!row) return {};
+    auto result = std::make_shared<const RecordedInput>(std::move(*row));
+    impl_->replay = result;
+    impl_->replay_version = version;
     return result;
 }
 
@@ -1441,31 +1579,48 @@ void Ledger::verify_report(std::uint64_t cursor, const std::string& report_json,
     std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
     if (report_json.empty() || cursor > input_count())
         throw std::runtime_error("invalid cumulative report cursor");
+    const auto queries = impl_->queries();
     std::function<void()> reservation;
     {
-        Statement missing(impl_->db, "SELECT NOT EXISTS(SELECT 1 FROM report_snapshots WHERE input_cursor=?) "
+        Statement missing(queries, "SELECT NOT EXISTS(SELECT 1 FROM report_snapshots WHERE input_cursor=?) "
             "OR NOT EXISTS(SELECT 1 FROM report_integrity WHERE input_cursor=?)");
         missing.bind(1, cursor); missing.bind(2, cursor);
         if (!missing.row()) database_error();
         if (missing.integer(0)) reservation = impl_->reserve();
     }
-    Transaction transaction(impl_->db, std::move(reservation));
-    Statement previous(impl_->db, "SELECT payload FROM report_snapshots WHERE input_cursor=?");
-    previous.bind(1, cursor);
-    auto stored_payload = report_json;
-    if (previous.row()) {
-        stored_payload = previous.text(0);
-        if (previous.text(0) != report_json) {
-            const auto old = parse_json(previous.text(0));
-            if (!legacy_report || !old.members.count("schema_version") ||
-                old.at("schema_version").text() != "pineforge-native-report/v1" ||
-                previous.text(0) != legacy_report()) throw std::runtime_error("native replay report mismatch");
-        }
+    const bool budgeted_write = static_cast<bool>(reservation);
+    Transaction transaction(queries, std::move(reservation));
+    // Only reuse a completed read in this transaction if its snapshot is
+    // still current. Missing rows and budgeted backfills take the original
+    // path, including the read cursor held through admission.
+    auto replay = impl_->replay.lock();
+    if (replay && (replay->index + 1 != cursor || replay->report_json.empty() ||
+                   !impl_->replay_version || impl_->data_version() != impl_->replay_version ||
+                   budgeted_write))
+        replay.reset();
+    std::optional<Statement> previous;
+    std::string fetched;
+    const std::string* stored = &report_json;
+    if (replay) {
+        stored = &replay->report_json;
     } else {
-        Statement insert(impl_->db, "INSERT INTO report_snapshots VALUES(?,?)");
-        insert.bind(1, cursor); insert.bind(2, report_json); insert.done();
+        previous.emplace(queries, "SELECT payload FROM report_snapshots WHERE input_cursor=?");
+        previous->bind(1, cursor);
+        if (previous->row()) {
+            fetched = previous->text(0);
+            stored = &fetched;
+        } else {
+            Statement insert(queries, "INSERT INTO report_snapshots VALUES(?,?)");
+            insert.bind(1, cursor); insert.bind(2, report_json); insert.done();
+        }
     }
-    verify_report_integrity(impl_->db, cursor, stored_payload);
+    if (*stored != report_json) {
+        const auto old = parse_json(*stored);
+        if (!legacy_report || !old.members.count("schema_version") ||
+            old.at("schema_version").text() != "pineforge-native-report/v1" ||
+            *stored != legacy_report()) throw std::runtime_error("native replay report mismatch");
+    }
+    verify_report_integrity(queries, cursor, *stored, replay.get());
     transaction.commit();
 }
 
@@ -1474,43 +1629,29 @@ std::optional<std::uint64_t> Ledger::verified_report_checkpoint(std::uint64_t ta
     if (scalar(impl_->db,
                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='report_checkpoints'") != 1)
         return std::nullopt;
-    {
-        // A payload above the JSON frame can only fail verify_checkpoint, at
-        // its hash or at its parse. Reach the same refusal without loading it.
-        Statement nearest(impl_->db,
-            "SELECT input_cursor,payload_hash FROM report_checkpoints WHERE input_cursor<=? "
-            "ORDER BY input_cursor DESC LIMIT 1");
-        nearest.bind(1, target);
-        if (!nearest.row()) return std::nullopt;
-        const auto cursor = nearest.integer(0);
-        const auto payload_hash = nearest.text(1);
-        if (cursor && checkpoint_payload_bytes(impl_->db, cursor) > max_json_frame_bytes) {
-            if (checkpoint_payload_hash(impl_->db, cursor) != payload_hash)
-                throw CheckpointFailure(CheckpointFailureCode::payload_hash_mismatch, cursor,
-                                        "native ledger report checkpoint payload hash mismatch");
-            throw CheckpointFailure(CheckpointFailureCode::invalid_payload, cursor,
-                                    "native ledger report checkpoint payload is invalid");
-        }
-    }
     const auto checkpoint = nearest_checkpoint(impl_->db, target, nullptr);
     if (!checkpoint) return std::nullopt;
-    verify_checkpoint(impl_->db, *checkpoint);
+    verify_checkpoint(impl_->db, *checkpoint, nullptr, false);
     return checkpoint->cursor;
 }
 
 void Ledger::verify_report_checkpoint(std::uint64_t cursor,
                                       const std::string& report_json) const {
-    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
     if (report_json.empty())
         throw std::runtime_error("invalid cumulative report checkpoint");
+    verify_report_checkpoint(cursor, [&](ReportByteSink& sink) { sink.write(report_json); });
+}
+
+void Ledger::verify_report_checkpoint(std::uint64_t cursor,
+                                      const ReportPayloadSource& report) const {
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    if (!report) throw std::runtime_error("invalid cumulative report checkpoint");
     Transaction transaction(impl_->db);
     const auto checkpoint = checkpoint_at(impl_->db, cursor);
     if (!checkpoint)
         throw CheckpointFailure(CheckpointFailureCode::missing_integrity, cursor,
                                 "native ledger report checkpoint is missing");
-    const auto document = verify_checkpoint(impl_->db, *checkpoint);
-    if (document.dump() != report_json)
-        throw std::runtime_error("native replay report checkpoint mismatch");
+    verify_checkpoint(impl_->db, *checkpoint, nullptr, false, report);
     transaction.commit();
 }
 
@@ -1531,14 +1672,8 @@ void Ledger::checkpoint_recovered_report(std::uint64_t cursor) noexcept {
 namespace {
 
 // The stored report of cursor 0, to be read or filled in pieces.
-std::unique_ptr<sqlite3_blob, int (*)(sqlite3_blob*)> open_first_report(sqlite3* database,
-                                                                       bool writable) {
-    sqlite3_blob* raw = nullptr;
-    const auto opened = sqlite3_blob_open(database, "main", "report_snapshots", "payload", 0,
-                                          writable ? 1 : 0, &raw);
-    std::unique_ptr<sqlite3_blob, int (*)(sqlite3_blob*)> blob(raw, sqlite3_blob_close);
-    if (opened != SQLITE_OK) database_error(opened);
-    return blob;
+ReportBlob open_first_report(sqlite3* database, bool writable) {
+    return open_report_blob(database, "report_snapshots", 0, writable);
 }
 
 // Zero while no report is stored.
@@ -1575,6 +1710,12 @@ private:
     int offset_ = 0;
     bool same_ = true;
 };
+
+bool matches_blob(sqlite3_blob* blob, const ReportPayloadSource& source) {
+    StoredReportSink sink(blob);
+    source(sink);
+    return sink.same();
+}
 
 // Digests the text it receives as the inside of a JSON string.
 class QuotedDigestSink final : public ReportByteSink {
@@ -1627,9 +1768,7 @@ void Ledger::verify_first_report(const ReportPayloadSource& report,
         bool same = false;
         {
             const auto blob = open_first_report(impl_->db, false);
-            StoredReportSink sink(blob.get());
-            report(sink);
-            same = sink.same();
+            same = matches_blob(blob.get(), report);
         }
         if (!same) {
             // A row of an earlier form or a mismatch: verify_report tells which.
@@ -2081,7 +2220,7 @@ std::string LedgerView::report_delta_base_json(std::optional<std::uint64_t> curs
     } read_end{impl_->db};
     const auto target = cursor.value_or(input_count());
     impl_->checkpoint_failure.reset();
-    Json document;
+    ReportDocument document;
     try {
         document = read_report_document(impl_->db, target, !verify_full, impl_->checkpoints, nullptr);
     } catch (const CheckpointFailure& failure) {
@@ -2089,15 +2228,13 @@ std::string LedgerView::report_delta_base_json(std::optional<std::uint64_t> curs
             failure.code(), failure.cursor(), failure.what()};
         document = read_report_document(impl_->db, target, false, impl_->checkpoints, nullptr);
     }
-    Statement snapshot(impl_->db, "SELECT payload FROM report_snapshots WHERE input_cursor=?");
-    snapshot.bind(1, target);
-    if (!snapshot.row()) database_error();
-    const auto payload = parse_json(snapshot.text(0));
+    const auto payload = report_envelope(impl_->db, target, document);
     if (payload.at("schema_version").text() != "pineforge-native-report-delta/v2")
         throw std::runtime_error("delta-base requires delta-v2 report rows with a recorded ratio clock");
-    auto base = Json::object({{"document", std::move(document)}, {"ratios", report_v2_ratios(payload, target)},
+    const auto tail = Json::object({{"ratios", report_v2_ratios(payload, target)},
         {"schema_version", Json::string("pineforge-native-report-base/v2")}}).dump();
-    return "{\"input_cursor\":" + std::to_string(target) + ',' + base.substr(1);
+    return document.text("{\"input_cursor\":" + std::to_string(target) + ",\"document\":",
+                         "," + tail.substr(1));
 }
 
 } // namespace pineforge::live

@@ -111,9 +111,9 @@ void closed_percents_keep_the_extremes_across_a_factor_change() {
     near("open drawdown percent on bar 3", host.reads.open_drawdown, 10.0);
     const auto row = host.get_trade(0);
     // expectation corrected: 200 -> 20, because the sample now holds the percentage gain.
-    near("sampled run-up on the closed row", row.sampled_max_runup, 20.0);
+    near("sampled run-up on the closed row", row.sampled_max_runup_pct, 20.0);
     // expectation corrected: 100 -> 10, because the sample now holds the percentage loss.
-    near("sampled drawdown on the closed row", row.sampled_max_drawdown, 10.0);
+    near("sampled drawdown on the closed row", row.sampled_max_drawdown_pct, 10.0);
     // expectation corrected: 40 -> 20, because the gain of 400 cost 2000 at that rate.
     near("closed run-up percent on the exit bar", host.reads.closed_runup_exit_bar, 20.0);
     // expectation corrected: 20 -> 10, because the loss of 200 cost 2000 at that rate.

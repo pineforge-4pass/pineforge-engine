@@ -2,6 +2,7 @@
 
 #include <pineforge/bar.hpp>
 #include <pineforge/magnifier.hpp>
+#include <pineforge/strategy_handle.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -12,10 +13,12 @@
 namespace pineforge {
 
 struct SymInfo;
+namespace save {
+class FileWriter;
+class FileReader;
+}
 
 inline namespace engine_script_run_v23 {
-
-class BacktestEngine;
 
 // Constructor-bound execution consumer. NativeExecutionConsumer owns lifecycle,
 // matching and the sole timeline allocator. It is not copyable.
@@ -28,7 +31,6 @@ public:
     IExecutionConsumer(IExecutionConsumer&&) = delete;
     IExecutionConsumer& operator=(IExecutionConsumer&&) = delete;
 
-    virtual bool is_native() const noexcept = 0;
     virtual void refuse_source_mutation(const char* operation) = 0;
     virtual bool stage_account_currency_fx_series(
             const std::vector<std::int64_t>& timestamps,
@@ -64,6 +66,14 @@ public:
     virtual bool stream_push_ticks(BacktestEngine& engine, const TradeTick* ticks, int n) = 0;
     virtual bool stream_advance_time(BacktestEngine& engine, int64_t timestamp_ms) = 0;
     virtual bool stream_end(BacktestEngine& engine, bool finalize_partial_input_bar) = 0;
+
+    // A live run, saved whole and loaded whole (pineforge/save/run.hpp). The answer
+    // is empty, or the reason why it can't be done. Without a file it is only asked
+    // whether the run can be saved.
+    virtual std::string save_run(const BacktestEngine& engine, save::FileWriter* file);
+    virtual std::string load_run(BacktestEngine& engine, const Bar* history, int n,
+                                 const std::string& input_tf, const std::string& script_tf,
+                                 save::FileReader& file);
 };
 
 std::unique_ptr<IExecutionConsumer> make_native_execution_consumer();

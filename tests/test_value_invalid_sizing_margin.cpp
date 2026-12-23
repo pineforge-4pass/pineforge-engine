@@ -94,7 +94,7 @@ pf_native_run_spec_ext_v1 margin_model(double initial, double maintenance,
     out.margin_has_maintenance_short = 1;
     out.margin_maintenance_long = maintenance;
     out.margin_maintenance_short = maintenance;
-    out.margin_shortfall_multiple = multiple;
+    out.margin_call_multiple = multiple;
     return out;
 }
 pf_native_request_v1 request(std::uint32_t intent, double value = 0.0) {
@@ -305,17 +305,11 @@ void keep_zero_sizing() {
 void keep_margin_finite_paths() {
     row = "row9_keep_finite_shortfall";
     State shortfall;
-    shortfall.script = [](State& s, int index) {
-        if (index) return;
-        const auto order = request(PF_NATIVE_INTENT_TRANSACT, 20.0);
-        std::uint64_t incarnation = 0;
-        std::uint32_t reason = 0;
-        // derived: rule 19b (docs/order-machine.md:654)
-        // expectation corrected: accepted -> refused, because 2000 exceeds 1000 at the call.
-        CHECK(strategy_native_submit_v1(s.host, &order, &incarnation, &reason) == PF_NATIVE_E_REJECTED);
-        CHECK(reason == PF_NATIVE_REJECT_PLACEMENT_ADMISSION);
-        CHECK(incarnation == 0);
-    };
+    // expectation corrected: refused at the call -> accepted, and refused at
+    // its fill, because a stated size is asked for its money there
+    // (docs/pages/native-engine.md, "Opening admission", and 1.16.0): 2000
+    // exceeds 1000.
+    open_on_first_bar(shortfall, 20.0);
     const auto refused = run(shortfall, spec(), margin_model(1.0, 0.5));
     completed(refused);
     CHECK(refused.trades.empty());
@@ -355,11 +349,12 @@ void finite_boundary_rounds_only_the_budget() {
     if (actual.trades.size() != 1 || reference.trades.size() != 1) return;
     const auto& a = actual.trades[0];
     const auto& b = reference.trades[0];
-    // derived: rule 18c (docs/order-machine.md:625)
-    // expectation corrected: 2.99999999 -> 3, because cash rounds to 300 before division.
+    // expectation corrected: 2.99999999 -> 3, because a quotient that misses a whole count by its last
+    // bits alone is that count (docs/pages/native-engine.md, "Sizing without a host override").
     CHECK(same_bits(a.qty, 3.0));
-    // The explicit quantity has no cash budget and loses the fractional step.
-    CHECK(same_bits(b.qty, 299'999'999.0 * 1e-8));
+    // expectation corrected: 2.99999999 -> 3, because an explicit size within four last bits of a
+    // whole count is that count as well (docs/pages/native-engine.md, "NativeRunSpec", quantity_grid).
+    CHECK(same_bits(b.qty, 3.0));
     CHECK(same_bits(a.entry_price, b.entry_price));
     CHECK(same_bits(a.exit_price, b.exit_price));
     CHECK(same_bits(a.pnl, b.pnl));
@@ -368,12 +363,14 @@ void finite_boundary_rounds_only_the_budget() {
 }
 
 void equity_quotient_at_step() {
-    // Both half-equity budgets round to 0.3. Rule 18 divides in double:
-    // 0.3 / 0.1 is 2.9999999999999996, cut down to 299,999,999 steps of 1e-8.
+    // Half of either equity over 0.1 misses three units by its last bits alone:
+    // 0.3 / 0.1 is 2.9999999999999996.
+    // expectation corrected: 2.99999999 -> 3, because such a quotient is that whole count
+    // (docs/pages/native-engine.md, "Sizing without a host override").
     struct Case { const char* name; double equity, expected; };
     const Case cases[] = {
-        {"equity_on_step", 0.6, 299'999'999 * 1e-8},
-        {"equity_below_step", std::nextafter(0.6, 0.0), 299'999'999 * 1e-8},
+        {"equity_on_step", 0.6, 3.0},
+        {"equity_below_step", std::nextafter(0.6, 0.0), 3.0},
     };
     for (const auto& test : cases) {
         row = test.name;

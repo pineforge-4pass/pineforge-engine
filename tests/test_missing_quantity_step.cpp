@@ -171,12 +171,14 @@ int main() {
         }
     });
     r4_test::test("native sub-unit", [] {
-        // the size is a whole count of 1e-8 units, cut by floor; the double is count x 1e-8
+        // the size is a whole count of 1e-8 units, cut by floor
         native_entry(fine, 0.0);
     });
     r4_test::test("native coarse decimal", [] {
-        // the size is a whole count of 1e-8 units, cut by floor; the double is count x 1e-8
-        native_entry(coarse, 0.12000000000000001);
+        // the size is a whole count of 1e-8 units, cut by floor
+        // expectation corrected: 0.12000000000000001 -> 0.12, because each count of a native run "reads
+        // as the `double` next to its decimal" (docs/pages/native-engine.md, "How the account reckons").
+        native_entry(coarse, 0.12);
     });
     r4_test::test("native decimal on a declared step", [] {
         r4_test::Host host;
@@ -187,9 +189,9 @@ int main() {
         r4_test::completed(host);
         const auto fills = r4_test::events<native_order::ExecutionAppliedEvent>(host);
         REQUIRE(fills.size() == 1);
-        // expectation corrected: 0.12 -> 12,000,000 × 1e-8, because
-        // rule 18 reports twelve steps of 0.01 in hundred-millionths.
-        constexpr double reported = 12'000'000 * 1e-8;
+        // expectation corrected: 12,000,000 × 1e-8 -> 0.12, because of the same sentence, which holds
+        // "with a `quantity_grid` and without one".
+        constexpr double reported = 0.12;
         CHECK(fills.front().opened_units == reported);
         const auto lots = host.native_open_lots(10.0);
         REQUIRE(lots.size() == 1);

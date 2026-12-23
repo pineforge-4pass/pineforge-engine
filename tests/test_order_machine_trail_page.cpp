@@ -1,4 +1,4 @@
-#include <orders/call.hpp>
+#include <orders/exits.hpp>
 #include <pineforge/order_run.hpp>
 
 #include <cmath>
@@ -20,8 +20,9 @@ void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
-struct Walk : Host, Money {
-    Machine machine;
+template<class Broker>
+struct WalkOn : Host, Money {
+    Broker machine;
     Run run;
     std::function<void()> script;
     std::vector<Fill> fills;
@@ -29,14 +30,10 @@ struct Walk : Host, Money {
     std::vector<Steps> balances;
     std::size_t send_at = 0;
 
-    explicit Walk(When when = {}, Market market = {1, 1})
-        : machine(market, [](const auto&, auto, auto) { return std::size_t{0}; }, this),
+    explicit WalkOn(When when = {}, Market market = {1, 1})
+        : machine(market, this),
           run(machine, when, *this) {}
 
-    std::string margin_call_id(Ticket number) const override {
-        return "Margin call " + std::to_string(number);
-    }
-    Allowed asked(const Asked& order) override { return {order.units}; }
     Due booked(const Booked&, Steps waiting) override {
         return {waiting, std::numeric_limits<double>::infinity()};
     }
@@ -63,6 +60,7 @@ struct Walk : Host, Money {
     }
     const Exit& exit() const { return machine.lots().at(0).exits.at(0); }
 };
+using Walk = WalkOn<Machine>;
 
 // Point 3. A jump starts the trail but leaves a stop on the return path.
 void return_to_start() {
@@ -123,7 +121,7 @@ void stop_reached_before_last_look() {
     Walk w({false, false, true});
     w.script = [&] {
         w.machine.order({"lot", "lot"}, Side::Buy, 1);
-        w.trail(9, 0.125);
+        w.trail(9, pine::orders::trail_offset_ticks(0.125));
     };
     w.run.open(10);
     w.run.close(10.25);
@@ -228,8 +226,8 @@ void opening_claim() {
         w.trail(12, 3);
     };
     w.run.open(11);
-    Walk resumed({true});
-    resumed.machine.restore(w.machine.snapshot());
+    WalkOn<pineforge::order_machine::Machine> resumed({true});
+    resumed.machine.restore(w.machine.state());
     resumed.run.restore(w.run.kept());
     resumed.run.move(13);
     require(resumed.fills.size() == 1 && resumed.fills[0].owner && resumed.fills[0].price == 11,
@@ -269,7 +267,8 @@ void repeated_extreme() {
     require(w.exit().trail.best == 12.375, "a different print on the same tick was lost");
 }
 
-// Point 8. The first call starts at the tick. A second call sees the print.
+// Point 8. The first call starts at the tick. The print comes with the look
+// after the calculation.
 void called_past_start() {
     Walk w;
     w.hold(10);
@@ -277,13 +276,68 @@ void called_past_start() {
         w.trail(11, 2);
         require(w.exit().trail.best == 12, "looked twice inside the first call");
         w.trail(11, 2);
-        require(w.exit().trail.best == 12.25, "the repeated call missed the print");
-        w.trail(10, 2);
-        require(w.exit().trail.best == 12, "new start kept the previous best");
+        // expectation corrected: 12.25 -> 12, because a trail that this calculation has
+        // started sees no other price before it ends. Recorded on TradingView.
+        require(w.exit().trail.best == 12, "the repeated call saw the print");
     };
     w.run.open(12);
     w.run.close(12.25);
     require(w.exit().trail.best == 12.25, "no look after the calculation");
+    w.script = [&] {
+        w.trail(10, 2);
+        require(w.exit().trail.best == 12, "new start kept the previous best");
+    };
+    w.run.close(12);
+}
+
+// An entry the other way takes the units of an exit. Behind its cancel they come back only
+// with the next look at a better price. So the look after the calculation has to find the
+// print better than the tick at which this calculation has started the trail. Recorded on
+// TradingView for a short lot; the prices here are our own.
+void entry_taken_back(Side side, bool called_before) {
+    Walk w;
+    const double direction = side == Side::Buy ? 1 : -1;
+    w.machine.start();
+    w.machine.order({"lot", "lot"}, side, 10);
+    w.run.open(40);
+    w.script = [&] {
+        if (called_before) w.trail(40 - direction * 5, 3);
+        w.machine.entry({"turn", "turn"}, side == Side::Buy ? Side::Sell : Side::Buy, 10, 1);
+        w.trail(40 - direction * 5, 3);
+        w.machine.cancel("turn");
+    };
+    w.run.close(40 + direction * 7.25);
+    w.script = {};
+    // The stop stands 3 behind the print, at 4.25, which counts to 4.
+    w.run.open(40 + direction * 7);
+    w.run.move(40 + direction * 4);
+    require(w.fills.size() == 2 && w.fills[1].terms.key == "trail" && w.fills[1].steps == 10
+            && w.fills[1].price == 40 + direction * 4,
+            "the exit did not get its units back after the calculation");
+}
+
+// A trail that ran before the calculation sees the print at a call, also where the tick
+// would be the better price. Recorded on TradingView; the prices here are our own. That
+// another offset leaves its best price alone is derived.
+void called_while_running(Side side) {
+    Walk w;
+    const double direction = side == Side::Buy ? 1 : -1;
+    const double print = 40 + direction * 7.75;
+    w.machine.start();
+    w.machine.order({"lot", "lot"}, side, 1);
+    w.run.open(40);
+    w.script = [&] { w.trail(40 + direction * 2, 3); };
+    w.run.close(40 + direction * 5);
+    w.script = [&] {
+        // 7.75 less 3 counts to 4, and less 2 to 5. From the tick, 8, they would be 5 and 6.
+        for (const double offset : {3, 2}) {
+            w.trail(40 + direction * 2, offset);
+            require(w.exit().trail.best == print
+                    && w.exit().work.at(0).level == 40 + direction * (7 - offset),
+                    "a running trail did not keep the print");
+        }
+    };
+    w.run.close(print);
 }
 
 // Derived from the rule; the old value had no TradingView reading.
@@ -390,6 +444,25 @@ void equal_chart_best() {
     require(w.fills.empty() && w.exit().asleep, "the same chart price woke the stop");
 }
 
+// "Trails still look while asleep or without units" (docs/order-machine.md). So one that has not
+// begun starts while its exit sleeps.
+void start_asleep(Side side) {
+    Walk w;
+    const double direction = side == Side::Buy ? 1 : -1;
+    w.machine.start();
+    w.machine.order({"lot", "lot"}, side, 1);
+    w.run.open(40);
+    w.machine.start();
+    w.trail(40 + direction * 5, 3);
+    w.machine.close({"cut", "cut"}, {}, QuantityIntent::units(0));
+    require(w.exit().asleep && !w.exit().trail.best, "NOT COMPARED: expected a sleeping exit");
+    w.run.move(40 + direction * 5);
+    require(w.exit().trail.best == 40 + direction * 5, "the sleeping trail missed its start");
+    w.run.move(40 + direction * 2);
+    require(w.fills.size() == 2 && w.fills[1].price == 40 + direction * 2 && w.machine.lots().empty(),
+            "the woken stop did not trade three points behind");
+}
+
 // Rule 12c. Releasing a reservation during the calculation starts the
 // trail before the caller can issue another order.
 void calculation_remake(Side side) {
@@ -413,8 +486,8 @@ void calculation_remake(Side side) {
     w.run.close(40 + direction * 7);
 }
 
-// Rule 12c. Changing another exit's share remakes a running trail.
-// It sees the fraction that its own first call could not use.
+// Rule 12c. Changing another exit's share remakes a trail that the same
+// calculation has started. It keeps the tick of its own call.
 void continuing_remake(Side side) {
     Walk w;
     const double direction = side == Side::Buy ? 1 : -1;
@@ -428,13 +501,16 @@ void continuing_remake(Side side) {
                            {{Price::Limit, 40 + direction * 20}});
         };
         reserve(2);
-        w.trail(40 + direction * 2, 2.25);
+        w.trail(40 + direction * 2, pine::orders::trail_offset_ticks(2.25));
         const auto& exit = w.machine.lots().at(0).exits.at(1);
-        // The offset drops its quarter tick before the first call prices the stop.
+        // The offset drops its quarter tick before the call reaches the machine.
         require(exit.work.at(0).level == 40 + direction * 5, "first call missed the tick");
         reserve(1);
+        // expectation corrected: the print -> the tick, because a trail that this calculation has
+        // started sees no other price before it ends. Recorded on TradingView for its exit called
+        // again and for a cancel; derived for the call of another exit.
         require(exit.work.at(0).level == 40 + direction * 5 && exit.work.at(0).steps == 3
-                && exit.trail.best == print, "other call missed the print");
+                && exit.trail.best == 40 + direction * 7, "other call showed the print");
     };
     w.run.close(print);
 }
@@ -584,11 +660,19 @@ int main() {
         {"opening claim", opening_claim},
         {"slipped start", slipped_start},
         {"repeated extreme", repeated_extreme}, {"called past start", called_past_start},
+        {"exit, entry, exit, cancel, long", [] { entry_taken_back(Side::Buy, true); }},
+        {"exit, entry, exit, cancel, short", [] { entry_taken_back(Side::Sell, true); }},
+        {"entry, exit, cancel, long", [] { entry_taken_back(Side::Buy, false); }},
+        {"entry, exit, cancel, short", [] { entry_taken_back(Side::Sell, false); }},
+        {"called while running long", [] { called_while_running(Side::Buy); }},
+        {"called while running short", [] { called_while_running(Side::Sell); }},
         {"booked first", booked_first}, {"closing booking", closing_booking},
         {"equal booking", equal_booking},
         {"born trail last bit long", [] { born_trail_last_bit(Side::Buy); }},
         {"born trail last bit short", [] { born_trail_last_bit(Side::Sell); }},
         {"equal chart best", equal_chart_best},
+        {"start asleep long", [] { start_asleep(Side::Buy); }},
+        {"start asleep short", [] { start_asleep(Side::Sell); }},
         {"remade exit", remade_exit},
         {"calculation remake long", [] { calculation_remake(Side::Buy); }},
         {"calculation remake short", [] { calculation_remake(Side::Sell); }},

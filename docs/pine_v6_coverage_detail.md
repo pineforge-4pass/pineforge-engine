@@ -1,48 +1,49 @@
-# Pine v6 Coverage — Identifier-by-Identifier Audit
+# Pine v6 coverage, name by name
 
-> ✅ **RECONCILED 2026-07-18** against pineforge-codegen-oss `cefeec8` and pineforge-engine `06bb724`. The 2026-07-18 delta records end-to-end `PineMap<K,V>` integration and its fail-closed boundaries on top of the 2026-06-10 audit-fix sweep. This remains a **surgical refresh**, not a full per-identifier re-derivation: untouched rows still carry the 2026-05-17 sprint snapshot, and the ❓ bucket has not been re-audited. Headline totals are delta-reconciled (see the footnote under the totals table). Rows corrected since against engine `35db01c8` / codegen-oss `70c2b4af` (drawings, `varip`, `max_bars_back()`, the cosmetic `color()` / `chart.*` reads, `timenow`, `ticker.heikinashi()`, library imports, the recorded `request.*` forms) move identifiers between buckets that the totals below do not recount.
+> For each name of Pine Script version 6 this page says what PineForge 2.0.0 does with it: the engine together with pineforge-codegen of the same version number. [`coverage.md`](coverage.md) tells the same by subject. If a script is refused, [the converter's list of refusals](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/docs/refusals.md) says what the message means and what to do.
 
-| Field | Value |
+| Mark | What it means |
 |---|---|
-| **Generated** | 2026-05-17 (post Pine v6 HIGH+MEDIUM sprint) |
-| **Reconciled** | 2026-07-18 — vs codegen-oss `cefeec8` / engine `06bb724`; map type + 11 map functions moved from 🔧 to ✅ after bounded runtime integration |
-| **Audit trail** | `pine_v6_audit_master.md` (2026-05-21 audit + per-fix [RESOLVED] tags), pineforge-engine#122, pineforge-codegen-oss#78 |
-| **Pine v6 reference** | https://www.tradingview.com/pine-script-reference/v6/ (checked 2026-05-16) |
-| **PineForge engine version** | v0.12.0-24-g06bb724 (commit `06bb724`) |
-| **Total Pine v6 identifiers** | 941 |
+| ✅ Runtime | The engine has a class or a function for it. |
+| 🔧 Transpiler | The converter writes the C++ for it. |
+| ⏭️ Parse-and-skip | Taken, without an effect on trades: drawings, plots, tables, alerts. |
+| ⚠️ No data | Taken with a note. The value reads `na` where it only reaches plots, alerts, tables or logs. Where it can reach a trade, the run stops with an error at the place that reads it. |
+| ❌ Unsupported | Refused when the script is converted, with a message that names it and its place. |
 
-## Headline totals
+Everything marked ✅ or 🔧 runs. Some forms of a call can still be refused although the name is taken; the message says which.
 
-| Bucket | Count | % of 941 |
-|---|---|---|
-| ✅ Runtime | 193 | 21% |
-| 🔧 Transpiler | 216 | 23% |
-| ⏭️ Parse-and-skip | 216 | 23% |
-| ❌ Unsupported | 175 | 19% |
-| ❓ Unknown / not classified | 141 | 15% |
+## What 2.0.0 refuses
 
-> **"Fully runs" headline:** PineForge executes **409 of 941** Pine v6 identifiers (✅ Runtime + 🔧 Transpiler = **43%**). The 2026-07-18 map integration reclassifies the `map` type and 11 `map.*` functions from 🔧 to ✅ without changing that combined total. An additional 23% parse-and-skip silently (no error, no effect — drawing/plotting + syminfo na-accepts). 19% are rejected loudly at transpile or produce na-returns — this bucket *grew* in the 2026-06-10 sweep because ~35 identifiers that previously miscompiled silently (constant-namespace free reads, `varip`, `footprint.*`/`volume_row.*`, bare `color()`, `color.from_gradient`, drawing-typed `array.new_*`, `max_bars_back`, `timeframe.from_seconds`, `indicator()`, `chart.bg/fg_color`) hard-rejected with a precise error after that sweep; several are accepted since (see their rows). 15% remain not-yet-audited at single-identifier precision.
+| Name | Why |
+|---|---|
+| `indicator()` and `library()` scripts, `export` in a strategy | PineForge runs strategies. A library that a strategy imports is taken when its source is handed in (`transpile(..., libraries=...)`). |
+| `footprint.*` and `volume_row.*` | They need single trades. One member is read: `delta()` of a footprint that a request of another symbol returns. |
+| `dividends.future_*` and `earnings.future_*` | Their data isn't loaded. |
+| `ticker.heikinashi()` of another symbol | The candles are worked out for the chart's own symbol alone. |
 
-> **Sprint delta (2026-05-17):** +17 ✅ Runtime, +21 🔧 Transpiler, +12 ⏭️ Parse-and-skip, +9 ❌ Unsupported (ticker.* split), −59 ❓ Unknown. See [Sprint changes](#sprint-changes-2026-05-17) section below.
+## What needs data that you hand in
 
-> **Counting basis (2026-07-18 totals):**[^totals] the 2026-06-10 delta produced 181/228/216/175/141. The bounded PineMap integration moves the `map` type and 11 `map.*` functions from 🔧 to ✅: ✅ 181+12=193, 🔧 228−12=216, while ⏭️ 216, ❌ 175, and ❓ 141 remain unchanged; sum 941 ✓.
+| Name | Without the data |
+|---|---|
+| `request.financial()`, `request.dividends()`, `request.earnings()`, `request.splits()` | As under ⚠️. With it they read the recorded answers (`strategy_set_recorded_series`). |
+| `request.footprint()` | As under ⚠️. `delta()` reads a column of the other symbol's bars. |
+| `request.economic()`, `request.quandl()`, `request.seed()`, and the other types of chart: `ticker.kagi()`, `ticker.linebreak()`, `ticker.pointfigure()`, `ticker.renko()` | As under ⚠️. There is no way to hand the data in. |
+| `ticker.modify()` of another symbol, or with a `session`, an `adjustment`, `backadjustment` or `settlement_as_close` | As under ⚠️. There is no way to hand the data in. |
+| `request.currency_rate()` | The run stops, or the value is `na` with `ignore_invalid_currency = true`. With it the call reads the rates of the pair (`strategy_set_currency_rate_series`). |
+| `strategy.convert_to_account()`, `strategy.convert_to_symbol()` | The amount comes back unchanged, with a warning. |
+| Facts of `syminfo`, such as `root`, `sector`, `mincontract`, `expiration_date`, `recommendations_*` and `target_price_*` | `na`, with a note at each read. |
 
-[^totals]: A full re-derivation (re-bucketing all 941 identifiers from code) has not been done; rows untouched by the master audit, the 2026-06-10 sweep, and the 2026-07-18 PineMap delta are trusted as of 2026-05-17.
+## How to read the tables
 
----
+Each table holds one group of names in the order of [Pine's reference](https://www.tradingview.com/pine-script-reference/v6/): types, variables, constants, functions, keywords, operators, annotations. "Backing" names what does the work: a class or a function of the engine, whose headers lie under `include/pineforge/`, or the C++ that the converter writes.
 
-## Methodology
+On 23 December 2026 every row that said "unsupported" or "unknown" was held against the engine and the converter of 2.0.0, and with them the constants, the requests, the facts of the symbol and the functions of `ticker`. The other rows are corrected one by one when their names change. A date in a note tells when that behaviour changed.
 
-**Step 1 — Pine v6 catalog:** the Pine v6 reference (`https://www.tradingview.com/pine-script-reference/v6/`) carries 941 identifiers, in the order it presents them (Types → Variables → Constants → Functions → Keywords → Operators → Annotations).
+## What does nothing in a backtest
 
-**Step 2 — PineForge runtime inventory:** Read all public headers under `include/pineforge/*.hpp`, `src/engine_internal.hpp`, and `docs/coverage.md`. Extracted every exported class, free function, and inline.
+Plots, colours, tables, polylines and the visual setters of lines, boxes and labels are taken and draw nothing. `alert()` and `alertcondition()` send nothing.
 
-**Step 3 — Cross-tabulation:** Each identifier was classified into one of five buckets:
-- **✅ Runtime** — has a dedicated C++ class or function in `libpineforge.a`
-- **🔧 Transpiler** — no runtime class, but PineForge's transpiler emits inline C++ (`std::vector`, `<cmath>`, `std::string`, generated structs)
-- **⏭️ Parse-and-skip** — transpiler parses without error, emits no code / no-op (drawing, plotting, alert APIs)
-- **❌ Unsupported** — rejected at transpile (loud error) or runtime no-op returning `na`
-- **❓ Unknown** — not yet definitively classified (footprint, volume_row, some syminfo fields, ticker.* chart-type constructors, etc.)
+Some words have a fixed value there: `ask` and `bid` are `na` on every bar, `timenow` is the opening time of the bar, and `chart.left_visible_bar_time` and `chart.right_visible_bar_time` are 0.
 
 ---
 
@@ -77,9 +78,9 @@
 
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
-| `ask` | var | ❌ Unsupported | Rejected at transpile: a realtime-only builtin with no value in a backtest | Realtime-only |
+| `ask` | var | ⏭️ Parse-and-skip | `na` on every bar | Pine gives the quote on single trades alone |
 | `bar_index` | var | ✅ Runtime | `bar_index_` on `BacktestEngine` | |
-| `bid` | var | ❌ Unsupported | Rejected at transpile: a realtime-only builtin with no value in a backtest | Realtime-only |
+| `bid` | var | ⏭️ Parse-and-skip | `na` on every bar | Pine gives the quote on single trades alone |
 | `close` | var | ✅ Runtime | `current_bar_.close` on `BacktestEngine` | |
 | `dayofmonth` | var | 🔧 Transpiler | `pine_<field>(current_bar_.timestamp, syminfo_.timezone)` in `session_time.hpp` (`BAR_BUILTINS`) | 2026-06-10: exchange-TZ aware per Pine spec (was UTC `_bar_dayofmonth()`); value-identical on UTC data |
 | `dayofweek` | var | 🔧 Transpiler | `pine_<field>(current_bar_.timestamp, syminfo_.timezone)` in `session_time.hpp` (`BAR_BUILTINS`) | 2026-06-10: exchange-TZ aware (was UTC) |
@@ -99,10 +100,10 @@
 | `second` | var | 🔧 Transpiler | `pine_<field>(current_bar_.timestamp, syminfo_.timezone)` in `session_time.hpp` (`BAR_BUILTINS`) | 2026-06-10: exchange-TZ aware (was UTC) |
 | `time` | var | ✅ Runtime | `current_bar_.timestamp` | |
 | `time_close` | var | ✅ Runtime | `pine_time_close(...)` in `session_time.hpp` | |
-| `time_tradingday` | var | ✅ Runtime | `pine_time_tradingday(bar_ms, session, tz)` in `session_time.hpp` | Sprint G1; 00:00 UTC of the date of the bar's trading day, its session day in `syminfo_.timezone` (#1384); DST-edge fallback for Havana/Lord_Howe |
+| `time_tradingday` | var | ✅ Runtime | `pine_time_tradingday(bar_ms, session, tz)` in `session_time.hpp` | 00:00 UTC of the date of the bar's trading day, its session day in `syminfo_.timezone` (#1384); DST-edge fallback for Havana/Lord_Howe |
 | `timenow` | var | 🔧 Transpiler | The current bar's `time` (`current_bar_.timestamp`); codegen warns it is not wall-clock time | |
 | `volume` | var | ✅ Runtime | `current_bar_.volume` on `BacktestEngine` | |
-| `weekofyear` | var | 🔧 Transpiler | `pine_<field>(current_bar_.timestamp, syminfo_.timezone)` in `session_time.hpp` (`BAR_BUILTINS`) | 2026-06-10: exchange-TZ aware (was UTC) |
+| `weekofyear` | var | 🔧 Transpiler | `pine_<field>(current_bar_.timestamp, syminfo_.timezone)` in `session_time.hpp` (`BAR_BUILTINS`) | 2026-06-10: exchange-TZ aware (was UTC); the ISO 8601 week: the one with the year's first Thursday is week 1 (#1781) |
 | `year` | var | 🔧 Transpiler | `pine_<field>(current_bar_.timestamp, syminfo_.timezone)` in `session_time.hpp` (`BAR_BUILTINS`) | 2026-06-10: exchange-TZ aware (was UTC) |
 
 ### Variables — barstate
@@ -111,11 +112,11 @@
 |---|---|---|---|---|
 | `barstate.isconfirmed` | var | ✅ Runtime | `is_last_tick_` (batch approx.) | |
 | `barstate.isfirst` | var | ✅ Runtime | `bar_index == 0` (compiler-handled) | |
-| `barstate.ishistory` | var | ✅ Runtime | always `true` in batch | |
+| `barstate.ishistory` | var | ✅ Runtime | always `true` in batch; in a stream `false` on every new bar (`stream_is_realtime()`) | |
 | `barstate.islast` | var | ✅ Runtime | `barstate_islast_` | |
-| `barstate.islastconfirmedhistory` | var | ✅ Runtime | `barstate_islast_` (true on the run's final bar) | Approximation; codegen warns |
+| `barstate.islastconfirmedhistory` | var | ✅ Runtime | `barstate_islast_` in batch (true on the run's final bar); in a stream the warmup's last bar | Approximation; codegen warns |
 | `barstate.isnew` | var | ✅ Runtime | `is_first_tick_` | |
-| `barstate.isrealtime` | var | ✅ Runtime | always `false` in batch | |
+| `barstate.isrealtime` | var | ✅ Runtime | always `false` in batch; in a stream `true` on every new bar (`stream_is_realtime()`) | |
 
 ### Variables — chart
 
@@ -123,13 +124,13 @@
 |---|---|---|---|---|
 | `chart.bg_color` | var | ⏭️ Parse-and-skip | Cosmetic read (`COSMETIC_MEMBERS` in `support_checker.py`): a warning and a default colour | |
 | `chart.fg_color` | var | ⏭️ Parse-and-skip | Cosmetic read (`COSMETIC_MEMBERS` in `support_checker.py`): a warning and a default colour | |
-| `chart.is_heikinashi` | var | 🔧 Transpiler | Constant `false` emitted by `visit_expr` | Sprint E |
-| `chart.is_kagi` | var | 🔧 Transpiler | Constant `false` | Sprint E |
-| `chart.is_linebreak` | var | 🔧 Transpiler | Constant `false` | Sprint E |
-| `chart.is_pnf` | var | 🔧 Transpiler | Constant `false` | Sprint E |
-| `chart.is_range` | var | 🔧 Transpiler | Constant `false` | Sprint E |
-| `chart.is_renko` | var | 🔧 Transpiler | Constant `false` | Sprint E |
-| `chart.is_standard` | var | 🔧 Transpiler | Constant `true` (engine always batches standard OHLCV) | Sprint E |
+| `chart.is_heikinashi` | var | 🔧 Transpiler | Constant `false` | |
+| `chart.is_kagi` | var | 🔧 Transpiler | Constant `false` | |
+| `chart.is_linebreak` | var | 🔧 Transpiler | Constant `false` | |
+| `chart.is_pnf` | var | 🔧 Transpiler | Constant `false` | |
+| `chart.is_range` | var | 🔧 Transpiler | Constant `false` | |
+| `chart.is_renko` | var | 🔧 Transpiler | Constant `false` | |
+| `chart.is_standard` | var | 🔧 Transpiler | Constant `true` (the chart's bars are plain ones) | |
 | `chart.left_visible_bar_time` | var | ⏭️ Parse-and-skip | Cosmetic read (`COSMETIC_MEMBERS` in `support_checker.py`): a warning and `0` | Viewport/UI concept; no batch equivalent |
 | `chart.right_visible_bar_time` | var | ⏭️ Parse-and-skip | Cosmetic read (`COSMETIC_MEMBERS` in `support_checker.py`): a warning and `0` | Viewport/UI concept; no batch equivalent |
 
@@ -160,13 +161,13 @@
 
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
-| `session.isfirstbar` | var | ✅ Runtime | `session_isfirstbar_` on the Pine host, worked out by `SessionFlags::update` (`src/source/pine_strategy_host.cpp`) when the script reads it, from the kernel's `NativeDecisionContext::opens_session_day` (the kernel session-day integration), widened on an extended-hours chart to the first pre-market bar of the day; the first bar of a session DAY — its predecessor was out of session or belonged to another session day; on a 1D+ chart every bar (the bar is its whole session) | Sprint A |
-| `session.isfirstbar_regular` | var | ✅ Runtime | The regular session day's first bar, `PineStrategyHost::session_isfirstbar_regular_` (the kernel's `opens_session_day`); on an extended-hours chart `session.isfirstbar` is the pre-market's first bar instead. The transpiler lowers it to that member | Sprint A |
-| `session.islastbar` | var | ✅ Runtime | `session_islastbar_` on the Pine host, worked out by `SessionFlags::update` when the script reads it: the bar that reaches the end of its day by the timetable, as TradingView's tapes flag it (private fixture set `session_islastbar`). On an extended-hours chart that is the end of the post-market; a day that brings no bar there has none. The end comes from a list of days and, on a day the list does not name, from the usual hours. Such a list is a session correction, a session holiday or TradingView's calendar for the symbol (`PineStrategyHost::set_symbol_calendar`, the harness's `PINEFORGE_RUN_SESSION_CALENDAR`): OANDA:XAUUSD's goes on past the feed's early closes (private fixture set `symbol_calendar`). Without a list of days, on a chart of the usual hours, it is the last bar before the next day. On a 1D+ chart every bar (the bar is its whole session) | Sprint A |
-| `session.islastbar_regular` | var | ✅ Runtime | The regular session day's last bar by the same rule, `PineStrategyHost::session_islastbar_regular_`; on an extended-hours chart `session.islastbar` is the bar that reaches the end of the post-market instead. The transpiler lowers it to that member | Sprint A |
-| `session.ismarket` | var | ✅ Runtime | On the chart, the session calendar asked at the bar's open (the transpiler's own helper over `native_calendar::session_day_at`), which holds a masked overnight session's Sunday open and a `0000-2400` day in market; always true on a 1D+ chart. Inside a `request.security` payload it is the requested bar's own flag (`source::PineStrategyHost::pine_session_ismarket`). A request of the chart's own symbol in the chart's timeframe, with lookahead on or on an extended-hours chart asks `pine_session_ismarket(session, tz, bar_ms, chart_tf)` in `session_time.hpp` instead, which reads a weekday-masked overnight session's Sunday open (`1700-1600:23456`) and every bar of `0000-2400` in market. A check at the bar's open puts a bar that opens inside a break out of market, where the kernel's `in_session` holds it in market | Sprint A |
-| `session.ispostmarket` | var | ✅ Runtime | `pine_session_ispostmarket(...)` — from the session day's last close over every window to 20:00 local, on a bar not in session; none for a session that spans 24 hours or wraps midnight; always false on a 1D+ chart | Sprint A |
-| `session.ispremarket` | var | ✅ Runtime | `pine_session_ispremarket(...)` — from 04:00 local to the session day's first open over every window, on a bar not in session; none for a session that spans 24 hours or wraps midnight; always false on a 1D+ chart | Sprint A |
+| `session.isfirstbar` | var | ✅ Runtime | `session_isfirstbar_` on the Pine host, worked out by `SessionFlags::update` (`src/source/pine_strategy_host.cpp`) when the script reads it, from the kernel's `NativeDecisionContext::opens_session_day`, widened on an extended-hours chart to the first pre-market bar of the day; the first bar of a session DAY — its predecessor was out of session or belonged to another session day; on a 1D+ chart every bar (the bar is its whole session). Inside a `request.security` payload this flag and the three below speak of the requested bar, whatever the request's `lookahead` and timeframe and the chart's hours are | |
+| `session.isfirstbar_regular` | var | ✅ Runtime | The regular session day's first bar, `PineStrategyHost::session_isfirstbar_regular_` (the kernel's `opens_session_day`); on an extended-hours chart `session.isfirstbar` is the pre-market's first bar instead. The transpiler lowers it to that member | |
+| `session.islastbar` | var | ✅ Runtime | `session_islastbar_` on the Pine host, worked out by `SessionFlags::update` when the script reads it: the bar that reaches the end of its day by the timetable, as recorded on TradingView. On an extended-hours chart that is the end of the post-market; a day that brings no bar there has none. The end comes from a list of days and, on a day the list does not name, from the usual hours. Such a list is a session correction, a session holiday or TradingView's calendar for the symbol (`PineStrategyHost::set_symbol_calendar`, the harness's `PINEFORGE_RUN_SESSION_CALENDAR`), which can go on past an early close of the feed. Without a list of days, on a chart of the usual hours, it is the last bar before the next day. On a 1D+ chart every bar (the bar is its whole session) | |
+| `session.islastbar_regular` | var | ✅ Runtime | The regular session day's last bar by the same rule, `PineStrategyHost::session_islastbar_regular_`; on an extended-hours chart `session.islastbar` is the bar that reaches the end of the post-market instead. The transpiler lowers it to that member | |
+| `session.ismarket` | var | ✅ Runtime | `session_ismarket_` on the Pine host, worked out by `SessionFlags::update` when the script reads it, from the kernel's `in_session`: a bar is read at the first instant of its interval that trades. A bar that opens inside a break and holds the reopening is in market, and so are a weekday-masked overnight session's Sunday open (`1700-1600:23456`) and every bar of `0000-2400`; always true on a 1D+ chart. Inside a `request.security` payload it is the requested bar's own flag, for every symbol and timeframe, with lookahead and on an extended-hours chart too, as are the four flags above. The transpiler lowers it to that member | |
+| `session.ispostmarket` | var | ✅ Runtime | `pine_session_ispostmarket(...)` — from the session day's last close over every window to the end of the symbol's `extended_hours` on that date, or to 20:00 local without them, on a bar not in session; none for a session that spans 24 hours or wraps midnight; always false on a 1D+ chart | |
+| `session.ispremarket` | var | ✅ Runtime | `pine_session_ispremarket(...)` — from the start of the symbol's `extended_hours` on that date, or from 04:00 local without them, to the session day's first open over every window, on a bar not in session; none for a session that spans 24 hours or wraps midnight; always false on a 1D+ chart | |
 
 ### Variables — strategy
 
@@ -182,7 +183,7 @@
 | `strategy.closedtrades` | var | ✅ Runtime | `trades_.size()` | |
 | `strategy.closedtrades.first_index` | var | 🔧 Transpiler | Hardcoded `0` (`visit_expr.py`, with explanatory comment) | Correct until the engine implements the 9000-trade-list cap (Pine only advances `first_index` when capping drops old trades) |
 | `strategy.equity` | var | ✅ Runtime | `current_equity() + open_profit(current_bar_.close)` | |
-| `strategy.eventrades` | var | ✅ Runtime | `eventrades_count_` incremented in `engine_orders.cpp` when trade.profit == 0 | Sprint F |
+| `strategy.eventrades` | var | ✅ Runtime | The closed trades with a profit of exactly 0 (`eventrades()`) | |
 | `strategy.grossloss` | var | ✅ Runtime | `gross_loss()` | |
 | `strategy.grossloss_percent` | var | ✅ Runtime | `grossloss_percent()` | |
 | `strategy.grossprofit` | var | ✅ Runtime | `gross_profit()` | |
@@ -190,9 +191,9 @@
 | `strategy.initial_capital` | var | ✅ Runtime | `initial_capital_` | |
 | `strategy.losstrades` | var | ✅ Runtime | `count_losstrades()` | |
 | `strategy.margin_liquidation_price` | var | ✅ Source host | `PineStrategyHost::margin_liquidation_price()` | Source-level projection over current native position/account facts |
-| `strategy.max_contracts_held_all` | var | ✅ Runtime | `update_equity_extremes()` tracks the largest absolute position after each fill | Sprint F |
-| `strategy.max_contracts_held_long` | var | ✅ Runtime | `max_contracts_held_long_` (gated on `position_side_ == LONG`) | Sprint F |
-| `strategy.max_contracts_held_short` | var | ✅ Runtime | `max_contracts_held_short_` (gated on `position_side_ == SHORT`) | Sprint F |
+| `strategy.max_contracts_held_all` | var | ✅ Runtime | The largest position after any fill (`max_contracts_held_all()`) | |
+| `strategy.max_contracts_held_long` | var | ✅ Runtime | The same for longs (`max_contracts_held_long()`) | |
+| `strategy.max_contracts_held_short` | var | ✅ Runtime | The same for shorts (`max_contracts_held_short()`) | |
 | `strategy.max_drawdown` | var | ✅ Runtime | `max_drawdown_` | |
 | `strategy.max_drawdown_percent` | var | ✅ Runtime | `max_drawdown_percent()` | |
 | `strategy.max_runup` | var | ✅ Runtime | `max_runup_` | |
@@ -213,40 +214,40 @@
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
 | `syminfo.basecurrency` | var | ✅ Runtime | `syminfo_.basecurrency` on `SymInfo` | |
-| `syminfo.country` | var | 🔧 Transpiler | Derived from `syminfo_.tickerid` prefix via `_pf_derive_country()` (NASDAQ→US, LSE→GB, TSE→JP, ...35 exchanges) | 2026-06-10: ISO 3166-1 alpha-2 (LSE/AQUIS→GB); EURONEXT and crypto-venue "GLOBAL" pseudo-codes removed — unknown prefix → na |
+| `syminfo.country` | var | ✅ Runtime | `syminfo_.country` | `na` unless the run supplies it |
 | `syminfo.currency` | var | ✅ Runtime | `syminfo_.currency` | |
-| `syminfo.current_contract` | var | ⏭️ Parse-and-skip | Returns `na<std::string>()`; conditional-use warning emitted | Sprint G2; pineforge-data scope |
+| `syminfo.current_contract` | var | ✅ Runtime | `get_syminfo_text("current_contract")` | `na` unless the run supplies it; `PF-W1520` notes each read |
 | `syminfo.description` | var | ✅ Runtime | `syminfo_.description` | |
-| `syminfo.employees` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("employees")` — na until a feed injects | Runtime metadata map (`strategy_set_syminfo_metadata`); conditional-use warning |
-| `syminfo.expiration_date` | var | ⏭️ Parse-and-skip | Returns `na<int64_t>()`; conditional-use warning emitted | Sprint G2; pineforge-data scope |
-| `syminfo.industry` | var | ⏭️ Parse-and-skip | Returns `na<std::string>()`; conditional-use warning emitted | Sprint G2; pineforge-data scope |
-| `syminfo.isin` | var | ⏭️ Parse-and-skip | Returns `na<std::string>()`; conditional-use warning emitted | Sprint G2; pineforge-data scope |
-| `syminfo.main_tickerid` | var | 🔧 Transpiler | Derived from `syminfo_.tickerid` via `_pf_derive_main_tickerid()` (strips futures `N!` suffix) | Sprint G2 (audit rescue) |
-| `syminfo.mincontract` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("mincontract")` — na until a feed injects; conditional-use warning emitted | Sprint G2 (audit fix) — was previously silently emitting 0; pineforge-data scope |
-| `syminfo.minmove` | var | ✅ Runtime | `get_syminfo_metadata("minmove")` — `na` unless the run supplies it in `syminfo_metadata`; `PF-W1520` notes each read | 2.0.0: read `na` in every run before |
+| `syminfo.employees` | var | ✅ Runtime | `get_syminfo_metadata("employees")` | As `syminfo.mincontract` |
+| `syminfo.expiration_date` | var | ✅ Runtime | `get_syminfo_metadata("expiration_date")` | As `syminfo.mincontract`; a time in milliseconds |
+| `syminfo.industry` | var | ✅ Runtime | `get_syminfo_text("industry")` | As `syminfo.current_contract` |
+| `syminfo.isin` | var | ✅ Runtime | `get_syminfo_text("isin")` | As `syminfo.current_contract` |
+| `syminfo.main_tickerid` | var | ✅ Runtime | `syminfo_.tickerid` of the chart | The chart's full id, also inside a request |
+| `syminfo.mincontract` | var | ✅ Runtime | `get_syminfo_metadata("mincontract")` | `na` unless the run supplies it; `PF-W1520` notes each read |
+| `syminfo.minmove` | var | ✅ Runtime | `get_syminfo_metadata("minmove")` — `na` unless the run supplies it; `PF-W1520` notes each read | 2.0.0: read `na` in every run before |
 | `syminfo.mintick` | var | ✅ Runtime | `syminfo_.mintick` | |
 | `syminfo.pointvalue` | var | ✅ Runtime | `syminfo_.pointvalue` | |
-| `syminfo.prefix` | var | 🔧 Transpiler | Derived: `_pf_derive_prefix(syminfo_.tickerid)` (text before `:`) | 2026-06-10: was `na<std::string>()`; now derived like `country`/`main_tickerid` |
-| `syminfo.pricescale` | var | ✅ Runtime | `get_syminfo_metadata("pricescale")` — `na` unless the run supplies it in `syminfo_metadata`; `PF-W1520` notes each read | 2.0.0: read `na` in every run before |
-| `syminfo.recommendations_buy` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("recommendations_buy")` — na until a feed injects | Runtime metadata map; conditional-use warning |
-| `syminfo.recommendations_buy_strong` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("recommendations_buy_strong")` | Runtime metadata map |
-| `syminfo.recommendations_date` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("recommendations_date")` | Runtime metadata map; returns `double` (Pine types `series int` — known drift, see master audit F17) |
-| `syminfo.recommendations_hold` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("recommendations_hold")` | Runtime metadata map |
-| `syminfo.recommendations_sell` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("recommendations_sell")` | Runtime metadata map |
-| `syminfo.recommendations_sell_strong` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("recommendations_sell_strong")` | Runtime metadata map |
-| `syminfo.recommendations_total` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("recommendations_total")` | Runtime metadata map |
-| `syminfo.root` | var | ⏭️ Parse-and-skip | Returns `na<std::string>()` | Sprint G2 critical fix — was silently emitting 0 (field NOT in `SymInfo` struct) |
-| `syminfo.sector` | var | ⏭️ Parse-and-skip | Returns `na<std::string>()`; conditional-use warning | Sprint G2; pineforge-data scope |
+| `syminfo.prefix` | var | 🔧 Transpiler | The text of `syminfo_.tickerid` before the `:` | |
+| `syminfo.pricescale` | var | ✅ Runtime | `get_syminfo_metadata("pricescale")` — `na` unless the run supplies it; `PF-W1520` notes each read | 2.0.0: read `na` in every run before |
+| `syminfo.recommendations_buy` | var | ✅ Runtime | `get_syminfo_metadata("recommendations_buy")` | As `syminfo.mincontract` |
+| `syminfo.recommendations_buy_strong` | var | ✅ Runtime | `get_syminfo_metadata("recommendations_buy_strong")` | As `syminfo.mincontract` |
+| `syminfo.recommendations_date` | var | ✅ Runtime | `get_syminfo_metadata("recommendations_date")` | As `syminfo.mincontract`; held as a `double` |
+| `syminfo.recommendations_hold` | var | ✅ Runtime | `get_syminfo_metadata("recommendations_hold")` | As `syminfo.mincontract` |
+| `syminfo.recommendations_sell` | var | ✅ Runtime | `get_syminfo_metadata("recommendations_sell")` | As `syminfo.mincontract` |
+| `syminfo.recommendations_sell_strong` | var | ✅ Runtime | `get_syminfo_metadata("recommendations_sell_strong")` | As `syminfo.mincontract` |
+| `syminfo.recommendations_total` | var | ✅ Runtime | `get_syminfo_metadata("recommendations_total")` | As `syminfo.mincontract` |
+| `syminfo.root` | var | ✅ Runtime | `get_syminfo_text("root")` | As `syminfo.current_contract` |
+| `syminfo.sector` | var | ✅ Runtime | `get_syminfo_text("sector")` | As `syminfo.current_contract` |
 | `syminfo.session` | var | ✅ Runtime | `syminfo_.session` | |
-| `syminfo.shareholders` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("shareholders")` | Runtime metadata map |
-| `syminfo.shares_outstanding_float` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("shares_outstanding_float")` | Runtime metadata map |
-| `syminfo.shares_outstanding_total` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("shares_outstanding_total")` | Runtime metadata map |
-| `syminfo.target_price_average` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("target_price_average")` | Runtime metadata map |
-| `syminfo.target_price_date` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("target_price_date")` | Runtime metadata map; returns `double` (Pine types `series int` — F17) |
-| `syminfo.target_price_estimates` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("target_price_estimates")` | Runtime metadata map |
-| `syminfo.target_price_high` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("target_price_high")` | Runtime metadata map |
-| `syminfo.target_price_low` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("target_price_low")` | Runtime metadata map |
-| `syminfo.target_price_median` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("target_price_median")` | Runtime metadata map |
+| `syminfo.shareholders` | var | ✅ Runtime | `get_syminfo_metadata("shareholders")` | As `syminfo.mincontract` |
+| `syminfo.shares_outstanding_float` | var | ✅ Runtime | `get_syminfo_metadata("shares_outstanding_float")` | As `syminfo.mincontract` |
+| `syminfo.shares_outstanding_total` | var | ✅ Runtime | `get_syminfo_metadata("shares_outstanding_total")` | As `syminfo.mincontract` |
+| `syminfo.target_price_average` | var | ✅ Runtime | `get_syminfo_metadata("target_price_average")` | As `syminfo.mincontract` |
+| `syminfo.target_price_date` | var | ✅ Runtime | `get_syminfo_metadata("target_price_date")` | As `syminfo.mincontract`; held as a `double` |
+| `syminfo.target_price_estimates` | var | ✅ Runtime | `get_syminfo_metadata("target_price_estimates")` | As `syminfo.mincontract` |
+| `syminfo.target_price_high` | var | ✅ Runtime | `get_syminfo_metadata("target_price_high")` | As `syminfo.mincontract` |
+| `syminfo.target_price_low` | var | ✅ Runtime | `get_syminfo_metadata("target_price_low")` | As `syminfo.mincontract` |
+| `syminfo.target_price_median` | var | ✅ Runtime | `get_syminfo_metadata("target_price_median")` | As `syminfo.mincontract` |
 | `syminfo.ticker` | var | ✅ Runtime | `syminfo_.ticker` | |
 | `syminfo.tickerid` | var | ✅ Runtime | `syminfo_.tickerid` | |
 | `syminfo.timezone` | var | ✅ Runtime | `syminfo_.timezone` | The engine's "UTC" (and an empty zone) reads "Etc/UTC", TradingView's spelling (codegen) |
@@ -280,11 +281,11 @@
 | `timeframe.isminutes` | var | ✅ Runtime | Intraday and not seconds | |
 | `timeframe.ismonthly` | var | ✅ Runtime | `tf_is_monthly(script_tf_)` | |
 | `timeframe.isseconds` | var | ✅ Runtime | `tf_is_seconds(script_tf_)` | |
-| `timeframe.isticks` | var | 🔧 Transpiler | Constant `false` (engine has no tick TF support) | Sprint E |
+| `timeframe.isticks` | var | 🔧 Transpiler | Constant `false` (there are no charts of ticks) | |
 | `timeframe.isweekly` | var | ✅ Runtime | `tf_is_weekly(script_tf_)` | |
-| `timeframe.main_period` | var | ✅ Runtime | `main_period()` getter on `BacktestEngine` → returns `script_tf_` | Sprint E |
+| `timeframe.main_period` | var | ✅ Runtime | `main_period()` getter on `BacktestEngine` → returns `script_tf_` | A single day, week or month as in `timeframe.period` |
 | `timeframe.multiplier` | var | ✅ Runtime | `tf_multiplier(script_tf_)` | |
-| `timeframe.period` | var | ✅ Runtime | `script_tf_` string | |
+| `timeframe.period` | var | ✅ Runtime | `script_tf_` string | The generated code writes a single day, week or month as `"1D"`, `"1W"` or `"1M"`, also where the host or the request says `"D"`, `"W"` or `"M"` |
 
 ---
 
@@ -292,34 +293,34 @@
 
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
-| `adjustment.dividends` | const | 🔧 Transpiler | Integer passthrough (1) to `request.security`; engine ignores | Sprint G2 |
-| `adjustment.none` | const | 🔧 Transpiler | Integer passthrough (0) | |
-| `adjustment.splits` | const | 🔧 Transpiler | Integer passthrough (2) | Sprint G2 |
+| `adjustment.dividends` | const | 🔧 Transpiler | A text; an argument of `ticker.new()` | |
+| `adjustment.none` | const | 🔧 Transpiler | The same | |
+| `adjustment.splits` | const | 🔧 Transpiler | The same | |
 
 ### Constants — alert
 
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
-| `alert.freq_all` | const | ⏭️ Parse-and-skip | Alert frequency; no alert runtime | 2026-06-10: free-expression reads outside `alert(...)` args reject loudly (`UNSUPPORTED_CONST_NAMESPACES`, context-aware) |
-| `alert.freq_once_per_bar` | const | ⏭️ Parse-and-skip | Alert frequency | Same context-aware rejection |
-| `alert.freq_once_per_bar_close` | const | ⏭️ Parse-and-skip | Alert frequency | Same context-aware rejection |
+| `alert.freq_all` | const | ⏭️ Parse-and-skip | Alert frequency; no alert is sent | |
+| `alert.freq_once_per_bar` | const | ⏭️ Parse-and-skip | Alert frequency | |
+| `alert.freq_once_per_bar_close` | const | ⏭️ Parse-and-skip | Alert frequency | |
 
 ### Constants — backadjustment
 
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
-| `backadjustment.inherit` | const | 🔧 Transpiler | Integer passthrough (2) to `request.security`; engine ignores | Sprint G2 |
-| `backadjustment.off` | const | 🔧 Transpiler | Integer passthrough (0) | Sprint G2 |
-| `backadjustment.on` | const | 🔧 Transpiler | Integer passthrough (1) | Sprint G2 |
+| `backadjustment.inherit` | const | 🔧 Transpiler | An argument of `ticker.new()` | |
+| `backadjustment.off` | const | 🔧 Transpiler | The same | |
+| `backadjustment.on` | const | 🔧 Transpiler | The same | |
 
 ### Constants — barmerge
 
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
-| `barmerge.gaps_off` | const | ✅ Runtime | `gaps_on=false` in `SecurityEvalState` | 2026-06-10: only valid as `request.security` gaps/lookahead kwargs; free-expression reads reject loudly (`UNSUPPORTED_CONST_NAMESPACES`, context-aware) |
-| `barmerge.gaps_on` | const | ✅ Runtime | `gaps_on=true` in `SecurityEvalState` | Same context-aware rejection |
-| `barmerge.lookahead_off` | const | ✅ Runtime | `lookahead_on=false` in `SecurityEvalState` | Same context-aware rejection |
-| `barmerge.lookahead_on` | const | ✅ Runtime | `lookahead_on=true` in `SecurityEvalState` | Lower-TF emulation rejects this; same context-aware rejection |
+| `barmerge.gaps_off` | const | ✅ Runtime | `gaps_on=false` in `SecurityEvalState` | A request also takes a computed value that is fixed for the run |
+| `barmerge.gaps_on` | const | ✅ Runtime | `gaps_on=true` in `SecurityEvalState` | The same |
+| `barmerge.lookahead_off` | const | ✅ Runtime | `lookahead_on=false` in `SecurityEvalState` | The same |
+| `barmerge.lookahead_on` | const | ✅ Runtime | `lookahead_on=true` in `SecurityEvalState` | The same |
 
 ### Constants — color
 
@@ -347,7 +348,7 @@
 
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
-| `currency.AED` … `currency.ZAR` (56 total) | const | 🔧 Transpiler | Emitted as string constants | No FX conversion done |
+| `currency.AED` … `currency.ZAR` (56 total) | const | 🔧 Transpiler | Emitted as string constants | The rates between them come from the run |
 
 ### Constants — dayofweek
 
@@ -369,7 +370,7 @@
 | `display.data_window` | const | ⏭️ Parse-and-skip | Display/rendering | |
 | `display.none` | const | ⏭️ Parse-and-skip | Display/rendering | |
 | `display.pane` | const | ⏭️ Parse-and-skip | Display/rendering | |
-| `display.pine_screener` | const | ⏭️ Parse-and-skip | Display/rendering | 2026-06-10: distinct code `"6"` in `DISPLAY_MAP` (was falling through to `"0"` = `display.all`) |
+| `display.pine_screener` | const | ⏭️ Parse-and-skip | Display/rendering | |
 | `display.price_scale` | const | ⏭️ Parse-and-skip | Display/rendering | |
 | `display.status_line` | const | ⏭️ Parse-and-skip | Display/rendering | |
 
@@ -377,35 +378,35 @@
 
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
-| `dividends.gross` | const | ❌ Unsupported | Fundamental data const | |
-| `dividends.net` | const | ❌ Unsupported | Fundamental data const | |
-| `earnings.actual` | const | ❌ Unsupported | Fundamental data const | |
-| `earnings.estimate` | const | ❌ Unsupported | Fundamental data const | |
-| `earnings.standardized` | const | ❌ Unsupported | Fundamental data const | |
-| `splits.denominator` | const | ❌ Unsupported | Corporate action const | |
-| `splits.numerator` | const | ❌ Unsupported | Corporate action const | |
+| `dividends.gross` | const | 🔧 Transpiler | A text; an argument of `request.dividends()` | |
+| `dividends.net` | const | 🔧 Transpiler | The same | |
+| `earnings.actual` | const | 🔧 Transpiler | A text; an argument of `request.earnings()` | |
+| `earnings.estimate` | const | 🔧 Transpiler | The same | |
+| `earnings.standardized` | const | 🔧 Transpiler | The same | |
+| `splits.denominator` | const | 🔧 Transpiler | A text; an argument of `request.splits()` | |
+| `splits.numerator` | const | 🔧 Transpiler | The same | |
 
 ### Constants — extend / font / format / hline
 
-> 2026-06-10: `extend.*`, `font.*`, `hline.*` (and `location/plot/scale/shape/text/xloc/yloc` below) are **context-aware rejected** — accepted as arguments to parse-and-skip visual calls (`plot`, `plotshape`, `hline`, `label.new`, `table.cell`, ...), the `strategy()` declaration, and `request.security` kwargs, but a free-expression read rejects loudly via `UNSUPPORTED_CONST_NAMESPACES` (previously: silent `std::string("<member>")` typed INT).
+> The constants of every group are values with a type of their own. A script can store them, choose between them and hand them to a function, as on TradingView.
 
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
-| `extend.both` | const | ⏭️ Parse-and-skip | Drawing style; no runtime | Context-aware reject outside visual calls |
-| `extend.left` | const | ⏭️ Parse-and-skip | Drawing style | Same |
-| `extend.none` | const | ⏭️ Parse-and-skip | Drawing style | Same |
-| `extend.right` | const | ⏭️ Parse-and-skip | Drawing style | Same |
+| `extend.both` | const | ⏭️ Parse-and-skip | Drawing style; no runtime | |
+| `extend.left` | const | ⏭️ Parse-and-skip | Drawing style | |
+| `extend.none` | const | ⏭️ Parse-and-skip | Drawing style | |
+| `extend.right` | const | ⏭️ Parse-and-skip | Drawing style | |
 | `false` | const | 🔧 Transpiler | C++ `false` | |
-| `font.family_default` | const | ⏭️ Parse-and-skip | Rendering const | Context-aware reject outside visual calls |
-| `font.family_monospace` | const | ⏭️ Parse-and-skip | Rendering const | Same |
+| `font.family_default` | const | ⏭️ Parse-and-skip | Rendering const | |
+| `font.family_monospace` | const | ⏭️ Parse-and-skip | Rendering const | |
 | `format.inherit` | const | 🔧 Transpiler | String constant for display | 2026-06-10: analyzer types all `format.*` reads STRING (matches `std::string` emission) |
 | `format.mintick` | const | 🔧 Transpiler | Used by `str.tostring` / `pine_str_tostring` | ✅ runtime for mintick mode; typed STRING |
 | `format.percent` | const | 🔧 Transpiler | Used by `str.tostring` | ✅ runtime for percent mode; typed STRING |
 | `format.price` | const | 🔧 Transpiler | Display hint | Typed STRING |
 | `format.volume` | const | 🔧 Transpiler | Used by `str.tostring` | ✅ runtime for volume mode; typed STRING |
-| `hline.style_dashed` | const | ⏭️ Parse-and-skip | Rendering const | Context-aware reject outside visual calls |
-| `hline.style_dotted` | const | ⏭️ Parse-and-skip | Rendering const | Same |
-| `hline.style_solid` | const | ⏭️ Parse-and-skip | Rendering const | Same |
+| `hline.style_dashed` | const | ⏭️ Parse-and-skip | Rendering const | |
+| `hline.style_dotted` | const | ⏭️ Parse-and-skip | Rendering const | |
+| `hline.style_solid` | const | ⏭️ Parse-and-skip | Rendering const | |
 
 ### Constants — label.style_* (22 entries)
 
@@ -419,21 +420,21 @@ All 6 `line.style_*` constants are **⏭️ Parse-and-skip** — drawing style c
 
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
-| `location.*` (5 entries) | const | ⏭️ Parse-and-skip | Plotshape placement; no runtime | Context-aware reject outside visual calls (2026-06-10) |
+| `location.*` (5 entries) | const | ⏭️ Parse-and-skip | Plotshape placement; no runtime | |
 | `math.e` | const | 🔧 Transpiler | `M_E` from `<cmath>` | |
 | `math.phi` | const | 🔧 Transpiler | `1.618033988...` inline | |
 | `math.pi` | const | 🔧 Transpiler | `M_PI` from `<cmath>` | |
 | `math.rphi` | const | 🔧 Transpiler | `0.618033988...` inline | |
 | `order.ascending` | const | ✅ Runtime | Used in `PineMatrix::sort` and `array.sort` | |
 | `order.descending` | const | ✅ Runtime | Used in `PineMatrix::sort` and `array.sort` | |
-| `plot.linestyle_*` (3) | const | ⏭️ Parse-and-skip | Plotting style | Context-aware reject outside visual calls (2026-06-10) |
-| `plot.style_*` (12) | const | ⏭️ Parse-and-skip | Plotting style | Same |
+| `plot.linestyle_*` (3) | const | ⏭️ Parse-and-skip | Plotting style | |
+| `plot.style_*` (12) | const | ⏭️ Parse-and-skip | Plotting style | |
 | `position.*` (9) | const | ⏭️ Parse-and-skip | Table/label position; rendering only | |
-| `scale.*` (3) | const | ⏭️ Parse-and-skip | Rendering | Context-aware reject outside visual calls / `strategy()` decl (2026-06-10) |
+| `scale.*` (3) | const | ⏭️ Parse-and-skip | Rendering | |
 | `session.extended` | const | 🔧 Transpiler | Session string constant | |
 | `session.regular` | const | 🔧 Transpiler | Session string constant | |
-| `settlement_as_close.on/off/inherit` | const | 🔧 Transpiler | Integer passthrough (1/0/2) to `request.security`; engine ignores | Sprint G2 |
-| `shape.*` (12) | const | ⏭️ Parse-and-skip | Plotshape style | Context-aware reject outside visual calls (2026-06-10) |
+| `settlement_as_close.on/off/inherit` | const | 🔧 Transpiler | An argument of `ticker.new()` | |
+| `shape.*` (12) | const | ⏭️ Parse-and-skip | Plotshape style | |
 | `size.*` (6) | const | ⏭️ Parse-and-skip | Label/table size; rendering | |
 | `strategy.cash` | const | ✅ Runtime | `QtyType::CASH` enum | |
 | `strategy.commission.cash_per_contract` | const | ✅ Runtime | `CommissionType::CASH_PER_CONTRACT` | |
@@ -449,10 +450,10 @@ All 6 `line.style_*` constants are **⏭️ Parse-and-skip** — drawing style c
 | `strategy.oca.reduce` | const | ✅ Runtime | `oca_type=2` | |
 | `strategy.percent_of_equity` | const | ✅ Runtime | `QtyType::PERCENT_OF_EQUITY` | |
 | `strategy.short` | const | ✅ Runtime | `is_long=false` in order calls | |
-| `text.*` (8) | const | ⏭️ Parse-and-skip | Text rendering; label/table only | Context-aware reject outside visual calls (2026-06-10) |
+| `text.*` (8) | const | ⏭️ Parse-and-skip | Text rendering; label/table only | |
 | `true` | const | 🔧 Transpiler | C++ `true` | |
-| `xloc.*` (2) | const | ⏭️ Parse-and-skip | Drawing xloc mode | Context-aware reject outside visual calls (2026-06-10) |
-| `yloc.*` (3) | const | ⏭️ Parse-and-skip | Drawing yloc mode | Same |
+| `xloc.*` (2) | const | ⏭️ Parse-and-skip | Drawing xloc mode | |
+| `yloc.*` (3) | const | ⏭️ Parse-and-skip | Drawing yloc mode | |
 
 ---
 
@@ -465,13 +466,13 @@ All 6 `line.style_*` constants are **⏭️ Parse-and-skip** — drawing style c
 
 ### Functions — array.* (54 entries)
 
-`array.*` functions are **🔧 Transpiler** — emitted against `std::vector<T>` by PineForge's transpiler. No runtime module. **Exceptions:** `array.new_line/_box/_label/_linefill` hold `drawing.hpp` handles; `array.new_color` and `array.new_table` are **❌ Unsupported** — the `SUPPORTED_ARRAY` whitelist in `support_checker.py` rejects them. Selected notes:
+`array.*` functions are **🔧 Transpiler** — emitted against `std::vector<T>` by PineForge's transpiler. No runtime module. `array.new_line/_box/_label/_linefill` hold `drawing.hpp` handles. Selected notes:
 
 | Identifier | Notes |
 |---|---|
 | `array.new_bool/float/int/string()` | 🔧 Transpiler |
 | `array.new_line/box/label/linefill()` | 🔧 Transpiler; `std::vector` of `drawing.hpp` handles |
-| `array.new_color/table()` | ❌ Hard-reject (`SUPPORTED_ARRAY` whitelist) |
+| `array.new_color/table()` | 🔧 Transpiler; like `array.new<color>()` and `array.new<table>()` |
 | `array.new<type>()` | 🔧 Transpiler generic form |
 | `array.sort()` / `array.sort_indices()` | 🔧 Transpiler; `std::sort`; `sort` honors the `order` arg (2026-06-10) |
 | `array.stdev()` / `array.variance()` | 🔧 Transpiler; honor the optional `biased` arg (population vs n−1 sample) (2026-06-10) |
@@ -508,9 +509,9 @@ All 6 `line.style_*` constants are **⏭️ Parse-and-skip** — drawing style c
 
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
-| `color()` | fn | ⏭️ Parse-and-skip | Cosmetic cast (`COSMETIC_BARE_FUNCS` in `support_checker.py`): a warning and a default colour | |
+| `color()` | fn | 🔧 Transpiler | Keeps the colour, and `na`; a warning says that nothing is drawn | |
 | `color.b()` | fn | ✅ Runtime | `pine_color::b(c)` | |
-| `color.from_gradient()` | fn | ⏭️ Parse-and-skip | Cosmetic (`COSMETIC_COLOR_FUNC` in `support_checker.py`): arguments evaluated, a warning and a default colour | Charting helper |
+| `color.from_gradient()` | fn | 🔧 Transpiler | The colour between the two, channel by channel | |
 | `color.g()` | fn | ✅ Runtime | `pine_color::g(c)` | |
 | `color.new()` | fn | ✅ Runtime | `pine_color::new_color(c, transp)` | |
 | `color.r()` | fn | ✅ Runtime | `pine_color::r(c)` | |
@@ -542,7 +543,7 @@ All 6 `line.style_*` constants are **⏭️ Parse-and-skip** — drawing style c
 
 ### Functions — footprint.* (9 entries)
 
-All **❌ Unsupported** — hard-reject via `UNSUPPORTED_NAMESPACES` (`support_checker.py`): footprint requires tick-level data the engine does not consume. On codegen-oss 1.0.0 one member is read: `delta()` (`footprint.delta(fp)`) of a footprint that another symbol's `request.security` returns, from that symbol's pinned feed column; every other member is refused by name.
+All **❌ Unsupported** but one (`UNSUPPORTED_NAMESPACES` in `support_checker.py`): a footprint needs single trades, which the engine does not consume. `delta()` (`footprint.delta(fp)`) is read, of a footprint that another symbol's `request.security` returns, from a column of that symbol's bars; every other member is refused by name.
 
 ### Functions — input.*
 
@@ -604,16 +605,16 @@ safe; ✅ here is not a claim that those rejected boundaries are supported.
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
 | `math.abs()` | fn | 🔧 Transpiler | `std::abs()` / `std::fabs()` | |
-| `math.acos()` | fn | 🔧 Transpiler | `std::acos()` | |
-| `math.asin()` | fn | 🔧 Transpiler | `std::asin()` | |
-| `math.atan()` | fn | 🔧 Transpiler | `std::atan()` | |
+| `math.acos()` | fn | 🔧 Transpiler | `pine_acos()` in `source/pine_math.hpp` | To the last digit as on TradingView |
+| `math.asin()` | fn | 🔧 Transpiler | `pine_asin()` in `source/pine_math.hpp` | To the last digit as on TradingView |
+| `math.atan()` | fn | 🔧 Transpiler | `pine_atan()` in `source/pine_math.hpp` | To the last digit as on TradingView |
 | `math.avg()` | fn | 🔧 Transpiler | Inline mean of variadic args | |
 | `math.ceil()` | fn | 🔧 Transpiler | `std::ceil()` | |
-| `math.cos()` | fn | 🔧 Transpiler | `std::cos()` | |
+| `math.cos()` | fn | 🔧 Transpiler | `pine_cos()` in `source/pine_math.hpp` | The double nearest to the exact value, as on TradingView |
 | `math.exp()` | fn | 🔧 Transpiler | `std::exp()` | |
 | `math.floor()` | fn | 🔧 Transpiler | `std::floor()` | |
 | `math.log()` | fn | 🔧 Transpiler | `std::log()` | |
-| `math.log10()` | fn | 🔧 Transpiler | `std::log10()` | |
+| `math.log10()` | fn | 🔧 Transpiler | `pine_log10()` in `source/pine_math.hpp` | To the last digit as on TradingView |
 | `math.max()` | fn | 🔧 Transpiler | Variadic max inline | |
 | `math.min()` | fn | 🔧 Transpiler | Variadic min inline | |
 | `math.pow()` | fn | 🔧 Transpiler | `std::pow()` | |
@@ -624,7 +625,7 @@ safe; ✅ here is not a claim that those rejected boundaries are supported.
 | `math.sin()` | fn | 🔧 Transpiler | `std::sin()` | |
 | `math.sqrt()` | fn | 🔧 Transpiler | `std::sqrt()` | |
 | `math.sum()` | fn | ✅ Runtime | `math::Sum` class (`math.cpp`) | |
-| `math.tan()` | fn | 🔧 Transpiler | `std::tan()` | |
+| `math.tan()` | fn | 🔧 Transpiler | `pine_tan()` in `source/pine_math.hpp` | The double nearest to the exact value, as on TradingView |
 | `math.todegrees()` | fn | 🔧 Transpiler | `x * 180.0 / M_PI` | |
 | `math.toradians()` | fn | 🔧 Transpiler | `x * M_PI / 180.0` | |
 
@@ -669,17 +670,17 @@ All **✅ Runtime** — backed by `PineMatrix` (`matrix.hpp` / `matrix.cpp`) for
 
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
-| `request.currency_rate()` | fn | ❌ Unsupported | Rejected at transpile | No FX data feed |
-| `request.dividends()` | fn | ✅ Runtime | v0.10.4 rejects it at transpile; codegen-oss 1.0.0 reads TradingView's recorded answers by request key (`strategy_set_recorded_series`) and `na` when the value reaches only display sinks | No fundamentals feed |
-| `request.earnings()` | fn | ✅ Runtime | v0.10.4 rejects it at transpile; codegen-oss 1.0.0 reads TradingView's recorded answers by request key (`strategy_set_recorded_series`) and `na` when the value reaches only display sinks | No fundamentals feed |
-| `request.economic()` | fn | ❌ Unsupported | Rejected at transpile | No macro data feed |
-| `request.financial()` | fn | ✅ Runtime | v0.10.4 rejects it at transpile; codegen-oss 1.0.0 reads TradingView's recorded answers by request key (`strategy_set_recorded_series`) and `na` when the value reaches only display sinks | No fundamentals feed |
-| `request.footprint()` | fn | ❌ Unsupported | v0.10.4 rejects it at transpile. On codegen-oss 1.0.0: `na` when the value reaches only display sinks; `delta()` of a footprint that is another symbol's whole `request.security` expression reads that symbol's pinned feed column; otherwise the run stops where it is read | TradingView's delta depends on the chart range |
-| `request.quandl()` | fn | ❌ Unsupported | Deprecated upstream; rejected | |
-| `request.security()` | fn | ✅ Runtime | `SecurityEvalState` + full TF aggregation machinery | Same-symbol MTF + higher-TF aggregation; another symbol's installed bars (`strategy_set_symbol_feed`, XSYM-D), which codegen-oss 1.0.0 lowers onto |
-| `request.security_lower_tf()` | fn | ✅ Runtime | Lower-TF emulation via `synthesize_lower_tf_bars` | Intraday same-symbol only |
-| `request.seed()` | fn | ❌ Unsupported | TV-infrastructure-dependent; rejected | |
-| `request.splits()` | fn | ✅ Runtime | v0.10.4 rejects it at transpile; codegen-oss 1.0.0 reads TradingView's recorded answers by request key (`strategy_set_recorded_series`) and `na` when the value reaches only display sinks | No corporate actions feed |
+| `request.currency_rate()` | fn | ✅ Runtime | The rates of the pair that the run hands in (`strategy_set_currency_rate_series`) | Without one the run stops, or the value is `na` with `ignore_invalid_currency = true` |
+| `request.dividends()` | fn | ✅ Runtime | The recorded answers that the run hands in by request key (`strategy_set_recorded_series`) | Without them as under ⚠️ |
+| `request.earnings()` | fn | ✅ Runtime | The same | The same |
+| `request.economic()` | fn | ⚠️ No data | There is no way to hand it in | |
+| `request.financial()` | fn | ✅ Runtime | The recorded answers that the run hands in by request key (`strategy_set_recorded_series`) | Without them as under ⚠️ |
+| `request.footprint()` | fn | ⚠️ No data | `delta()` of a footprint that is another symbol's whole `request.security` expression reads a column of that symbol's bars | TradingView's delta depends on the chart range |
+| `request.quandl()` | fn | ⚠️ No data | There is no way to hand it in | TradingView no longer serves it |
+| `request.security()` | fn | ✅ Runtime | `SecurityEvalState` + full TF aggregation machinery | Same-symbol MTF + higher-TF aggregation; another symbol's installed bars (`strategy_set_symbol_feed`) |
+| `request.security_lower_tf()` | fn | ✅ Runtime | The handed-in bars inside each chart bar (`publish_lower_tf_range`) | Empty array without bars that fine; another symbol's installed bars |
+| `request.seed()` | fn | ⚠️ No data | There is no way to hand it in | The series of other users lie on TradingView |
+| `request.splits()` | fn | ✅ Runtime | The recorded answers that the run hands in by request key (`strategy_set_recorded_series`) | Without them as under ⚠️ |
 
 ### Functions — runtime.error
 
@@ -694,7 +695,7 @@ All **✅ Runtime** — backed by `PineMatrix` (`matrix.hpp` / `matrix.cpp`) for
 | `str.contains()` | fn | 🔧 Transpiler | `std::string::find` | |
 | `str.endswith()` | fn | 🔧 Transpiler | `std::string::ends_with` or substr compare | |
 | `str.format()` | fn | ✅ Runtime | `pine_str_format()` in `str_utils.hpp` | |
-| `str.format_time()` | fn | ✅ Runtime | `pine_str_format_time()` in `str_utils.hpp` | A single-quoted span is literal, including a `%` inside it; a single `Z` outside quotes is the numeric UTC offset (`+hhmm`); an unmatched quote keeps the previous behaviour. |
+| `str.format_time()` | fn | ✅ Runtime | `pine_str_format_time()` in `str_utils.hpp` | The pattern letters of Java's `SimpleDateFormat` (`GyYMLwWDdFEuaHkKhmsSzZX`), with English names and weeks that begin on Sunday. A span in single quotes and every sign that is no letter stand as they are; any other letter and an unmatched quote stop the run. |
 | `str.length()` | fn | 🔧 Transpiler | `std::string::size()` | |
 | `str.lower()` | fn | 🔧 Transpiler | `std::tolower` transform | |
 | `str.match()` | fn | ✅ Runtime | `pine_str_match()` — regex match | |
@@ -737,9 +738,9 @@ All **✅ Runtime** — backed by `PineMatrix` (`matrix.hpp` / `matrix.cpp`) for
 | `strategy.closedtrades.profit()` | fn | ✅ Runtime | Trade accessor | |
 | `strategy.closedtrades.profit_percent()` | fn | ✅ Runtime | Trade accessor | |
 | `strategy.closedtrades.size()` | fn | ✅ Runtime | Trade accessor | |
-| `strategy.convert_to_account()` | fn | 🔧 Transpiler | Identity (no FX conversion) | |
-| `strategy.convert_to_symbol()` | fn | 🔧 Transpiler | Identity (no FX conversion) | |
-| `strategy.default_entry_qty()` | fn | ❓ Unknown | Codegen emits `calc_qty(fill_price)`, which engine `35db01c8` does not define | |
+| `strategy.convert_to_account()` | fn | ✅ Runtime | The rate that the run was given for the pair (`strategy_set_currency_rate_series`, `currency_rates` in the `--syminfo` file) | `na` before the pair's first point. If no rate was handed in at all, the amount comes back unchanged, with a warning |
+| `strategy.convert_to_symbol()` | fn | ✅ Runtime | The same rate, in the other direction | The same |
+| `strategy.default_entry_qty()` | fn | ✅ Runtime | `default_entry_qty(fill_price)`: the default size of an order at that price | |
 | `strategy.entry()` | fn | ✅ Runtime | `strategy_entry()` — full OCA/pyramid/deferred-flip | |
 | `strategy.exit()` | fn | ✅ Runtime | `strategy_exit()` — trail/limit/stop exits | |
 | `strategy.opentrades.commission()` | fn | ✅ Runtime | Open-trade accessor | |
@@ -767,8 +768,8 @@ All **✅ Runtime** — backed by `PineMatrix` (`matrix.hpp` / `matrix.cpp`) for
 
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
-| `syminfo.prefix()` | fn | ✅ Runtime | `syminfo_.prefix` via free helper | |
-| `syminfo.ticker()` | fn | ✅ Runtime | `syminfo_.ticker` | |
+| `syminfo.prefix()` | fn | ✅ Runtime | `source::ticker_id_prefix` of its argument | |
+| `syminfo.ticker()` | fn | ✅ Runtime | `source::ticker_id_ticker` of its argument | |
 
 ### Functions — ta.*
 
@@ -818,7 +819,7 @@ All **✅ Runtime** — backed by `PineMatrix` (`matrix.hpp` / `matrix.cpp`) for
 | `ta.rising()` | fn | ✅ Runtime | `ta::Rising` class | |
 | `ta.rma()` | fn | ✅ Runtime | `ta::RMA` class | |
 | `ta.roc()` | fn | ✅ Runtime | `ta::ROC` class | |
-| `ta.rsi()` | fn | ✅ Runtime | `ta::RSI` class | |
+| `ta.rsi()` | fn | ✅ Runtime | `source::PineRsi` class | 100 when the average loss is at most 0.0000000001, and otherwise 0 when the average gain is (recorded on TradingView on 2026-12-13). The C++ class `ta::RSI` has no such limit: it gives 100 when the average loss is exactly 0. |
 | `ta.sar()` | fn | ✅ Runtime | `ta::SAR` class | |
 | `ta.sma()` | fn | ✅ Runtime | `ta::SMA` class | |
 | `ta.stdev()` | fn | ✅ Runtime | `ta::StdDev` class | |
@@ -829,7 +830,7 @@ All **✅ Runtime** — backed by `PineMatrix` (`matrix.hpp` / `matrix.cpp`) for
 | `ta.tsi()` | fn | ✅ Runtime | `ta::TSI` class | |
 | `ta.valuewhen()` | fn | ✅ Runtime | `ta::ValueWhen` class | |
 | `ta.variance()` | fn | ✅ Runtime | `ta::Variance` class | |
-| `ta.vwap()` | fn | ✅ Runtime | `ta::VWAP` (single value) + `ta::VWAPBands` 3-tuple class (`VWAPBandsResult{vwap,upper,lower}`); any anchor other than the session day: `ta::AnchoredVWAP` + `ta::AnchoredVWAPBands` | Both overloads supported; Sprint B added 3-arg `(src, anchor, stdev_mult)` form with running variance. `AnchoredVWAP::compute(src, volume, anchor)` restarts on each bar the anchor is true and is na until the first (the technical-indicator corrections) |
+| `ta.vwap()` | fn | ✅ Runtime | `ta::VWAP` (single value) + `ta::VWAPBands` 3-tuple class (`VWAPBandsResult{vwap,upper,lower}`); any anchor other than the session day: `ta::AnchoredVWAP` + `ta::AnchoredVWAPBands` | Both overloads supported, also `(src, anchor, stdev_mult)` with its bands. `AnchoredVWAP::compute(src, volume, anchor)` restarts on each bar the anchor is true and is na until the first |
 | `ta.vwma()` | fn | ✅ Runtime | `ta::VWMA` class | |
 | `ta.wma()` | fn | ✅ Runtime | `ta::WMA` class | |
 | `ta.wpr()` | fn | ✅ Runtime | `ta::WPR` class | |
@@ -843,25 +844,25 @@ All **⏭️ Parse-and-skip** — table drawing methods; no runtime backing.
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
 | `ticker.heikinashi()` | fn | ✅ Runtime | The chart's own symbol only: the Pine host applies the Heikin-Ashi candle inside the same-symbol `request.security` eval; another symbol's is refused | |
-| `ticker.inherit()` | fn | 🔧 Transpiler | Passthrough — emits `symbol` argument unchanged | Sprint G2 rescue (same-symbol passthrough is valid) |
-| `ticker.kagi()` | fn | ❌ Unsupported | Hard-reject | Sprint G2 |
-| `ticker.linebreak()` | fn | ❌ Unsupported | Hard-reject | Sprint G2 |
-| `ticker.modify()` | fn | ❌ Unsupported | Hard-reject: "cross-symbol construction not supported" | Sprint G2 |
-| `ticker.new()` | fn | ❌ Unsupported | Hard-reject: "cross-symbol construction not supported" | Sprint G2 |
-| `ticker.pointfigure()` | fn | ❌ Unsupported | Hard-reject | Sprint G2 |
-| `ticker.renko()` | fn | ❌ Unsupported | Hard-reject | Sprint G2 |
-| `ticker.standard()` | fn | 🔧 Transpiler | Passthrough — emits `symbol` argument unchanged | Sprint G2 rescue |
+| `ticker.inherit()` | fn | 🔧 Transpiler | Its `symbol`, with the Heikin-Ashi candles of `from_tickerid` where that asks for them | |
+| `ticker.kagi()` | fn | ⚠️ No data | PineForge builds no bars of this type of chart | |
+| `ticker.linebreak()` | fn | ⚠️ No data | The same | |
+| `ticker.modify()` | fn | 🔧 Transpiler | The chart's own id as it is | Another symbol, or one of the four data settings: ⚠️ No data |
+| `ticker.new()` | fn | 🔧 Transpiler | The id of its prefix and its ticker | |
+| `ticker.pointfigure()` | fn | ⚠️ No data | PineForge builds no bars of this type of chart | |
+| `ticker.renko()` | fn | ⚠️ No data | The same | |
+| `ticker.standard()` | fn | 🔧 Transpiler | The symbol of its argument, without data settings: `source::ticker_id_symbol` | |
 
 ### Functions — time / time_close / timeframe.* / timestamp
 
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
-| `time()` | fn | ✅ Runtime | `pine_time(bar_ms, tf, session, tz, chart_tf)` in `session_time.hpp`; with `bars_back` / `timeframe_bars_back`, `PineStrategyHost::pine_time_offset` | Another bar's time reads the bars the chart's history holds, the session calendar past them (`tests/test_time_bars_back_tapes.cpp`); where the run holds TradingView's calendar for the symbol (`PineStrategyHost::set_symbol_calendar`), the chart bars ahead on an intraday or 1D chart, a timeframe's bars stepped either way and a day's open and close are the calendar's (`tests/test_symbol_calendar_tapes.cpp`) |
+| `time()` | fn | ✅ Runtime | `pine_time(bar_ms, tf, session, tz, chart_tf)` in `session_time.hpp`; with `bars_back` / `timeframe_bars_back`, `PineStrategyHost::pine_time_offset` | Another bar's time reads the bars the chart's history holds, the session calendar past them (`tests/test_time_bars_back_tapes.cpp`); where the run holds TradingView's calendar for the symbol (`PineStrategyHost::set_symbol_calendar`), the chart bars ahead on an intraday or 1D chart, a timeframe's bars stepped either way and a day's open and close are the calendar's (`tests/test_symbol_calendar_tapes.cpp`); a run that lists its days off counts the bars that its data lack by the usual hours and those days (`tests/test_one_list_of_days.cpp`) |
 | `time_close()` | fn | ✅ Runtime | `pine_time_close(...)` in `session_time.hpp`; with `bars_back` / `timeframe_bars_back`, `PineStrategyHost::pine_time_offset` | As `time()` |
-| `timeframe.change()` | fn | ✅ Runtime | `PineStrategyHost::tf_change`, the class-scope call generated code makes; every timeframe but an N-day one goes on to `tf_change(prev_ms, curr_ms, tf, tz, session)` in `timeframe.hpp` | An N-day timeframe (`"2D"`, `"3D"`, …) is compared by TradingView's N-day periods, N trading dates counted from the year's first, the partition an N-day `request.security` reads (`tests/test_n_day_chart_timeframe.cpp`); `timeframe.hpp` reads a calendar count by its unit alone, so `"2W"` and `"3M"` still change with every week and month |
-| `timeframe.from_seconds()` | fn | ❌ Unsupported | Hard-reject via `NOT_YET_FUNC` (`support_checker.py`) | Codegen would have emitted `false` → wrong TF strings |
-| `timeframe.in_seconds()` | fn | ✅ Runtime | `tf_to_seconds(tf)` | |
-| `timestamp()` | fn | 🔧 Transpiler | Numeric form inline; `dateString` literals parsed to Unix-ms at transpile time | 2026-06-10: bad arities reject loudly (year/month/day required); `dateString` supports ISO-8601 + "DD MMM YYYY" forms, GMT+0 default; non-literal `dateString` rejected; tz-first overload handled |
+| `timeframe.change()` | fn | ✅ Runtime | `PineStrategyHost::tf_change`, the class-scope call generated code makes; it compares days, weeks and months itself, and a timeframe within a day goes on to `tf_change(prev_ms, curr_ms, tf, tz, session)` in `timeframe.hpp` | A day, or several (`"2D"`, `"3D"`, …), changes where `time(tf)` shows a new opening, so a bar outside the hours begins nothing (`tests/test_change_where_time_opens.cpp`). N-day periods are TradingView's, N trading dates counted from the year's first, the partition an N-day `request.security` reads (`tests/test_n_day_chart_timeframe.cpp`). Several weeks (`"2W"`, …) are counted from each year's first Monday, several months (`"3M"`, …) from each January, as `time()` and requests count them (`tests/test_counted_weeks.cpp`) |
+| `timeframe.from_seconds()` | fn | 🔧 Transpiler | Computed in the generated code | Rounds up: to 1, 5, 10, 15 or 30 seconds, then to whole minutes, and from one day on to whole days. A whole number of weeks or months stays in that unit; 365 days and more are `"12M"` |
+| `timeframe.in_seconds()` | fn | ✅ Runtime | `tf_to_seconds(tf)` | A text that is no timeframe, such as `"4H"`, stops the run, as in `time()`, `time_close()`, `timeframe.change()` and the two `request.security` functions |
+| `timestamp()` | fn | 🔧 Transpiler | Numeric form inline; a date text made of constants is read when the script is converted, any other while it runs | Year, month and day are required. ISO 8601 and "DD MMM YYYY" are read, GMT+0 without a time zone; the form with a time zone in front is taken |
 
 ### Functions — volume_row.* (8 entries)
 
@@ -873,18 +874,18 @@ All **❌ Unsupported** — hard-reject via `UNSUPPORTED_NAMESPACES` (`support_c
 |---|---|---|---|---|
 | `and` | kw | 🔧 Transpiler | C++ `&&` | |
 | `enum` | kw | 🔧 Transpiler | C++ enum + `pine_enum_str_at` | |
-| `export` | kw | ❌ Unsupported | Library export; not implemented | 2026-06-10: a stray `export` identifier in a strategy script rejects loudly (`support_checker._visit_Identifier`) instead of dying downstream with a cryptic C++ error |
+| `export` | kw | ❌ Unsupported | A strategy exports nothing | A library that a strategy imports can have it |
 | `for` | kw | 🔧 Transpiler | C++ `for` | |
 | `for...in` | kw | 🔧 Transpiler | Range-based for | |
 | `if` | kw | 🔧 Transpiler | C++ `if` | |
-| `import` | kw | 🔧 Transpiler | On codegen-oss 1.0.0: the library source handed to `transpile(..., libraries=...)` is inlined; a built-in namespace import naming only built-ins is a no-op | |
+| `import` | kw | 🔧 Transpiler | The library source handed to `transpile(..., libraries=...)` is inlined; a built-in namespace import naming only built-ins is a no-op | |
 | `method` | kw | 🔧 Transpiler | UDT method generation | |
 | `not` | kw | 🔧 Transpiler | C++ `!` | |
 | `or` | kw | 🔧 Transpiler | C++ `||` | |
 | `switch` | kw | 🔧 Transpiler | C++ `switch` | |
 | `type` | kw | 🔧 Transpiler | UDT struct generation | |
 | `var` | kw | 🔧 Transpiler | Persistent variable (static in on_bar) | |
-| `varip` | kw | 🔧 Transpiler | On codegen-oss 1.0.0 (v0.10.4 rejects it): kept like `var` on historical bars and left out of the `calc_on_order_fills` rollback | 2026-05-29 (codegen#13) made it a loud reject; 2026-09-28 (29bfd21) accepts it |
+| `varip` | kw | 🔧 Transpiler | Keeps its value where a bar is calculated more than once and a `var` goes back | |
 | `while` | kw | 🔧 Transpiler | C++ `while` | |
 
 ### Operators
@@ -930,128 +931,27 @@ All **❌ Unsupported** — hard-reject via `UNSUPPORTED_NAMESPACES` (`support_c
 
 ---
 
-## What PineForge cannot run
+## Notes on some groups
 
-These identifiers are rejected at transpile time with a loud error or produce a no-op with `na`. Strategies relying on them cannot run on PineForge without modification.
+### Requests for outside data
 
-### Fundamentals and external data
+`request.financial()`, `request.dividends()`, `request.earnings()` and `request.splits()` read the recorded answers that the run hands in under the key of the request (`strategy_set_recorded_series`; `scripts/run_strategy.py` installs them from `PINEFORGE_REQUESTS_ROOT`). `request.economic()`, `request.quandl()` and `request.seed()` have no such series. A value that only reaches plots, alerts, tables or logs reads `na`. Where one without data can reach a trade, the run stops where it is read.
 
-Codegen v0.10.4 rejects every call below. In pineforge-codegen 1.0.0 `request.financial`, `dividends`, `earnings` and `splits` read TradingView's recorded answers by request key instead (`strategy_set_recorded_series`), and read `na` when their value reaches only plots and alerts.
+`request.currency_rate()`, a request with `currency =` and the two conversions of `strategy` read the rates that the run hands in for a pair of currencies: [configuration](pages/configuration.md), "Rates between any two currencies".
 
-- `request.financial(symbol, field, period)` — fundamental data fetch. No external data feed; codegen 0.10.4 rejects it, 1.0.0 reads recorded answers (above).
-- `request.dividends(ticker, field, gaps, lookahead, ignore_startbar, currency)` — corporate action data. Rejected by 0.10.4; 1.0.0 reads recorded answers (above).
-- `request.earnings(ticker, field, gaps, lookahead, ignore_startbar, currency)` — earnings data. Rejected by 0.10.4; 1.0.0 reads recorded answers (above).
-- `request.splits(ticker, field, gaps, lookahead, ignore_startbar)` — corporate action data. Rejected by 0.10.4; 1.0.0 reads recorded answers (above).
-- `request.economic(country_code, field, ...)` — macro economic data. Rejected.
-- `request.currency_rate(from, to, ignore_startbar)` — FX rate feed. Rejected.
-- `request.seed(source, symbol, expression)` — TV user-published time series. Rejected (infrastructure-dependent).
-- `request.quandl(ticker, gaps, index, ignore_startbar)` — deprecated upstream. Rejected.
+### Facts about the symbol
 
-### Analyst and fundamental syminfo fields (na until a feed injects)
+`syminfo.root`, `current_contract`, `isin`, `sector` and `industry` are texts of the run's record of the symbol, and `expiration_date`, `mincontract`, `minmove`, `pricescale`, `employees`, `shareholders`, `shares_outstanding_*`, `recommendations_*` and `target_price_*` its numbers. What the run doesn't supply is `na`, and the warning `PF-W1520` names each read of such a fact.
 
-`syminfo.recommendations_*`, `syminfo.target_price_*`, `syminfo.employees`, `syminfo.shareholders`, `syminfo.shares_outstanding_*` route through the engine's runtime metadata map (`get_syminfo_metadata(key)` — na until a value is injected via `strategy_set_syminfo_metadata`); `syminfo.sector`, `syminfo.industry`, `syminfo.isin`, `syminfo.expiration_date`, `syminfo.current_contract`, `syminfo.mincontract`, `syminfo.root`, `syminfo.pricescale`, `syminfo.minmove` emit `na<T>()` literals. Strategies that gate logic on **any** of these via `if` / `?:` get a transpile-time **warning** — since 2026-06-10 the warning set (`_SYMINFO_SILENT_GAP_FIELDS`, 26 fields) is derived from the emission table, so it can no longer drift. `syminfo.country`, `syminfo.main_tickerid`, and `syminfo.prefix` are derived from `syminfo.tickerid` at codegen-time (no external data needed). Long-term: pineforge-data integration will populate the metadata map per symbol.
+### `varip`
 
-### Dividend / earnings / splits variables (hard reject)
+A historical bar is calculated once, so a `varip` keeps its value like a `var`. With `calc_on_order_fills` or `calc_on_every_history_tick`, and on a live bar with `calc_on_every_tick`, a bar can be calculated more than once: a `var` goes back before each calculation, a `varip` keeps its value.
 
-`dividends.*`, `earnings.*`, `splits.*` variable reads **reject loudly at transpile** via `UNSUPPORTED_NAMESPACE_VARS` (2026-05-29) — no external fundamentals feed. They are NOT runtime na-returns; a strategy using them does not compile.
+### Libraries and drawings
 
-### Realtime-only variables (always na or false)
+A strategy can import a library when its source is handed to `transpile(..., libraries=...)`. An import of a built-in namespace that names only built-in functions does nothing.
 
-- `ask` / `bid` — live order book; no feed. Rejected at transpile.
-- `timenow` — no live clock: it reads the current bar's `time`, with a warning.
-- `chart.left_visible_bar_time` / `chart.right_visible_bar_time` — viewport concept; a warning and `0` (`COSMETIC_MEMBERS`); `chart.bg_color` / `chart.fg_color` read a default colour.
-
-### varip (keyword)
-
-pineforge-codegen 1.0.0 accepts `varip` (v0.10.4 rejects it at transpile, the 2026-05-29 codegen#13 behaviour): a historical bar executes once, so a `varip` keeps its value like `var`, and it is left out of the `calc_on_order_fills` rollback.
-
-### Library system
-
-`library()` scripts and a stray `export` in a strategy are refused. Codegen v0.10.4 refuses every `import`; pineforge-codegen 1.0.0 inlines an imported library whose source the caller hands `transpile(..., libraries=...)`.
-
-### Drawing / plotting (parse-and-skip — silent)
-
-`plot`, `plotshape`, `plotchar`, `plotcandle`, `plotbar`, `plotarrow`, `fill`, `hline`, `bgcolor`, `barcolor`, all `table.*` / `polyline.*` methods and the visual setters of `label.*` / `line.*` / `box.*` / `linefill.*` — these compile silently; no visual output is emitted. **Strategies that only use these for display will run correctly for backtesting purposes.** The geometry of `label.new()` / `line.new()` / `box.new()` / `linefill.new()` objects is real state (`drawing.hpp`): a strategy that stores and reads it back reads what it wrote; only their visual setters are no-ops.
-
-### Alert functions (parse-and-skip — silent)
-
-`alert()` / `alertcondition()` — compiled silently; no alert is ever sent. PineForge is a batch engine with no live alert capability.
-
-### ta.vwap 3-tuple form
-
-**Sprint B update — RESOLVED.** `ta.vwap(source, anchor, stdev_mult)` 3-tuple form `[vwap, upper_band, lower_band]` is now fully supported. The engine's `ta::VWAP` class was extended with running variance (`cum_pv_sq_` field) and a `VWAPBandsResult{vwap,upper,lower}` struct (modelled on `ta::BBResult`). Codegen dispatches the 3-arg overload via `signatures.py` dual-overload (matching the `ta.highest`/`lowest` pattern) and routes through `vwap_bands` in `analyzer/call_handlers.py`. Verified bit-exact against TV at 916/916 (breakout 1σ) and 225/225 (mean-reversion 2σ) corpus probes.
-
----
-
-## Sprint changes (2026-05-17)
-
-Pine v6 HIGH+MEDIUM sprint added ~50 identifiers to the supported surface
-(✅ Runtime + 🔧 Transpiler) and reclassified ~20 from ❓/❌ to explicit
-buckets. Full final-state release notes: [v0.5.0 release](https://github.com/pineforge-4pass/pineforge-engine/releases/tag/v0.5.0).
-
-### ✅ Runtime additions (17)
-
-| Identifiers | Group |
-|---|---|
-| `session.ismarket`, `session.ispremarket`, `session.ispostmarket`, `session.isfirstbar(_regular)`, `session.islastbar(_regular)` (7) | A |
-| `ta.vwap` 3-tuple bands overload (1) | B |
-| `timeframe.main_period` (1) | E |
-| `strategy.max_contracts_held_all/_long/_short`, `strategy.eventrades` (4) | F |
-| `time_tradingday` (1) | G1 |
-| `pine_session_ismarket/ispremarket/ispostmarket` engine helpers + `pine_time_tradingday` (3, internal) | A + G1 |
-
-### 🔧 Transpiler additions (21)
-
-| Identifiers | Group |
-|---|---|
-| `chart.is_standard/heikinashi/kagi/linebreak/pnf/range/renko` (7) | E |
-| `timeframe.isticks` (1) | E |
-| `backadjustment.inherit/on/off` (3) | G2 |
-| `settlement_as_close.on/off/inherit` (3) | G2 |
-| `adjustment.dividends/splits` (2; `none` was already ✅) | G2 |
-| `syminfo.main_tickerid`, `syminfo.country` (2 — derived from `syminfo_.tickerid` via `helpers_syminfo.py`) | G2 |
-| ~~`varip` (1 — now warn-then-emit-as-var)~~ **superseded 2026-05-29: hard-reject** (see Keywords table) | C |
-| `ticker.inherit`, `ticker.standard` (2 — passthrough for same-symbol use) | G2 |
-
-### ⏭️ Parse-and-skip additions (12) — most are silent-gap remediation
-
-| Identifiers | Group | Note |
-|---|---|---|
-| `syminfo.prefix`, `syminfo.root`, `syminfo.pricescale`, `syminfo.minmove` (4) | G2 | **Critical fix** — were silently emitting `0` (fields NOT in `SymInfo` struct, contrary to prior audit); now `na<T>()`. *Superseded for `syminfo.prefix` (2026-06-10): now derived via `_pf_derive_prefix(syminfo_.tickerid)` — see syminfo table.* |
-| `syminfo.mincontract`, `syminfo.current_contract`, `syminfo.expiration_date`, `syminfo.isin`, `syminfo.sector`, `syminfo.industry` (6) | G2 | Was ❓; now ⏭️ na-accept; conditional-use warning |
-| ~14 LOW-tier `syminfo.recommendations_*`, `syminfo.target_price_*`, `syminfo.employees`, etc. moved from ❌ to ⏭️ | G2 | *Updated since:* these now route through the runtime metadata map (`get_syminfo_metadata`, na until injected) rather than emitting bare `na<double>()` literals — see syminfo table |
-
-### ❌ Unsupported (additions: 9; all explicit ticker.* hard-reject)
-
-| Identifiers | Group |
-|---|---|
-| `ticker.heikinashi/renko/kagi/linebreak/pointfigure` (5) — chart-type modifiers, engine doesn't synthesize alt bars | G2 |
-| `ticker.new`, `ticker.modify` (2) — cross-symbol construction not supported | G2 |
-| `request.footprint`, `footprint.*` (counted in unchanged ❌ but now explicitly noted) | — |
-
-(Previously these were blanket-rejected via namespace; sprint G2 made per-function rejection explicit with clearer error message.)
-
-### Engine bug filed during sprint
-
-- **GitHub Issue [#16](https://github.com/pineforge-4pass/pineforge-engine/issues/16):** `max_intraday_filled_orders` used `chart_timezone` instead of the exchange's `syminfo.timezone`. The validator shipped a per-probe `engine_chart_timezone` override, and the issue was closed on 2026-05-24. Continuous or unset sessions now roll the cap at midnight in the exchange time zone.
-
-### Validator workflow improvements (the maintainers' private validator)
-
-- Eigen auto-detect at homebrew/macports/apt paths — recovered 6 matrix probes regressing to compile-fail.
-- New `engine_chart_timezone` key in `inputs.json` schema for per-probe override of `_engine_chart_tz_for_csv_tz` auto-derivation.
-- Validator default sweep skips `corpus/validation/symbol-specified/` subtree (5 stock probes blocked on pineforge-data).
-
-### Final corpus parity
-
-After sprint + 6 new TV-parity probes + 2 strong→excellent config tweaks:
-
-| Bucket | Count |
-|---|---|
-| Excellent | **233 / 234** (99.6%) |
-| Strong | 0 |
-| Weak | 1 (`anomaly-equity-mirror-strategy-equity-01` — intentional) |
-
-vs pre-sprint baseline 227 excellent + 1 anomaly: **+6 excellent, 0 regressions**.
+The geometry of lines, boxes, labels and fills is real state (`drawing.hpp`): what a strategy stores there it reads back.
 
 ---
 

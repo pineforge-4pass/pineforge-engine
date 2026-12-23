@@ -95,14 +95,17 @@ void freed_at_print(double side, double limit, double next) {
             auto second = tx(-side, "two");
             first.trigger = no::Limit{limit - 2 * side};
             // At the second crossing, "rest" closes both units before "two"
-            // opens one in the other direction. The hook leaves "waiting"
-            // to trade in the reply round at the end of the leg.
+            // opens one in the other direction. The hook sends "waiting" at
+            // market, and it trades at the next opening.
             close.trigger = second.trigger = no::Limit{limit - side};
             one = put(h, first);
             rest = put(h, close);
             two = put(h, second);
         }
-        if (h.calculations == 3) CHECK(h.physical_position().signed_units == -3 * side);
+        // "A market order trades at an opening" (docs/pages/native-engine.md).
+        // expectation corrected: -3 -> -1 unit at this close, because "waiting"
+        // no longer trades at the end of the leg on which it was sent.
+        if (h.calculations == 3) CHECK(h.physical_position().signed_units == -side);
     };
     auto setup = spec("close-freed-at-print");
     setup.close_execution = NativeCloseExecution::NextEligiblePoint;
@@ -138,12 +141,13 @@ void freed_at_print(double side, double limit, double next) {
     CHECK(fills[1].resolved_price == limit);
     CHECK(fills[2].resolved_price == limit - side);
     CHECK(fills[3].resolved_price == limit);
-    CHECK(fills[4].resolved_price == limit);
+    // expectation corrected: the end of bar 2's leg -> the open of bar 3, for the same reason.
+    CHECK(fills[4].resolved_price == next);
     for (std::size_t i = 1; i < 4; ++i) {
         CHECK(fills[i].interval_index() == 2);
         CHECK(fills[i].cursor.point.ordinal == fills[1].cursor.point.ordinal);
     }
-    CHECK(fills[4].interval_index() == 2);
+    CHECK(fills[4].interval_index() == 3);
     CHECK(host.lots().size() == 2 && host.native_working_requests().empty());
 }
 } // namespace

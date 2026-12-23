@@ -15,10 +15,10 @@
 
 Was `include/pineforge/engine.hpp`, historical lines 918-952 recorded by `06d4107c0`, deleted by the detached-comment and mask cleanup (the span at lines 73-180 earlier
 drafts named is and was live code: `ClosedLotExcursionFacts`, `PyramidEntry`, `Trade`). The
-arithmetic lives in the adapter
-(`tv_money_round` / `tv_money_floor_lot` in
-`include/pineforge/source/pine_policy_support.hpp`, applied from
-`src/source/pine_adapter.cpp`).
+text calls the rounding `tv_money_round` and the cut to whole steps
+`tv_money_floor_lot`. Today they are `money_round` in
+`include/pineforge/order_action.hpp` and `cut_units` in
+`include/orders/sizes.hpp`.
 
 ```text
 round 8 family R (OANDA:EURUSD@15, 45 strong probes; campaign notes
@@ -145,7 +145,7 @@ Notation (binary64 throughout):
 | Symbol | Meaning |
 |---|---|
 | `fl(x)` | the binary64 value of `x` |
-| `sig10(x)` | `x` rounded to ten significant digits, half away from zero, in binary64 (`tv_money_round`) |
+| `sig10(x)` | `x` rounded to ten significant digits, half away from zero, in binary64 (`money_round`) |
 | `tick` | `fl(mintick)` |
 | `c′` | a tick-built price, `ticks × tick` with `ticks = round(p / tick)`; unqualified, the signal bar's close |
 | `D(q)` | the shortest decimal that reads back as the double `q` |
@@ -270,7 +270,7 @@ withdrawn, so the script's later close of the held id stays an ordinary close
 and the reversal drops at its fill. The close-first fact is recorded once,
 when the script calls `strategy.close` or `strategy.close_all()` on a whole
 open position (`record_close_first`), stamped on the entry at its `entry()`
-call (`PlacementSnapshot::close_first_entry`) and read by both halves
+call and read by both halves
 (`close_first_admission`). No tie band bounds either half.
 
 Beside resting `strategy.exit` stop and trail legs (the reversed position's,
@@ -283,8 +283,8 @@ controls on NYSE:US_EQ_B: long and short, with and without
 process_orders_on_close; the equal tie and a cent off it fill the
 reversal). Off that tie, beside a limit leg and on a fractional lot such a
 book keeps the engine's earlier rules: no tape decides rule 5, the fill
-check or those books there (`test_high_value_signal_cost` keeps a BTC
-reversal beside a take-profit and stop bracket on them).
+check or those books there (a BTC reversal has one answer with and without a
+take-profit and stop bracket: `test_high_value_signal_cost_port`).
 
 Where no tape decides, the scope keeps the engine's earlier rules: a
 continuous quantity (no lot grid), calc_on_order_fills, the bar magnifier, a
@@ -559,7 +559,7 @@ fails:
 No tape discriminates four choices; the tree keeps the conservative one:
 
 1. `sig10` in binary64 or on the double's exact decimal value: binary64
-   (`tv_money_round`).
+   (`money_round`).
 2. The margin requirement when a lot is worth 1 or more, exact or under
    `sig10`: the existing form of `source_margin_money`.
 3. The opening-basis floor of `source_margin_units`, which floors the raw
@@ -1105,10 +1105,9 @@ byte-identical exports each) and the ten `pending-*` tapes of
 the private fixture set `global_exit_children` pin it; the private fixture set `exit_binding`
 holds the controls and states the rule.
 
-`PlacementSnapshot::pending_bound_exit` records that an exit is waiting
-for an id's first lot. The fill clears that mark. When the book is flat,
-`flush_pending_bracket_legs` keeps a global exit waiting for the limit and
-stop entries working at the call. These bindings apply to whole exits at
+An exit can wait for an id's first lot; the fill ends that wait. When the
+book is flat, a global exit keeps waiting for the limit and stop entries
+working at the call. These bindings apply to whole exits at
 absolute levels with margin requirements off (`margins_disabled`).
 
 When there is a position, a global exit takes its side and price basis
@@ -1116,8 +1115,8 @@ from that position, whatever the margin setting. A working entry on either
 side cannot make the exit wait or supply its levels.
 
 `test_exit_binding_tapes` replays every control as a backtest and as a
-stream. It also disables each remaining `ExitBindingRuleSwitches` member
-in turn and checks which tapes depart.
+stream. The old adapter had a switch for each rule below. With one of them
+off, the test found the tapes that depart. The switches are gone.
 
 | Switch | Gates | Where |
 |---|---|---|
@@ -1247,9 +1246,9 @@ BINANCE:ETHUSDT.P 15m. They cover re-issued and first-issue exits,
 pre-fill size. The re-issued exit, on its stop and on its limit leg, also
 keeps the pre-fill average. The test compares each tape's stream trades
 with the backtest and checks that the broker stored the exit bar's hash.
-The reference `job-2947` probe on BINANCE:ETHUSDT.P 15 lost its 2026-01-08
-23:30 UTC short and every later trade: a late exit observer behind a
-cooldown fired one bar early.
+As recorded on TradingView, a short on a 15-minute chart opened at
+23:30 UTC. If the exit check after the cooldown sees the flat position
+one bar early, it misses that entry and every later trade.
 
 Two tapes of the fixture are known divergences that TradingView pins and the
 rule leaves open:

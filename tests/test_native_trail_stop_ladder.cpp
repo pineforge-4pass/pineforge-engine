@@ -3,7 +3,7 @@
 //
 // The kernel's trailing stop is `best -/+ offset`, and when the offset is
 // spelled in ticks (native_order::TrailTicks) acceptance resolves it to
-// `trunc(ticks) * NativeRunSpec::price_tick` (WorkingRequestCore::resolve_tick_spellings).
+// `ticks * NativeRunSpec::price_tick` (WorkingRequestCore::resolve_tick_spellings).
 // Both steps are exact arithmetic on inexact numbers, and the subtraction can
 // land one binary64 ULP off the ladder point the count names:
 //
@@ -15,7 +15,10 @@
 // on. The mirror is a buy trail, whose stop lands one ULP ABOVE the point:
 // 11.39 + 5 * 0.01 = 11.440000000000001 against 11.44.
 //
-// A trail counts only whole ticks of offset. It drops the fraction, so less than one tick gives no distance.
+// This does not round the stop, and it is no tolerance in the comparison: a stop a whole
+// number of ticks from a best on the ladder is the ladder point that many ticks away. A
+// best between two ticks, a part of a tick as the distance and a run without a tick keep
+// the plain difference.
 //
 // Measured by TradingView's own tape first: R5 lane E14
 // (tests/fixtures/trail_activation_tick_reach/e14-us_eq_b-long-shallow-next, the
@@ -295,25 +298,36 @@ void d_an_observed_best_is_a_ladder_point_too() {
     exactly(out.level, kStop);
 }
 
-void e_fractional_levels_use_the_declared_tick() {
+// ── off the ladder nothing moves ────────────────────────────────────────
+// Three shapes keep the raw subtraction, bit for bit: a best inside a tick
+// cell, an offset that is not a whole number of ticks, and a run that
+// declares no price tick at all.
+void e_off_the_ladder_the_stop_stays_raw() {
     Case sub_tick = sell_case(false);
     sub_tick.best_seed = 11.445;
     const auto inside_a_cell = run_batch("e16-sub-tick", sub_tick);
     report("sub-tick best 11.445", inside_a_cell);
     exactly(inside_a_cell.best, 11.445);
-    exactly(inside_a_cell.level, 1139 * 0.01);
+    // expectation corrected: 1139 * 0.01 -> 11.445 - 5 * 0.01, the row as version 1.16.0
+    // has it, because without a grid a level is not put on the tick.
+    exactly(inside_a_cell.level, 11.445 - kTicks * 0.01);
 
     Case half_tick = sell_case(false);
     half_tick.offset_ticks = 0.5;
     half_tick.bars[2] = bar_at(2, kBest, kBest, kBest, kBest);
     const auto fractional = run_batch("e16-half-tick", half_tick);
     report("half-tick offset", fractional);
-    // derived from rule 12: an offset below one tick is no distance, and the round at the stop's price fills it.
-    // Bar 2 opens at the seed 11.44. The half tick truncates to zero,
-    // so the existing 11.44 price belongs to this open, before bar 3's 11.40.
+    exactly(fractional.best, kBest);
+    // expectation corrected: 1143 * 0.01 -> 11.44 - 0.5 * 0.01, version 1.16.0's as well.
+    // docs/pages/native-engine.md: "on a tick of 0.01, a tick and a half behind 8.00
+    // works at 7.985".
+    exactly(fractional.level, kBest - 0.5 * 0.01);
+    // expectation corrected: 11.44 at bar 2 -> 11.40 at bar 3, because bar 2 stays at
+    // the best and bar 3 opens below the stop. docs/pages/native-engine.md: "The stop
+    // stands where a stop order at the running best less the offset would".
     CHECK(fractional.rows == 1);
-    exactly(fractional.exit_price, kBest);
-    CHECK(fractional.last_fill.point.interval_index == 2);
+    exactly(fractional.exit_price, 11.40);
+    CHECK(fractional.last_fill.point.interval_index == 3);
     CHECK(fractional.last_fill.point.path_phase == NativePathPhase::Open);
 
     Case no_ladder = sell_case(false);
@@ -335,7 +349,7 @@ int main() {
     test("a buy trail's stop is the ladder point", b_buy_trails_stop_is_the_ladder_point);
     test("the price-spelled twin is the same level", c_the_price_spelled_twin_is_the_same_level);
     test("an observed best is a ladder point too", d_an_observed_best_is_a_ladder_point_too);
-    test("fractional levels use the declared tick", e_fractional_levels_use_the_declared_tick);
+    test("off the ladder the stop stays raw", e_off_the_ladder_the_stop_stays_raw);
     std::printf("\n%s native trail stop ladder: %d checks, %d failures\n",
                 failures == 0 ? "PASS" : "FAIL", checks, failures);
     return failures == 0 ? 0 : 1;

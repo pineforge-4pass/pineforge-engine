@@ -57,8 +57,8 @@ int main() {
     CHECK(std::isnan(row.stop_price) && std::isnan(row.limit_price));
     CHECK(row.sbmt_tx_qty == row.qty);
     CHECK(host.place != 0);
-    // expectation corrected: -1 -> 0, because C-projection was sent on bar 0.
-    CHECK(row.incarnation == 0 && row.created_seq == 0 && row.created_bar == 0);
+    // expectation corrected: 0 -> the order's own number, as in 1.16.0.
+    CHECK(row.incarnation != 0 && row.created_seq == 0 && row.created_bar == 0 && row.birth_bar == 0);
     CHECK(std::strcmp(row.comment, "pending-view") == 0);
     CHECK(row.short_seed_collision_role == 0);
 

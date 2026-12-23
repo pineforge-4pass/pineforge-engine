@@ -85,7 +85,8 @@ bool metrics_plain_declaration_v1(MetricsPlainDeclarationV1& out) noexcept {
             || d.builtin_presenter != 1 || d.builtin_marks != 1
             || d.builtin_scheduler != 1 || d.security_sites != 0
             || d.lower_tf_sites != 0 || d.magnifier_declared != 0
-            || d.calculation_trigger > 1 || d.calc_on_every_history_tick != 0)
+            || native_calculates_on_points(static_cast<NativeCalculationTrigger>(d.calculation_trigger))
+            || d.calc_on_every_history_tick != 0)
             return false;
         out = d;
         return true;
@@ -329,7 +330,7 @@ private:
 };
 
 inline BacktestEngine* as_engine(pf_strategy_t strategy) {
-    return static_cast<BacktestEngine*>(strategy);
+    return as_strategy(strategy);
 }
 
 template <typename Host>

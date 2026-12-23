@@ -11,8 +11,8 @@ struct OpeningHost final : Host {
         enter();
         first = put(*this, tx(1.0, "first"));
         peer = put(*this, no::Request{no::Transact{2.0}, "peer", "withdraw"});
-        // A matching round collects both markets before notifying the host.
-        // Execute the first at the open while the peer still awaits that round.
+        // Execute the first at once, while the peer still waits for the round
+        // of this opening.
         r4_test::apply(*this, first);
         --depth;
     }

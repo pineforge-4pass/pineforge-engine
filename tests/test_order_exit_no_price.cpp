@@ -22,7 +22,7 @@ struct Strategy final : source::PineStrategyHost {
         syminfo_.qty_step = qty_step_ = 1;
         initial_capital_ = config_.initial_capital = 10'000;
         commission_value_ = config_.commission_value = 0;
-        slippage_ = config_.slippage = 0;
+        config_.slippage = 0;
         reset_run_state();
         link_.begin();
     }

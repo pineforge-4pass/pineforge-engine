@@ -1,14 +1,13 @@
 /*
- * Window extremes at every-bar and sparse call sites. CallWindow advances on
+ * Window extremes at every-bar and sparse call sites. The window advances on
  * present executions; chart warmup still follows the site's chart bars.
  *
- * A CallWindow site records present inputs only and reads its last length
- * present executions. An na input leaves that history and its cached extreme
+ * A site records present inputs only and reads its last length present
+ * executions. An na input leaves that history and its cached extreme
  * unchanged. The answer is na during chart warmup (bar_index - origin <
  * length - 1), or while no present input exists. Ties select the newest
  * holder; the offset is its chart bar minus the current chart bar, including
- * bars where the site did not run. BarRing rows retain their own documented
- * policy.
+ * bars where the site did not run.
  */
 
 #include <cmath>
@@ -141,7 +140,7 @@ static std::vector<double> make_series(int n, unsigned seed, int na_every) {
 // --- Highest: warmup na, full-window value, eviction, na-input ---
 static void test_highest_warmup_evict_na() {
     std::printf("test_highest_warmup_evict_na\n");
-    ta::Highest hi(3, ta::ExtremeWindow::CallWindow);
+    ta::Highest hi(3);
 
     // Fewer than `length` bars -> na (covers size<length guard).
     CHECK(is_na(hi.compute(5.0)));   // size 1 < 3
@@ -166,7 +165,7 @@ static void test_highest_warmup_evict_na() {
 // --- Lowest: warmup na, full-window value, eviction, na-input ---
 static void test_lowest_warmup_evict_na() {
     std::printf("test_lowest_warmup_evict_na\n");
-    ta::Lowest lo(3, ta::ExtremeWindow::CallWindow);
+    ta::Lowest lo(3);
 
     CHECK(is_na(lo.compute(5.0)));   // size 1 < 3
     CHECK(is_na(lo.compute(1.0)));   // size 2 < 3
@@ -188,7 +187,7 @@ static void test_lowest_warmup_evict_na() {
 // --- HighestBars: warmup na, offset semantics, eviction ---
 static void test_highest_bars_offset_and_evict() {
     std::printf("test_highest_bars_offset_and_evict\n");
-    ta::HighestBars hb(4, ta::ExtremeWindow::CallWindow);
+    ta::HighestBars hb(4);
 
     // Warmup: 3 bars < length 4 -> na.
     CHECK(is_na(hb.compute(1.0)));
@@ -216,7 +215,7 @@ static void test_highest_bars_offset_and_evict() {
 // --- LowestBars: warmup na, offset semantics, eviction ---
 static void test_lowest_bars_offset_and_evict() {
     std::printf("test_lowest_bars_offset_and_evict\n");
-    ta::LowestBars lb(4, ta::ExtremeWindow::CallWindow);
+    ta::LowestBars lb(4);
 
     CHECK(is_na(lb.compute(9.0)));
     CHECK(is_na(lb.compute(8.0)));
@@ -239,7 +238,7 @@ static void test_lowest_bars_offset_and_evict() {
 
 static void test_cadence9_pin() {
     std::printf("test_cadence9_pin\n");
-    ta::Highest hi(5, ta::ExtremeWindow::CallWindow);
+    ta::Highest hi(5);
     int call = 0;
     for (int b = 0; b < kNumHighs; ++b) {
         ta::BarContextScope scope(b, 0);
@@ -259,7 +258,7 @@ static void test_na_until_bar_length_minus_1() {
     // Only four calls have run: bars 2, 4, 5 and 8 supply 7, 3, 2 and 1.
     // Chart warmup is over, so the high is 7 from bar 2.
     {
-        ta::Highest sparse(5, ta::ExtremeWindow::CallWindow);
+        ta::Highest sparse(5);
         { ta::BarContextScope scope(2, 0); sparse.compute(7.0); }
         { ta::BarContextScope scope(4, 0); sparse.compute(3.0); }
         { ta::BarContextScope scope(5, 0); sparse.compute(2.0); }
@@ -275,8 +274,8 @@ static void test_extreme_offsets_use_chart_bars() {
     // Bars 17, 24 and 31 set new highs. Bar 31 stays highest at 38, 45, 52 and 59:
     // subtract each current chart bar from 31. Bar 66 sets a new high; negation mirrors it.
     static const double kExpect[10] = {0, -7, 0, 0, 0, -7, -14, -21, -28, 0};
-    ta::HighestBars hb(5, ta::ExtremeWindow::CallWindow);
-    ta::LowestBars lb(5, ta::ExtremeWindow::CallWindow);
+    ta::HighestBars hb(5);
+    ta::LowestBars lb(5);
     int call = 0;
     for (int b = 0; b < 70; ++b) {
         ta::BarContextScope scope(b, 0);
@@ -297,8 +296,8 @@ static void test_extreme_offsets_use_chart_bars() {
     // C5: equal extrema select the newest holder. Both the high of 9 and the
     // low of 1 occur at bars 1 and 2; at bar 3 their offset is 2 - 3.
     {
-        ta::HighestBars t(4, ta::ExtremeWindow::CallWindow);
-        ta::LowestBars u(4, ta::ExtremeWindow::CallWindow);
+        ta::HighestBars t(4);
+        ta::LowestBars u(4);
         double xs[4] = {5.0, 9.0, 9.0, 1.0};
         double ys[4] = {5.0, 1.0, 1.0, 9.0};
         double v = na<double>(), w = na<double>();
@@ -309,7 +308,7 @@ static void test_extreme_offsets_use_chart_bars() {
         }
         CHECK(near(v, -1.0));
         CHECK(near(w, -1.0));
-        ta::HighestBars t2(4, ta::ExtremeWindow::CallWindow);
+        ta::HighestBars t2(4);
         for (int b = 0; b < 4; ++b) v = t2.compute(xs[b]);
         CHECK(near(v, -1.0));
     }
@@ -317,7 +316,7 @@ static void test_extreme_offsets_use_chart_bars() {
     // C4a: the na on bar 1 takes no slot, so bar 0's 9 remains the high at
     // bar 3. Chart warmup still applies at bars 0 and 1.
     {
-        ta::HighestBars t(3, ta::ExtremeWindow::CallWindow);
+        ta::HighestBars t(3);
         double v = na<double>();
         double xs[4] = {9.0, na<double>(), 7.0, 2.0};
         for (int b = 0; b < 4; ++b) {
@@ -341,7 +340,7 @@ static void every_bar_identity(int length, int mode, int na_every, unsigned seed
     const int n = 257;
     std::vector<double> xs = make_series(n, seed, na_every);
     std::vector<double> ys = make_series(n, seed ^ 0x9e3779b9u, na_every);
-    Ring ring(length, ta::ExtremeWindow::CallWindow);
+    Ring ring(length);
     Ref ref(length);
     for (int b = 0; b < n; ++b) {
         long long bar = mode == 2 ? 1000 + b : b;
@@ -361,7 +360,7 @@ static void test_every_bar_identity() {
     std::printf("test_every_bar_identity\n");
     for (int length : {1, 2, 3, 5, 8, 13, 50}) {
         for (int mode = 0; mode < 3; ++mode) {
-            // CallWindow C4a ignores the gap while C3a keeps chart warmup;
+            // C4a ignores the gap while C3a keeps chart warmup;
             // the reference retains present values across the missing bar.
             every_bar_identity<ta::Highest, RefHighest>(length, mode, 7, 17u + length);
             // Lowest follows the same present-value and replacement-tick rules.
@@ -374,7 +373,7 @@ static void test_every_bar_identity() {
 // Bar 42 holds 110; the later calls through bar 52 still include it.
 static void test_sparse_low_reads_last_ten_calls() {
     std::printf("test_sparse_low_reads_last_ten_calls\n");
-    ta::Lowest lo(10, ta::ExtremeWindow::CallWindow);
+    ta::Lowest lo(10);
     auto low_at = [](int b) {
         if (b == 3) return 90.0;
         if (b < 4) return 95.0;
@@ -399,7 +398,7 @@ static void test_sparse_low_reads_last_ten_calls() {
 
 // The restart joins nine present calls from the first run after a 50-bar gap.
 static void run_eth88_geometry(double run_start_low, double expected) {
-    ta::Lowest lo(10, ta::ExtremeWindow::CallWindow);
+    ta::Lowest lo(10);
     for (int b = 0; b <= 87; ++b) {
         ta::BarContextScope scope(b, 0);
         const bool in_run = b >= 20 && b <= 36;
@@ -461,8 +460,8 @@ static bool matches_qty(double v, int qty) {
 static void test_everybar_extremes_skip_na() {
     std::printf("test_everybar_extremes_skip_na\n");
     for (int mode = 0; mode < 2; ++mode) {          // 0: standalone cadence, 1: chart context
-        ta::Lowest lo(5, ta::ExtremeWindow::CallWindow);
-        ta::Highest hi(5, ta::ExtremeWindow::CallWindow);
+        ta::Lowest lo(5);
+        ta::Highest hi(5);
         int entry = 0;
         for (int b = 0; b < 42; ++b) {
             const double x = (b % 4 == 0) ? na<double>() : synthetic_low(b);
@@ -520,8 +519,8 @@ static const double kSyntheticLowestOsc[13] = {
 
 static void test_cadence13_minimum_of_present_calls() {
     std::printf("test_cadence13_minimum_of_present_calls\n");
-    ta::Lowest lo(10, ta::ExtremeWindow::CallWindow);
-    ta::Lowest lo_osc(10, ta::ExtremeWindow::CallWindow);
+    ta::Lowest lo(10);
+    ta::Lowest lo_osc(10);
     for (int i = 0; i < 13; ++i) {
         ta::BarContextScope scope(synthetic_call_bar(i), 0);
         const double v = lo.compute(synthetic_positive_call(i));
@@ -565,8 +564,8 @@ static const double kNaFirstTol[5] = {0.051, 0.051, 0.051, 0.0051, 0.0051};   //
 static void test_lowest_skips_leading_na() {
     std::printf("test_lowest_skips_leading_na\n");
     for (int s = 0; s < 5; ++s) {
-        ta::Lowest lo(10, ta::ExtremeWindow::CallWindow);
-        ta::LowestBars lb(10, ta::ExtremeWindow::CallWindow);
+        ta::Lowest lo(10);
+        ta::LowestBars lb(10);
         for (int i = 0; i < 13; ++i) {
             ta::BarContextScope scope(synthetic_call_bar(i), 0);
             const double v = lo.compute(synthetic_na_first_source(s, i));
@@ -592,7 +591,7 @@ static void test_lowest_skips_leading_na() {
     // Row walked by hand from the C3a / C4a rules (last `length` present values): the leading na at bar 5
     // leaves no slot; the next calls leave {420}, then {420, 440}.
     {
-        ta::Lowest lo(10, ta::ExtremeWindow::CallWindow);
+        ta::Lowest lo(10);
         { ta::BarContextScope scope(5, 0);  CHECK(is_na(lo.compute(na<double>()))); }
         { ta::BarContextScope scope(18, 0); CHECK(near(lo.compute(420.0), 420.0)); }
         { ta::BarContextScope scope(31, 0); CHECK(near(lo.compute(440.0), 420.0)); }
@@ -622,8 +621,8 @@ static const MlCall kMlCalls[32] = {
 
 static void test_market_logic_replica_pin() {
     std::printf("test_market_logic_replica_pin\n");
-    ta::Lowest lo(11, ta::ExtremeWindow::CallWindow);
-    ta::Highest hi(11, ta::ExtremeWindow::CallWindow);
+    ta::Lowest lo(11);
+    ta::Highest hi(11);
     int ok = 0;
     for (const MlCall& c : kMlCalls) {
         ta::BarContextScope scope(c.bar, 0);
@@ -643,8 +642,8 @@ static void test_extreme_offsets_and_range_skip_na() {
     // The inputs have an na on bar 2. At bar 5 the low is on bar 5 (offset 0);
     // the high is derived below.
     {
-        ta::HighestBars hb(5, ta::ExtremeWindow::CallWindow);
-        ta::LowestBars lb(5, ta::ExtremeWindow::CallWindow);
+        ta::HighestBars hb(5);
+        ta::LowestBars lb(5);
         const double xs[6] = {9.0, 8.0, na<double>(), 7.0, 2.0, 1.0};
         double h = na<double>(), l = na<double>();
         for (int b = 0; b < 6; ++b) {
@@ -659,7 +658,7 @@ static void test_extreme_offsets_and_range_skip_na() {
     }
     // Bar 4 has only four present values; bar 5 adds the fifth: 9 - 1.
     {
-        ta::Range r(5, ta::ExtremeWindow::CallWindow);
+        ta::Range r(5);
         const double xs[6] = {9.0, 8.0, na<double>(), 7.0, 2.0, 1.0};
         double v = na<double>();
         for (int b = 0; b < 6; ++b) {
@@ -672,7 +671,7 @@ static void test_extreme_offsets_and_range_skip_na() {
     // Leading na calls answer na. The first present value sets both
     // extremes to 50; the next value of 60 gives a nonzero range.
     {
-        ta::Stoch st(3, ta::ExtremeWindow::CallWindow);
+        ta::Stoch st(3);
         CHECK(is_na(st.compute(na<double>(), na<double>(), na<double>())));
         CHECK(is_na(st.compute(na<double>(), na<double>(), na<double>())));
         CHECK(is_na(st.compute(na<double>(), na<double>(), na<double>())));
@@ -682,7 +681,7 @@ static void test_extreme_offsets_and_range_skip_na() {
 }
 
 static void test_every_bar_stoch_warmup() {
-    ta::Stoch st(5, ta::ExtremeWindow::CallWindow);
+    ta::Stoch st(5);
     const double xs[] = {10, 20, na<double>(), 12, 15, 14, 16};
     for (int b = 0; b < 7; ++b) {
         ta::BarContextScope chart(b, 0);
@@ -699,7 +698,7 @@ static void test_every_bar_stoch_warmup() {
 static void test_sparse_low_skips_na_source() {
     std::printf("test_sparse_low_skips_na_source\n");
     for (int falling = 0; falling < 2; ++falling) {
-        ta::Lowest lo(10, ta::ExtremeWindow::CallWindow);
+        ta::Lowest lo(10);
         int checked = 0;
         for (int b = 0; b <= 200; ++b) {
             ta::BarContextScope scope(b, 0);
@@ -728,7 +727,7 @@ static void test_sparse_low_skips_na_source() {
 // Range waits for length present inputs, including the final tick of each bar.
 static void test_range_waits_for_present_calls() {
     std::printf("test_range_waits_for_present_calls\n");
-    ta::Range range(5, ta::ExtremeWindow::CallWindow);
+    ta::Range range(5);
     const auto compute_at = [&](int bar, double value) {
         ta::BarContextScope chart(bar, 0);
         return range.compute(value);
@@ -767,11 +766,11 @@ static void test_sparse_range_length_forms() {
         {27, -6, missing, 8, -6},            // 4 < 5; -6 is the new low, 8 is still the high.
         {36,  2, 14,      8, -6},            // Five values; 2 is between the extremes, so Range is 8 - (-6).
     };
-    ta::Range direct(5, ta::ExtremeWindow::CallWindow);
+    ta::Range direct(5);
     source::FirstCallBound<ta::Range> bound;
     source::SeriesRange series;
-    ta::Highest high(5, ta::ExtremeWindow::CallWindow);
-    ta::Lowest low(5, ta::ExtremeWindow::CallWindow);
+    ta::Highest high(5);
+    ta::Lowest low(5);
     for (const auto& call : calls) {
         ta::BarContextScope chart(call.bar, 0);
         CHECK(same(direct.compute(call.value), call.range));
@@ -784,7 +783,7 @@ static void test_sparse_range_length_forms() {
 
 static void test_warmup_from_feed_origin() {
     std::printf("test_warmup_from_feed_origin\n");
-    ta::Highest high(3, ta::ExtremeWindow::CallWindow);
+    ta::Highest high(3);
     const double inputs[] = {1.0, 2.0, 0.5};
     for (int i = 0; i < 3; ++i) {
         ta::BarContextScope feed(7 + i, 7);
@@ -795,8 +794,8 @@ static void test_warmup_from_feed_origin() {
 
 static void test_nonpositive_length_has_no_extreme() {
     std::printf("test_nonpositive_length_has_no_extreme\n");
-    ta::Highest zero(0, ta::ExtremeWindow::CallWindow);
-    ta::Lowest negative(-2, ta::ExtremeWindow::CallWindow);
+    ta::Highest zero(0);
+    ta::Lowest negative(-2);
     for (int b = 0; b < 4; ++b) {
         ta::BarContextScope chart(b, 0);
         // Neither length describes a window that can keep a value.
@@ -807,13 +806,13 @@ static void test_nonpositive_length_has_no_extreme() {
 
 static void test_first_recompute_is_the_first_bar() {
     std::printf("test_first_recompute_is_the_first_bar\n");
-    ta::Highest high(3, ta::ExtremeWindow::CallWindow);
+    ta::Highest high(3);
     CHECK(is_na(high.recompute(9.0)));
     CHECK(is_na(high.recompute(8.0)));  // Replace 9 on bar 0; do not advance.
     CHECK(is_na(high.compute(3.0)));    // Bar 1 is still warming up.
     CHECK(near(high.compute(5.0), 8.0));  // Bar 2: max of {8, 3, 5}.
 
-    ta::Lowest low(2, ta::ExtremeWindow::CallWindow);
+    ta::Lowest low(2);
     { ta::BarContextScope chart(0, 0); CHECK(is_na(low.recompute(2.0))); }
     { ta::BarContextScope chart(1, 0); CHECK(near(low.compute(5.0), 2.0)); }
 }
@@ -832,9 +831,9 @@ static void test_nested_requested_window() {
         15, 11, 6, 14,
         4, 3, 2, 5
     };
-    ta::Highest chart_high(5, ta::ExtremeWindow::CallWindow);
-    ta::Highest requested_high(3, ta::ExtremeWindow::CallWindow);
-    ta::Highest even_high(3, ta::ExtremeWindow::CallWindow);
+    ta::Highest chart_high(5);
+    ta::Highest requested_high(3);
+    ta::Highest even_high(3);
     RefHighest chart_ref(5), requested_ref(3);
     double bucket_high = gap;
     for (int b = 0; b < static_cast<int>(sizeof(inputs) / sizeof(inputs[0])); ++b) {
@@ -874,9 +873,9 @@ static void test_nested_requested_window() {
 static void test_cadence13_reads_last_ten_calls() {
     std::printf("test_cadence13_reads_last_ten_calls\n");
     constexpr int length = 10;
-    ta::Lowest low(length, ta::ExtremeWindow::CallWindow);
-    ta::Highest neg_high(length, ta::ExtremeWindow::CallWindow);
-    ta::Highest high(length, ta::ExtremeWindow::CallWindow);
+    ta::Lowest low(length);
+    ta::Highest neg_high(length);
+    ta::Highest high(length);
     int calls = 0;
     for (int b = 0; b <= 200; ++b) {
         if (b % 13 != 5) continue;
@@ -903,42 +902,33 @@ static void test_cadence13_reads_last_ten_calls() {
     CHECK(calls == 16);
 }
 
-// --- A const-length CallWindow call made on every bar ---
+// --- A const-length call made on every bar ---
 //
-// CallWindow keeps present inputs, selects the newest equal holder and follows
-// chart warmup. BarRing retains its separate positional rules.
+// The window keeps present inputs, selects the newest equal holder and follows
+// chart warmup.
 struct EveryBarRow {
     int length;
     double input[10];
-    double extreme[10];       // CallWindow ta.highest(input)
-    double offset[10];        // CallWindow ta.highestbars(input)
-    double ring_extreme[10];  // BarRing ta.highest(input)
-    double ring_offset[10];   // BarRing ta.highestbars(input)
+    double extreme[10];       // ta.highest(input)
+    double offset[10];        // ta.highestbars(input)
 };
 
-// Length 4. The two arrays have the same present inputs but distinct window
-// rules: CallWindow skips bar 4 and chooses the newest equal value, while the
-// BarRing writes the na and keeps the oldest equal value.
+// Length 4. The window skips bar 4 and chooses the newest equal value.
 // First full window, newest equal: measured on TradingView with owned scripts (2026-12-02).
 static const EveryBarRow kEveryBarRow = {
     4,
     {5, 9, 9, 2, NAN, 3, 1, 1, 1, 1},
     {NAN, NAN, NAN, 9, 9, 9, 9, 3, 3, 1},
     {NAN, NAN, NAN, -1, -2, -3, -4, -2, -3, 0},
-    {NAN, NAN, NAN, 9, NAN, 3, 3, 3, 3, 1},
-    {NAN, NAN, NAN, -1, NAN, 0, -1, -2, -3, -3},
 };
 
-// Variant: length 3 and the na input on bar 5. CallWindow ties go newest;
-// BarRing continues to use the positional poison rule.
+// Variant: length 3 and the na input on bar 5. Ties go newest.
 // First full window, newest equal: measured on TradingView with owned scripts (2026-12-02).
 static const EveryBarRow kEveryBarVariant = {
     3,
     {4, 7, 7, 7, 6, NAN, 2, 2, 2, 2},
     {NAN, NAN, 7, 7, 7, 7, 7, 6, 2, 2},
     {NAN, NAN, 0, 0, -1, -2, -3, -3, 0, 0},
-    {NAN, NAN, 7, 7, 7, NAN, 2, 2, 2, 2},
-    {NAN, NAN, 0, -2, -2, NAN, 0, -1, -2, -2},
 };
 
 // One call per bar, origin 0. The mirror feeds the negated inputs to the
@@ -946,43 +936,34 @@ static const EveryBarRow kEveryBarVariant = {
 static void run_every_bar_row(const EveryBarRow& row) {
     const int length = row.length;
     const auto make = [length] { return length; };
-    ta::Highest direct_high(length, ta::ExtremeWindow::CallWindow);
-    ta::Lowest direct_low(length, ta::ExtremeWindow::CallWindow);
-    ta::HighestBars direct_high_bars(length, ta::ExtremeWindow::CallWindow);
-    ta::LowestBars direct_low_bars(length, ta::ExtremeWindow::CallWindow);
+    ta::Highest direct_high(length);
+    ta::Lowest direct_low(length);
+    ta::HighestBars direct_high_bars(length);
+    ta::LowestBars direct_low_bars(length);
     source::FirstCallBound<ta::Highest> bound_high;
     source::FirstCallBound<ta::Lowest> bound_low;
     source::FirstCallBound<ta::HighestBars> bound_high_bars;
     source::FirstCallBound<ta::LowestBars> bound_low_bars;
-    ta::Highest ring_high(length);
-    ta::Lowest ring_low(length);
-    ta::HighestBars ring_high_bars(length);
-    ta::LowestBars ring_low_bars(length);
     for (int b = 0; b < 10; ++b) {
         ta::BarContextScope chart(b, 0);
         const double x = row.input[b];
         const double extreme = row.extreme[b];
         const double offset = row.offset[b];
-        // The call window built directly.
+        // The class built directly.
         CHECK(same(direct_high.compute(x), extreme));
         CHECK(same(direct_high_bars.compute(x), offset));
         CHECK(same(direct_low.compute(-x), -extreme));
         CHECK(same(direct_low_bars.compute(-x), offset));
-        // The call window FirstCallBound builds for a fixed-length call.
+        // The class FirstCallBound builds for a fixed-length call.
         CHECK(same(bound_high.compute(make, x), extreme));
         CHECK(same(bound_high_bars.compute(make, x), offset));
         CHECK(same(bound_low.compute(make, -x), -extreme));
         CHECK(same(bound_low_bars.compute(make, -x), offset));
-        // The bar ring keeps its separate positional answers.
-        CHECK(same(ring_high.compute(x), row.ring_extreme[b]));
-        CHECK(same(ring_high_bars.compute(x), row.ring_offset[b]));
-        CHECK(same(ring_low.compute(-x), -row.ring_extreme[b]));
-        CHECK(same(ring_low_bars.compute(-x), row.ring_offset[b]));
     }
 }
 
-static void test_every_bar_rows_follow_the_ring() {
-    std::printf("test_every_bar_rows_follow_the_ring\n");
+static void test_every_bar_rows_skip_na() {
+    std::printf("test_every_bar_rows_skip_na\n");
     run_every_bar_row(kEveryBarRow);
     run_every_bar_row(kEveryBarVariant);
     CHECK(!ta::bar_context().installed);
@@ -997,8 +978,8 @@ static void test_na_call_keeps_present_window() {
     {
         // Present calls 3 (bar 0), 5 (bar 1); bar 3 adds 6.
         const double xs[4] = {3.0, 5.0, n, 6.0};
-        ta::Lowest low(2, ta::ExtremeWindow::CallWindow);
-        ta::LowestBars low_bars(2, ta::ExtremeWindow::CallWindow);
+        ta::Lowest low(2);
+        ta::LowestBars low_bars(2);
         for (int b = 0; b < 4; ++b) {
             ta::BarContextScope chart(b, 0);
             const double v = low.compute(xs[b]);
@@ -1010,8 +991,8 @@ static void test_na_call_keeps_present_window() {
     {
         // Present calls 5 (bar 0), 3 (bar 1); bar 3 adds 2.
         const double xs[4] = {5.0, 3.0, n, 2.0};
-        ta::Highest high(2, ta::ExtremeWindow::CallWindow);
-        ta::HighestBars high_bars(2, ta::ExtremeWindow::CallWindow);
+        ta::Highest high(2);
+        ta::HighestBars high_bars(2);
         for (int b = 0; b < 4; ++b) {
             ta::BarContextScope chart(b, 0);
             const double v = high.compute(xs[b]);
@@ -1023,9 +1004,9 @@ static void test_na_call_keeps_present_window() {
     {
         // Length 1 answers the last present value through an na call.
         const double xs[3] = {4.0, n, 7.0};
-        ta::Highest high(1, ta::ExtremeWindow::CallWindow);
-        ta::Lowest low(1, ta::ExtremeWindow::CallWindow);
-        ta::HighestBars high_bars(1, ta::ExtremeWindow::CallWindow);
+        ta::Highest high(1);
+        ta::Lowest low(1);
+        ta::HighestBars high_bars(1);
         for (int b = 0; b < 3; ++b) {
             ta::BarContextScope chart(b, 0);
             const double h = high.compute(xs[b]);
@@ -1038,8 +1019,8 @@ static void test_na_call_keeps_present_window() {
     {
         // Range shares the window: {3, 5} through the na call, then {5, 6}.
         const double xs[4] = {3.0, 5.0, n, 6.0};
-        ta::Range range(2, ta::ExtremeWindow::CallWindow);
-        ta::Range range1(1, ta::ExtremeWindow::CallWindow);
+        ta::Range range(2);
+        ta::Range range1(1);
         for (int b = 0; b < 4; ++b) {
             ta::BarContextScope chart(b, 0);
             const double v = range.compute(xs[b]);
@@ -1052,7 +1033,7 @@ static void test_na_call_keeps_present_window() {
 }
 
 int main() {
-    test_every_bar_rows_follow_the_ring();
+    test_every_bar_rows_skip_na();
     test_na_call_keeps_present_window();
     test_range_waits_for_present_calls();
     test_sparse_range_length_forms();

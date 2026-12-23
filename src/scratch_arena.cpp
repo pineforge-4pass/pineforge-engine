@@ -688,6 +688,63 @@ void* ScratchFile::map_report_rows(std::size_t bytes) const {
     return start;
 }
 
+// Takes disk blocks for a range of the file, also behind its end.
+void ScratchFile::make_space(std::uint64_t at, std::size_t bytes) {
+    const auto end = at + bytes;
+#if defined(__linux__)
+    {
+        std::optional<ScratchFileQuota::Growth> reservation;
+        if (quota()) reservation.emplace(*quota(), end);
+        while (at < end) {
+            const auto piece = admit(at, static_cast<std::size_t>(end - at));
+            if (::fallocate(fd_, 0, static_cast<off_t>(at), static_cast<off_t>(piece)) == 0) {
+                at += piece;
+                if (reservation) reservation->wrote(at);
+            } else if (errno == EOPNOTSUPP || errno == ENOSYS) {
+                break;
+            } else if (errno != EINTR) {
+                io_error(errno, "scratch space");
+            }
+        }
+        if (reservation) reservation->finish();
+    }
+#endif
+    // A file system without that call takes blocks only for bytes that are written.
+    static constexpr std::array<unsigned char, kCacheBytes> zeros{};
+    while (at < end) {
+        const auto piece = std::min<std::uint64_t>(zeros.size(), end - at);
+        write(at, zeros.data(), static_cast<std::size_t>(piece));
+        at += piece;
+    }
+}
+
+void* ScratchRun::map_space(Part& part, std::size_t bytes) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    spill();
+    relocate(part, bytes, [](auto, auto, auto) { return false; }); // finds a place, there is nothing to move
+    file_->make_space(part.base, bytes);
+    part.size = bytes;
+    part.mapped = true;
+    void* start = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, file_->fd_,
+                         static_cast<off_t>(part.base));
+    if (start == MAP_FAILED) throw ReportScratchIoError(errno, "map scratch space");
+    return start;
+}
+
+void* ScratchFile::map_space(std::size_t bytes) {
+    void* start = nullptr;
+    if (arena_) {
+        arena_io([&] {
+            arena_->ensure_size(region_, bytes);
+            start = map_report_rows(bytes);
+        });
+    } else {
+        check_extent(bytes, 0, false, io_raiser_);
+        disk_io([&] { start = disk_->run->map_space(*disk_, bytes); });
+    }
+    return start;
+}
+
 void ScratchArena::read(const Region& region, std::uint64_t offset,
                         void* data, std::size_t length) const {
     if (length == 0) return;

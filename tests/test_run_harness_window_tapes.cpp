@@ -8,9 +8,9 @@
  * used to gate every tape-graded run at the bar before TradingView's first
  * entry, so such an order was never placed (jaysharma: a supertrend stop
  * placed before 08:00 UTC fills at 08:15; ki62: phase A's stop, armed once).
- * A run whose feed starts on TradingView's first bar now opens its window
- * there (_tv_entry_emit_window); scripts/test_run_strategy_emit_window.py
- * pins that decision and reads the rule off every tape's metrics.json.
+ * A run now starts on TradingView's first bar (_tv_run_start);
+ * scripts/test_run_strategy_emit_window.py pins that decision and reads the
+ * rule off every tape's metrics.json.
  *
  * Each row replays a synthetic probe's TradingView tape
  * (tests/fixtures/run_harness_window, lab tv exports on BINANCE:ETHUSDT.P 15,
@@ -20,8 +20,8 @@
  * and quantity. A run starting on TradingView's first bar with the gate there
  * books each tape exactly; gated at the signal bar before TradingView's first
  * entry, as the old window was, rh-inrange-preplaced loses S1, the stop placed
- * at 01:00 UTC that TradingView filled at 06:30. A warmed feed keeps the
- * signal-bar gate: on rh-prerange-fills it books TradingView's trade too.
+ * at 01:00 UTC that TradingView filled at 06:30. A warmed feed gated at the
+ * signal bar books TradingView's trade on rh-prerange-fills too.
  */
 
 #include <pineforge/bar.hpp>
@@ -313,7 +313,7 @@ int main() {
     const std::vector<Row> diag = tape_trades("rh-diag-firstbar");
     for (const Row& r : diag) CHECK(std::get<3>(r) == 1.0);
 
-    // A warmed feed (from 2025-03-31 00:00) keeps the signal-bar gate
+    // A warmed feed (from 2025-03-31 00:00) gated at the signal bar
     // (TradingView's first entry fills at 2025-04-02 00:15): the pre-range
     // cells are ignored, as TradingView never ran them.
     const std::vector<Row> fills = tape_trades("rh-prerange-fills");

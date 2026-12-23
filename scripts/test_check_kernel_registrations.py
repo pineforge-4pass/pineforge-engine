@@ -85,7 +85,7 @@ class KernelRegistrations(unittest.TestCase):
     def test_the_private_rows_and_the_opt_in_builds_of_the_main_file_are_left_out(self):
         body = '\n    pineforge_add_unit_test(test_pine)\n'
         for condition in ('NOT test_pine IN_LIST _pf_kernel_absent_rows AND EXISTS "x.csv"',
-                          'PINEFORGE_LAB_ONLY_TESTS', 'PINEFORGE_VALUE_INVALID_FIXTURES'):
+                          'PINEFORGE_LAB_ONLY_TESTS'):
             with self.subTest(green=condition):
                 self.write('tests/CMakeLists.txt', f'{MAIN}if({condition}){body}endif()\n')
                 self.assert_green(self.run_check())

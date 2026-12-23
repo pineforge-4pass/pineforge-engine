@@ -15,6 +15,7 @@ import io
 import shutil
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
 
 import check_native_c_api_surface as guard
@@ -31,6 +32,14 @@ SEAM_ROW = (
     " -- legal\n"
     " *                                          inside on_applied alone; executed by the entry-bar mask\n"
     " *                                          scenario of tests/test_native_c_api.c\n")
+
+
+class GuardSourceTests(unittest.TestCase):
+    def test_the_guard_compiles_with_warnings_as_errors(self) -> None:
+        source = Path(guard.__file__)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            compile(source.read_bytes(), str(source), "exec", dont_inherit=True)
 
 
 class SurfaceGuardTests(unittest.TestCase):
@@ -378,11 +387,15 @@ class EnumTwinGuardTests(unittest.TestCase):
         self.assertIn("PF_NATIVE_ORIGIN_BOGUS (9) names no enumerator of RequestOrigin", err)
 
     def test_an_excluded_kernel_value_given_a_c_name_fails(self) -> None:
-        self.edit("native_c_api.h", "    PF_NATIVE_REPORT_KERNEL_RECORDED = 1  ",
-                  "    PF_NATIVE_REPORT_KERNEL_RECORDED = 1,\n    PF_NATIVE_REPORT_MARKS = 2  ")
+        # expectation corrected: NativeReportPolicy::KernelRecordedAtHostMarks ->
+        # NativeSeriesSource::InstrumentFeed, because the third report policy now
+        # has its C name (native_c_api.h, pf_native_report_policy_e).
+        self.edit("native_c_api.h", "    PF_NATIVE_SERIES_SOURCE_AUXILIARY_FEED = 1  ",
+                  "    PF_NATIVE_SERIES_SOURCE_AUXILIARY_FEED = 1,\n"
+                  "    PF_NATIVE_SERIES_SOURCE_BOGUS = 2  ")
         code, err = self.run_guard()
         self.assertEqual(code, 1)
-        self.assertIn("NativeReportPolicy::KernelRecordedAtHostMarks is excluded", err)
+        self.assertIn("NativeSeriesSource::InstrumentFeed is excluded", err)
 
     def test_an_unclassified_c_enumeration_fails(self) -> None:
         self.edit("native_c_api.h", "/** @} */ /* end of pf_native_c_enums */",

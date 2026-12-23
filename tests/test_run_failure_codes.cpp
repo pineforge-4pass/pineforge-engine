@@ -301,44 +301,32 @@ void refused_begin_rows(const std::vector<pineforge::Bar>& minute) {
     }
 }
 
-// The frozen wrapper can report a script-side no-data stop when it reads
-// the request. Register the scalar site during preparation, as generated
-// hosts do now, so the adapter sees both the site and its installed feed.
-class ForeignChartInput final : public rfc_foreign::GeneratedStrategy {
+// An array of bars longer than the chart's own. TradingView refuses it too.
+class CoarserArray final : public rfc_finer::GeneratedStrategy {
 public:
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        register_security_eval(0, "BINANCE:ETHUSDT", "60", input_tf_, false, false, false);
+        register_security_lower_tf_eval(0, "60", input_tf_);
     }
 };
 
-// A request.security of another symbol on an aggregated
-// chart, and a request.security finer than the input, both refused while the
+// A request.security_lower_tf coarser than the chart, refused while the
 // script is prepared: the lifecycle completes (status 0, an empty report), and
 // the text and the code say the run failed while the status does not.
-void preparation_rows(const std::vector<pineforge::Bar>& minute,
-                      const std::vector<pineforge::Bar>& five) {
+void preparation_rows(const std::vector<pineforge::Bar>& five) {
     {
-        auto foreign = rfc::kForeign;
-        foreign.create = [](const char*) -> void* {
-            return static_cast<rfc_foreign::GeneratedStrategy*>(new ForeignChartInput());
+        // expectation corrected: finer_than_input -> lower_tf_not_finer_than_script, because a
+        // value finer than the input is no failure any more: it reads na.
+        auto coarser = rfc::kFiner;
+        coarser.create = [](const char*) -> void* {
+            return static_cast<rfc_finer::GeneratedStrategy*>(new CoarserArray());
         };
-        Handle h(foreign);
-        CHECK(strategy_set_symbol_feed(h.s, "BINANCE:ETHUSDT", "60", nullptr, nullptr, 0) == 0);
-        expect_row("foreign_chart_input_aggregated", h.run(minute, "1", "5"),
-                   {"symbol_feeds_refused",
-                    R"({"input_tf":"1","reason":"chart_input_aggregated","script_tf":"5"})",
-                    "request.security of another symbol needs the chart's own bars as input; "
-                    "input '1' aggregated to chart '5' is not supported",
-                    0, 0});
-    }
-    {
-        Handle h(rfc::kFiner);
+        Handle h(coarser);
         expect_row("preparation_failure_completes", h.run(five, "5", "5"),
                    {"request_timeframe_unsupported",
-                    R"({"input_tf":"5","reason":"finer_than_input"})",
-                    "request.security: requested timeframe '1' is finer than input '5'. Use "
-                    "request.security_lower_tf for sub-input timeframes.",
+                    R"({"reason":"lower_tf_not_finer_than_script","script_tf":"5"})",
+                    "request.security_lower_tf: requested timeframe '60' must be finer than script "
+                    "timeframe '5'. The timeframe must not be longer than the chart's.",
                     0, 0});
     }
 }
@@ -574,10 +562,12 @@ void record_lifecycle_rows(const std::vector<pineforge::Bar>& minute) {
 // (std::stod's what() differs between C++ libraries, so only its stable prefix
 // is pinned), coded setting_rejected without arguments -- the engine knows the
 // failure only by its type. The run fails (status 1) and reports nothing.
+// helper_stops is such a program: it keeps the text of converter 1.2.0 (its
+// provenance.json). What today's converter writes is in coded_setter_rows.
 void latched_setting_rows(const std::vector<pineforge::Bar>& minute) {
-    Handle h(rfc::kForged);
+    Handle h(rfc::kHelpers);
     h.input("Case", "0");
-    rfc_forged::rfc_forged_strategy_set_override(h.s, "initial_capital", "not a number");
+    rfc_helpers::rfc_helpers_strategy_set_override(h.s, "initial_capital", "not a number");
     const Observed got = h.run(minute, "1", "1");
     std::printf("row %-38s code=%s args=%s status=%d trades=%d text=%s\n",
                 "legacy_setter_latched", got.code.c_str(), got.args.c_str(), got.status,
@@ -590,12 +580,12 @@ void latched_setting_rows(const std::vector<pineforge::Bar>& minute) {
     CHECK_EQ("legacy_setter_latched: report trades", std::to_string(got.trades), "0");
 }
 
-// The generated strategy's legacy setter writes its text before any run, as
-// the transpiler that emitted the fixture did, without a code: the getters
+// The same program's legacy setter writes its text before any run, as the
+// transpiler that emitted the fixture did, without a code: the getters
 // read engine_unclassified_error for a text no coded site wrote.
 void uncoded_writer_rows() {
-    Handle h(rfc::kForged);
-    rfc_forged::rfc_forged_strategy_set_override(h.s, "initial_capital", "not a number");
+    Handle h(rfc::kHelpers);
+    rfc_helpers::rfc_helpers_strategy_set_override(h.s, "initial_capital", "not a number");
     Observed got = observe(h.s);
     got.trades = 0;
     std::printf("row %-38s code=%s args=%s status=%d text=%s\n", "uncoded_setter_text",
@@ -605,6 +595,31 @@ void uncoded_writer_rows() {
     CHECK_EQ("uncoded_setter_text: code", got.code, "engine_unclassified_error");
     CHECK_EQ("uncoded_setter_text: args", got.args, "{}");
     CHECK_EQ("uncoded_setter_text: status", std::to_string(got.status), "0");
+}
+
+// Today's converter reads an override with the checked setter's reader, so its
+// legacy setter knows what is wrong and gives the failure its code at once.
+// The same record stands before a run and after it.
+void coded_setter_rows(const std::vector<pineforge::Bar>& minute) {
+    const Expected refused{
+        // run_failure.hpp: "a latched setter refusal: setting_rejected with its
+        // entrypoint and reason". The reason is a word of the list in
+        // docker/run_failure_codes.json.
+        "setting_rejected",
+        R"({"entrypoint":"strategy_set_override","reason":"unparseable_value"})",
+        // docker/README.md, "Known diagnostic limit", and checked_settings.hpp.
+        "strategy_set_override: expected a finite decimal number",
+        // docs/checked-settings.md: the run doesn't begin, it reports
+        // NOT_COMPLETED and its report is empty.
+        1, 0};
+    Handle h(rfc::kForged);
+    h.input("Case", "0");
+    rfc_forged::rfc_forged_strategy_set_override(h.s, "initial_capital", "not a number");
+    const Observed written = observe(h.s);
+    CHECK_EQ("coded_setter_text: code", written.code, refused.code);
+    CHECK_EQ("coded_setter_text: args", written.args, refused.args);
+    CHECK_EQ("coded_setter_text: English", written.text, refused.text);
+    expect_row("coded_setter_latched", h.run(minute, "1", "1"), refused);
 }
 
 // The latched setter failure as the transpiler's run-failure-codes emission
@@ -923,8 +938,8 @@ FieldExpectation expected_field_failure(pineforge::NativeRunSpecField field) {
     case F::MarginMaintenance:
         return {"strategy_settings_rejected", R"({"field":"margin_maintenance"})"};
     case F::MarginSizing: return {"strategy_settings_rejected", R"({"field":"margin_sizing"})"};
-    case F::MarginShortfallMultiple:
-        return {"strategy_settings_rejected", R"({"field":"margin_shortfall_multiple"})"};
+    case F::MarginCallMultiple:
+        return {"strategy_settings_rejected", R"({"field":"margin_call_multiple"})"};
     case F::MarginMinUnits:
         return {"strategy_settings_rejected", R"({"field":"margin_min_units"})"};
     case F::MarginCheck: return {"strategy_settings_rejected", R"({"field":"margin_check"})"};
@@ -2252,13 +2267,14 @@ int main() {
     forged_runtime_error_rows(minute);
     calc_on_order_fills_rows(minute);
     refused_begin_rows(minute);
-    preparation_rows(minute, five);
+    preparation_rows(five);
     matrix_rows(minute);
     helper_stop_rows(minute);
     helper_contract_rows();
     record_lifecycle_rows(minute);
     latched_setting_rows(minute);
     uncoded_writer_rows();
+    coded_setter_rows(minute);
     coded_latched_setting_rows(minute);
     native_host_rows();
     recorded_failure_rows();

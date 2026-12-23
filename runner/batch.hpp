@@ -18,6 +18,7 @@
 #include <cstring>
 #include <exception>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -41,6 +42,10 @@ using std::vector;
 inline void check(bool condition, const string& message) {
     if (!condition) throw std::runtime_error(message);
 }
+// A fixed text becomes a string only when it is needed.
+inline void check(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
 inline string env(const char* name, const char* fallback = "") {
     const auto p = std::getenv(name);
     return p ? p : fallback;
@@ -53,6 +58,8 @@ string sha(string_view bytes);
 string real(double value);
 double round4(double value);
 void write_all(int fd, string_view bytes);
+// Takes a text piece by piece.
+using Write = std::function<void(string_view)>;
 
 // Parallel key/value vectors keep insertion order and store array items without keys.
 struct Value {
@@ -112,9 +119,10 @@ struct Options {
     string so, chart, cpp, info, index, input_tf, script_tf, zone, distribution = "endpoints";
     string aux_feed, aux_input_tf;
     string sink, replay_path, identity, directory;
+    string trade_text;            // a file of its own for the names and comments of the trades
     std::optional<bool> magnify;  // empty: not given, so the script's declaration counts
     bool weighted = false, transpiled = false, replay = false;
-    bool binary = false, verify = true, compat = false, bench = false;
+    bool binary = false, verify = true, bench = false;
     int samples = 4, dist = 3, warmup = 3, repeats = 20;
     int64_t feed_limit = 0;
     std::optional<int64_t> start, series_limit, lookback;
@@ -136,9 +144,13 @@ struct Options {
     bool container_auto = false;
     bool channel = false; // asked for beside a plan, which counts it and does not open it
     std::optional<std::uint64_t> chart_bars, aux_bars; // a plan takes them in place of a file
+    std::optional<std::uint64_t> closed_trades; // that have room in the files; empty: one for each bar
     std::optional<std::uint64_t> area; // the size of a scratch area that the caller has made
+    bool in_memory = false; // the work files, which are in no folder then
     bool rows_out = false; // the rows of the report go to a descriptor of the caller
+    bool blocks = false;   // the sink gets a result file, whose rows nobody here reads again
     int sink_fd = -1, output = -1;
+    int share_fd = -1; // the program that watches a report channel reads its share of the container here
     std::shared_ptr<SinkWriter> private_writer;
     bool contained() const { return container_auto || container_limit; }
     bool process_limited() const { return process_limit_auto || process_limit; }
@@ -148,6 +160,10 @@ struct Options {
     // A jailed run writes no file, so the text of its report waits in memory.
     bool keeps_text() const { return jailed && !rows_out; }
 };
+// The folder of a run whose work files are in memory. Each is there under its number while it is open.
+// No other file can be made there, so a strategy library that does not know the setting fails and
+// writes nothing to a disk.
+constexpr auto open_files = "/proc/self/fd";
 // The engine reads its limit for work files here, always as a plain number.
 constexpr auto work_limit_variable = "PINEFORGE_WORK_FILE_LIMIT_BYTES";
 // The same limit for the files of this program. What is open at the first call is the caller's.
@@ -155,17 +171,22 @@ void limit_own_files(std::uint64_t bytes);
 // Under that limit too: a report that goes into a file, with that file and all that still stands.
 void admit_report(int fd, std::uint64_t bytes);
 
-// A script holds tagged absolute readings, never durations or report fields.
 class Clock {
+#ifdef PINEFORGE_TEST_PROGRAM
+    // A script holds tagged absolute readings, never durations or report fields.
     vector<std::pair<string, string>> readings_;
     std::size_t cursor_ = 0;
     string next(const char* tag);
 public:
     Clock();
+    void finish() const;
+#else
+public:
+    void finish() const {}
+#endif
     double wall();
     double monotonic();
     int64_t counter();
-    void finish() const;
 };
 
 struct Bars {
@@ -173,7 +194,6 @@ struct Bars {
     std::shared_ptr<void> rows, closes;
     string digest, raw_digest;
     int count = 0;
-    int dropped = 0; // rows of the file that the run does not get
     std::size_t offset = 0;
     pf_bar_t* data() {
         auto* p = static_cast<pf_bar_t*>(rows.get());
@@ -198,32 +218,59 @@ struct Inputs {
     vector<Instrument> instruments;
     vector<Feed> own_feeds;
     Value window;
+    Value price_step; // for the report: what note_price_step has said, else null
+    std::map<string, std::uint64_t> csv_rows; // of each CSV file, once they are counted
+    std::size_t rows_of(const string& path) const {
+        const auto at = csv_rows.find(path);
+        return at == csv_rows.end() ? 0 : static_cast<std::size_t>(at->second);
+    }
+    // For the head of a result file: where the run comes from, and the sum of its generated source.
+    string origin;
+    Value script;
 };
-Bars load_bars(const string& path, bool binary, bool verify, const string& frame = {}, bool raw_hash = false);
-Bars load_aux_security_bars(const string& path, std::optional<int64_t> before_ms);
+// expected: the rows of a CSV file if they are counted, else 0. The array for the bars gets that much room.
+Bars load_bars(const string& path, bool binary, bool verify, std::size_t expected,
+               const string& frame = {}, bool raw_hash = false);
+Bars load_aux_security_bars(const string& path, std::size_t expected);
 string bar_digest(const Bars& bars, bool auxiliary);
 string timeframe(string frame);
 int convert(int argc, char** argv);
+#ifdef PINEFORGE_TEST_PROGRAM
+// A trace for a test: the rows that the engine is given, and single lines.
 void handoff(const Bars& bars, bool auxiliary);
 void diagnostic(const string& message);
+#else
+inline void handoff(const Bars&, bool) {}
+#endif
 void resolve_chart(Options&, Inputs&);
 void load_feeds(const Options&, Inputs&);
 void load_info(const Options&, Inputs&);
+// What the symbol's record says about its days, for the plan of a range: each list as
+// install_feeds() sends it to the run. The hours stay texts of the record.
+struct MarketDays {
+    string type;
+    vector<std::int32_t> holidays;
+    vector<pf_session_correction_v1> corrections;
+    vector<int64_t> trading_days; // opening and exclusive close, day by day
+    bool listed() const { return !holidays.empty() || !corrections.empty() || !trading_days.empty(); }
+};
+MarketDays market_days(const Value& info);
 Value install_feeds(const Library&, pf_strategy_t, const Inputs&);
+void note_price_step(const Library&, Inputs&);
 
 // Disk-backed columns allow validation, replay joins and native cleanup before
 // the first report byte is committed, without retaining the curve in a DOM.
 class Column {
 public:
     // Hands every row to its argument.
-    using Reading = std::function<void(const std::function<void(string_view)>&)>;
+    using Reading = std::function<void(const Write&)>;
 private:
     std::unique_ptr<std::FILE, decltype(&std::fclose)> file_{nullptr, &std::fclose};
     // Without a file. A full piece stays where it is, so the text is there once.
     vector<string> pieces_;
     // Or the rows stay with the engine. They are only counted here, and read again at the end.
     Reading again_;
-    std::uint64_t bytes_ = 0; // of these rows; of those in a file only beside a limit
+    std::uint64_t bytes_ = 0; // of these rows, and of those in a file
 public:
     static constexpr std::size_t piece_bytes = 16 * 1024;
     std::size_t size = 0;
@@ -231,10 +278,11 @@ public:
     explicit Column(Reading again) : again_(std::move(again)) {}
     bool needs_run() const { return bool(again_); }
     void append(string_view row);
+    void append_rows(string_view rows, std::size_t count); // each with a comma behind it
     void rewind();
     Value read();
-    void publish(int fd);
-    std::uint64_t published() const; // bytes, of a file only beside a limit
+    void publish(const Write& write); // all rows, each time
+    std::uint64_t published() const;  // the bytes of that
 };
 struct Report {
     string start, middle, end;
@@ -244,30 +292,37 @@ struct Report {
     // The lists of the recorded outputs come behind the end, each with the text after it.
     vector<std::pair<Column, string>> lists;
     std::optional<int64_t> closed; // trades, without those still open at the end
+    Value sink; // what it says about its result file, whose last block says the same
     // The bars, the library and the run, for a list whose rows are still with the engine. The
     // last one is freed first.
     std::array<std::shared_ptr<void>, 3> run;
     explicit Report(const string& dir) : trades(dir), equity(dir) {}
     string& tail() { return lists.empty() ? end : lists.back().second; }
-    void publish(int fd);
-    std::uint64_t bytes() const; // that publish() writes
+    void publish(const Write& write); // the same text each time
+    std::uint64_t bytes() const;      // of that text
 };
 struct Capture {
     string primary, companion;
     std::shared_ptr<SinkWriter> writer;
-    bool own_primary = false, own_companion = false;
+    bool own_primary = false, own_companion = false; // files of this program on a disk
+    std::array<int, 2> in_memory{{-1, -1}};          // or in memory, where they last while they are open
     Capture() = default;
     Capture(const Capture&) = delete;
     ~Capture();
-    void configure(const Options&, const Library&, pf_strategy_t, bool body);
+    void configure(const Options&, const Library&, pf_strategy_t, bool body, const string& origin);
+    // Adds the report and the last block to a result file, and lets go of it.
+    void finish(Report& report);
 };
 void check_engine_status(const Library&, pf_strategy_t, const Failure* fallback = nullptr);
 struct Wire {
     Value header, trailer;
     std::array<int64_t, 256> counts{};
 };
+// Takes whole lines off the front of a text as they stand, counts their rows and returns their bytes.
+using TakeLines = std::function<std::size_t(string_view, std::array<int64_t, 256>&)>;
+// Only the lines that take leaves are parsed. The line number of a failure is right without it.
 Wire scan(const string& path, const string& schema, const string& identity,
-          const std::function<void(char, Value&&)>& consume);
+          const std::function<void(char, Value&&)>& consume, const TakeLines& take = {});
 struct Replay {
     Column trades, equity;
     Value scalars;
@@ -292,6 +347,8 @@ struct Rows {
         : report(result), replay(companion), outputs(recorded) {}
     void trade(Value row);
     void point(Value row);
+    void sums(const pf_report_sink_summary_v1&, const pf_report_sink_diagnostics_v1&);
+    bool take_lines(const Capture&, const Options&, const Library&, pf_strategy_t, Wire&);
     void load(const Capture&, const Options&, const Library&, pf_strategy_t, const pf_report_t&);
     Value summary(const pf_report_t&) const;
 };
@@ -308,6 +365,8 @@ struct Run {
     void release();
     void check_status() const;
 };
+// Writes the file of --trade-text, once the run is over.
+void write_trade_text(const Options&, const Run&);
 // What a run recorded. Every value goes into the column of its list as soon as
 // its row is read. The manifest, the constants and the horizontal lines stay in
 // memory: they do not grow with the run.
@@ -315,6 +374,7 @@ class Outputs {
     struct Series { Value entry; int64_t slot; Column values; };
     const Run& run_;
     const bool lists_; // no: the rows are in a sink of the caller
+    const string directory_;
     Value document_, record_, constants_ = array(), lines_ = array();
     int64_t rows_ = 0;
     Column opens_, closes_, events_;
@@ -325,6 +385,12 @@ public:
     Outputs(const Run&, const string& directory, bool lists);
     // Takes the rows, events and constants of the sink and leaves other rows alone.
     void read(char tag, Value&& row);
+    // Or many rows at once: the lists that the library fills from their lines, with a place for each,
+    // and then what it has put there.
+    vector<pf_report_list_v1> lists(string& places) const;
+    void take(const vector<pf_report_list_v1>& lists, std::uint64_t rows);
+    bool whole() const { return !fault_; }
+    void restart(); // as before the first row, if it was whole then
     // Every check that can still refuse the run.
     void finish();
     void write(Report& report);
@@ -348,13 +414,14 @@ struct Window {
     string primary;
     pf_selected_plan_result_v1 plan{};
     explicit Window(const Options&);
-    void admit(const Options&) const;
     void prepare(const Options&, Inputs&);
     void verify(const Run&) const;
 };
 Value report_shape(std::size_t points, std::size_t trades);
 void check_window(const Value&, const Value&, const Value&, const Rows&);
 Value fingerprint(const Options&, const Inputs&, const Run&, const Value& runtime);
+// The script and the bars as the fingerprint names them, before the run begins.
+void set_origin(const Options&, Inputs&);
 Report assemble(const Options&, const Inputs&, const Run&, double elapsed, const Value& samples, Phases&);
 Report execute(Options&, Clock&, Phases&, Window&);
 } // namespace pineforge::batch

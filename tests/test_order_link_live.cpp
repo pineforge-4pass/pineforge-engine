@@ -57,12 +57,11 @@ struct Strategy : source::PineStrategyHost {
     using PineStrategyHost::strategy_order;
     using PineStrategyHost::open_trade_max_drawdown;
     using PineStrategyHost::get_syminfo_metadata;
+    using PineStrategyHost::get_syminfo_text;
 
     auto limits() const { return adapter_.capture_replay_risk_config(); }
     auto declaration() const { return config_; }
     double step() const { return qty_step_; }
-    bool warmup() const { return chart_ema_na_warmup_; }
-    bool projection() const { return historical_security_lookahead_projection_; }
     const std::string& session() const { return syminfo_.session; }
 
     void on_source_bar(const Bar& bar) override {
@@ -384,6 +383,39 @@ void same_trail_states() {
     });
 }
 
+// docs/order-machine.md: "A price at the stop meets it, also the one that has just made the best: a
+// script's trail without a distance trades where it starts." Here the first trade of a live bar has
+// jumped over the start. One tick behind that trade the stop waits for the next one.
+template<bool Buy, int Distance>
+void trail_jumped_at_open() {
+    same_states([](Strategy& s, int i) {
+        if (i == 1) s.strategy_entry("lot", Buy, none, none, 2);
+        if (i == 2) s.strategy_exit("trail", "lot", none, none, none, Distance, Buy ? 102 : 98);
+    }, 100, {Buy ? 105. : 95., Buy ? 104. : 96.}, [](Strategy& s) {
+        expect(s.actions() == 1, "the trail did not trade once");
+        s.action(0, 3, minute(3) + 1 + Distance, false, Buy, "trail",
+                 Buy ? 105 - Distance : 95 + Distance, 2);
+    });
+}
+
+// The same inside a live bar: the calculation at 103 sends the exit beyond its start, and the next
+// trade is a better price.
+template<bool Buy>
+void trail_sent_beyond_start() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 1) host.strategy_entry("lot", Buy, none, none, 1);
+        if (i == 2) host.strategy_exit("trail", "lot", none, none, none, 0, Buy ? 102 : 104);
+    });
+    const double better = Buy ? 104 : 102;
+    s.begin();
+    s.read(103, s.trade(2, 103));
+    const auto time = s.trade(2, better);
+    s.read(better, time);
+    expect(s.actions() == 2, "the trail waited for one more trade");
+    s.action(1, 2, time, false, Buy, "trail", better);
+    s.finish();
+}
+
 void send_stop(Strategy& s, int i) {
     if (i == 1) s.strategy_entry("stop", true, none, 55, 1);
 }
@@ -455,8 +487,76 @@ void waiting_at_seal() {
     s.finish();
 }
 
-// "Limits have no slippage."
-// "Everything counts in ticks, `floor(price / tick + 0.5)`, the fills too."
+// The first trade of bar 3 jumps over the trail's start. There two units need 2 * 105 * 200% = 420
+// and the account has 405 + 10, so it calls for one unit. Under ANY the trail keeps the other and
+// sells it at that trade. Under FIFO it sleeps until the call has traded. The call itself waits for
+// the next trade under both.
+void trail_beside_call_at_open(bool any) {
+    Strategy s([](Strategy& host, int i) {
+        if (i == 1) host.strategy_entry("lot", true, none, none, 2);
+        if (i == 2) host.strategy_exit("trail", "lot", none, none, none, 0, 102);
+    });
+    source::PineStrategyConfig config;
+    config.initial_capital = 405;
+    config.margin_long = 200;
+    config.close_entries_rule_any = any;
+    s.configure_pine_strategy(config);
+    s.set_syminfo_metadata("qty_step", 1);
+    s.begin();
+    s.trade(2, 100);
+    s.seal(2);
+    const auto open = s.trade(3, 105);
+    expect(s.actions() == (any ? 2 : 1), "wrong sales at the open");
+    if (any) s.action(1, 3, open, false, true, "trail", 105);
+    const auto next = s.trade(3, 104);
+    expect(s.actions() == 3 && s.physical_position().signed_units == 0, "wrong sales behind the open");
+    const auto call = s.fill_at(any ? 2 : 1);
+    expect(!call.is_entry && call.quantity == 1 && call.price == 104 && call.timestamp_ms == next,
+           "the call did not trade at the next trade");
+    if (!any) s.action(2, 3, next, false, true, "trail", 104);
+    s.finish();
+}
+
+// "Reset the book to the open lots at the start of each calculation", and "What an older order played
+// stays in the book when that order goes." (docs/order-machine.md) The sale of two units at market
+// leaves the exit none. The second call makes it a stop for one unit, which trades at 97. No
+// calculation comes before 95, so nothing trades there, over the whole bar and trade by trade.
+void book_until_calculation(bool by_trades) {
+    Strategy s([](Strategy& host, int i) {
+        if (i == 1) host.strategy_entry("in", true, none, none, 2);
+        if (i == 2) host.strategy_exit("out", "in", none, 95, none, none, none, 100, {}, 1);
+        if (i != 3) return;
+        host.strategy_order("sale", false, 2);
+        host.strategy_order("sale", false, 1, none, 97);
+    });
+    s.begin();
+    auto time = minute(4);
+    if (by_trades) {
+        for (int bar : {2, 3}) {
+            s.trade(bar, 100);
+            s.seal(bar);
+        }
+        s.trade(4, 100);
+        time = s.trade(4, 97);
+        for (double price : {96., 95., 94.}) s.trade(4, price);
+        s.seal(4);
+    } else {
+        for (int bar : {2, 3}) s.push(bar, 100);
+        const pf_bar_t bar{100, 100, 94, 94, 1, minute(4)};
+        s.check(strategy_stream_push_bar(s.handle(), &bar), "push");
+    }
+    expect(s.actions() == 2, "the exit has traded without a calculation");
+    s.action(1, 4, time, false, true, "sale", 97);
+    expect(s.physical_position().signed_units == 1, "wrong position behind the sale");
+    s.finish();
+}
+
+// Only an order that the host sends by itself asks the host for its price. The driver has worked
+// that out: the slippage is in it, and a price between two ticks stays there.
+// expectation corrected: 96 -> 98, 96 -> 98 and 103 -> 103.25, because the rules "limits have no
+// slippage" and "everything counts in ticks" are those of the script's own calls, which never ask
+// here. 1.16.0 gave an order that no call of the script had sent the driver's price
+// (PineExecutionAdapter::resolve_source_terms, src/source/pine_adapter.cpp:19595 there).
 void candidate_prices() {
     Strategy s;
     source::PineStrategyConfig config;
@@ -467,13 +567,13 @@ void candidate_prices() {
     facts.trigger_state = native_order::LimitReady{};
     facts.raw_price = 96;
     facts.default_resolved_price = 98;
-    expect(s.resolve_execution_terms(facts).resolved_price == 96, "slipped an opening limit");
+    expect(s.resolve_execution_terms(facts).resolved_price == 98, "another price for an opening limit");
     facts.trigger_state = native_order::StopLimitLive{};
-    expect(s.resolve_execution_terms(facts).resolved_price == 96, "slipped an armed limit");
+    expect(s.resolve_execution_terms(facts).resolved_price == 98, "another price for an armed limit");
     facts.raw_price = 101.25;
     facts.default_resolved_price = 103.25;
     facts.trigger_state = native_order::StopActive{};
-    expect(s.resolve_execution_terms(facts).resolved_price == 103, "wrong tick for a slipped stop");
+    expect(s.resolve_execution_terms(facts).resolved_price == 103.25, "another price for a slipped stop");
 }
 
 // Use the generated entry points and receipt with a single unsized entry.
@@ -736,24 +836,20 @@ void next_limits() {
         const auto r = s.limits();
         expect(r.direction == (n == 4 ? 0 : 1) && r.max_cons_loss_days == n
                && r.drawdown.amounts[1] == n * 10 && r.intraday_loss.amounts[0] == n * 100
-               && r.cap_configuration.limit == n + 1 && r.max_position_size == n, "wrong limits");
+               && r.max_intraday_filled_orders == n + 1 && r.max_position_size == n, "wrong limits");
     };
     limits(4);
     read(4);
     s.begin();
     s.push(2, 51);
     limits(2);
-    s.set_syminfo_metadata("intraday_cap_defer_pooc_close", 0);
     read(4);
-    expect(s.limits().cap_configuration.defer_pooc_close, "late limit option visible");
     s.push(3, 52);
     s.push(4, 53);
     s.finish();
     s.only_fill(4, 53, 4);
-    // Replay still reads the finished link's losses until the next begin.
-    expect(s.limits().drawdown.amounts[1] == 40 && s.limits().intraday_loss.amounts[0] == 400,
-           "next limits changed the finished book");
-    expect(!s.limits().cap_configuration.defer_pooc_close, "lost limit option");
+    // All six are still those of the finished run until the next begin.
+    read(4);
     s.calls.clear();
     s.begin();
     read(2);
@@ -856,7 +952,10 @@ void observer_and_script() {
            "observer changed the running limit");
     expect(s.limits().max_position_size == 2, "script declaration delayed");
     s.finish();
-    expect(s.limits().max_position_size == 1, "observer write lost");
+    // expectation corrected: 1 -> 2 until the next run begins, then 1 as read below, because the
+    // limits of the finished run stay readable, all six as the two losses did. "The next run
+    // starts with the host's settings alone" (docs/order-machine.md).
+    expect(s.limits().max_position_size == 2, "observer write reached the finished run");
     // "At each start the script's declaration supplies the defaults, then
     // the host's settings apply in call order, then the script's own calls
     // take effect immediately in order for that run alone."
@@ -881,13 +980,16 @@ void observer_and_script() {
 // instrument metadata wait for the next run while checked setters refuse the write."
 void unknown_chart_string() {
     Strategy s;
-    expect(!s.set_syminfo_string("unknown_field", "other"), "unknown key accepted while idle");
+    // expectation corrected: refused -> kept, because "Any other name, such as
+    // "sector", is a text for the script alone" (strategy_set_syminfo_string).
+    expect(s.set_syminfo_string("unknown_field", "other"), "text refused while idle");
     s.begin();
     const auto before = s.broker_state_hash();
-    expect(!s.set_syminfo_string("unknown_field", "other"), "unknown key accepted in stream");
-    expect(s.broker_state_hash() == before, "unknown chart string was queued");
+    expect(s.set_syminfo_string("unknown_field", "another"), "text refused in stream");
+    expect(s.broker_state_hash() != before, "waiting text missing from hash");
+    expect(s.get_syminfo_text("unknown_field") == "other", "text changed mid-run");
     s.finish();
-    expect(s.last_error().empty(), "unknown chart string failed at install");
+    expect(s.last_error().empty() && s.get_syminfo_text("unknown_field") == "another", "lost text");
 }
 
 void next_chart_name() {
@@ -941,17 +1043,14 @@ void next_metadata() {
     expect(s.broker_state_hash() != before, "pending setting missing from hash");
     s.set_syminfo_metadata("mincontract", 4);
     s.set_syminfo_metadata("qty_step", 5);
-    s.set_syminfo_metadata("session_legs", 1);
-    s.set_syminfo_metadata("chart_ema_na_warmup", 0);
-    s.set_syminfo_metadata("historical_security_lookahead_projection", 0);
     s.push(2, 51);
-    expect(s.pine_bar_index() == 2 && s.step() == 1 && s.warmup() && s.projection()
+    expect(s.pine_bar_index() == 2 && s.step() == 1
            && std::isnan(s.get_syminfo_metadata("qty_step"))
            && std::isnan(s.get_syminfo_metadata("margin_long")), "late metadata visible");
     s.finish();
     expect(s.has_account_currency_fx_at(minute(2)) && s.session() == "0100-0200",
            "lost rate or session");
-    expect(s.pine_bar_index() == 5 && s.step() == 5 && !s.warmup() && !s.projection()
+    expect(s.pine_bar_index() == 5 && s.step() == 5
            && s.get_syminfo_metadata("mincontract") == 4
            && s.get_syminfo_metadata("qty_step") == 5, "lost metadata");
 }
@@ -1282,8 +1381,14 @@ void waiting_start(double price, double points, double expected) {
            && start == expected && std::isnan(stop), "wrong waiting start or premature stop");
     s.push(2, 57);
     s.push(3, 4);
+    // Only a trail that has started has a stop.
+    stop = 0;
     expect(s.live_position_size() == -1 && s.closed_trade_count() == 0
-           && std::isnan(strategy_trail_best_price(s.handle())), "trail started above its level");
+           && strategy_pending_order_effective_levels(s.handle(), 0, &stop, &limit, &start) == 0
+           && std::isnan(stop), "trail started above its level");
+    // expectation corrected: nan -> 4, because the best price counts from the fill, whether
+    // the trail has started or not (docs/pages/live-surface.md: low since the fill).
+    expect(strategy_trail_best_price(s.handle()) == 4, "waiting trail hid the short's lowest price");
     s.finish();
 }
 
@@ -1302,7 +1407,13 @@ void zero_start_wide_stop() {
 void fractional_long_start() {
     TrailAtClose s(true, 0.4, 3);
     s.begin();
-    expect(strategy_trail_best_price(s.handle()) == 53, "long missed the calling close");
+    double stop = none, limit = none, start = none;
+    expect(strategy_pending_order_effective_levels(s.handle(), 0, &stop, &limit, &start) == 0
+           && stop == 50, "long missed the calling close");
+    // expectation corrected: 53 -> 54, because the best price counts from the fill at 52 and
+    // that bar rose to 54 before its close at 53 (docs/pages/live-surface.md: high since the
+    // fill). The trail's own is still the 53 of its call, as the stop above says.
+    expect(strategy_trail_best_price(s.handle()) == 54, "long missed the high of its first bar");
     s.push(2, 58);
     expect(strategy_trail_best_price(s.handle()) == 58, "long missed the higher open");
     const pf_bar_t bar{58, 58, 54, 54, 4, minute(3)};
@@ -1723,6 +1834,67 @@ void market_from_closing_read() {
     s.finish();
 }
 
+// Recorded on TradingView: a strategy.close with immediately = true in a calculation on a live
+// print trades at that print. Derived from it: strategy.close_all does the same.
+void immediate_close_at_read(bool all) {
+    struct Script final : EveryTick {
+        bool all;
+        void on_source_bar(const Bar& bar) override {
+            EveryTick::on_source_bar(bar);
+            if (calls.size() == 2) strategy_entry("held", true, none, none, 1);
+            if (calls.size() != 3) return;
+            if (all) strategy_close_all("", true);
+            else strategy_close("held", "", none, none, true);
+        }
+    } s;
+    s.all = all;
+    s.begin();
+    s.trade(2, 100);
+    expect_count("fills at the open", 1, s.actions());
+    const auto stamp = s.trade(2, 103);
+    s.read(103, stamp);
+    expect(s.calls.size() == 3 && s.calls.back().position == 1, "the calculation lost the lot");
+    if (s.actions() != 2) throw std::runtime_error("the close didn't trade at its own print");
+    s.action(1, 2, stamp, false, true,
+             all ? "Close position order" : "Close entry(s) order strategy.close_0", 103);
+    s.read(105, s.trade(2, 105));
+    expect(s.calls.back().position == 0 && s.actions() == 2, "the close traded twice");
+    s.finish();
+}
+
+// Derived: a calculation on a live print has the round of a bar's closing calculation behind it.
+// At 90 the twenty held from 100 need 900 against 1015 - 200 = 815. A call for
+// 4 * floor(85 / 45) = 4 waits, and the calculation closes everything. Under FIFO the call is
+// older and sells its four. The close still sells the twenty it was sent for, four of them short.
+// Under ANY the close gets the sixteen that the call leaves it. That puts the call's own exit to
+// sleep, so four stay.
+void immediate_close_beside_call(bool any) {
+    EveryTick s([](Strategy& host, int i) {
+        if (i == 1) host.strategy_entry("held", true, none, none, 20);
+        if (i == 2) host.strategy_close_all("all", true);
+    });
+    source::PineStrategyConfig config;
+    config.initial_capital = 1015;
+    config.margin_long = config.margin_short = 50;
+    config.close_entries_rule_any = any;
+    s.configure_pine_strategy(config);
+    s.set_syminfo_metadata("qty_step", 1);
+    s.begin();
+    s.trade(2, 100);
+    s.read(90, s.trade(2, 90));
+    expect(s.calls.size() == 3 && s.calls.back().position == 20, "the calculation must see all twenty");
+    const int rows = any ? 1 : 2;
+    expect_count("closed trades at the print", rows, static_cast<int>(s.closed_trade_count()));
+    const auto close = s.closed_trade(rows - 1);
+    expect(close.exit_comment == "all" && close.qty == 16 && close.exit_price == 90, "wrong close");
+    if (!any) {
+        const auto call = s.closed_trade(0);
+        expect(call.exit_comment == "Margin call" && call.qty == 4 && call.exit_price == 90, "wrong call");
+    }
+    expect(s.live_position_size() == (any ? 4 : -4), "wrong position behind the round");
+    s.finish();
+}
+
 void reached_at_placement() {
     EveryTick s([](Strategy& host, int i) {
         if (i != 2) return;
@@ -2049,6 +2221,76 @@ void two_activations() {
     expect(s.actions() == 2, "expected two bids at activation");
     s.action(0, 2, stamp, true, true, "lower", 105);
     s.action(1, 2, stamp, true, true, "higher", 105);
+    s.finish();
+}
+
+// "Of several the harder stop goes first, then the queue: so where their limits are the same, the
+// one with the harder stop fills first." (docs/order-machine.md) The stops are at 101, 102 and
+// twice at 104 (99, 98 and twice 96), each limit is at 110 (90). One price reaches all the stops:
+// 105 (95) as the first trade of a bar, as the opening of a whole bar, or as the trade behind one
+// at 100. All four trade there. In a group that cancels, the first one takes the others away.
+enum class Reaches { FirstTrade, Opening, NextTrade };
+
+void harder_stop_first(Reaches how, int way, bool harder_sent_first, bool group) {
+    struct Script final : Strategy {
+        int way = 0;
+        bool harder_sent_first = false, group = false;
+        void on_source_bar(const Bar& bar) override {
+            Strategy::on_source_bar(bar);
+            if (calls.size() != 2) return;
+            const struct { const char* id; int stop; } orders[]{
+                {"easy", 1}, {"middle", 2}, {"hard", 4}, {"as hard", 4}};
+            for (int k = 0; k < 4; ++k) {
+                const auto& order = orders[harder_sent_first ? 3 - k : k];
+                strategy_order(order.id, way > 0, 1, 100 + 10 * way, 100 + order.stop * way,
+                               group ? "group" : "", group ? 1 : 0);
+            }
+        }
+    } s;
+    s.way = way;
+    s.harder_sent_first = harder_sent_first;
+    s.group = group;
+    s.begin();
+    if (how == Reaches::NextTrade) s.trade(2, 100);
+    const double price = 100 + 5 * way;
+    auto stamp = minute(2);
+    if (how == Reaches::Opening) s.push(2, price);
+    else stamp = s.trade(2, price);
+    expect_count("fills", group ? 1 : 4, s.actions());
+    // The two at 104 (96) in the order in which they were sent.
+    const char* const ids[]{harder_sent_first ? "as hard" : "hard", harder_sent_first ? "hard" : "as hard",
+                            "middle", "easy"};
+    for (int i = 0; i < s.actions(); ++i) s.action(i, 2, stamp, true, way > 0, ids[i], price);
+    s.finish();
+}
+
+// "When none remain, fill one reached limit with its current units, buys first, then the harder
+// level, then the queue." (docs/order-machine.md) Recorded on TradingView, 428 of 428 groups: of the
+// stop-limits that one opening sets off and fills, the harder limit goes first, and at one limit the
+// harder stop. Stops and limits are in ticks from the last close, 52. The price comes to 300 ticks.
+void harder_limit_first(Reaches how, int way) {
+    struct Script final : Strategy {
+        int way = 0;
+        void on_source_bar(const Bar& bar) override {
+            Strategy::on_source_bar(bar);
+            if (calls.size() != 2) return;
+            const struct { const char* id; int stop, limit; } orders[]{
+                {"A", 10, 500}, {"B", 200, 2000}, {"C", 60, 1000}, {"D", 200, 500}};
+            for (const auto& order : orders)
+                strategy_order(order.id, way > 0, 1, 52 + .01 * order.limit * way, 52 + .01 * order.stop * way);
+        }
+    } s;
+    s.way = way;
+    s.set_syminfo_mintick(.01);
+    s.begin();
+    if (how == Reaches::NextTrade) s.trade(2, 52);
+    const double price = 52 + 3 * way;
+    auto stamp = minute(2);
+    if (how == Reaches::Opening) s.push(2, price);
+    else stamp = s.trade(2, price);
+    expect_count("fills", 4, s.actions());
+    int i = 0;
+    for (const char* id : {"D", "A", "C", "B"}) s.action(i++, 2, stamp, true, way > 0, id, price);
     s.finish();
 }
 
@@ -2606,7 +2848,7 @@ void live_stop_after_limit(int d, Limit limit) {
 }
 
 // At 90 or 110 the ten held from 100 have 410 against 450 or 550.
-// The print sends one unit (40 < 45) or eight (4 * floor(140 / 55)).
+// The trade alone sends no call for them.
 // The calculation sees the stops at 80 or 120. The first leaves eight
 // losing 160 before posting. Drawdown is 2*20 + 8*10 or 10*20 after.
 void limit_at_print(int d, Limit limit, bool all) {
@@ -2648,7 +2890,10 @@ void limit_at_print(int d, Limit limit, bool all) {
     const double mark = 100 - 10 * d;
     const auto stamp = s.trade(3, mark);
     expect_count("fills before calculation", 1, s.actions());
-    expect_count("issued units", d > 0 ? 1 : 8, s.waiting());
+    // Recorded on TradingView: each of the 57 forced sales of two scripts that calculate at every
+    // tick stands at a state that a calculation saw.
+    // expectation corrected: 1 or 8 units -> none, because the account sees no trade between two states.
+    expect_count("issued units", 0, s.waiting());
     s.read(mark, stamp);
     expect_count("closed trades", 2, static_cast<int>(s.closed_trade_count()));
     const auto cut = s.closed_trade(0), last = s.closed_trade(1);
@@ -2715,39 +2960,94 @@ void limit_at_seal(int d, Limit limit, bool all) {
     s.finish();
 }
 
-// Recorded on TradingView (2026-12-15): without a calculation the next
-// print trades the units counted at the preceding look.
+struct MarginStrategy final : Strategy {
+    MarginStrategy() : Strategy([](Strategy& host, int i) {
+        if (i == 1) host.strategy_entry("held", true, none, none, 20);
+    }) {
+        source::PineStrategyConfig config;
+        config.initial_capital = 1015;
+        config.margin_long = 50;
+        configure_pine_strategy(config);
+        set_syminfo_metadata("qty_step", 1);
+    }
+
+    void sold(int offset, double units, double price, std::int64_t time) {
+        const auto cut = fill_at(offset);
+        expect(!cut.is_entry && cut.quantity == units && cut.price == price && cut.timestamp_ms == time,
+               "wrong forced sale");
+    }
+};
+
+// Recorded on TradingView (2026-12-15): a script that calculates only at the close sells at the
+// next state of the chart the units counted at the state before.
+// expectation corrected: 4 units at the next trade and 1 behind a calculation at every tick -> 4 at
+// the next state and 1 at the end of the bar, because the account sees no trade between two states.
+// expectation corrected: the closing calculation sees 16 units -> 15, because the end of the bar is
+// a state too. Recorded on TradingView where the price stood still up to the end of the bar: 28 of
+// 28 waiting calls traded before the closing calculation.
 void first_shortage() {
-    struct Script final : EveryTick {
-        Script() {
-            source::PineStrategyConfig config;
-            config.initial_capital = 1015;
-            config.margin_long = 50;
-            configure_pine_strategy(config);
-            set_syminfo_metadata("qty_step", 1);
-        }
-        void on_source_bar(const Bar& bar) override {
-            Strategy::on_source_bar(bar);
-            if (pine_bar_index() == 1) strategy_entry("held", true, none, none, 20);
-        }
-    } s;
+    MarginStrategy s;
     s.begin();
-    s.trade(2, 100);
-    s.trade(2, 90);
+    s.read(100, s.trade(2, 100));
+    s.read(90, s.trade(2, 90));
     expect(s.actions() == 1, "the look traded its own order");
-    s.trade(2, 80);
+    s.trade(2, 85);
+    expect(s.actions() == 1, "the call traded between two states");
+    const auto stamp = s.trade(2, 80);
+    s.read(80, stamp);
     // "If something is missing, the call is for `4 × floor(missing / (price × rate) / step)` steps; if that is zero, for one whole unit."
     // At 90 the shortage is 900 - 815 = 85. Four units trade at 80.
-    pf_stream_order_action_t cut{};
-    s.check(strategy_stream_order_action_get(s.handle(), 1, &cut), "read reduction");
-    expect(!cut.is_entry && cut.quantity == 4 && cut.price == 80, "lost the first shortage");
-    // Recorded on TradingView (2026-12-15): a calculation gives a
-    // waiting call its second round without another print.
-    s.read(80, minute(2) + 3);
-    expect(s.calls.back().position == 16 && s.actions() == 3, "missing second round");
-    s.check(strategy_stream_order_action_get(s.handle(), 2, &cut), "read second reduction");
-    expect(!cut.is_entry && cut.quantity == 1 && cut.price == 80, "wrong second shortage");
+    expect_count("fills at the next state", 2, s.actions());
+    s.sold(1, 4, 80, stamp);
+    // There the 16 left need 640 against 1015 - 80 - 320 = 615. The one unit waits for the bar's end.
     s.seal(2);
+    expect(s.calls.back().position == 15 && s.actions() == 3, "no sale before the closing calculation");
+    s.sold(2, 1, 80, minute(3));
+    s.finish();
+}
+
+// A bar of one trade has an end of its own too. The call found at that trade waits for it.
+void call_after_one_trade(bool marks) {
+    MarginStrategy s;
+    s.begin();
+    if (marks) s.read(53, minute(2)); // from now on the states are marked
+    s.trade(2, 100);
+    s.seal(2);
+    // At 90 the 20 need 900 against 1015 - 200 = 815: 4 * floor(85 / 45) = 4 units.
+    s.trade(3, 90);
+    expect_count("fills at the opening", 1, s.actions());
+    s.seal(3);
+    expect(s.calls.back().position == 16 && s.actions() == 2, "no sale before the closing calculation");
+    s.sold(1, 4, 90, minute(4));
+    s.finish();
+}
+
+// With a mark at every trade each trade is a state, as in a feed without marks. A waiting call
+// trades at the next one also where the price stands still. The trade that opens a bar and its own
+// mark are one state.
+void calls_at_every_state(bool marks) {
+    MarginStrategy s;
+    s.begin();
+    if (marks) s.read(53, minute(2)); // from now on the states are marked
+    const auto state = [&](int index, double price, int fills) {
+        const auto stamp = s.trade(index, price);
+        if (marks) s.read(price, stamp);
+        expect_count("fills at a state", fills, s.actions());
+        return stamp;
+    };
+    state(2, 100, 1);
+    // At 90 the 20 need 900 against 1015 - 200 = 815: 4 * floor(85 / 45) = 4 units.
+    state(2, 90, 1);
+    s.sold(1, 4, 90, state(2, 90, 2));
+    // At 78 the 16 left need 624 against 975 - 352 = 623: one whole unit.
+    state(2, 78, 2);
+    s.sold(2, 1, 82, state(2, 82, 3));
+    s.seal(2);
+    // At 70 the 15 left need 525 against 957 - 450 = 507: one whole unit.
+    state(3, 70, 3);
+    s.sold(3, 1, 70, state(3, 70, 4));
+    s.seal(3);
+    expect_count("fills at the end", 4, s.actions());
     s.finish();
 }
 
@@ -2918,7 +3218,8 @@ void intervening_turns() {
     start.seal(2);
     // derived from rule 13: B opens at 105, after the trail starts at 103.
     // expectation corrected: 2 -> 0, because 105 - 105 = 0 at the end of the leg.
-    // What a lot's drawdown counts on the leg that opens it is not settled yet; this value may move.
+    // Recorded on TradingView: a lot whose fill is booked on the print that crosses its level counts
+    // only prices after that fill in its drawdown, not the start of another lot's trail.
     expect(start.calls.back().position == 2 && start.open_trade_max_drawdown(1) == 0,
            "B inherited a mark before its entry");
     start.finish();
@@ -3078,11 +3379,15 @@ void native_stop_after_limit(native_order::RiskLimitKind limit) {
                    "wrong breach point");
         }
         if (const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&*row.command)) {
+            const bool cap = limit == Kind::MaxFillsPerDay;
             ++fills;
+            // expectation corrected: the cap's close at the next open's 60 -> at the entry's own 100, because
+            // a limit's close trades where the breach is seen (docs/pages/native-engine.md, "Risk limits").
             if (fills == 1) expect(fill->opened_units == 10, "wrong native opening");
             else expect(fill->definition->origin == no::RequestOrigin::KernelRisk
-                        && fill->closed_units == 10 && fill->resolved_price == 60
-                        && fill->interval_index() == 1 && fill->cursor.point.path_phase == NativePathPhase::Open,
+                        && fill->closed_units == 10 && fill->resolved_price == (cap ? 100 : 60)
+                        && fill->interval_index() == (cap ? 0 : 1)
+                        && fill->cursor.point.path_phase == (cap ? NativePathPhase::Close : NativePathPhase::Open),
                         "wrong native flatten");
         }
         if (const auto* reject = std::get_if<no::MatchRejectedEvent>(&*row.command)) {
@@ -3091,7 +3396,7 @@ void native_stop_after_limit(native_order::RiskLimitKind limit) {
                    && reject->reason == no::MatchRejectReason::RiskLimit, "wrong stop refusal");
             ++refusals;
         }
-        if (std::holds_alternative<no::MarginCallReceipt>(*row.command)) ++calls;
+        if (std::holds_alternative<no::MarginCallEvent>(*row.command)) ++calls;
     }
     expect_count("native fills", 2, fills);
     expect_count("native stop refusals", 1, refusals);
@@ -3154,9 +3459,19 @@ int main() {
     run("same activation state", same_activation_state);
     run("same guarded states", same_guarded_states);
     run("same trail states", same_trail_states);
+    run("long trail jumped at the open", trail_jumped_at_open<true, 0>);
+    run("short trail jumped at the open", trail_jumped_at_open<false, 0>);
+    run("long trail a tick behind the open", trail_jumped_at_open<true, 1>);
+    run("short trail a tick behind the open", trail_jumped_at_open<false, 1>);
+    run("long trail sent beyond its start", trail_sent_beyond_start<true>);
+    run("short trail sent beyond its start", trail_sent_beyond_start<false>);
     run("marked high", marked_high);
     run("mark before open", mark_before_open);
     run("waiting at seal", waiting_at_seal);
+    run("trail beside a call at the open, FIFO", [] { trail_beside_call_at_open(false); });
+    run("trail beside a call at the open, ANY", [] { trail_beside_call_at_open(true); });
+    run("book until a calculation, whole bar", [] { book_until_calculation(false); });
+    run("book until a calculation, by trades", [] { book_until_calculation(true); });
     run("candidate prices", candidate_prices);
     run("resting limit", resting_limit);
     run("limit after a calculation", limit_after_calculation);
@@ -3214,6 +3529,10 @@ int main() {
     run("historical close after entry", historical_close_after_entry);
     run("margin at read", margin_at_read);
     run("market from closing read", market_from_closing_read);
+    run("immediate close at its print", [] { immediate_close_at_read(false); });
+    run("immediate close of all at its print", [] { immediate_close_at_read(true); });
+    run("immediate close beside a call, FIFO", [] { immediate_close_beside_call(false); });
+    run("immediate close beside a call, ANY", [] { immediate_close_beside_call(true); });
     run("reached at placement", reached_at_placement);
     run("reply at last print", reply_at_last_print);
     run("stationary calculation", stationary_calculation);
@@ -3230,6 +3549,22 @@ int main() {
     run("sell after activation", sell_after_activation);
     run("activation beside bids", activation_beside_bids);
     run("two activations", two_activations);
+    const char* const reaches_names[] = {"a first trade", "an opening", "a later trade"};
+    for (Reaches how : {Reaches::FirstTrade, Reaches::Opening, Reaches::NextTrade}) {
+        for (int way : {1, -1}) {
+            for (bool harder_sent_first : {false, true}) {
+                for (bool group : {false, true}) {
+                    const auto name = std::string("harder stop first at ") + reaches_names[static_cast<int>(how)]
+                        + (way > 0 ? ", buys" : ", sales") + (harder_sent_first ? ", sent first" : ", sent last")
+                        + (group ? ", in a group" : "");
+                    run(name.c_str(), [&] { harder_stop_first(how, way, harder_sent_first, group); });
+                }
+            }
+            const auto name = std::string("harder limit first at ") + reaches_names[static_cast<int>(how)]
+                + (way > 0 ? ", buys" : ", sales");
+            run(name.c_str(), [=] { harder_limit_first(how, way); });
+        }
+    }
     run("rested bid with 97 offer", exit_after_rested_bid<97, false>);
     run("rested bid with 94 offer", exit_after_rested_bid<94, false>);
     run("rested bid with 99 stop", exit_after_rested_bid<99, true>);
@@ -3264,6 +3599,10 @@ int main() {
     run("stops before bids", stops_before_bids);
     run("opposite rankings", opposite_rankings);
     run("first shortage", first_shortage);
+    run("call after one trade, marks", [] { call_after_one_trade(true); });
+    run("call after one trade, no marks", [] { call_after_one_trade(false); });
+    run("calls at every state, marks", [] { calls_at_every_state(true); });
+    run("calls at every state, no marks", [] { calls_at_every_state(false); });
     for (int d : {1, -1}) {
         const std::string side = d > 0 ? "long " : "short ";
         run((side + "stop without a limit").c_str(), [=] { live_stop_after_limit(d, Limit::None); });

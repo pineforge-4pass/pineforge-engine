@@ -6,11 +6,11 @@
 // object and is keyed by a 16-byte big-endian pair (id, chunk number); the caller
 // comparator orders keys with a plain bytewise memcmp, so equal keys identify one
 // record. Chunk 0 always exists and holds the 16-byte big-endian header (logical
-// size, alignment) followed by its data bytes; chunk k>0 holds its data bytes. The
-// data of a chunk is exactly the logical bytes that chunk covers, so growth and
-// shrink only rewrite the boundary chunk and add or erase whole records. Creation
-// records only chunk 0; an absent data chunk is an implicit zero chunk until a
-// write publishes it.
+// size, alignment) followed by its data bytes; chunk k>0 holds its data bytes.
+// Creation and growth write only the header. The first write that reaches a data
+// chunk publishes it with every byte that the object has there; a later growth
+// leaves it shorter. An absent chunk, and what a shorter one lacks, reads as zero.
+// A shrink cuts the chunk at the new end and erases the ones behind it.
 //
 // Residency. The layer owns no per-object directory: lookup misses use lower_bound
 // over the ScratchStore index. Two fixed eight-slot inline tables cache decoded
@@ -24,6 +24,12 @@
 // can cause it to grow.
 // ScratchStore spills to the backing and never refuses for lack of a cache slot.
 //
+// Plain memory. With Shape::plain_bytes a second layer (o1_plain.hpp) stands in
+// front of the records, and each call asks it first. What it answers never comes
+// here. For what it can't hold, the object lies in the records whole and the code
+// below does the call. read_near() and write_near() don't even come to a call, so a
+// transaction that may only roll back closes write_near() with it.
+//
 // Transactions. There is one outer transaction, mapped onto the ScratchStore
 // transaction, and joined scopes that flatten into it. The layer keeps only the
 // scalar rollback baselines of the logical byte and live-object counts;
@@ -31,6 +37,10 @@
 // A mutation made outside any transaction is wrapped in its own one-call
 // transaction, because ScratchStore requires one. Nested scopes never open a
 // second ScratchStore transaction and no savepoint is provided.
+// With plain memory the ScratchStore transaction opens only when the outer one
+// needs more than fits there.
+
+#include "o1_plain.hpp"
 
 #include <pineforge/detail/o1_store.hpp>
 
@@ -159,6 +169,8 @@ class StoreImpl final : public Store {
   std::uint64_t rollback_epoch() const noexcept override { return rollback_epoch_; }
 
  private:
+  friend class PlainObjects<StoreImpl>;
+
   struct Header {
     std::uint64_t size = 0;
     std::uint64_t align = 1;
@@ -196,6 +208,8 @@ class StoreImpl final : public Store {
   std::uint64_t chunk_count(std::uint64_t bytes) const noexcept;
   std::uint64_t chunk_length(std::uint64_t chunk, std::uint64_t bytes) const noexcept;
   std::size_t value_prefix(std::uint64_t chunk) const noexcept;
+  static void encode_header(std::byte* record, std::uint64_t size,
+                            std::uint64_t align) noexcept;
   void encode_key(Id id, std::uint64_t chunk) const noexcept;
   void invalidate_read_cache() const noexcept;
   ScratchStatus lookup(Id id, std::uint64_t chunk, ScratchHandle& handle) const;
@@ -206,9 +220,13 @@ class StoreImpl final : public Store {
   void load_chunk(Id id, std::uint64_t chunk, std::size_t value_length) const;
   void put_chunk(Id id, std::uint64_t chunk, const std::byte* value,
                  std::size_t length);
+  void write_chunk(Id id, std::uint64_t chunk, std::size_t at,
+                   const std::byte* bytes, std::size_t count, std::size_t length);
   void erase_chunk(Id id, std::uint64_t chunk);
+  void erase_records(Id id);
 
   std::unique_ptr<Tx> begin_tx(bool cleanup);
+  ScratchStatus end_records_tx(bool commit) noexcept;
   void commit_outer_tx();
   void rollback_outer_tx();
   void abandon_outer_tx() noexcept;
@@ -234,6 +252,7 @@ class StoreImpl final : public Store {
   mutable bool rollback_only_ = false;
   mutable std::byte key_buffer_[kKeyBytes] = {};
   mutable ReadCache read_cache_{};
+  std::unique_ptr<PlainObjects<StoreImpl>> plain_; // null: everything becomes records
 };
 
 class StoreImpl::ImplicitTx {
@@ -437,6 +456,8 @@ StoreImpl::StoreImpl(const Shape& shape, ScratchBacking& backing, ScratchOpenMod
   store_.reset(new CommandScratchStore(config, &backing));
   if (store_->status() != ScratchStatus::ok)
     throw_status("open", store_->status());
+  if (shape.plain_bytes >= kPlainMinimum)
+    plain_.reset(new PlainObjects<StoreImpl>(*this, shape.plain_bytes));
 }
 
 void StoreImpl::recover_objects(Id next_id) {
@@ -481,6 +502,12 @@ std::uint64_t StoreImpl::chunk_length(std::uint64_t chunk,
 
 std::size_t StoreImpl::value_prefix(std::uint64_t chunk) const noexcept {
   return chunk == 0 ? static_cast<std::size_t>(kHeaderBytes) : 0;
+}
+
+void StoreImpl::encode_header(std::byte* record, std::uint64_t size,
+                              std::uint64_t align) noexcept {
+  store_be64(record, size);
+  store_be64(record + 8, align);
 }
 
 void StoreImpl::encode_key(Id id, std::uint64_t chunk) const noexcept {
@@ -547,7 +574,10 @@ StoreImpl::Header StoreImpl::header_for(Id id) const {
   // Lookup/read failures can follow successful chunk puts/erases. Poison before
   // constructing the exception too: its string allocation can itself throw.
   invalidate_read_cache();
-  if (outer_active_) rollback_only_ = true;
+  if (outer_active_) {
+    rollback_only_ = true;
+    near_.refuse_changes();
+  }
   if (status == ScratchStatus::io_error && store_ && store_->carried_failure()) {
     rethrow_carried_scratch_failure(store_->carried_failure());
   }
@@ -610,6 +640,38 @@ void StoreImpl::put_chunk(Id id, std::uint64_t chunk, const std::byte* value,
   }
 }
 
+// Puts these bytes at `at` into the value of a chunk. A record that reaches so
+// far changes where it lies. One that is absent or shorter is written anew with
+// `length` bytes, and what it lacked is zero.
+void StoreImpl::write_chunk(Id id, std::uint64_t chunk, std::size_t at,
+                            const std::byte* bytes, std::size_t count,
+                            std::size_t length) {
+  ScratchHandle handle = scratch_no_handle;
+  const ScratchStatus status = lookup(id, chunk, handle);
+  if (status == ScratchStatus::ok) {
+    ScratchRecordInfo info{};
+    const ScratchStatus point_status = store_->point(handle, info);
+    if (point_status != ScratchStatus::ok) throw_status("chunk point", point_status);
+    if (info.value_bytes >= at + count) {
+      // Read them first, as load_chunk does: a page that can't be read is a
+      // failed read, and nothing has changed yet.
+      const ScratchStatus read_status = store_->read(
+          handle, ScratchField::value, at,
+          ScratchBuffer{chunk_buffer_.get(), count});
+      if (read_status != ScratchStatus::ok) throw_status("chunk read", read_status);
+      take(store_->overwrite(handle, at, ScratchBytes{bytes, count}), "put");
+      return;
+    }
+    load_chunk(id, chunk, length);
+  } else if (status == ScratchStatus::end || status == ScratchStatus::not_found) {
+    std::memset(chunk_buffer_.get(), 0, length);
+  } else {
+    throw_status("chunk lookup", status);
+  }
+  std::memcpy(chunk_buffer_.get() + at, bytes, count);
+  put_chunk(id, chunk, chunk_buffer_.get(), length);
+}
+
 void StoreImpl::erase_chunk(Id id, std::uint64_t chunk) {
   ScratchHandle handle = scratch_no_handle;
   const ScratchStatus status = lookup(id, chunk, handle);
@@ -631,9 +693,13 @@ Id StoreImpl::create(std::uint64_t bytes, std::uint64_t align) {
     throw std::overflow_error("o1 store: id space exhausted");
   const Id id = next_id_;
   ++next_id_;
+  if (plain_ && plain_->create(id, bytes, alignment)) {
+    bytes_live_ += bytes;
+    ++objects_live_;
+    return id;
+  }
   std::memset(chunk_buffer_.get(), 0, chunk_buffer_bytes_);
-  store_be64(chunk_buffer_.get(), bytes);
-  store_be64(chunk_buffer_.get() + 8, alignment);
+  encode_header(chunk_buffer_.get(), bytes, alignment);
   ImplicitTx transaction(this);
   // Data chunks are implicit zeroes until a write reaches them. Chunk 0 still
   // carries the logical size and alignment header required by alive()/size().
@@ -644,10 +710,7 @@ Id StoreImpl::create(std::uint64_t bytes, std::uint64_t align) {
   return id;
 }
 
-void StoreImpl::release(Id id) {
-  require_mutable();
-  const Header header = header_for(id);
-  ImplicitTx transaction(this);
+void StoreImpl::erase_records(Id id) {
   ScratchHandle current = scratch_no_handle;
   const ScratchStatus first_status = lookup(id, 0, current);
   if (first_status != ScratchStatus::ok)
@@ -676,13 +739,25 @@ void StoreImpl::release(Id id) {
     current = successor;
     current_chunk = successor_chunk;
   }
-  transaction.commit();
-  bytes_live_ -= header.size;
+}
+
+void StoreImpl::release(Id id) {
+  require_mutable();
+  std::uint64_t bytes = 0;
+  if (!plain_ || !plain_->release(id, bytes)) {
+    bytes = header_for(id).size;
+    ImplicitTx transaction(this);
+    erase_records(id);
+    transaction.commit();
+  }
+  bytes_live_ -= bytes;
   --objects_live_;
 }
 
 bool StoreImpl::alive(Id id) const {
   if (id == kNullId) return false;
+  bool yes = false;
+  if (plain_ && plain_->alive(id, yes)) return yes;
   ScratchHandle handle = scratch_no_handle;
   const ScratchStatus status = lookup(id, 0, handle);
   if (status == ScratchStatus::ok) return true;
@@ -691,36 +766,26 @@ bool StoreImpl::alive(Id id) const {
   throw_status("alive lookup", status);
 }
 
-std::uint64_t StoreImpl::size(Id id) const { return header_for(id).size; }
+std::uint64_t StoreImpl::size(Id id) const {
+  std::uint64_t bytes = 0;
+  return plain_ && plain_->size(id, bytes) ? bytes : header_for(id).size;
+}
 
 bool StoreImpl::resize(Id id, std::uint64_t bytes) {
   require_mutable();
+  std::uint64_t before = 0;
+  if (plain_ && plain_->change_size(id, bytes, before)) {
+    bytes_live_ = bytes_live_ - before + bytes;
+    return true;
+  }
   const Header header = header_for(id);
   if (bytes == header.size) return true;
   const std::uint64_t old_chunks = chunk_count(header.size);
   const std::uint64_t new_chunks = chunk_count(bytes);
   ImplicitTx transaction(this);
-  const bool growing = bytes > header.size;
-  const std::uint64_t first_chunk =
-      growing ? header.size / chunk_bytes_ : 0;
-  for (std::uint64_t chunk = first_chunk; chunk < new_chunks; ++chunk) {
-    const std::uint64_t target = chunk_length(chunk, bytes);
-    const bool exists = chunk < old_chunks;
-    const std::uint64_t current = exists ? chunk_length(chunk, header.size) : 0;
-    if (target <= current) continue;
-    const std::size_t prefix = value_prefix(chunk);
-    if (exists) {
-      load_chunk(id, chunk, prefix + static_cast<std::size_t>(current));
-    } else {
-      std::memset(chunk_buffer_.get(), 0,
-                  prefix + static_cast<std::size_t>(target));
-    }
-    std::memset(chunk_buffer_.get() + prefix + current, 0,
-                static_cast<std::size_t>(target - current));
-    put_chunk(id, chunk, chunk_buffer_.get(),
-              prefix + static_cast<std::size_t>(target));
-  }
-  if (!growing) {
+  // Growing writes no data: what a chunk lacks reads as zero until a write
+  // gets there. Shrinking takes the old bytes away, so none of them comes back.
+  if (bytes < header.size) {
     for (std::uint64_t chunk = 0; chunk < old_chunks; ++chunk) {
       if (chunk >= new_chunks) {
         erase_chunk(id, chunk);
@@ -735,12 +800,14 @@ bool StoreImpl::resize(Id id, std::uint64_t bytes) {
                 prefix + static_cast<std::size_t>(target));
     }
   }
-  const std::uint64_t first_length = chunk_length(0, bytes);
-  load_chunk(id, 0, static_cast<std::size_t>(kHeaderBytes + first_length));
-  store_be64(chunk_buffer_.get(), bytes);
-  store_be64(chunk_buffer_.get() + 8, header.align);
-  put_chunk(id, 0, chunk_buffer_.get(),
-            static_cast<std::size_t>(kHeaderBytes + first_length));
+  // The data is done. What is left is the header at the start of chunk 0.
+  std::byte raw[kHeaderBytes];
+  store_be64(raw, bytes);
+  store_be64(raw + 8, header.align);
+  write_chunk(id, 0, 0, raw, sizeof raw,
+              sizeof raw + static_cast<std::size_t>(chunk_length(0, bytes)));
+  read_cache_.headers[id % kStoreReadCacheSlots] =
+      HeaderEntry{id, Header{bytes, header.align}};
   transaction.commit();
   bytes_live_ = bytes_live_ - header.size + bytes;
   return true;
@@ -748,6 +815,8 @@ bool StoreImpl::resize(Id id, std::uint64_t bytes) {
 
 std::size_t StoreImpl::read(Id id, std::uint64_t off, void* dst,
                             std::size_t n) const {
+  std::size_t moved = 0;
+  if (plain_ && plain_->read(id, off, dst, n, moved)) return moved;
   const Header header = header_for(id);
   if (n == 0 || off >= header.size) return 0;
   const std::size_t count = static_cast<std::size_t>(
@@ -796,6 +865,8 @@ std::size_t StoreImpl::read(Id id, std::uint64_t off, void* dst,
 std::size_t StoreImpl::write(Id id, std::uint64_t off, const void* src,
                              std::size_t n) {
   require_mutable();
+  std::size_t moved = 0;
+  if (plain_ && plain_->write(id, off, src, n, moved)) return moved;
   const Header header = header_for(id);
   if (n == 0 || off >= header.size) return 0;
   const std::size_t count = static_cast<std::size_t>(
@@ -812,10 +883,9 @@ std::size_t StoreImpl::write(Id id, std::uint64_t off, const void* src,
         std::min<std::uint64_t>(count - done, room));
     const std::uint64_t length = chunk_length(chunk, header.size);
     const std::size_t prefix = value_prefix(chunk);
-    load_chunk(id, chunk, prefix + static_cast<std::size_t>(length));
-    std::memcpy(chunk_buffer_.get() + prefix + within, in + done, take);
-    put_chunk(id, chunk, chunk_buffer_.get(),
-              prefix + static_cast<std::size_t>(length));
+    write_chunk(id, chunk, prefix + static_cast<std::size_t>(within),
+                reinterpret_cast<const std::byte*>(in + done), take,
+                prefix + static_cast<std::size_t>(length));
     done += take;
   }
   transaction.commit();
@@ -837,7 +907,8 @@ std::unique_ptr<Tx> StoreImpl::begin_tx(bool cleanup) {
   const bool outer = !outer_active_;
   std::unique_ptr<Tx> transaction(new (*tx_pool_, cleanup) StoreTx(this, outer));
   if (!outer) return transaction;
-  take(store_->begin(), "begin");
+  if (plain_) plain_->begin();
+  else take(store_->begin(), "begin");
   outer_active_ = true;
   rollback_only_ = false;
   baseline_bytes_live_ = bytes_live_;
@@ -857,7 +928,15 @@ Stats StoreImpl::stats() const {
   out.cleanup_failed = cleanup_failed_;
   out.objects_live = objects_live_;
   out.max_live_objects = max_live_objects_;
+  out.bytes_plain = plain_ ? plain_->held() : 0;
   return out;
+}
+
+// The end of the outer transaction for the records. When all of it stayed in plain
+// memory, none is open there.
+ScratchStatus StoreImpl::end_records_tx(bool commit) noexcept {
+  if (plain_ && !plain_->in_file()) return ScratchStatus::ok;
+  return commit ? store_->commit(ScratchDurability::buffered) : store_->rollback();
 }
 
 void StoreImpl::commit_outer_tx() {
@@ -865,12 +944,12 @@ void StoreImpl::commit_outer_tx() {
     throw std::logic_error("o1 store: no active transaction");
   if (rollback_only_) {
     invalidate_read_cache();
-    const ScratchStatus status = store_->rollback();
+    const ScratchStatus status = end_records_tx(false);
     if (status != ScratchStatus::ok) throw_status("rollback", status);
     finish_outer(false);
     throw RollbackOnly();
   }
-  const ScratchStatus status = store_->commit(ScratchDurability::buffered);
+  const ScratchStatus status = end_records_tx(true);
   if (status != ScratchStatus::ok) {
     rollback_only_ = true;
     throw_status("commit", status);
@@ -882,7 +961,7 @@ void StoreImpl::rollback_outer_tx() {
   if (!outer_active_) return;
   // Rollback may fail after restoring only some pages; clear before every try.
   invalidate_read_cache();
-  const ScratchStatus status = store_->rollback();
+  const ScratchStatus status = end_records_tx(false);
   if (status != ScratchStatus::ok) {
     rollback_only_ = true;
     throw_status("rollback", status);
@@ -898,10 +977,13 @@ void StoreImpl::abandon_outer_tx() noexcept {
 }
 
 void StoreImpl::mark_rollback_only() noexcept {
-  if (outer_active_) rollback_only_ = true;
+  if (!outer_active_) return;
+  rollback_only_ = true;
+  near_.refuse_changes();
 }
 
 void StoreImpl::finish_outer(bool committed) noexcept {
+  if (plain_) plain_->finish(committed);
   outer_active_ = false;
   rollback_only_ = false;
   if (!committed) {

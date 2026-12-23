@@ -19,15 +19,29 @@ Apache Commons Math 3.6.1 (https://commons.apache.org/proper/commons-math/)
   Copyright 2001-2016 The Apache Software Foundation
   This product includes software developed at
   The Apache Software Foundation (http://www.apache.org/).
-  The eigenvalue and eigenvector steps in src/matrix.cpp are a modified form of
-  the classes EigenDecomposition, TriDiagonalTransformer, HessenbergTransformer
-  and SchurTransformer of org.apache.commons.math3.linear.
+  The eigenvalue, eigenvector and singular value steps in src/matrix.cpp are a
+  modified form of the classes EigenDecomposition, TriDiagonalTransformer,
+  HessenbergTransformer, SchurTransformer and SingularValueDecomposition of
+  org.apache.commons.math3.linear.
   Licensed under the Apache License 2.0.
   SPDX-License-Identifier: Apache-2.0
-  HessenbergTransformer and SchurTransformer are based on JAMA
+  The last three of these classes are based on JAMA
   (https://math.nist.gov/javanumerics/jama/), a cooperative product of
   The MathWorks and the National Institute of Standards and Technology (NIST),
   which has been released to the public domain.
+
+fdlibm 5.3 (https://www.netlib.org/fdlibm/)
+  pine_asin, pine_acos and pine_atan in include/pineforge/source/pine_math.hpp
+  are a modified form of e_asin.c, e_acos.c and s_atan.c. Their notice:
+
+  ====================================================
+  Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+  Developed at SunSoft, a Sun Microsystems, Inc. business.
+  Permission to use, copy, modify, and distribute this
+  software is freely granted, provided that this notice
+  is preserved.
+  ====================================================
 
 Optional native live runner dependencies (not part of libpineforge)
 -------------------------------------------------------------------

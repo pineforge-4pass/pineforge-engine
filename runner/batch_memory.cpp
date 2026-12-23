@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch_memory.hpp"
+#include <pineforge/detail/live_memory.hpp>
 #include <cerrno>
 #include <cinttypes>
 #include <csignal>
@@ -35,16 +36,20 @@ constexpr std::uint64_t script_room = 16 * mib, store_room = 48 * mib;
 // What a container holds beside the program: the shell that waits for it and the
 // system's own pages. A report channel adds the program that watches the run. The
 // files that the command names lie there too.
-constexpr std::uint64_t container_bytes = 8 * mib, channel_bytes = 32 * mib;
+constexpr std::uint64_t container_bytes = 8 * mib, channel_bytes = 48 * mib;
 // The size of one bar in a binary file, and so of one that is only counted.
 constexpr std::uint64_t bar_file_bytes = sizeof(pf_bar_t);
-// What one bar of the chart leaves in files when a trade closes on every bar.
-// Work files: 128 for the bar and 768 for the trade, in the engine's file of
-// report rows and in its own lists. The report: 64 for the row of the bar and 640
-// for the trade. The program's own lists for the report are made before it is
-// there, and the engine's files are gone when it is written, unless the program
-// makes no lists. So both numbers together hold all files at every moment.
-constexpr std::uint64_t chart_work_bytes = 128 + 768, chart_report_bytes = 64 + 640;
+// What one bar of the chart leaves in files, and one closed trade. Work files: 128
+// for the bar and 768 for the trade, in the engine's file of report rows and in its
+// own lists. The report: 64 for the row of the bar and 640 for the trade. The
+// program's own lists for the report are made before it is there, and the engine's
+// files are gone when it is written, unless the program makes no lists. So both
+// numbers together hold all files at every moment. The engine names what long names,
+// and names that the script makes, leave beside a trade, and what of a trade goes back
+// while the run goes on. Up to a MiB of its row, and one of its names, waits for that
+// in the small files.
+constexpr std::uint64_t chart_work_bytes = 128, chart_report_bytes = 64;
+constexpr std::uint64_t trade_work_bytes = 768, trade_report_bytes = 640;
 // The same for each recorded series: the text of one value with its comma, twice
 // in work files and once in the report.
 constexpr std::uint64_t series_work_bytes = 2 * 24, series_report_bytes = 24;
@@ -53,8 +58,9 @@ constexpr std::uint64_t feed_room_bytes = sizeof(int64_t);
 // Beside an auxiliary feed, which counts at least as many bars as the chart, the numbers of
 // the first and last row of each chart bar lie in files.
 constexpr std::uint64_t aux_room_bytes = 2 * sizeof(std::size_t);
-// Small files, and the rest of the last block of every file.
-constexpr std::uint64_t small_files_bytes = 4 * mib;
+// Small files, and the rest of the last block of every file. This much of them is for the
+// orders, lots and exits of a usual script; what a run can have above it counts by itself.
+constexpr std::uint64_t small_files_bytes = 4 * mib, small_live_bytes = mib;
 // The smallest scratch area of a jailed run. Every work file takes a whole MiB of it
 // with its first byte, and a list of orders gets a 16th of it.
 constexpr std::uint64_t least_area_bytes = 128 * mib;
@@ -78,7 +84,8 @@ constexpr const char* part_words[] = {"program","bars","reading","engine","arena
 // One for each bit of open_places, where a run can need more than was counted.
 constexpr const char* open_words[] = {
     "exit names", "exits on open lots", "session texts", "text patterns", "open lots", nullptr,
-    "ids or comments", "waiting orders", "objects of the script's own types, texts in lists"};
+    "ids or comments", "waiting orders", "objects of the script's own types, texts in lists",
+    "removed drawings"};
 
 std::uint64_t sum(std::initializer_list<std::uint64_t> parts) {
     std::uint64_t total = 0;
@@ -87,6 +94,13 @@ std::uint64_t sum(std::initializer_list<std::uint64_t> parts) {
 }
 std::uint64_t product(std::uint64_t a, std::uint64_t b) {
     return b && a > UINT64_MAX / b ? UINT64_MAX : a * b;
+}
+// What one of two gets of the rest that they share, when it has use for `needs` and the other for
+// `others`. With enough for both, each has that and half of what is left over. Without, each has
+// half of the rest, and what one of them has no use for goes to the other.
+std::uint64_t part(std::uint64_t rest, std::uint64_t needs, std::uint64_t others) {
+    const auto both = sum({needs, others});
+    return rest >= both ? needs + (rest - both) / 2 : std::min(needs, rest - std::min(others, rest / 2));
 }
 std::uint64_t size_of(const string& path) {
     std::error_code error;
@@ -137,13 +151,6 @@ std::uint64_t program_files() {
     }, &bytes);
 #endif
     return bytes;
-}
-
-// The buffer of read_file: pieces of 64 KiB, and twice the room when it is full.
-std::uint64_t text_room(std::uint64_t bytes) {
-    auto room_now = std::min(bytes, 64 * kib);
-    while (room_now < bytes) room_now *= 2;
-    return room_now;
 }
 
 // A kind of bar file, with the refusal of its loader for one that is not there.
@@ -364,19 +371,27 @@ void ProcessMemory::note() const {
     memory_record.open = ",\"open_places\":" + known(open_) + ",\"code\":";
 }
 
-BarFiles::BarFiles(const Options& o, const Inputs& in) : makes_no_file(o.jailed || o.rows_out) {
+BarFiles::BarFiles(const Options& o, const Inputs& in)
+    : trade_work(trade_work_bytes), has_sink(o.rows_out || (!o.jailed && o.metrics.empty())),
+      makes_no_file(o.jailed || o.rows_out) {
     const auto add = [&](Count kind, const FileSize& file) {
         counts[kind] += file.rows;
         file_bytes += file.bytes;
         return file.rows;
     };
+    const auto count = [&](const FileKind& kind, const fs::path& path, bool binary) {
+        const auto file = count_file(kind, path, binary);
+        if (!binary) csv_rows[path.string()] = file.rows;
+        return file;
+    };
     if (o.chart_bars) add(chart_bars, bars_alone(*o.chart_bars));
-    else if (!o.chart.empty()) add(chart_bars, count_file(chart_file, o.chart, o.binary));
+    else if (!o.chart.empty()) add(chart_bars, count(chart_file, o.chart, o.binary));
+    counts[closed_trades] = o.closed_trades.value_or(counts[chart_bars]);
     // An auxiliary feed counts at least as many bars as the chart.
     const auto raised = [&](std::uint64_t rows) { return rows ? std::max(rows, counts[chart_bars]) : 0; };
     if (o.aux_bars) add(aux_bars, bars_alone(raised(*o.aux_bars)));
     else if (!o.aux_feed.empty()) {
-        auto file = count_file(finer_file, o.aux_feed, false);
+        auto file = count(finer_file, o.aux_feed, false);
         file.rows = raised(file.rows);
         add(aux_bars, file);
     }
@@ -387,7 +402,7 @@ BarFiles::BarFiles(const Options& o, const Inputs& in) : makes_no_file(o.jailed 
             ++counts[feeds];
             if (name.kind == Value::Kind::String && !name.value.empty()) {
                 const auto path = fs::path(o.index).parent_path() / name.value;
-                rows += add(kind, count_file(index_file, path, path.extension() == ".bin"));
+                rows += add(kind, count(index_file, path, path.extension() == ".bin"));
             } else if (o.memory_plan) {
                 // A plan takes a number of bars in place of a file. In a run the loader refuses it.
                 if (!name.integral() || name.value.size() > 10 || name.integer() < 0 || name.integer() > INT32_MAX)
@@ -404,10 +419,20 @@ BarFiles::BarFiles(const Options& o, const Inputs& in) : makes_no_file(o.jailed 
     counts[symbols] = index.size();
     table(own_feed_bars, in.index.get("own_feeds"));
 }
-void BarFiles::add_warnings(const pf_memory_plan_v1& plan) {
+void BarFiles::add_plan(const pf_memory_plan_v1& plan) {
     warning_text = plan.chart_bar_text_bytes;
     // The engine keeps the row and its text, and the list for the report is the text once more.
     warning_work = plan.chart_bar_row_bytes + (makes_no_file ? 0 : warning_text);
+    const auto whole_trade = sum({trade_work_bytes, plan.trade_name_bytes});
+    rows_returned = has_sink && plan.trade_returned_bytes;
+    trade_work = whole_trade - (rows_returned ? plan.trade_returned_bytes : 0);
+    // A lot that is open when the run ends has a row like a closed trade. The rows of the last
+    // fill have not gone back yet, and it can close them all.
+    const auto work = sum({plan.live_file_bytes, product(plan.open_lots, whole_trade)});
+    const auto text = product(plan.open_lots, trade_report_bytes);
+    const auto room = std::min(work, small_live_bytes);
+    live_work = work - room;
+    live_report = text - std::min(text, small_live_bytes - room);
 }
 std::uint64_t BarFiles::chart_work(std::uint64_t series) const {
     return chart_work_bytes + series * series_work_bytes + warning_work;
@@ -416,30 +441,42 @@ std::uint64_t BarFiles::chart_report(std::uint64_t series) const {
     return chart_report_bytes + series * series_report_bytes + warning_text;
 }
 std::uint64_t BarFiles::work_bytes(std::uint64_t series) const {
-    return sum({product(chart_work(series), counts[chart_bars]),
+    return sum({product(chart_work(series), counts[chart_bars]), product(trade_work, counts[closed_trades]),
                 product(feed_room_bytes, counts[feed_bars] + counts[own_feed_bars]),
-                product(aux_room_bytes, counts[aux_bars])});
+                product(aux_room_bytes, counts[aux_bars]), live_work});
+}
+std::uint64_t BarFiles::report_bytes(std::uint64_t series) const {
+    return sum({product(chart_report(series), counts[chart_bars]),
+                product(trade_report_bytes, counts[closed_trades]), live_report});
 }
 std::uint64_t BarFiles::work_limit(std::uint64_t series) const {
     return sum({small_files_bytes, work_bytes(series)});
 }
 std::uint64_t BarFiles::file_limit(std::uint64_t series) const {
-    return sum({work_limit(series), product(chart_report(series), counts[chart_bars])});
+    return sum({work_limit(series), report_bytes(series)});
 }
 std::uint64_t BarFiles::area(std::uint64_t series) const {
     return std::max(least_area_bytes, sum({work_limit(series), mib - 1}) / mib * mib);
 }
+string BarFiles::trades_advice(std::int64_t made) const {
+    if (made <= 0 || static_cast<std::uint64_t>(made) <= counts[closed_trades]) return {};
+    return "; there is room for " + std::to_string(counts[closed_trades]) + " closed trades, and the run had made " +
+        std::to_string(made) + ": say with --closed-trades how many it can make";
+}
 
-ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles& bar_files, bool checked)
+ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles& bar_files)
     : BarFiles(bar_files), limit_(o.process_limit), store_limit_(o.memory_limit), made_area_(o.area),
       container_limit_(o.container_limit), named_files_(size_of(o.so) + size_of(o.cpp)),
-      limited_(o.limited()), contained_(o.contained()), recorded_(o.outputs), channel_(o.channel),
-      jailed_(o.jailed), keeps_text_(o.keeps_text()) {
+      limited_(o.limited()), contained_(o.contained()), recorded_(o.outputs),
+      channel_(o.channel || o.supervised), jailed_(o.jailed), in_memory_(o.in_memory),
+      keeps_text_(o.keeps_text()) {
     const auto settings = o.inputs.dump().size() + o.overrides.dump().size();
     const auto now = mapped();
     const auto all = now.data + now.other, files = program_files();
     const auto held = all > files ? all - files : 0;
+#ifdef PINEFORGE_TEST_PROGRAM
     diagnostic("start bytes " + std::to_string(held));
+#endif
     // The texts read so far belong to the report's part.
     if (held > start_bytes + json_values * (size_of(o.index) + size_of(o.inventory) + settings))
         throw Failure("the program holds " + std::to_string(held) + " bytes when it starts, more than the " +
@@ -467,8 +504,6 @@ ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles&
         const auto facts = index.keys[i].size() + index.items[i].get("syminfo").dump().size();
         rest.fixed += json_copies * (std::max<std::uint64_t>(facts_bytes, facts) - facts_bytes);
     }
-    // The fingerprint reads the generated source of a library without a settings receipt.
-    if (!checked) rest.fixed += text_room(size_of(o.cpp)) * 3 / 2;
 
     // What loading a CSV file takes beyond its rows, one file after the other: a
     // piece of the text. A long line needs a longer piece, held twice while it
@@ -480,13 +515,15 @@ ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles&
 void ProcessMemory::add(const EngineMemory& asked) {
     parts_[report].fixed += json_copies * asked.text;
     series_ = asked.series;
-    if (!asked.plans.empty()) add_warnings(asked.plans.back());
+    // Far out, so that the parts of the files are the same for every number of bars.
+    if (!asked.plans.empty()) add_plan(asked.plans[1]);
     if (recorded_) parts_[outputs].fixed = recorded_lists(series_, keeps_text_);
     if (keeps_text_) {
         // The rows of the bars and of the trades, with the last piece of both texts. The list
         // of the warnings does not wait here.
-        parts_[report].fixed += 2 * Column::piece_bytes;
+        parts_[report].fixed = sum({parts_[report].fixed, 2 * Column::piece_bytes, live_report});
         parts_[report].each[chart_bars] = chart_report(series_) - warning_text;
+        parts_[report].each[closed_trades] = trade_report_bytes;
     }
     // One piece of that list on its way out of the engine's file.
     if (makes_no_file && warning_text) parts_[report].fixed += Column::piece_bytes;
@@ -505,46 +542,68 @@ void ProcessMemory::add(const EngineMemory& asked) {
     plan_ = asked.plans.back();
     // The area of a run in its container counts below, where the container is shared out.
     if (contained_ && jailed_) counts[area_bytes] = area(series_);
-    usual_container_ = container(files());
+    count_containers();
     if (container_limit_) share_container();
 }
 
-// First comes what no run can do without: the program's smallest number, the bar files and the
-// small files, and what lies beside the program. When the rest is enough for all that a plan
-// names, the program and the files both get that and half of what is left over. When it is not,
-// both get half of the rest, and what one of them has more than its room goes to the other.
-void ProcessMemory::share_container() {
+void ProcessMemory::count_containers() {
     const auto all = sum({number(), container_share(), files()});
-    // With what lifts the usual container to whole MiB, so that there both get their usual numbers.
-    const auto taken = sum({container_share(), file_bytes, (mib - all % mib) % mib});
+    usual_container_ = container(files());
+    // With what lifts this size to whole MiB, so that there both shares are the usual numbers.
+    taken_ = sum({container_share(), file_bytes, (mib - all % mib) % mib});
+    // An area of the size that a plan names follows the counts. One of another size stays as it is.
+    const auto usual = counts;
+    const bool follows = jailed_ && usual[area_bytes] == area(series_);
+    auto memory = follows ? trade_work : 0;
+    for (const auto& part : parts_) memory += part.each[closed_trades];
+    trade_container_ = sum({trade_files(), memory, (memory + spare_divisor - 1) / spare_divisor});
+    if (follows) counts[area_bytes] = least_area_bytes;
+    refused_below_ = sum({taken_, minimum(), mib - 1}) / mib * mib;
+    counts[closed_trades] = 0;
+    if (follows) counts[area_bytes] = area(series_);
+    bare_container_ = container(files());
+    counts = usual;
+}
+
+// First comes what no run can do without: the program's smallest number, the bar files and the
+// small files, and what lies beside the program. The program and the files share the rest, each
+// with the room that a plan names for it. Beside a report channel the files share theirs once
+// more: the program that watches the run keeps a copy of the report until it is whole. That copy
+// has a report's room and half of the small files.
+void ProcessMemory::share_container() {
     const auto room = number() > minimum() ? number() - minimum() : 0;
     auto least = minimum(), trades = files() - file_bytes;
     if (jailed_) {
         // A closed run has its work files in the area, which is a part of its number.
         counts[area_bytes] = least_area_bytes;
-        trades = least - minimum();
+        trades += least - minimum();
         least = minimum();
     }
-    const auto left = *container_limit_ > taken ? *container_limit_ - taken : 0;
-    const auto rest = left > least ? left - least : 0, planned = sum({room, trades});
-    const auto program_gets = rest >= planned ? room + (rest - planned) / 2
-                                              : std::min(room, rest - std::min(trades, rest / 2));
-    const auto files_get = rest - program_gets;
-    file_share_ = small_files_bytes;
+    const auto left = *container_limit_ > taken_ ? *container_limit_ - taken_ : 0;
+    const auto rest = left > least ? left - least : 0, files_get = rest - part(rest, room, trades);
+    // Rows that go to a descriptor in place of this text are shorter.
+    const auto copy = channel_ ? report_bytes(series_) : 0;
+    const auto small = channel_ ? small_files_bytes / 2 : 0;
+    auto copy_gets = channel_ ? part(files_get, copy, trades - copy) : 0;
+    const auto run_gets = files_get - copy_gets;
+    file_share_ = small_files_bytes - small;
     if (jailed_) {
         // The largest area, in whole MiB, that fits with its spare.
         auto& size = counts[area_bytes];
-        size += (product(files_get, spare_divisor) / (spare_divisor + 1) / mib + 1) * mib;
-        while (size > least_area_bytes && minimum() > least + files_get) size -= mib;
+        size += (product(run_gets, spare_divisor) / (spare_divisor + 1) / mib + 1) * mib;
+        while (size > least_area_bytes && minimum() > least + run_gets) size -= mib;
         named_area_ = size;
         size = made_area_.value_or(size);
         least = minimum();
-        limit_ = left;
+        // A larger area than that one takes from the copy.
+        copy_gets = std::min(copy_gets, left > least ? left - least : 0);
+        limit_ = left - copy_gets;
     } else {
-        file_share_ += files_get;
+        file_share_ += run_gets;
         limit_ = left - files_get;
     }
-    smallest_container_ = sum({taken, least, mib - 1}) / mib * mib;
+    channel_share_ = small + copy_gets;
+    smallest_container_ = sum({taken_, least, mib - 1}) / mib * mib;
 }
 
 std::uint64_t ProcessMemory::counted(const Part& part) const {
@@ -586,9 +645,12 @@ std::uint64_t ProcessMemory::container_share() const {
 }
 std::uint64_t ProcessMemory::files() const {
     // A jailed run has its work files in the area, and the text of the report in memory or,
-    // for the list of the warnings, in the area too.
-    if (jailed_) return file_bytes;
-    return sum({file_bytes, work_bytes(series_), product(chart_report(series_), counts[chart_bars])});
+    // for the list of the warnings, in the area too. Only the copy of a report channel comes on top.
+    if (jailed_) return sum({file_bytes, channel_ ? report_bytes(series_) : 0});
+    return sum({file_bytes, work_bytes(series_), report_bytes(series_)});
+}
+std::uint64_t ProcessMemory::trade_files() const {
+    return (jailed_ ? 0 : trade_work) + (jailed_ && !channel_ ? 0 : trade_report_bytes);
 }
 std::uint64_t ProcessMemory::container(std::uint64_t in_memory) const {
     return sum({number(), container_share(), in_memory, mib - 1}) / mib * mib;
@@ -624,16 +686,29 @@ Value ProcessMemory::document() const {
     doc["stores"] = known(stores());
     doc["minimum_bytes"] = known(minimum());
     doc["total_bytes"] = known(number());
+    // Nobody knows before a run how many trades it will close. So this number and the one for a
+    // container are there for the count, without a closed trade, and for each of them.
     doc["files_bytes"] = files();
+    doc["files_bytes_without_trades"] = files() - trade_files() * counts[closed_trades];
+    doc["files_bytes_per_trade"] = trade_files();
+    // So many closed trades have room, and whether their published rows go back during the run.
+    doc["closed_trades"] = counts[closed_trades];
+    doc["trade_rows_returned"] = plan_ ? Value(rows_returned) : Value{};
     // For a machine where all these files lie in memory, and for one with a disk. A
-    // jailed run writes nothing to a disk, so both numbers are the same.
+    // jailed run writes nothing to a disk, and a report channel can hold its copy of
+    // such a run in memory, so both numbers are the same. So they are for a run that
+    // keeps its work files in memory.
     doc["container_bytes"] = known(usual_container_);
-    doc["container_disk_bytes"] = known(jailed_ ? usual_container_ : container(0));
+    doc["container_bytes_without_trades"] = known(bare_container_);
+    doc["container_bytes_per_trade"] = known(trade_container_);
+    doc["container_refused_below_bytes"] = known(refused_below_);
+    doc["container_disk_bytes"] = known(jailed_ || in_memory_ ? usual_container_ : container(0));
     if (jailed_) doc["scratch_area_bytes"] = named_area_ ? named_area_ : area(series_);
     // What a container of this size leaves to the program and to its files.
     if (contained_) {
         doc["container_memory_limit"] = container_limit_ ? Value(*container_limit_) : Value{};
         if (!jailed_) doc["work_file_limit"] = knows_limit() ? Value(file_share_) : Value{};
+        if (channel_) doc["report_channel_limit"] = knows_limit() ? Value(channel_share_) : Value{};
     }
     if (limited_) doc["process_memory_limit"] = knows_limit() ? Value(limit()) : Value{};
     if (!plan_) {
@@ -648,14 +723,16 @@ Value ProcessMemory::document() const {
         {"smallest_stores",plan_->store_minimum_bytes},
         {"open_places",open_}});
     // number = fixed_bytes + n + n / spare_divisor, where n adds up every count with its bytes.
-    // files = bar_file_bytes for each bar, or the real size of the files, and for each bar what
-    // the run leaves in files. Both numbers of a container begin with container_fixed_bytes in
+    // files = bar_file_bytes for each bar, or the real size of the files, and for each bar and each
+    // closed trade what the run leaves in files, and once live_work_bytes and live_report_bytes for
+    // the orders, lots and exits. Both numbers of a container begin with container_fixed_bytes in
     // place of fixed_bytes and are raised to whole MiB. The first one has the files on top.
-    // work files = work_file_fixed_bytes and the work and room bytes of each bar. A jailed run
-    // has them in its area: scratch_area_least_bytes, or the work files raised to whole MiB when
-    // that is more. Its n has the area on top, and the text of the report is in chart_bar_bytes,
-    // without the list of the warnings. Both its numbers of a container have only the bar files
-    // on top.
+    // work files = work_file_fixed_bytes, live_work_bytes and the work and room bytes of each bar
+    // and trade. A jailed run has them in its area: scratch_area_least_bytes, or the work files
+    // raised to whole MiB when that is more. Its n has the area on top, and the text of the report
+    // is in chart_bar_bytes, closed_trade_bytes and fixed_bytes, without the list of the warnings.
+    // Both its numbers of a container have only the bar files on top, and beside a report channel
+    // its copy of the report: the report bytes of each bar and trade, and live_report_bytes.
     const auto each = [&](Count kind) {
         std::uint64_t bytes = 0;
         for (const auto& part : parts_) bytes += part.each[kind];
@@ -669,8 +746,11 @@ Value ProcessMemory::document() const {
     if (jailed_) formula["scratch_area_least_bytes"] = least_area_bytes;
     const std::pair<const char*, std::uint64_t> factors[] = {
         {"chart_bar_work_bytes",chart_work(series_)},{"chart_bar_report_bytes",chart_report(series_)},
+        {"closed_trade_work_bytes",trade_work},{"closed_trade_report_bytes",trade_report_bytes},
         {"feed_bar_room_bytes",feed_room_bytes},{"aux_bar_room_bytes",aux_room_bytes},
-        {"chart_bar_bytes",each(chart_bars)},{"feed_bar_bytes",each(feed_bars)},
+        {"live_work_bytes",live_work},{"live_report_bytes",live_report},
+        {"chart_bar_bytes",each(chart_bars)},{"closed_trade_bytes",each(closed_trades)},
+        {"feed_bar_bytes",each(feed_bars)},
         {"own_feed_bar_bytes",each(own_feed_bars)},{"aux_bar_bytes",each(aux_bars)},
         {"symbol_bytes",each(symbols)},{"feed_bytes",each(feeds)},{"spare_divisor",spare_divisor}};
     for (const auto& [name, bytes] : factors) formula[name] = bytes;
@@ -686,16 +766,31 @@ string ProcessMemory::advice() const {
     return (contained_ ? "; give the run a larger container" : "; raise --process-memory-limit") +
         (open_ ? "; not counted in full: " + open_places() : string());
 }
+string ProcessMemory::enough() const {
+    return " of " + in_mib(std::max(usual_container_, smallest_container_)) + " has room for " +
+        (open_ ? "all that is counted of this run" : "this run whatever its orders do") +
+        ", with up to " + std::to_string(counts[closed_trades]) + " closed trades";
+}
+string ProcessMemory::larger() const {
+    if (!contained_) return {};
+    // A closed run also needs an area of the right size, and only the plan names that.
+    if (jailed_) return "; run the same command with --memory-plan: it names the size that holds this run";
+    return *container_limit_ < usual_container_ ? "; one" + enough() : string();
+}
 
 void ProcessMemory::admit() const {
     if (contained_) {
         if (*container_limit_ >= smallest_container_) return;
-        throw Failure("the container has " + in_mib(*container_limit_) + ", and this run needs at least " +
-                      in_mib(smallest_container_) + ": " + parts(smallest_stores_) + ", bar files " +
+        // The size to order comes first. Between the last size here and that one a run starts, but it
+        // ends when its files or its orders need more than their share.
+        throw Failure("the container has " + in_mib(*container_limit_) + ". One" + enough() +
+                      ": without one it takes " +
+                      in_mib(std::max(bare_container_, smallest_container_)) + ", and each adds up to " +
+                      std::to_string(trade_container_) + " bytes. Below " + in_mib(smallest_container_) +
+                      " the run does not start: " + parts(smallest_stores_) + ", bar files " +
                       std::to_string(file_bytes) + ", small files " + std::to_string(small_files_bytes) +
-                      ", beside the program " + std::to_string(container_share() - small_files_bytes) +
-                      "; a container of " + in_mib(std::max(usual_container_, smallest_container_)) +
-                      " has room for a closed trade on every bar" + advice(), "setting_rejected",
+                      ", beside the program " + std::to_string(container_share() - small_files_bytes) + advice(),
+                      "setting_rejected",
                       object({{"input","container_memory_limit"},{"reason","value_below_minimum"},
                               {"minimum_bytes",std::to_string(smallest_container_)}}));
     }
@@ -717,24 +812,24 @@ void ProcessMemory::hold(int output) {
                  std::set_terminate(write_last_word)};
     held_ = true;
 }
-string ProcessMemory::exhausted() const {
-    return "the run needed more memory than its " +
+string ProcessMemory::exhausted(const string& told) const {
+    return pineforge::detail::LiveMemory::names_sentence(told) + "the run needed more memory than its " +
         (contained_ ? "share of " + in_mib(limit()) + " in a container of " + in_mib(*container_limit_)
                     : "process memory limit of " + std::to_string(limit()) + " bytes") +
-        ", which was divided into " + parts(stores()) + advice();
+        ", which was divided into " + parts(stores()) + advice() + larger();
 }
-Failure ProcessMemory::failure() const {
+Failure ProcessMemory::failure(const string& told) const {
     struct rlimit data{};
     if (!::getrlimit(RLIMIT_DATA, &data)) {
         data.rlim_cur = std::min<std::uint64_t>(former_data_limit_, data.rlim_cur + reserve);
         ::setrlimit(RLIMIT_DATA, &data);
     }
-    return Failure(exhausted(), "out_of_memory");
+    return Failure(exhausted(told), "out_of_memory");
 }
 string ProcessMemory::area_advice() const {
     return "; for these files --memory-plan names an area of scratch_area_bytes: " +
         (contained_ ? std::to_string(named_area_) + " in a container of " + in_mib(*container_limit_) +
-                          ": give the run a larger container"
+                          ": give the run a larger container" + larger()
                     : std::to_string(area(series_)));
 }
 string ProcessMemory::share_advice(string told) const {
@@ -745,7 +840,12 @@ string ProcessMemory::share_advice(string told) const {
     return told + (jailed_ ? "; in a container of " + container + " a closed run has only " + share +
                                  " for files outside its area: send its report into a pipe"
                            : "; their share of a container of " + container + " is " + share +
-                                 ": give the run a larger container");
+                                 ": give the run a larger container" + larger());
+}
+void ProcessMemory::tell_channel(int fd) const {
+    check(fd >= 0, "the program that watches this run asks for no share of its container");
+    write_all(fd, std::to_string(channel_share_) + " " + std::to_string(*container_limit_));
+    ::close(fd);
 }
 
 void steady_allocator() {

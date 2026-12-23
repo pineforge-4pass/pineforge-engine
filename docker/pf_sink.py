@@ -19,6 +19,7 @@ from functools import lru_cache, partial
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sys
@@ -462,6 +463,7 @@ REPLAY_Q = (
     ("point_index", "i64", ""), ("time_ms", "i64", "unix_ms"),
     ("settlement_count", "i64?", ""), ("net_profit_sum", "f64?", "account_ccy"),
     ("equity_basis", "str", ""), ("equity_term", "f64", "account_ccy"),
+    ("open_fee_sum", "f64", "account_ccy"),
 )
 REPLAY_R = (
     ("n", "i64", ""), ("settlement_index", "i64?", ""), ("parent_id", "str?", ""),
@@ -494,15 +496,16 @@ def _replay_double(value):
 
 
 def _closed_balances(rows):
-    """Visit the final list in order, with each sign added independently."""
-    gains = losses = 0.0
+    """Visit the final list in order: its gains, its losses, and both in one sum."""
+    gains = losses = whole = 0.0
     for sid, raw, following in rows:
         pnl = _replay_double(raw)
         if pnl > 0.0:
             gains += pnl
         else:
             losses += pnl
-        yield sid, following, gains + losses
+        whole += pnl
+        yield sid, following, (gains, losses, whole)
 
 
 def _replay_int(value, minimum=0):
@@ -542,12 +545,13 @@ def _replay_parse(line):
         raise ReplaySinkFormatError("json_invalid", str(error)) from error
 
 
-def _replay_record(value, descriptors):
+def _replay_record(value, layout):
+    """Check a record against its file's columns, given for each record type."""
     if (type(value) is not list or not value or type(value[0]) is not str
-            or value[0] not in descriptors):
+            or value[0] not in layout):
         raise ReplaySinkFormatError("record_invalid")
     tag = value[0]
-    columns = REPLAY_COLUMNS[tag]
+    columns = layout[tag]
     code = tag.lower() + "_record_invalid"
 
     def require(condition):
@@ -582,18 +586,23 @@ def _replay_record(value, descriptors):
             else:
                 require((row[13] is None) == (row[14] is None))
     elif tag == "Q":
-        index, _, count, net, basis, term = row
+        if len(columns) < len(REPLAY_Q):
+            # A file from before open_fee_sum: read it as zero.
+            columns = REPLAY_Q
+            row.append(0.0)
+        index, _, count, net, basis, term, fees = row
         require(_replay_int(index))
         require(basis in ("kernel_open", "range_end", "terminal_quote", "anchor"))
         if basis == "anchor":
-            require(count is None and net is None and _replay_bits(term) == _replay_bits(0.0))
+            require(count is None and net is None
+                    and _replay_bits(term) == _replay_bits(fees) == _replay_bits(0.0))
         else:
             require(_replay_int(count))
     return Record(tag, tuple(column[0] for column in columns), tuple(row))
 
 
-def _replay_mapping(line):
-    return _replay_record(_replay_parse(line), REPLAY_COLUMNS).as_dict()
+def _replay_mapping(line, layout=REPLAY_COLUMNS):
+    return _replay_record(_replay_parse(line), layout).as_dict()
 
 
 def _operand(value):
@@ -622,7 +631,8 @@ class ReplaySinkReader:
     """Independent companion iterator; bound exhaustion validates exact replay.
 
     Format-only reads keep a bounded line and counters. Bound reads use a
-    temporary SQLite database with a 256 KiB cache, never a T/Q-sized RAM map.
+    temporary SQLite database with a 256 KiB cache, never a T/Q-sized RAM map,
+    unless PINEFORGE_WORK_FILES keeps the run's files in memory.
     Raw engine lines and binary64 blobs preserve signed zero. No monetary
     value is re-encoded before its bit comparison.
     The database, streams and scratch are released on success or refusal.
@@ -636,6 +646,8 @@ class ReplaySinkReader:
         self._failed = False
         self._io_errors = (OSError, ReplaySinkFormatError)
         self._counts, self._hash = {}, hashlib.sha256()
+        self._layout = {}
+        self._ways = {0, 1}  # see _check_net
         self._scalars = None
         self._primary = primary_path
         try:
@@ -655,9 +667,14 @@ class ReplaySinkReader:
                 tag = descriptor["type"]
                 if type(tag) is not str or tag not in REPLAY_COLUMNS or tag in self._counts:
                     raise ReplaySinkFormatError("header_invalid")
+                columns = REPLAY_COLUMNS[tag]
+                if (tag == "Q" and type(descriptor["fields"]) is list
+                        and len(descriptor["fields"]) == len(columns) - 1):
+                    columns = columns[:-1]  # from before the points had open_fee_sum
                 for index, key in enumerate(("fields", "types", "units")):
-                    if descriptor[key] != [column[index] for column in REPLAY_COLUMNS[tag]]:
+                    if descriptor[key] != [column[index] for column in columns]:
                         raise ReplaySinkFormatError("header_invalid")
+                self._layout[tag] = columns
                 self._counts[tag] = 0
             if "S" not in self._counts or (("R" in self._counts) != ("Q" in self._counts)):
                 raise ReplaySinkFormatError("header_invalid")
@@ -666,9 +683,11 @@ class ReplaySinkReader:
             if primary_path is not None:
                 import sqlite3
                 self._io_errors += (sqlite3.Error,)
-                self._db = sqlite3.connect("")  # private temporary disk database
+                # Private and temporary: on the disk, or in memory like the other files of the run.
+                memory = os.environ.get("PINEFORGE_WORK_FILES") == "memory"
+                self._db = sqlite3.connect(":memory:" if memory else "")
                 self._db.execute("PRAGMA cache_size=-256")
-                self._db.execute("PRAGMA temp_store=FILE")
+                self._db.execute("PRAGMA temp_store=" + ("MEMORY" if memory else "FILE"))
                 self._db.execute("PRAGMA mmap_size=0")
                 self._db.execute("PRAGMA journal_mode=OFF")
                 self._db.executescript("""
@@ -676,7 +695,7 @@ class ReplaySinkReader:
                     CREATE TABLE base(tag TEXT, seq INTEGER, payload BLOB, PRIMARY KEY(tag,seq));
                     CREATE TABLE originals(sid INTEGER PRIMARY KEY, signature BLOB, marked INTEGER, parent TEXT);
                     CREATE TABLE closes(seq INTEGER PRIMARY KEY, sid INTEGER, pnl BLOB);
-                    CREATE TABLE prefixes(k INTEGER PRIMARY KEY, value BLOB);
+                    CREATE TABLE prefixes(k INTEGER PRIMARY KEY, gains BLOB, losses BLOB, whole BLOB);
                     CREATE TABLE parents(parent TEXT, slice INTEGER, slices INTEGER,
                                          fields TEXT, sid INTEGER, r BLOB, t BLOB);
                     CREATE INDEX parent_order ON parents(parent,slice);
@@ -735,7 +754,7 @@ class ReplaySinkReader:
             if type(value) is dict:
                 self._finish(value)
                 raise StopIteration
-            record = _replay_record(value, self._counts)
+            record = _replay_record(value, self._layout)
             tag = record.tag
             if tag == "S":
                 if self._scalars is not None:
@@ -844,12 +863,14 @@ class ReplaySinkReader:
                 raise ReplaySinkFormatError("settlement_coverage_invalid")
             physical += 1
         capital, pointvalue, final = self._scalars
-        if self._closed_prefixes() != _replay_bits(final):
-            raise ReplaySinkFormatError("replay_mismatch")
+        self._check_net(self._closed_prefixes(), final)
+        # Before open_fee_sum the term of a terminal quote held the net profit too.
+        whole_term = len(self._layout["Q"]) < len(REPLAY_Q)
         for seq, q_text, e_text in db.execute(
                 "SELECT q.seq,q.payload,b.payload FROM rows q JOIN base b ON b.seq=q.seq "
                 "WHERE q.tag='Q' AND b.tag='E' ORDER BY q.seq"):
-            q, e = _replay_mapping(q_text), primary_parser.parse(e_text).as_dict()
+            q = _replay_mapping(q_text, self._layout)
+            e = primary_parser.parse(e_text).as_dict()
             if q["point_index"] != seq or q["time_ms"] != e["time_ms"]:
                 raise ReplaySinkFormatError("q_coverage_invalid")
             if q["equity_basis"] == "anchor":
@@ -858,11 +879,15 @@ class ReplaySinkReader:
                 expected = capital
             else:
                 cutoff = q["settlement_count"]
-                if cutoff > physical or self._closed_net_at(cutoff) != _replay_bits(q["net_profit_sum"]):
+                if cutoff > physical:
                     raise ReplaySinkFormatError("replay_mismatch")
-                base = _operand(capital)
-                if q["equity_basis"] != "terminal_quote":
-                    base += _operand(q["net_profit_sum"])
+                sums, net = self._closed_sums_at(cutoff), q["net_profit_sum"]
+                self._check_net(sums, net)
+                gains, losses, _ = sums
+                base, fees = _operand(capital), _operand(q["open_fee_sum"])
+                if not (whole_term and q["equity_basis"] == "terminal_quote"):
+                    # The losses are below zero here. They hold the fees of the open lots.
+                    base += gains - (fees - losses) if fees else _operand(net)
                 expected = base + _operand(q["equity_term"])
             if _replay_bits(expected) != _replay_bits(e["equity"]):
                 raise ReplaySinkFormatError("replay_mismatch")
@@ -871,33 +896,43 @@ class ReplaySinkReader:
     def _closed_prefixes(self):
         # A physical close can have multiple final rows. A list prefix is
         # complete only if no later row belongs to a settlement already seen.
-        db = self._db
-        net = 0.0
+        sums = (0.0, 0.0, 0.0)
         highest = -1
-        db.execute("INSERT INTO prefixes VALUES(0,?)", (_replay_bits(net),))
-        rows = db.execute(
+        self._keep_prefix(0, sums)
+        rows = self._db.execute(
             "SELECT sid,pnl,min(sid) OVER (ORDER BY seq ROWS BETWEEN 1 FOLLOWING "
             "AND UNBOUNDED FOLLOWING) FROM closes ORDER BY seq")
-        for sid, following, net in _closed_balances(rows):
+        for sid, following, sums in _closed_balances(rows):
             highest = max(highest, sid)
             if following is None or following > highest:
-                db.execute("INSERT INTO prefixes VALUES(?,?)", (highest + 1, _replay_bits(net)))
-        return _replay_bits(net)
+                self._keep_prefix(highest + 1, sums)
+        return sums
 
-    def _closed_net_at(self, cutoff):
+    def _keep_prefix(self, cutoff, sums):
+        self._db.execute("INSERT INTO prefixes VALUES(?,?,?,?)", (cutoff, *map(_replay_bits, sums)))
+
+    def _closed_sums_at(self, cutoff):
+        """The gains of the closes before this one, their losses below zero, and all in one sum."""
         db = self._db
-        prefix = db.execute("SELECT value FROM prefixes WHERE k=?", (cutoff,)).fetchone()
+        prefix = db.execute("SELECT gains,losses,whole FROM prefixes WHERE k=?", (cutoff,)).fetchone()
         if prefix is not None:
-            return prefix[0]
+            return tuple(map(_replay_double, prefix))
         # A cutoff inside a permutation selects noncontiguous rows. Keep
         # their final list order and cache the answer for repeated marks.
         rows = db.execute("SELECT sid,pnl,NULL FROM closes WHERE sid < ? ORDER BY seq", (cutoff,))
-        net = 0.0
-        for _, _, balance in _closed_balances(rows):
-            net = balance
-        bits = _replay_bits(net)
-        db.execute("INSERT INTO prefixes VALUES(?,?)", (cutoff, bits))
-        return bits
+        sums = (0.0, 0.0, 0.0)
+        for _, _, sums in _closed_balances(rows):
+            pass
+        self._keep_prefix(cutoff, sums)
+        return sums
+
+    def _check_net(self, sums, net):
+        """A run counts its net profit as gains less losses or in one sum, the same way throughout."""
+        gains, losses, whole = sums
+        self._ways &= {way for way, total in enumerate((gains + losses, whole))
+                       if _replay_bits(total) == _replay_bits(net)}
+        if not self._ways:
+            raise ReplaySinkFormatError("replay_mismatch")
 
     def _validate_slices(self, pointvalue, primary_parser):
         pointvalue = _operand(pointvalue)
@@ -1017,8 +1052,65 @@ class ReplaySinkReader:
         self.close()
 
 
+# The same rows in a run's own memory: pf_equity_point_t and pf_trade_t.
+_POINT, _TRADE = "@qdd", "@qqddddiddddiiid"
+_POINT_TEXT = '{"time_ms":%d,"equity":%r,"open_profit":%r}'
+_TRADE_TEXT = (
+    '{"n":%d,"side":"%s","entry_time":%d,"exit_time":%d,"entry_price":%r,"exit_price":%r,"qty":%r,'
+    '"pnl":%r,"pnl_pct":%r,"max_runup":%r,"max_drawdown":%r,"commission":%r,"entry_bar_index":%d,'
+    '"exit_bar_index":%d,"open_at_end":%s,"entry_incarnation":%d,"entry_commission":%r}')
+
+
+def _array_rows(address, count, layout):
+    """The rows of a C array, each with its place, 256 at a time."""
+    import ctypes
+    import struct
+    row = struct.Struct(layout)
+    for first in range(0, count, 256):
+        block = ctypes.string_at(address + first * row.size, min(256, count - first) * row.size)
+        yield enumerate(row.iter_unpack(block), first)
+
+
+def point_texts(address, count, one):
+    """The JSON rows of a curve with their commas, 256 at a time. one(i) writes a point that holds a
+    number JSON doesn't have."""
+    comma, finite = "", math.isfinite
+    for rows in _array_rows(address, count, _POINT):
+        yield comma + ",".join(
+            [_POINT_TEXT % row if finite(row[1] + row[2]) else one(i) for i, row in rows])
+        comma = ","
+
+
+def trade_texts(address, count, incarnation, one):
+    """The same for the trades; incarnation(i) is the entry's number, which their array doesn't hold."""
+    comma = ""
+    for rows in _array_rows(address, count, _TRADE):
+        texts = []
+        for i, row in rows:
+            if not math.isfinite(sum(row)):
+                texts.append(one(i))
+                continue
+            (entry_time, exit_time, entry_price, exit_price, pnl, pnl_pct, is_long, runup, drawdown,
+             qty, commission, entry_bar, exit_bar, open_at_end, entry_commission) = row
+            texts.append(_TRADE_TEXT % (
+                i + 1, "long" if is_long else "short", entry_time, exit_time, entry_price, exit_price,
+                qty, pnl, pnl_pct, runup, drawdown, commission, entry_bar, exit_bar,
+                "true" if open_at_end else "false", incarnation(i), entry_commission))
+        yield comma + ",".join(texts)
+        comma = ","
+
+
+def doubtful_trades(address, count):
+    """The places of the trades that hold a number that isn't finite."""
+    for rows in _array_rows(address, count, _TRADE):
+        for i, row in rows:
+            if not math.isfinite(sum(row)):
+                yield i
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Verify a pf-report-sink/v1 file in bounded memory")
+    parser = argparse.ArgumentParser(description="Verify a pf-report-sink/v1 file in bounded memory",
+                                     allow_abbrev=False)
     parser.add_argument("path", type=Path)
     args = parser.parse_args()
     try:

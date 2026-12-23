@@ -158,9 +158,9 @@ private:
 
 // The first lot loses, so the day loses. The second is held, 90 - 90 = 0,
 // until the limit's order trades on bar `exit`.
-bool losing_day(const char* row, const char* session, int start, const std::vector<int>& later,
+bool losing_day(const std::string& row, const Hours& hours, int start, const std::vector<int>& later,
                 int exit) {
-    Chart chart(session);
+    Chart chart(hours);
     chart.set_pine_risk_max_cons_loss_days(1);
     chart.lose_and_hold(start);
     for (int minute : later) chart.add(minute, 90);
@@ -259,10 +259,12 @@ bool over_a_holiday(const std::string& row, const Hours& hours, int start, int a
     return ok;
 }
 
-// A bar before the regular opening belongs to the day of its own date: one fill
-// at 08:15 and one at 09:45 reach the limit of two.
-bool early_bars(const char* row, const Hours& hours) {
+// A bar before the regular opening belongs to the day of its own date. The filled
+// orders were recorded on TradingView, the other limits are derived: they have the
+// same day.
+bool early_bars(const std::string& row, const Hours& hours) {
     constexpr int early = 8 * 60, opening = 9 * 60 + 30;
+    // One fill at 08:15 and one at 09:45 reach the limit of two.
     Chart chart(hours);
     chart.set_pine_risk_max_intraday_filled_orders(2);
     chart.add(wednesday + early, 100, Buy);
@@ -270,9 +272,33 @@ bool early_bars(const char* row, const Hours& hours) {
     chart.add(wednesday + opening, 100, Sell);
     chart.add(wednesday + opening + 15, 100);
     chart.trip(wednesday + opening + 30, 100);
+    // The same two fills still count after the close. Try again at 19:15,
+    // leaving 19:30 and 19:45 for both orders to fill if the limit resets.
+    chart.trip(wednesday + 19 * 60 + 15, 100);
     chart.trip(thursday + opening, 100);
-    const bool ok = chart.trades(row, {{1, 3, 0, false}, {8, 9, 0, false}});
-    return chart.first_bars(row, {0, 7}) && ok;
+    // expectation corrected: Thursday's first bar and fills 7/8/9 -> 10/11/12, because
+    // the late attempt adds three bars. Both trips earn 1 * (100 - 100) = 0.
+    bool ok = chart.trades(row, {{1, 3, 0, false}, {11, 12, 0, false}});
+    ok &= chart.first_bars(row, {0, 10});
+
+    // 94 - 100 = -6 before the opening and -6 after it reach the limit of 10. It
+    // stops the script no longer than to the next early bar, where a new day begins.
+    Chart loss(hours);
+    loss.set_pine_risk_max_intraday_loss(10, false);
+    loss.trip(wednesday + early, 94);
+    loss.add(wednesday + opening, 100, Buy);
+    loss.add(wednesday + opening + 15, 100);
+    loss.add(wednesday + opening + 30, 94, Sell);
+    loss.trip(thursday + early, 94);
+    ok &= loss.trades(row + ", daily loss",
+                      {{1, 2, -6, false}, {4, 5, -6, true}, {7, 8, -6, false}});
+
+    // The day that loses before the opening goes on after it. It ends with the next
+    // early bar.
+    ok &= losing_day(row + ", losing day", hours, wednesday + early,
+                     {wednesday + opening, wednesday + opening + 15, thursday + early,
+                      thursday + early + 15}, 6);
+    return ok;
 }
 } // namespace
 

@@ -82,12 +82,13 @@ struct Book final : NativeStrategyHost {
         auto& m = spec.margin.emplace();
         m.initial_long = m.initial_short = rate;
         m.maintenance_long = m.maintenance_short = rate;
-        m.shortfall_multiple = 4;
+        m.margin_call_multiple = 4;
     }
 
     void send(double units, const char* label, no::Trigger trigger = no::Market{}) {
         no::Request request{no::Transact{units}, label, "", trigger};
-        request.fill_priority = no::fill_point_priority(trigger, units > 0);
+        const std::uint64_t rank = units > 0 ? 1 : 3; // among market orders
+        request.fill_priority = {rank, rank};
         const auto status = submit(request).status;
         std::fprintf(stderr, "%s submit %d/%d\n", label, int(status), int(no::SubmitStatus::Accepted));
         accepted &= status == no::SubmitStatus::Accepted;
@@ -111,7 +112,7 @@ struct Book final : NativeStrategyHost {
         }
         record.trades.push_back({e.request().label, e.interval_index(), units, e.resolved_price});
     }
-    void on_margin_call(const no::MarginCallEvent& event) override {
+    void on_native_margin_call(const no::MarginCallEvent& event) override {
         record.notices.push_back(event.id);
     }
 
@@ -145,6 +146,11 @@ Bar flat(double price) { return {price, price, price, price, 1, 0}; }
 // The low comes before the buy stop. The first shortfall is at the close.
 bool long_book(const char* row, Timing timing, bool sell) {
     Book book(1000, .5, 1, timing);
+    // The shortage is a fifth of a step. Only five times it has a whole step to sell.
+    // Source: docs/pages/native-engine.md: "A margin call sells the shortage times
+    // `margin_call_multiple`, cut to whole steps and at most what is held. If that
+    // leaves none, there is no call."
+    book.spec.margin->margin_call_multiple = 5;
     book.script = [&](int bar) {
         if (bar == 0) book.send(20, "buy", no::Stop{100});
         if (bar == 1 && sell) book.send(-book.physical_position().signed_units, "close");
@@ -152,12 +158,14 @@ bool long_book(const char* row, Timing timing, bool sell) {
     if (!book.drive(row, {flat(99), {98, 101, 97, 99, 1, 0}, flat(99)})) return false;
     // Source: derived: rules 1 and 13, 97 < 100 < 101 so the stop buys 20 at 100.
     std::vector<Trade> trades{{"buy", 1, 20, 100}};
-    // Source: derived: rules 21b, 21c and 3a, 990 - 980 = 10 < 49.5 so call zero sells one.
+    // Source: derived: 990 - 980 = 10 and 5 * 10 / 49.5 = 1.01, so call zero sells one.
     trades.push_back({"Margin call 0", 1, -1, 99});
-    // Source: derived: rules 7 and 16, 20 counted before the call trades = 19 closed + 1 opened.
-    if (sell) trades.push_back({"close", 1, -20, 99});
-    // Source: derived: rules 3a and 16, 20 - 1 = 19 in A and B; 19 - 20 = -1 in E.
-    const double held = sell ? -1 : 19;
+    // Source: docs/pages/native-engine.md: "A margin call trades at once, at the price at
+    // which the account's look finds the shortage", so the calculation reads 19.
+    // expectation corrected: a sale of 20 and a short of 1 -> a sale of 19 and flat,
+    // because the call no longer waits behind the calculation.
+    if (sell) trades.push_back({"close", 1, -19, 99});
+    const double held = sell ? 0 : 19;
     std::fprintf(stderr, "%s next opening %.12g/%.12g\n", row, book.opens[2], held);
     // Source: derived: rule 21c, one shortage and no cancellation give one notice numbered zero.
     const bool ok = book.record.check(row, book.physical_position().signed_units, trades, held,
@@ -171,9 +179,7 @@ bool long_book(const char* row, Timing timing, bool sell) {
 struct ClosingBook : om::Host {
     om::Market market{1, .01};
     om::Account account{market, {1000, 1, .5, .5}};
-    om::Machine orders{market, [](const std::string&, std::size_t n, std::size_t younger) {
-        return n - younger;
-    }, &account};
+    om::Machine orders{market, &account};
     Record record;
     int bar = 0;
     om::Steps at_call = 0;
@@ -213,13 +219,18 @@ bool immediate(const char* row, bool on_close) {
     const bool queued = book.at_call == 20 && book.after_call == 20;
     if (!queued) std::fprintf(stderr, "%s FAIL: expected 20 until the calculation ended\n", row);
     // Source: derived: rules 21b, 21c, 3a and 7, 10 < 49.5 so call zero sells one before 20.
-    const std::vector<Trade> expected{{"buy", 1, 20, 100}, {"0", 1, -1, 99}, {"close", 1, -20, 99}};
+    // expectation corrected here and below: 0 -> Margin call 0, because the machine gives a call
+    // its whole name. docs/order-machine.md, rule 21: "Number calls from `Margin call 0`".
+    const std::vector<Trade> expected{{"buy", 1, 20, 100}, {"Margin call 0", 1, -1, 99},
+                                      {"close", 1, -20, 99}};
     // Source: derived: rules 16 and 21c, 20 - 1 - 20 = -1, one delivery numbered zero.
-    return book.record.check(row, book.orders.held(), expected, -1, {"0"}) && queued;
+    return book.record.check(row, book.orders.held(), expected, -1, {"Margin call 0"}) && queued;
 }
 
 // A synthetic high first, then the sell stop and the low. Each short loses
-// one per unit on the way back to 100. Place the deficit halfway into a step.
+// one per unit on the way back to 100. The deficit lies a little more than
+// halfway into a step. Four times that is then no whole step, where the last
+// bits of the money would decide.
 bool short_book(const char* row, double rate, Cadence cadence, double entry,
                 double deficit, double call) {
     const double capital = entry * (100 * rate + 1) - deficit;
@@ -231,22 +242,28 @@ bool short_book(const char* row, double rate, Cadence cadence, double entry,
     };
     if (!book.drive(row, {flat(100), flat(100), flat(100), {100, 101, 98, 100, 1, 0}}))
         return false;
-    // Source: derived: rules 1, 3a, 7 and 13, 101 > 99 > 98; the close buys the full short after the call.
+    // Source: docs/pages/native-engine.md: "A margin call trades at once, at the price at
+    // which the account's look finds the shortage", so the calculation reads what is left.
+    // expectation corrected: the close buys the entry's units and leaves a long of the
+    // call's -> it buys what the call left and the run ends flat.
     const std::vector<Trade> trades{{"sell", 3, -entry, 99}, {"Margin call 0", 3, call, 100},
-                                    {"close", 3, entry, 100}};
-    // Source: derived: rules 16 and 21c, -entry + call + entry = call, first notice numbered zero.
-    return book.record.check(row, book.physical_position().signed_units, trades, call, {"Margin call 0"});
+                                    {"close", 3, entry - call, 100}};
+    return book.record.check(row, book.physical_position().signed_units, trades, 0, {"Margin call 0"});
 }
 
+// Source: docs/pages/native-engine.md: "A margin call sells the shortage times
+// `margin_call_multiple`, cut to whole steps and at most what is held."
+// expectation corrected: 1.5468 -> 1.547, .366 -> .3662, 1.5312 -> 1.5314 and
+// .3644 -> .3646, because the multiple is taken before the cut to whole steps.
 bool short_books() {
-    // Source: derived: rule 21b, 19.3375 / 50 = .38675; .3867 * 4 = 1.5468.
-    bool ok = short_book("R3", .5, Cadence::BarClose, 451.6129, 19.3375, 1.5468);
-    // Source: derived: rule 21b, 9.155 / 100 = .09155; .0915 * 4 = .366.
-    ok &= short_book("R4", 1, Cadence::BarClose, 226.523, 9.155, .366);
-    // Source: derived: rule 21b, 19.1425 / 50 = .38285; .3828 * 4 = 1.5312.
-    ok &= short_book("R5", .5, Cadence::BarCloseAndFills, 447.0441, 19.1425, 1.5312);
-    // Source: derived: rule 21b, 9.115 / 100 = .09115; .0911 * 4 = .3644.
-    ok &= short_book("R6", 1, Cadence::BarCloseAndFills, 225.3707, 9.115, .3644);
+    // 19.338 / 50 = .38676, and four times that is 1.54704.
+    bool ok = short_book("R3", .5, Cadence::BarClose, 451.6129, 19.338, 1.547);
+    // 9.156 / 100 = .09156, and four times that is .36624.
+    ok &= short_book("R4", 1, Cadence::BarClose, 226.523, 9.156, .3662);
+    // 19.143 / 50 = .38286, and four times that is 1.53144.
+    ok &= short_book("R5", .5, Cadence::BarCloseAndFills, 447.0441, 19.143, 1.5314);
+    // 9.116 / 100 = .09116, and four times that is .36464.
+    ok &= short_book("R6", 1, Cadence::BarCloseAndFills, 225.3707, 9.116, .3646);
     return ok;
 }
 
@@ -282,37 +299,37 @@ bool beside_close(const char* row, double cut, const std::vector<Trade>& trades,
 }
 
 bool fixed_books() {
-    // The fee on 100 units leaves 9900 against 10000 after the closing
-    // round. Call zero asks for four at the next open, ceiling 9900 / 96.
-    // Source: derived: rules 21b, 21c and 21e, 104 > 103.125; floor(1150 / 104) * 4 = 44, 110 - 44 = 66.
+    // The fee on 100 units leaves 9900 against 10000 at the first close, but a
+    // long that covers its whole worth has no price at which its money ends.
+    // Source: docs/pages/native-engine.md: "A long with a maintenance of 1 is never
+    // called." 1.16.0 doesn't call it either.
+    // expectation corrected: calls of 4 and 28, 78 left -> no call, 110 left, twice.
     bool ok = beside_stop("fixed R1", 1, 104,
-        {{"entry", 0, 100, 100}, {"stop", 1, 10, 104}, {"Margin call 1", 1, -44, 104}},
-        66, {"Margin call 1"});
-    // Source: derived: rules 21b, 21c and 21e, 102 fits; floor(726 / 102) * 4 = 28, 110 - 4 - 28 = 78.
+        {{"entry", 0, 100, 100}, {"stop", 1, 10, 104}}, 110, {});
     ok &= beside_stop("fixed R2", 1, 102,
-        {{"entry", 0, 100, 100}, {"stop", 1, 10, 102}, {"Margin call 0", 1, -4, 102},
-         {"Margin call 1", 1, -28, 102}}, 78, {"Margin call 0", "Margin call 1"});
-    // Source: derived: rules 13, 21b and 21c, buy first; floor(302 / 98) * 4 = 12, -100 + 4 - 10 + 12 = -94.
+        {{"entry", 0, 100, 100}, {"stop", 1, 10, 102}}, 110, {});
+    // The same short is called: floor(4 * 100 / (100 - 1)) = 4 at the close that opened
+    // it, with a fee of 1 for each unit. Behind the stop at 98 it has 9886 + 192 = 10078
+    // against 106 * 98 = 10388, and floor(4 * 310 / (98 - 1)) = 12.
+    // Source: docs/pages/native-engine.md: "A margin call trades at once, at the price at
+    // which the account's look finds the shortage".
+    // expectation corrected: call zero in the second bar at 98 -> in the first at 100.
     ok &= beside_stop("fixed R3", -1, 98,
-        {{"entry", 0, -100, 100}, {"Margin call 0", 1, 4, 98}, {"stop", 1, -10, 98},
+        {{"entry", 0, -100, 100}, {"Margin call 0", 0, 4, 100}, {"stop", 1, -10, 98},
          {"Margin call 1", 1, 12, 98}}, -94, {"Margin call 0", "Margin call 1"});
 
-    // Source: derived: rules o: the cancel takes the call away; the look after the calculation makes a new call with the next number
+    // At the close 2000 - 1800 = 200 sells 4 * 200 / 50 = 16 before the calculation
+    // cancels what is waiting. The cut at the next open leaves 22.
+    // Source: docs/pages/native-engine.md: "A margin call trades at once".
+    // expectation corrected: calls one and two of 16 and 6 behind the cut, 16 left ->
+    // call zero of 16 at the close before it, 22 left. There is no call to cancel.
     ok &= beside_close("fixed R4", 2, {
-        {"entry", 1, 40, 110},
-        {"cut", 2, -2, 100},
-        // At the close 2000 - 1800 = 200 sends 4 * (200 / 50) = 16.
-        {"Margin call 1", 2, -16, 100},
-        // After the cut, before its loss posts, 38 * 50 - 1820 = 80 sends four more.
-        {"Margin call 2", 2, -4, 100}},
-        18, {"Margin call 1", "Margin call 2"});
-    // Source: derived: rules o: the cancel takes the call away; the look after the calculation makes a new call with the next number
+        {"entry", 1, 40, 110}, {"Margin call 0", 1, -16, 100}, {"cut", 2, -2, 100}},
+        22, {"Margin call 0"});
+    // expectation corrected: call one of 16 behind the cut -> call zero before it.
     ok &= beside_close("fixed R5", 8, {
-        {"entry", 1, 40, 110},
-        {"cut", 2, -8, 100},
-        // The cut leaves enough for 32, so only the 16 counted at the close trade.
-        {"Margin call 1", 2, -16, 100}},
-        16, {"Margin call 1"});
+        {"entry", 1, 40, 110}, {"Margin call 0", 1, -16, 100}, {"cut", 2, -8, 100}},
+        16, {"Margin call 0"});
     return ok;
 }
 
@@ -326,17 +343,19 @@ bool turn_on_the_way() {
         if (bar == 0) book.send(-10, "first");
         if (bar == 1) book.send(30, "turn", no::Stop{100});
     };
-    // Source: derived: rules 21b and 21c, 1040 - 10 * 10 = 940 < .5 * 20 * 100 = 1000; 4 * floor(60 / 50) = 4; -10 + 30 - 4 = 16.
+    // Source: derived: rules 21b and 21c, 1040 - 10 * 10 = 940 < .5 * 20 * 100 = 1000; floor(4 * 60 / 50) = 4; -10 + 30 - 4 = 16.
+    // Source: docs/pages/native-engine.md: "A margin call trades at once, at the price at
+    // which the account's look finds the shortage: ... the price of a fill."
+    // expectation corrected: 120 -> 100, because the call no longer waits for the high.
     const std::vector<Trade> trades{{"first", 1, -10, 90}, {"turn", 2, 30, 100},
-                                    {"Margin call 0", 2, -4, 120}};
-    // Source: derived: rule 21c, one shortage and no cancellation give one notice numbered zero.
+                                    {"Margin call 0", 2, -4, 100}};
     return book.drive("fixed R6", {flat(90), flat(90), {90, 120, 89, 110, 1, 0}, flat(110)})
         && book.record.check("fixed R6", book.physical_position().signed_units, trades, 16,
                              {"Margin call 0"});
 }
 
 // A cancel and a close of the whole position at the chart close where a
-// call is found. The script's close precedes the deferred call at the open.
+// call is found. The call has traded there, the close takes what it left.
 bool call_behind_close() {
     Book book(2400, .5, 1, Timing::NextEligiblePoint);
     book.spec.margin->initial_long = book.spec.margin->initial_short = 0;
@@ -347,16 +366,20 @@ bool call_behind_close() {
             book.send(-book.physical_position().signed_units, "close_all");
         }
     };
-    // Source: derived: rules o: the cancel takes the call away; the look after the calculation makes a new call with the next number
-    // The close leaves nothing held; the fixed 400 / 50 * 4 = 32 sells open a short.
-    const std::vector<Trade> trades{{"entry", 1, 40, 120}, {"close_all", 2, -40, 110},
-                                    {"Margin call 1", 2, -32, 110}};
+    // The look at the close calls 4 * 400 / 50 = 32, so the calculation reads 8.
+    // Source: docs/pages/native-engine.md: "A margin call trades at once, at the price at
+    // which the account's look finds the shortage".
+    // expectation corrected: no call and a close of 40 -> 32 called at the close, then a
+    // close of 8, because the call no longer waits for the next open.
+    const std::vector<Trade> trades{{"entry", 1, 40, 120}, {"Margin call 0", 1, -32, 100},
+                                    {"close_all", 2, -8, 110}};
     return book.drive("fixed R7", {flat(100), {100, 121, 99, 100, 1, 0}, gap(110)})
-        && book.record.check("fixed R7", book.physical_position().signed_units, trades, -32,
-                             {"Margin call 1"});
+        && book.record.check("fixed R7", book.physical_position().signed_units, trades, 0,
+                             {"Margin call 0"});
 }
 
-// Source: derived: rules o: with orders on the close the call trades first, then the script's close, sized on the position before the call
+// The call has traded before the calculation reads the lots, so a close of what it
+// reads ends flat.
 bool call_before_close() {
     constexpr auto row = "call first, then the close";
     Book book(1100, .5, 1, Timing::AfterCalculation);
@@ -368,16 +391,16 @@ bool call_before_close() {
         }
     };
     if (!book.drive(row, {flat(100), {100, 111, 99, 100, 1, 0}, flat(100)})) return false;
+    // Source: docs/pages/native-engine.md: "A margin call trades at once, at the price at
+    // which the account's look finds the shortage".
+    // expectation corrected: a close of 20 and a short lot of 8 -> a close of 12 and no lot,
+    // because the lot has 12 left when the calculation reads it.
     const std::vector<Trade> trades{{"entry", 1, 20, 110}, {"Margin call 0", 1, -8, 100},
-                                    {"close", 1, -20, 100}};
-    const bool ok = book.record.check(row, book.physical_position().signed_units, trades, -8,
+                                    {"close", 1, -12, 100}};
+    const bool ok = book.record.check(row, book.physical_position().signed_units, trades, 0,
                                       {"Margin call 0"});
-    const auto lots = book.native_open_lots(100);
-    if (lots.size() != 1 || lots.front().entry_label != "close" || lots.front().side != no::Side::Short
-        || lots.front().entry_bar_index != 1 || lots.front().entry_price != 100
-        || lots.front().signed_units != -8) {
-        std::fprintf(stderr, "%s FAIL: expected one short lot from close, bar 1, -8 at 100; got %zu lots\n",
-                     row, lots.size());
+    if (!book.native_open_lots(100).empty()) {
+        std::fprintf(stderr, "%s FAIL: expected no lot at the end\n", row);
         return false;
     }
     return ok;
@@ -394,13 +417,17 @@ bool call_behind_cover(const char* row) {
             book.send(2, "cover");
         }
     };
+    // At 92 the ten units need 460 against 430, and 4 * 30 / 46 = 2.6.
+    // Source: docs/pages/native-engine.md: "A margin call sells the shortage times
+    // `margin_call_multiple`, cut to whole steps and at most what is held." and "A margin
+    // call trades at once, at the price at which the account's look finds the shortage".
+    // expectation corrected: 1 unit and -7 left -> 2 units and -6 left, because one
+    // whole unit below a step is the script's rule.
+    // expectation corrected: call one behind the cover at 90 -> call zero at the close, 92.
     const std::vector<Trade> trades{
-        {"short", 1, -10, 90},
-        {"cover", 2, 2, 90},
-        // Source: derived: rules o: the cancel takes the call away; the look after the calculation makes a new call with the next number
-        {"Margin call 1", 2, 1, 90}};
+        {"short", 1, -10, 90}, {"Margin call 0", 1, 2, 92}, {"cover", 2, 2, 90}};
     return book.drive(row, {flat(100), {100, 101, 89, 92, 1, 0}, flat(90)})
-        && book.record.check(row, book.physical_position().signed_units, trades, -7, {"Margin call 1"});
+        && book.record.check(row, book.physical_position().signed_units, trades, -6, {"Margin call 0"});
 }
 
 // A later look changes the shortage, then the account recovers. The later
@@ -423,7 +450,7 @@ bool recount() {
         }
         const auto& o = m.orders().front();
         std::fprintf(stderr, "recount: id %s/%s units %lld/%lld place %llu/%llu\n",
-                     o.terms.lot_id.c_str(), id, static_cast<long long>(o.steps),
+                     o.terms.lot_id.text().c_str(), id, static_cast<long long>(o.steps),
                      static_cast<long long>(units), static_cast<unsigned long long>(o.place),
                      static_cast<unsigned long long>(place));
         // Source: derived: rule 21c, each order made takes the next number and advances the count once.
@@ -431,16 +458,36 @@ bool recount() {
             && o.place == place;
     };
     // Source: derived: rules 21b and 21c, 990 - 980 < 49.5 gives one, directly behind the buy.
-    bool ok = check(1, 2, "0", 1);
+    bool ok = check(1, 2, "Margin call 0", 1);
     m.look(95);
     // Source: derived: rules 21b and 21c, floor((950 - 900) / 47.5) * 4 = 4; a later shortfall
     // is a new call with a new place behind intervening orders and the next number.
-    ok &= check(4, 3, "1", 2);
+    ok &= check(4, 3, "Margin call 1", 2);
     m.look(100);
     // Source: derived: rule 21b, 1000 - 1000 = 0 leaves the four where they were.
-    ok &= check(4, 3, "1", 2);
+    ok &= check(4, 3, "Margin call 1", 2);
     if (!ok) std::fprintf(stderr, "recount FAIL: a later look made the wrong order\n");
     return ok;
+}
+
+// No call would be found at a price of 0, but the one that waits trades there.
+bool waiting_call_at_zero() {
+    ClosingBook book;
+    auto& m = book.orders;
+    m.jump(100);
+    m.start();
+    m.place(m.quote({"buy", "buy"}, om::Side::Buy, 20, {}));
+    m.jump(100);
+    m.look(95); // 950 - 900 = 50 are missing, and floor(50 / 47.5) * 4 = 4.
+    ++book.bar;
+    for (const auto& fill : m.jump(0)) book.filled(fill);
+    const auto numbers = static_cast<unsigned long long>(m.state().margin_calls);
+    std::fprintf(stderr, "call at 0: numbers %llu/1\n", numbers);
+    // Source: docs/order-machine.md: "At a price of exactly 0 no call is found and none is
+    // numbered ... A call that waits already trades there with the count it had, like at any
+    // other price."
+    return book.record.check("call at 0", m.held(), {{"Margin call 0", 1, -4, 0}}, 16,
+                             {"Margin call 0"}) && numbers == 1;
 }
 
 // A cut that covers the shortage cannot withdraw the call behind it.
@@ -464,9 +511,10 @@ bool between_rounds() {
     run.open(100);
     // expectation corrected: bar 2 at 100 -> bar 1 at 99, because orders on
     // close take the deferred call after the cut at this close (rules :101).
-    const std::vector<Trade> trades{{"buy", 1, 20, 100}, {"cut", 1, -1, 99}, {"1", 1, -1, 99}};
+    const std::vector<Trade> trades{{"buy", 1, 20, 100}, {"cut", 1, -1, 99},
+                                    {"Margin call 1", 1, -1, 99}};
     // Source: derived: rule 21b, 19 * 49.5 < 980 leaves call one intact; 20 - 1 - 1 = 18.
-    return book.record.check("between rounds", book.orders.held(), trades, 18, {"1"});
+    return book.record.check("between rounds", book.orders.held(), trades, 18, {"Margin call 1"});
 }
 } // namespace
 
@@ -483,6 +531,7 @@ int main() {
     ok &= call_before_close();
     ok &= call_behind_cover("held call behind a later cover");
     ok &= recount();
+    ok &= waiting_call_at_zero();
     ok &= between_rounds();
     return ok ? 0 : 1;
 }

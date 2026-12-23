@@ -32,9 +32,9 @@
 //   (e) removal after an ordinary or observer-only run refuses with -3 and
 //       retains the scratch-backed summary. On short and 4x tapes, engine
 //       size/capacity stays at the held-tail bound. Separate censuses check the
-//       run's fixed dependency cache plus temporary observer tail, and removal/
-//       repeated fills' one ordinary tail or zero observer arrays. Neither may
-//       retain an array. The sink-off oracle is the growing positive control.
+//       run's ledger window plus temporary observer tail, and removal/repeated
+//       fills' one ordinary tail or zero observer arrays. Only the window stays.
+//       The sink-off oracle is the growing positive control.
 //
 // The scratch curve is observed through the protected accessor
 // BacktestEngine::report_sink_equity_scratch_region() (include/pineforge/engine.hpp):
@@ -49,7 +49,6 @@
 // Fix2 fail-before on 6f036c8ff5 (not run here): the first attempted removal
 // restores the whole engine curve, failing (e)'s size/capacity sample before
 // the status assertion; an observer also allocates a full captured array.
-#include <pineforge/cache_policy.hpp>
 #include <pineforge/detail/scratch_slab.hpp>
 #include <pineforge/execution_observer.h>
 #include <pineforge/metrics_stream.hpp>
@@ -59,7 +58,6 @@
 #include <pineforge/report_sink_writer.hpp>
 #include <pineforge/run_failure.hpp>
 
-#include "../src/command_scratch_cache.hpp"
 #include "../src/report_scratch.hpp"
 #include "scratch_descriptor_fixture.hpp"
 
@@ -102,8 +100,8 @@ int native_set_execution_observer_v1(BacktestEngine*, const pf_execution_observe
 
 // Count actual new[] storage, including arrays freed before fill_report
 // returns. In the flat memory cases there are no trades, outputs, security
-// diagnostics, trace or hash recording. The run also allocates a fixed command
-// cache, so count run/capture separately from removal/fill and check both.
+// diagnostics, trace or hash recording. The run also allocates its ledger
+// window, so count run/capture separately from removal/fill and check both.
 // Scalar new (vectors and the fixed pread window) remains separate.
 // Every array allocation/deallocation form uses the matched scalar aligned
 // allocator, including sized/nothrow forms, so sanitizers see one allocator.
@@ -201,7 +199,6 @@ using pineforge::NativeRunSpec;
 using pineforge::NativeSetupStatus;
 using pineforge::NativeStrategyHost;
 using pineforge::ReportC;
-using pineforge::detail::CachedScratchBacking;
 namespace native_order = pineforge::native_order;
 namespace rs = pineforge::report_sink;
 
@@ -461,8 +458,8 @@ bool same_file(const AnonymousFile& a, const AnonymousFile& b) {
 // when the first close fits, otherwise zero. With C>0 exactly two files remain:
 // C*kRecordBytes index bytes and C*(sizeof(open_label)+sizeof(close_label)-2)
 // payload bytes, with empty comments and no string terminators or file headers.
-// The Dependency backing closes at the batch exit guard; no roots/replacements
-// or spilling command journal occur here. Flat/tiny runs still permit zero files.
+// No replacements or spilling command journal occur here. Flat/tiny runs still
+// permit zero files.
 // Mutation: in engine_report.cpp begin_report_sink, replace the sink-disabled
 // return with: if (!sink.enabled) { (void)new report_sink::ScratchCurveWriter(sink.scratch_dir); return; }
 // This extra report file must fail the exact census, even though no owner is published.
@@ -1280,8 +1277,7 @@ RemovalPeaks measure_removal(const TestRoot& root, const std::string& name,
                              std::int64_t bars, bool observer) {
     scenario = "(e) " + name;
     report_arrays::Counts off_arrays;
-    // Count report fill alone: the run's command slab includes shared-cache
-    // metadata and can be larger than the short tape's full curve.
+    // Count report fill alone, without the run's ledger window.
     const auto oracle = std::make_unique<Oracle>(bars, false, true, observer, &off_arrays);
     report_arrays::Counts run_arrays;
     report_arrays::Counts arrays;
@@ -1305,24 +1301,19 @@ RemovalPeaks measure_removal(const TestRoot& root, const std::string& name,
     // The ledger now holds its fixed rows and equally large text tail in one
     // array W so a capped run can map the window to disk.
     // expectation corrected: 0 -> W live bytes, because the host keeps the
-    // window after the dependency slab C and optional observer point H are freed.
+    // window after the optional observer point H is freed.
+    // expectation corrected: C + W -> W peak bytes, because a run has no dependency
+    // store with a slab C any more (docs/pages/memory-management.md: retired kind 3).
     constexpr std::size_t ledger_window_bytes =
         2 * pineforge::TradeLedger::kResidentRows * pineforge::TradeLedger::kRecordBytes;
-    const auto capacity = pineforge::CacheDefaults{}.dependency_pages;
-    const std::size_t command_cache_bytes =
-        CachedScratchBacking::cache_allocation_bytes(512, capacity.payload_bytes(512));
-    const std::size_t command_cache_arrays = command_cache_bytes != 0 ? 1 : 0;
     const std::size_t capture_arrays = observer ? 1 : 0;
     // Mutation: in capture_presentation, use points(2) for the ordinary sink
-    // tail. The observer peak becomes C + W + 2H and must fail this equality.
-    require(run_arrays.peak_bytes
-                == command_cache_bytes + ledger_window_bytes + capture_arrays * held_bytes
+    // tail. The observer peak becomes W + 2H and must fail this equality.
+    require(run_arrays.peak_bytes == ledger_window_bytes + capture_arrays * held_bytes
                 && run_arrays.capacity_bytes
-                    == std::max({command_cache_bytes, ledger_window_bytes,
-                                 capture_arrays * held_bytes})
-                && run_arrays.allocations == command_cache_arrays + 1 + capture_arrays,
-            "run census differs from the dependency slab, ledger window "
-            "and optional capture tail: peak_bytes="
+                    == std::max(ledger_window_bytes, capture_arrays * held_bytes)
+                && run_arrays.allocations == 1 + capture_arrays,
+            "run census differs from the ledger window and optional capture tail: peak_bytes="
             + std::to_string(run_arrays.peak_bytes)
             + ", capacity_bytes=" + std::to_string(run_arrays.capacity_bytes)
             + ", allocations=" + std::to_string(run_arrays.allocations));

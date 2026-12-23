@@ -111,6 +111,6 @@ public:
 
 // An owning-return compatibility wrapper may exist ONLY as a non-flat test
 // oracle. It must not be used by a production per-run/per-bar path, advertised
-// as O(1), or substituted for point/page/visitor reads by a consumer lane.
+// as O(1), or substituted for point/page/visitor reads by a consumer.
 
 } // namespace pineforge::detail

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "native_current_fixture.hpp"
 
-#include <cmath>
 #include <iostream>
 #include <optional>
 
@@ -10,12 +9,12 @@ using namespace r4_test;
 
 struct GapHost final : Host {
     no::RequestHandle trail;
-    std::optional<double> before_gap;
+    std::optional<NativeTrailState> before_gap;
 
     void on_native_bar_open(const Bar&, const NativeDecisionContext&) override {
         // The opening callback precedes matching. Read the book before the
         // journal gets a chance to process the first print of the new bar.
-        if (calculations == 1) before_gap = trail_best_price();
+        if (calculations == 1) before_gap = trail_state(trail);
     }
 };
 
@@ -47,21 +46,18 @@ void gap(NativeCloseExecution mode) {
     }
     const auto& arm = activations.front();
     REQUIRE(arm.kind == no::ActivationKind::TrailArm && arm.definition && arm.definition->handle == host.trail);
-    if (mode == NativeCloseExecution::NextEligiblePoint) {
-        CHECK(std::isnan(*host.before_gap));
-        CHECK(arm.cursor.point.path_phase == NativePathPhase::Open && arm.reached_price == 90);
-        CHECK(host.rows().empty() && host.physical_position().signed_units == 1);
-        const auto state = host.trail_state(host.trail);
-        REQUIRE(state && state->activated);
-        CHECK(state->best_price == 90 && state->current_level == 85);
-        CHECK(host.trail_best_price() == 90);
-    } else {
-        CHECK(*host.before_gap == 100);
-        CHECK(arm.cursor.point.provenance == NativePriceProvenance::AfterCalculationClose);
-        CHECK(arm.reached_price == 100);
-        CHECK(host.rows().size() == 1 && host.rows().back().exit_price == 90);
-        CHECK(host.physical_position().signed_units == 0);
-    }
+    // expectation corrected: "after close" started at 100 and sold at 90 -> starts
+    // at 90 and is held, because a trail counts from the first price after its
+    // call. The round behind the calculation still has the price of that call.
+    CHECK(!host.before_gap->activated);
+    CHECK(arm.cursor.point.path_phase == NativePathPhase::Open && arm.reached_price == 90);
+    CHECK(host.rows().empty() && host.physical_position().signed_units == 1);
+    const auto state = host.trail_state(host.trail);
+    REQUIRE(state && state->activated);
+    CHECK(state->best_price == 90 && state->current_level == 85);
+    // expectation corrected: 90 -> 100, because the position's best price counts from its
+    // fill at 100 (docs/pages/live-surface.md: high since the fill) and not from the trail's start.
+    CHECK(host.trail_best_price() == 100);
 }
 } // namespace
 

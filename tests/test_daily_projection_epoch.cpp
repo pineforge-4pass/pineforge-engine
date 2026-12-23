@@ -11,7 +11,7 @@
 namespace {
 
 using pineforge::Bar;
-using Group = std::tuple<std::int64_t, double, double, bool>;  // first child, open, close, complete
+using Group = std::tuple<std::int64_t, double, double, bool>;  // the day's opening, open, close, complete
 constexpr std::int64_t hour = 3'600'000;
 constexpr std::int64_t day = 24 * hour;
 
@@ -87,46 +87,49 @@ int check(const char* row, const char* zone, const std::vector<std::int64_t>& ti
 }  // namespace
 
 int main() {
-    // Bar opens are 10, 20, 30 in input order; closes are 11, 21, 31.
+    // Bar opens are 10, 20, 30 in input order; closes are 11, 21, 31. A day is
+    // stamped with its own opening, also where the bars begin later in that day.
+    // expectation corrected: the time of the first bar -> the opening of the day, because a
+    // requested day carries its own opening (#1768).
     // Jan 2 2024 is 54 ordinary years + 13 leap days + 1 day after Jan 1 1970.
     constexpr auto jan2 = (54 * 365 + 13 + 1) * day;
     int failures = 0;
     failures += check("utc-epoch", "UTC", {-hour, 0, hour},
-                      {{-hour, 10, 11, true}, {0, 20, 31, false}}, {11, 31, 31});
+                      {{-day, 10, 11, true}, {0, 20, 31, false}}, {11, 31, 31});
     // Raw chart labels can carry milliseconds: 23:59:59.999 is still December.
     failures += check("utc-final-millisecond", "UTC", {-1, 0},
-                      {{-1, 10, 11, true}, {0, 20, 21, false}}, {11, 21});
+                      {{-day, 10, 11, true}, {0, 20, 21, false}}, {11, 21});
     failures += check("utc-2024", "UTC", {jan2 - hour, jan2, jan2 + hour},
-                      {{jan2 - hour, 10, 11, true}, {jan2, 20, 31, false}}, {11, 31, 31});
+                      {{jan2 - day, 10, 11, true}, {jan2, 20, 31, false}}, {11, 31, 31});
 
     // Etc/GMT+1 is UTC minus one hour. The same three bars open at 22:00,
     // 23:00 and 00:00 local; UTC midnight is still in the first group.
     constexpr auto west = "Etc/GMT+1";
     failures += check("west-epoch", west, {-hour, 0, hour},
-                      {{-hour, 10, 21, true}, {hour, 30, 31, false}}, {21, 21, 31});
+                      {{hour - day, 10, 21, true}, {hour, 30, 31, false}}, {21, 21, 31});
     failures += check("west-2024", west, {jan2 - hour, jan2, jan2 + hour},
-                      {{jan2 - hour, 10, 21, true}, {jan2 + hour, 30, 31, false}}, {21, 21, 31});
+                      {{jan2 + hour - day, 10, 21, true}, {jan2 + hour, 30, 31, false}}, {21, 21, 31});
     // With a gap in the hourly tape these are Dec 30 23:00,
-    // Dec 31 23:00 and Jan 1 00:00. The middle group starts at Unix zero.
+    // Dec 31 23:00 and Jan 1 00:00. The middle group's first bar opens at Unix zero.
     // Derived, not measured. expectation corrected: 11 -> na,
     // because the first local day opened before UTC midnight.
     failures += check("west-sparse-epoch", west, {-day, 0, hour},
-                      {{0, 20, 21, true}, {hour, 30, 31, false}},
+                      {{hour - day, 20, 21, true}, {hour, 30, 31, false}},
                       {pineforge::na<double>(), 21, 31});
 
     failures += check("utc-starts-at-zero", "UTC", {0, hour},
                       {{0, 10, 21, false}}, {21, 21});
     failures += check("utc-ends-at-zero", "UTC", {-hour, 0},
-                      {{-hour, 10, 11, true}, {0, 20, 21, false}}, {11, 21});
+                      {{-day, 10, 11, true}, {0, 20, 21, false}}, {11, 21});
     failures += check("utc-last-hour-closes-at-zero", "UTC", {-2 * hour, -hour},
-                      {{-2 * hour, 10, 21, true}}, {21, 21});
+                      {{-day, 10, 21, true}}, {21, 21});
     failures += check("utc-forming-at-zero", "UTC", {-hour, 0},
-                      {{-hour, 10, 11, true}, {0, 20, 21, false}}, {11, 21}, {}, true);
+                      {{-day, 10, 11, true}, {0, 20, 21, false}}, {11, 21}, {}, true);
 
     // Derived, not measured. expectation corrected: (10,21) -> (80,83)
     // and 21,21 -> 83,83, because the native day opens at the data start.
     failures += check("native-day-spans-zero", "UTC", {-hour, 0, hour},
-                      {{-hour, 80, 83, true}, {hour, 90, 94, false}}, {83, 83, 94},
+                      {{-day, 80, 83, true}, {hour, 90, 94, false}}, {83, 83, 94},
                       {{80, 84, 79, 83, 7, -day}, {90, 95, 89, 94, 8, hour}});
     return failures != 0;
 }

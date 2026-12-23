@@ -1,7 +1,7 @@
-// When does an exit that its group has lowered get its units back? The rules stand in
+// When does an exit that has lost units get them back? The rules stand in
 // docs/order-machine.md, "Units of an exit, and the look at a lot's exits". The first
-// row and "beside the old record" have the shape of programs recorded on TradingView,
-// with prices and sizes of our own.
+// row, "beside the old record" and "after a refused turn" have the shape of programs
+// recorded on TradingView, with prices and sizes of our own.
 #include <pineforge/order_money.hpp>
 
 #include "order_words.hpp"
@@ -32,7 +32,7 @@ struct Position {
 
     Position(int d, bool fifo)
         : d(d), fifo(fifo), account({1, 1}, {10000, 1, 1, 1, Terms::Percent, 0, fifo}),
-          m({1, 1}, order_words::lot_rank, &account) {
+          m({1, 1}, &account) {
         m.jump(100);
         m.start();
         m.order({"L", "L"}, with(), 10);
@@ -159,6 +159,61 @@ void beside_the_old_record(Position& p) {
     expect(p, "X", 7, 10 + 3 - 2 - 7);
 }
 
+// J takes the ten units of L. X gets the five that are left then, those of M, and J takes
+// them, too. S sells five and leaves X nothing. The better price of X's trail is a look that
+// finds no unit left, and a grant of nothing leaves nothing on record. So in the next
+// calculation, with ten units held, the same call gives X its five.
+void made_without_units(Position& p) {
+    const auto call = [&] {
+        p.exit("X", QuantityIntent::units(5),
+               {{Price::Stop, p.at(-4)}, {Price::Trail, p.at(-9), false, 20}});
+    };
+    p.m.order({"M", "M"}, p.with(), 5);
+    CHECK(p.m.jump(100).size() == 1 && p.m.held() == p.d * (10 + 5));
+    p.m.start();
+    p.take(10, 1, 50);
+    call();
+    p.take(5, 1, 50);
+    p.m.order({"S", "S", 0, 0, From::NextPoint, pair}, p.against(), 5, {Price::Limit, p.at(4)});
+    CHECK(p.m.point(p.at(4)).size() == 1 && p.m.held() == p.d * (10 + 5 - 5));
+    p.m.start();
+    call();
+    const auto fills = p.m.point(p.at(-4));
+    CHECK(fills.size() == 1 && fills[0].terms.key == "X" && fills[0].steps == 5);
+}
+
+// T would turn the position. The account refuses it at the open, but what T took out of
+// the book stays taken until the next calculation. J sells three of the ten units, at the
+// same open or later in the bar. The look after that sale gives X nothing. Behind the
+// next calculation the look after K's sale gives X all that is left.
+void after_a_refused_turn(Position& p) {
+    for (const bool turn : {true, false})
+        for (const bool later : {false, true}) {
+            Position q(p.d, p.fifo);
+            q.exit("X", QuantityIntent::all(), {{Price::Stop, q.at(-10)}}, {});
+            // A hundred new units take all the money at 100, and at 101 it's too little.
+            if (turn) q.m.order({"T", "T"}, q.against(), 10 + 100);
+            q.m.order({"J", "J"}, q.against(), 3, later ? Price{Price::Limit, q.at(2)} : Price{});
+            const auto open = q.m.jump(101);
+            CHECK(open.size() == std::size_t(turn) + !later);
+            CHECK(!turn || (open[0].terms.key == "T" && open[0].refused));
+            CHECK(!later || q.m.point(q.at(2)).size() == 1);
+            CHECK(q.m.held() == q.d * (10 - 3));
+
+            Steps left = 10 - 3;
+            if (turn) {
+                CHECK(q.m.point(q.at(-10)).empty());
+                q.m.start();
+                q.m.order({"K", "K"}, q.against(), 2, {Price::Limit, q.at(4)});
+                CHECK(q.m.point(q.at(4)).size() == 1);
+                left -= 2;
+            }
+            const auto stop = q.m.point(q.at(-10));
+            CHECK(stop.size() == 1 && stop[0].terms.key == "X" && stop[0].steps == left);
+            CHECK(q.m.held() == 0);
+        }
+}
+
 } // namespace
 
 int main() {
@@ -168,6 +223,8 @@ int main() {
         {"same call, nothing left", same_call_at_zero},
         {"share of a smaller lot, got all", share_that_got_all},
         {"beside the old record", beside_the_old_record},
+        {"made without units", made_without_units},
+        {"after a refused turn", after_a_refused_turn},
     };
     bool good = true;
     for (const auto& row : rows)

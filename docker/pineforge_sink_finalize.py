@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Trusted, bounded-memory finalizer for pf-report-sink/v1.
+"""Trusted, bounded-memory finalizer for pf-report-sink/v1, and for the same run written as blocks.
 
 Invocation (the launcher and this Python module take the same arguments):
   pineforge-sink-finalize --in-fd N --out - --max-bytes B --receipt-fd M
@@ -130,6 +130,20 @@ both contiguous, and K occurs at most once, as in LineWriter. The strict
 reader remains the sole JSON, header, field and trailer parser.
 Null E and T doubles represent absent values. Both delivery modes retain
 the original rows, including their nulls, in the verified stream.
+
+A run's result file (docs/pages/result-file.md) may come instead of these
+lines. The first byte tells: such a file begins with a P, a sink in lines
+with a brace. Modes, caps, exit codes and receipts are the same. The file is
+checked block by block, one of them is in memory at a time, and each is
+passed on when it has been found right.
+Exit 3 is a fault in a frame, in the head, a column or the report, another
+run_id, or rows out of order. Exit 4 is an end with a wrong count or check
+sum, or a byte behind the last end. Exit 6 is a file without its last end.
+sha256 is the check sum in the first end, the one that the printed report
+names. The second end covers the report between them.
+A block of rows may have 2 MiB. A longer report, or a longer block of a kind
+that isn't known here, is passed on in pieces of that size: the check sum
+covers it, but such a report isn't looked into.
 """
 from __future__ import annotations
 
@@ -157,7 +171,9 @@ from pf_sink import MAX_LINE_BYTES, SinkFormatError, SinkReader
 
 FINALIZER_VERSION = "1.1.0"
 CHUNK_BYTES = 64 * 1024
+BLOCK_BYTES = 2 * MAX_LINE_BYTES  # of a block that has to be held as a whole
 _TAGS = "ETOVKXH"
+_TABLES = ("equity", "trades", "series", "events", "constant", "trace", "hashes")  # in the order of _TAGS
 
 
 class _Failure(Exception):
@@ -357,6 +373,7 @@ class _Receipt:
         self.sink_bytes = 0
         self.sha256 = ""
         self.cap_bytes = None
+        self.blocks = False  # whether the stream is a result file
 
     def document(self, complete: bool) -> dict:
         return {
@@ -394,6 +411,16 @@ def _line_bound(chunk: bytes, line_bytes: int) -> int:
     return line_bytes
 
 
+def _take(chunk: bytes, receipt: _Receipt, max_bytes: int | None, line_bytes: int) -> int:
+    """Count a chunk and refuse what is over a bound. The first byte of all says in which form the stream comes."""
+    if not receipt.sink_bytes:
+        receipt.blocks = chunk.startswith(b"P")
+    receipt.sink_bytes += len(chunk)
+    if max_bytes is not None and receipt.sink_bytes > max_bytes:
+        raise _Failure(8, "stream exceeds --max-bytes")
+    return line_bytes if receipt.blocks else _line_bound(chunk, line_bytes)
+
+
 class _StreamInput(io.RawIOBase):
     """Borrow the inherited fd; bound reads before SinkReader buffers them."""
 
@@ -415,10 +442,7 @@ class _StreamInput(io.RawIOBase):
             # depend on how the pipe split its reads.
             size = min(size, max(1, self.max_bytes - self.receipt.sink_bytes))
         chunk = os.read(self.fd, size)
-        self.receipt.sink_bytes += len(chunk)
-        if self.max_bytes is not None and self.receipt.sink_bytes > self.max_bytes:
-            raise _Failure(8, "stream exceeds --max-bytes")
-        self.line_bytes = _line_bound(chunk, self.line_bytes)
+        self.line_bytes = _take(chunk, self.receipt, self.max_bytes, self.line_bytes)
         buffer[:len(chunk)] = chunk
         return len(chunk)
 
@@ -434,10 +458,7 @@ def _receive(in_fd: int, spool_fd: int, receipt: _Receipt, max_bytes: int | None
         chunk = os.read(in_fd, size)
         if not chunk:
             return
-        receipt.sink_bytes += len(chunk)
-        if max_bytes is not None and receipt.sink_bytes > max_bytes:
-            raise _Failure(8, "stream exceeds --max-bytes")
-        line_bytes = _line_bound(chunk, line_bytes)
+        line_bytes = _take(chunk, receipt, max_bytes, line_bytes)
         if quota is None:
             _write_all(spool_fd, chunk)
         else:
@@ -456,9 +477,53 @@ def _reader_code(error: SinkFormatError) -> int:
     return code
 
 
+def _verify_blocks(stream, run_id: str | None, receipt: _Receipt, out_fd: int | None, write) -> None:
+    # Loaded here, so that a sink in lines doesn't pay for it.
+    from pineforge_result_file import ResultCheck, ResultFormatError
+
+    checked = ResultCheck()
+    last_equity_time = []
+    try:
+        for block, rows in checked.read(stream, BLOCK_BYTES):
+            table = block.kind
+            if table == "head" and run_id is not None and checked.head["run_id"] != run_id:
+                raise _Failure(3, "header run_id differs from --run-id")
+            if rows is not None and table in ("equity", "trades", "series"):
+                # The first column has the time of a point of the account curve, or else the number of the row.
+                if rows.types[:1] != ["i64"]:
+                    raise _Failure(3, f"the first column of {table} isn't of the type i64")
+                numbers = rows.column(0)
+                before = checked.counts[table] - block.rows
+                if table == "equity":
+                    times = last_equity_time + numbers
+                    if times != sorted(times):
+                        raise _Failure(3, "equity times are out of order")
+                    last_equity_time = times[-1:]
+                elif table == "trades":
+                    if numbers != list(range(before + 1, before + 1 + block.rows)):
+                        raise _Failure(3, "trade rows are out of order")
+                elif numbers != list(range(before, before + block.rows)):
+                    raise _Failure(3, "output rows are out of order")
+            elif table == "constant" and checked.counts[table] > 1:
+                raise _Failure(3, "constants record is repeated")
+            if out_fd is not None:
+                write(out_fd, block.data)
+    except ResultFormatError as error:
+        raise _Failure({"cut": 6, "end": 4, "sum": 4, "behind": 4}.get(error.reason, 3), str(error)) from error
+    finally:
+        receipt.counts = {tag: checked.counts.get(table, 0) for tag, table in zip(_TAGS, _TABLES)}
+    receipt.sha256 = checked.sha256
+
+
 def _verify(path: str | None, run_id: str | None, receipt: _Receipt, *,
             stream=None, out_fd: int | None = None, quota: _Quota | None = None) -> None:
     write = _write_all if quota is None else quota.write
+    if stream is not None:
+        stream.peek(1)  # the first read, which finds out in which form the stream comes
+    if receipt.blocks:
+        with stream or open(path, "rb") as source:
+            _verify_blocks(source, run_id, receipt, out_fd, write)
+        return
     try:
         with _FinalizerReader(path, stream=stream) as reader:
             if run_id is not None and reader.header["run_id"] != run_id:

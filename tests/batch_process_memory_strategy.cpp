@@ -2,7 +2,8 @@
 // Reads the one-minute closes of as many other symbols as the test names, and the
 // daily close of its own. When the test asks for it, it adds to a list of its own
 // until no memory is left, or it ends the run with an error of its own. Or it keeps
-// as many waiting orders and open lots as the test names, and an exit for each lot.
+// as many waiting orders and open lots as the test names, and an exit for each lot,
+// all under names as long as it says.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/checked_settings.hpp>
 #include <pineforge/log.hpp>
@@ -16,6 +17,9 @@
 #include <string>
 #include <vector>
 
+// With this word of the test the script says that it never reads its closed trades.
+extern "C" PF_API int strategy_reads_trade_history() { return !std::getenv("TEST_NEVER_READS_TRADES"); }
+
 namespace {
 namespace settings = pineforge::checked_settings;
 
@@ -28,12 +32,25 @@ int count(const char* name) { return given(name).empty() ? 0 : std::stoi(given(n
 const std::string work_limit = given("PINEFORGE_WORK_FILE_LIMIT_BYTES");
 const int waiting_orders = count("TEST_WAITING_ORDERS"), open_lots = count("TEST_OPEN_LOTS");
 const bool lot_exits = !given("TEST_LOT_EXITS").empty();
+// With this both come from strategy.order, whose lots no setting limits.
+const bool raw_orders = !given("TEST_RAW_ORDERS").empty();
+// With this every name has so many characters, and each order and exit a comment as long.
+const int name_length = count("TEST_NAME_LENGTH");
+
+std::string made(char letter, int number) {
+    auto name = letter + std::to_string(number);
+    if (name_length) name.resize(static_cast<std::size_t>(name_length), '-');
+    return name;
+}
+// So many entries stand on one bar, each with a name of its own, and one call closes them all.
+int lots() { return given("TEST_LOTS").empty() ? 1 : std::stoi(given("TEST_LOTS")); }
 
 class MemoryStrategy final : public pineforge::source::PineStrategyHost {
     std::vector<double> closes_; // of each other symbol, then the daily one
     std::list<std::array<double, 16>> list_; // small blocks, so that nothing is left at the end
     const std::string fills_ = given("TEST_FILL_MEMORY");
     const int step_ = given("TEST_TRADE_STEP").empty() ? 4 : std::stoi(given("TEST_TRADE_STEP"));
+    const int lots_ = lots();
     const std::size_t others_ = given("TEST_OTHER_SYMBOLS").empty() ? 0 : std::stoul(given("TEST_OTHER_SYMBOLS"));
     const bool daily_ = !given("TEST_DAILY_REQUEST").empty();
     const bool fails_ = !given("TEST_SCRIPT_ERROR").empty();
@@ -48,20 +65,31 @@ class MemoryStrategy final : public pineforge::source::PineStrategyHost {
     void keep_book(double price) {
         const double unset = std::numeric_limits<double>::quiet_NaN(), quantity = .01;
         const int parts = std::min(pine_bar_index() + 1, 100), gone = std::max(pine_bar_index() - 99, 0);
-        if (gone && waiting_orders) strategy_cancel("W" + std::to_string(gone - 1));
-        if (gone && open_lots) strategy_close("L" + std::to_string(gone - 1));
+        if (gone && waiting_orders) strategy_cancel(made('W', gone - 1));
+        if (gone && open_lots) strategy_close(made('L', gone - 1));
+        const auto comment = [](int number) { return name_length ? made('c', number) : std::string(); };
+        const auto buy = [&](char letter, int number, double limit) {
+            const auto id = made(letter, number);
+            if (raw_orders) strategy_order(id, true, quantity, limit, unset, {}, 0, comment(number));
+            else strategy_entry(id, true, limit, unset, quantity, comment(number));
+        };
         for (; waiting_orders && placed_ < waiting_orders / 100 * parts + gone; ++placed_)
-            strategy_entry("W" + std::to_string(placed_), true, price * .5, unset, quantity);
+            buy('W', placed_, price * .5);
         for (; open_lots && bought_ < open_lots / 100 * parts + gone; ++bought_) {
-            const std::string lot = std::to_string(bought_);
-            strategy_entry("L" + lot, true, unset, unset, quantity);
-            if (lot_exits) strategy_exit("X" + lot, "L" + lot, price * 10, price * .1);
+            buy('L', bought_, unset);
+            if (lot_exits) strategy_exit(made('X', bought_), made('L', bought_), price * 10, price * .1,
+                                         unset, unset, unset, unset, comment(bought_));
         }
     }
 
 public:
     MemoryStrategy() {
-        configure_pine_strategy({});
+        pineforge::source::PineStrategyConfig config;
+        // Waiting orders and exits have one common number, which no test means to reach.
+        config.max_unfilled_orders = std::max<std::uint64_t>(config.max_unfilled_orders,
+                                                             waiting_orders + 2 * open_lots);
+        configure_pine_strategy(config);
+        set_trade_history_streamable(!strategy_reads_trade_history());
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
         closes_.resize(others_ + (daily_ ? 1 : 0));
@@ -92,7 +120,9 @@ public:
         const double unset = std::numeric_limits<double>::quiet_NaN();
         // With step 1 the position turns on every bar, so a trade closes on every bar.
         const int phase = step_ == 1 ? 1 : pine_bar_index() % step_;
-        if (phase == 1) strategy_entry("all", step_ > 1 || pine_bar_index() % 2 == 1, unset, unset, quantity);
+        for (int lot = 0; phase == 1 && lot < lots_; ++lot)
+            strategy_entry(lot ? "lot" + std::to_string(lot) : "all",
+                           step_ > 1 || pine_bar_index() % 2 == 1, unset, unset, quantity);
         if (phase == 3) strategy_close_all();
     }
 };
@@ -150,16 +180,18 @@ PF_API std::uint32_t strategy_order_shapes_api_version() { return 1; }
 PF_API int strategy_order_shapes_receipt(pf_strategy_t, char* json, std::size_t capacity,
                                          std::size_t* required, char* error, std::size_t size) {
     return settings::boundary(error, size, [&] {
+        const std::string comment = name_length ? R"("comment":"dynamic",)" : R"("comment":"absent",)";
+        const std::string buy = (raw_orders ? R"({"call":"order",)" : R"({"call":"entry",)") + comment
+            + R"("id":"dynamic","context":"repeatable"},)";
         if (waiting_orders || open_lots) // in a loop, with names made while it runs
             return settings::receipt(
-                R"({"version":1,"calls":[)"
-                R"({"call":"cancel","id":"dynamic"},{"call":"close","id":"dynamic"},)"
-                R"({"call":"entry","id":"dynamic","comment":"absent","context":"repeatable"},)"
-                R"({"call":"entry","id":"dynamic","comment":"absent","context":"repeatable"},)"
-                R"({"call":"exit","id":"dynamic","from_entry":"dynamic","comment":"absent","context":"repeatable"}]})",
+                R"({"version":1,"calls":[{"call":"cancel","id":"dynamic"},{"call":"close","id":"dynamic"},)"
+                    + buy + buy + R"({"call":"exit",)" + comment
+                    + R"("id":"dynamic","from_entry":"dynamic","context":"repeatable"}]})",
                 json, capacity, required);
-        settings::receipt(R"({"version":1,"calls":[{"call":"entry","id":"literal","comment":"absent"},)"
-                          R"({"call":"close_all"}]})", json, capacity, required);
+        std::string calls;
+        for (int lot = 0; lot < lots(); ++lot) calls += R"({"call":"entry","id":"literal","comment":"absent"},)";
+        settings::receipt(R"({"version":1,"calls":[)" + calls + R"({"call":"close_all"}]})", json, capacity, required);
     });
 }
 
@@ -174,6 +206,7 @@ PF_API int strategy_set_override_checked(pf_strategy_t state, const char* key, c
         const std::string name = key;
         pineforge::source::StrategyOverrides overrides;
         if (name == "pyramiding") overrides.pyramiding = std::stoi(value);
+        else if (name == "max_unfilled_orders") overrides.max_unfilled_orders = std::stoll(value);
         else if (name == "commission_value") overrides.commission_value = std::stod(value);
         else if (name == "calc_on_order_fills") overrides.calc_on_order_fills = std::string(value) == "true";
         else settings::require(false, "unknown override key");

@@ -7,28 +7,24 @@
 
 #include <cstdint>
 #include <memory>
-#include <optional>
 #include <string>
 
 namespace pineforge {
 struct Trade;
 namespace report {
 
-struct ReplayTrade {
-    std::uint64_t settlement = 0, parent = 0;
-    std::uint64_t slice = 0, slices = 0, child = 0;
-    double transaction_qty = 0, whole_qty = 0, whole_pnl = 0;
-    double whole_commission = 0, whole_runup = 0, whole_drawdown = 0;
-    struct ExitFees { double whole, transaction; };
-    std::optional<ExitFees> exit_fees;
-    bool marked = false, fifo = false;
-};
-
 enum class EquityBasis : std::uint8_t { kernel_open, range_end, terminal_quote, anchor };
+// What a point adds its open part to: the net profit of the closed trades, what the losses
+// hold of the open lots' fees, and the equity with both. The fees are zero where each lot
+// carries its own.
+struct ReplayBalance {
+    double net = 0, fees = 0, equity = 0;
+};
 struct ReplayEquity {
     std::int64_t time = 0;
     std::uint64_t settlements = 0;
-    double net = 0, term = 0;
+    ReplayBalance closed;
+    double term = 0;
     EquityBasis basis = EquityBasis::kernel_open;
 };
 
@@ -39,19 +35,8 @@ public:
     void begin(const std::string& scratch_dir, double capital, double pointvalue,
                bool selected, std::int64_t start, std::int64_t end);
     void close(std::size_t global);
-    ReplayTrade trade(std::size_t global) const;
-    // close() provisionally counted every appended row. A recut keeps all
-    // those rows, but only its original lots advance the settlement cursor.
-    std::uint64_t recut_tail(std::size_t first, std::size_t originals) {
-        const auto base = trade(first).settlement;
-        settlements_ = base + originals;
-        return base;
-    }
-    void replace(std::size_t global, const ReplayTrade& value);
-    void resize_trades(std::size_t global_end);
-    void retire(std::size_t global_end);
-    void point(const pf_equity_point_t& value, double net);
-    void amend_point(std::int64_t time, EquityBasis basis, double term, double net);
+    void point(const pf_equity_point_t& value, const ReplayBalance& closed);
+    void amend_point(std::int64_t time, EquityBasis basis, double term, const ReplayBalance& closed);
     void write_q(const pf_equity_point_t& point);
     void write_r(std::size_t global, bool terminal);
     void finish(double net, std::string_view base_sha256);
@@ -69,10 +54,8 @@ private:
     explicit ReportReplay(std::shared_ptr<const Config> config) : config_(std::move(config)) {}
     std::shared_ptr<const Config> config_;
     std::string directory_;
-    detail::ScratchSequence<ReplayTrade> trades_;
     detail::ScratchSequence<ReplayEquity> points_;
     std::unique_ptr<report_sink::LineWriter> writer_;
-    std::size_t trade_base_ = 0;
     std::uint64_t settlements_ = 0, q_count_ = 0, r_count_ = 0;
     double capital_ = 0, pointvalue_ = 0;
     bool selected_ = false, last_selected_ = false, complete_ = false;

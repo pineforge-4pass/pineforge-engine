@@ -233,22 +233,29 @@ PROFILE_NAMES = tuple(ci_verify.PROFILES)
 CONSTANTS = {
     'UNIX': True, 'APPLE': False, 'WIN32': False,
     'PINEFORGE_BUILD_TESTS': True, 'PINEFORGE_BUILD_EXAMPLES': False,
+    'PINEFORGE_BUILD_BATCH_RUNNER': True,  # CMakeLists.txt: on by default on UNIX
     'PINEFORGE_BUILD_CORPUS_STRATEGIES': False,
     'PINEFORGE_STRICT_WARNINGS': False, 'PINEFORGE_REQUIRE_ABI_RECEIPTS': False,
     'PINEFORGE_BUILD_SPEED_BENCH': False,
     'PINEFORGE_BUILD_BENCH_STRATEGIES': False,
+    # The machine of the jobs that run every row. Whole blocks of rows are
+    # registered for it alone, in both worlds.
     'CMAKE_SYSTEM_NAME': 'Linux',
+    'CMAKE_SYSTEM_PROCESSOR': 'x86_64',
+    'CMAKE_SIZEOF_VOID_P': '8',
     'CMAKE_CXX_COMPILER_ID': 'GNU',
     # The interpreter and the cmake binary name COMMAND elements of add_test()
     # and of the list(APPEND)ed command lists (never a registration
     # condition): stated absolute paths, since a name is all the row needs.
     'Python3_EXECUTABLE': '/usr/bin/python3',
     'CMAKE_COMMAND': '/usr/bin/cmake',
-    # Read once, by runner/CMakeLists.txt and tests/CMakeLists.txt, to name a
-    # sanitizer runtime library .so: never a registration condition, so one
-    # value serves both worlds of the comparison (the CI jobs run x86_64).
-    'CMAKE_SYSTEM_PROCESSOR': 'x86_64',
 }
+
+
+def constant(name: str) -> str:
+    """The value as CMake holds it: a flag is ON or OFF, a text is itself."""
+    value = CONSTANTS[name]
+    return value if isinstance(value, str) else 'ON' if value else 'OFF'
 
 
 def load_pinned_rows(root: Path) -> list[str]:
@@ -368,7 +375,7 @@ class Machine:
             if name in self.profile:
                 return self.profile[name]
             if name in CONSTANTS:
-                return 'ON' if CONSTANTS[name] else 'OFF'
+                return constant(name)
 
             raise Unreadable(
                 f'{self.path}:{getattr(self, "line", 0)}: cannot expand '
@@ -389,7 +396,7 @@ class Machine:
         if name in self.profile:
             return [self.profile[name]]
         if name in CONSTANTS:
-            return ['ON' if CONSTANTS[name] else 'OFF']
+            return [constant(name)]
 
         return None
 
@@ -1081,7 +1088,8 @@ class Machine:
                 values = split_values(arguments(statement))
                 self.vars[values[1]] = ['NOTFOUND']
                 index += 1
-            elif head in ('pineforge_clear_test_labels', 'set_tests_properties',
+            elif head in ('pineforge_add_frame_program',
+                          'pineforge_clear_test_labels', 'set_tests_properties',
                           'target_compile_definitions', 'target_compile_options',
                           'target_link_libraries', 'target_link_options',
                           'set_target_properties', 'target_include_directories',

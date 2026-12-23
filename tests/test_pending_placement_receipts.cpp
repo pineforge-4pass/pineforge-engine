@@ -1,19 +1,11 @@
-// A working order keeps its place across a copy. A later change affects
-// only that book. Each lot's working exit prices have their own places.
+// A working order that is changed, or cancelled and placed again, goes to the back.
+// After a reset the places are given from the start again. Each lot's working exit
+// prices have their own places.
 #include "l8d_twin_support.hpp"
-#include "../src/source/order_link_run.hpp"
 
 #include <algorithm>
 #include <cstdio>
 #include <vector>
-
-namespace pineforge::source {
-struct OrderLinkTest {
-    static void copy(const OrderLink& from, OrderLink& to) {
-        to.restore(from.snapshot());
-    }
-};
-}  // namespace pineforge::source
 
 namespace {
 using namespace pineforge;
@@ -48,9 +40,6 @@ public:
                   });
         update_equity_extremes();
     }
-    void copy_to(Book& copy) const {
-        source::OrderLinkTest::copy(link_, copy.link_);
-    }
     void check_order(bool buy, double units, double stop) {
         const auto rows = pending_rows(this);
         CHECK(rows.size() == 1);
@@ -77,32 +66,27 @@ public:
     }
 };
 
-void copy_reset_and_replacement() {
-    Book original, copy;
-    original.step([&] { original.strategy_order("R", true, 1, missing, 110); });
-    const auto first = original.standing_place("R");
-    original.step([&] { original.strategy_order("R", true, 2, missing, 115); });
+void change_replacement_and_reset() {
+    Book book;
+    book.step([&] { book.strategy_order("R", true, 1, missing, 110); });
+    const auto first = book.standing_place("R");
+    book.step([&] { book.strategy_order("R", true, 2, missing, 115); });
     // expectation corrected: same place -> later place, because changing a resting stop sends it to the back.
-    const auto revised = original.standing_place("R");
+    const auto revised = book.standing_place("R");
     CHECK(first && revised > first);
-    original.copy_to(copy);
-    CHECK(copy.standing_place("R") == revised);
-    CHECK(copy.broker_state_hash() == original.broker_state_hash());
-    copy.check_order(true, 2, 115);
-    copy.step([&] {
-        copy.strategy_cancel("R");
-        copy.strategy_order("R", false, 1, missing, 90);
+    book.check_order(true, 2, 115);
+    book.step([&] {
+        book.strategy_cancel("R");
+        book.strategy_order("R", false, 1, missing, 90);
     });
-    CHECK(copy.standing_place("R") > revised);
-    copy.check_order(false, 1, 90);
-    CHECK(original.standing_place("R") == revised);
-    original.check_order(true, 2, 115);
+    CHECK(book.standing_place("R") > revised);
+    book.check_order(false, 1, 90);
 
-    copy.reset();
-    CHECK(copy.pending_order_count() == 0);
-    copy.step([&] { copy.strategy_order("R", true, 1, missing, 110); });
-    CHECK(copy.standing_place("R") == first);
-    copy.check_order(true, 1, 110);
+    book.reset();
+    CHECK(book.pending_order_count() == 0);
+    book.step([&] { book.strategy_order("R", true, 1, missing, 110); });
+    CHECK(book.standing_place("R") == first);
+    book.check_order(true, 1, 110);
 }
 
 void exit_primary_and_extra_identity() {
@@ -134,7 +118,7 @@ void exit_primary_and_extra_identity() {
 }  // namespace
 
 int main() {
-    copy_reset_and_replacement();
+    change_replacement_and_reset();
     exit_primary_and_extra_identity();
     return failed ? 1 : 0;
 }

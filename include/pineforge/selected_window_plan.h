@@ -14,7 +14,7 @@
  *
  * Layout: natural C alignment, fixed-width scalars, no struct packing. The
  * caller presets struct_size to sizeof of its declaration and version to 1 in
- * both descriptors. Expected LP64 sizes are 80 (request) and 248 (result).
+ * each descriptor. Expected LP64 sizes are 80 (request) and 248 (result).
  *
  * Rows: a read-only array of pf_bar_t (pineforge.h: five doubles, then the int64
  * Unix-millisecond timestamp), which the bridge reads in place as the identical
@@ -43,7 +43,9 @@ extern "C" {
  *  All five strings must be non-NULL, NUL-terminated UTF-8. They are copied
  *  during the call. An empty chart_timezone, engine_timezone or session keeps
  *  the C++ default meaning; an empty timeframe is a planner refusal, not a
- *  bridge failure. feed_tolerant is exactly 0 or 1. */
+ *  bridge failure. feed_tolerant is exactly 0 or 1. Bars of several weeks or
+ *  months are counted in each year, as the run of a compiled strategy has them
+ *  (restart_periods_each_year in the C++ request). */
 typedef struct pf_selected_plan_request_v1 {
     uint32_t struct_size;
     uint32_t version;
@@ -64,8 +66,22 @@ typedef struct pf_selected_plan_request_v1 {
  *  status is the C++ SelectedPlanStatus mapped explicitly, not inferred from the
  *  enumerator's width: 0 Ok, 1 RequestInvalid, 2 CalendarUnsupported,
  *  3 BoundaryUnaligned, 4 FeedRangeInvalid, 5 RowsUnordered, 6 InternalError.
+ *  No plan answers 3 any more: a bound can lie anywhere.
  *  bound is -1 (no boundary detail), 0 (T), 1 (E) or 2 (F). Every other field
  *  has the meaning and the equalities of the C++ SelectedPrimaryPlan.
+ *
+ *  With status 0 the same fields name a bound at which no chart bar opens: bound is
+ *  1 for end_ms, else 2 for fed_start_ms, value_ms is that time, and
+ *  previous_boundary_ms and next_boundary_ms are the chart openings before and
+ *  behind it. Such an end is taken, with its last bar whole. start_ms is never
+ *  named. With end_ms and fed_start_ms at openings bound is -1 and the three are 0.
+ *
+ *  The openings need no rows: a program can ask with count 0. The market's days off
+ *  and the hours of single dates move them, so give those with the question
+ *  (pf_plan_selected_primary_with_days_v1). Only a chart of several days that is
+ *  made from other bars (3D from 1D) is counted by its rows. Without rows the same
+ *  function counts the scheduled trading dates. Where the market lists no days off,
+ *  give it the run's own rows, from the first one to the end.
  *
  *  present_mask bit i (0..7) says whether the i-th of the eight optional
  *  timestamps is present, in their field order below: preroll_first_bar_ms,
@@ -131,6 +147,40 @@ PF_API uint32_t pf_selected_plan_version(void);
 PF_API int pf_plan_selected_primary_v1(const pf_selected_plan_request_v1 *,
                                        const pf_bar_t *rows, uint64_t count,
                                        pf_selected_plan_result_v1 *);
+
+/** What a run knows of its market's days beside the usual hours. The plan of
+ *  such a run needs the same: they can end the last bar early, and they decide
+ *  where a bar of several days begins that is made from other bars.
+ *
+ *  struct_size and version as in the other descriptors (LP64: 80 bytes, 1). An
+ *  array may be NULL only with count 0, and all of them stay the caller's.
+ *  symbol_type is the text a run gets as its symbol's type; "" is the type of a
+ *  run without one. holidays are dates off as yyyymmdd, corrections the hours of
+ *  single dates. trading_days lists every trading day, in order, as its opening
+ *  and its exclusive close in Unix milliseconds, two values a day.
+ *  security_rows is the feed that the run gets for its requests beside the
+ *  chart's (strategy_set_aux_security_feed): its dates are trading dates too. */
+typedef struct pf_selected_plan_days_v1 {
+    uint32_t struct_size;
+    uint32_t version;
+    const char *symbol_type;
+    const int32_t *holidays;
+    uint64_t holiday_count;
+    const pf_session_correction_v1 *corrections;
+    uint64_t correction_count;
+    const int64_t *trading_days;
+    uint64_t trading_day_count;
+    const pf_bar_t *security_rows;
+    uint64_t security_row_count;
+} pf_selected_plan_days_v1;
+
+/** pf_plan_selected_primary_v1 with the market's days. The returns are the same;
+ *  -1 also answers a NULL or wrong days descriptor, a NULL array with a positive
+ *  count, a date that is none, a NULL text and trading days out of order. */
+PF_API int pf_plan_selected_primary_with_days_v1(const pf_selected_plan_request_v1 *,
+                                                 const pf_selected_plan_days_v1 *,
+                                                 const pf_bar_t *rows, uint64_t count,
+                                                 pf_selected_plan_result_v1 *);
 
 #ifdef __cplusplus
 } /* extern "C" */

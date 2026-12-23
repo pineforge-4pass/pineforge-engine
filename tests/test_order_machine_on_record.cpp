@@ -19,8 +19,8 @@ void require(bool ok, const char* message) {
 const Group group{Group::Reduce, "pair"};
 const Call take{"take", "take", 0, 0, From::NextPoint, group};
 
-Machine holding(Side side = Side::Buy, Money* money = nullptr) {
-    Machine m({1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; }, money);
+Machine holding(Side side = Side::Buy, Money* money = nullptr, const Limits* limits = nullptr) {
+    Machine m({1, 1}, money, limits);
     m.start_calculation(641);
     m.order({"lot", "lot"}, side, 37);
     require(m.jump(641).size() == 1 && m.held() == (side == Side::Buy ? 37 : -37), "missing opening");
@@ -193,8 +193,8 @@ void call_x(Machine& m, double units) {
 
 // Rule 14. Only the group cuts X. Put the sale and both
 // markers on the added lot so none of them reviews X's lot.
-Machine after_group_cut(Side side = Side::Buy, Money* money = nullptr) {
-    auto m = holding(side, money);
+Machine after_group_cut(Side side = Side::Buy, Money* money = nullptr, const Limits* limits = nullptr) {
+    auto m = holding(side, money, limits);
     const double price = side == Side::Buy ? 661 : 621;
     call_x(m, 14);
     reduce_to_zero(m);
@@ -248,8 +248,167 @@ void direct_repeat_after_cut() {
     }
 }
 
-// Derived from rules 11b and 14: the second cut leaves X at zero
-// beside the original record. Only the rival on the added lot trades.
+// Derived, not measured. The repeat puts the 26 on record. So the neighbour's look leaves X with
+// what its group has left it.
+void look_after_the_repeat() {
+    auto m = after_group_cut();
+    call_x(m, 26);
+    m.exit({"later", "later"}, {"lot"}, QuantityIntent::all(), {{Price::Limit, 719}});
+    expect_after_f(m, "X", 21, "M", 3);
+}
+
+void bracket(Machine& m, double limit, double units) {
+    m.exit(take, {"lot"}, QuantityIntent::units(units), {{Price::Limit, limit}, {Price::Stop, 607}});
+}
+
+// A sale of the group from the added lot. It lowers the exit on the other lot and brings that
+// lot no look.
+void lower(Machine& m, const char* id, double units, double price) {
+    m.exit({id, id, 0, 0, From::NextPoint, group}, {"add"}, QuantityIntent::units(units),
+           {{Price::Limit, price}});
+    const auto fills = m.point(price);
+    require(fills.size() == 1 && fills[0].terms.key == id && fills[0].steps == units,
+            "missing grouped sale");
+    m.start();
+}
+
+// Derived, not measured. The limit moves. The stop is what the last call asked for, so it keeps
+// its place and the units it has left.
+void last_call_of_each_price() {
+    auto m = holding();
+    bracket(m, 691, 14);
+    reduce_to_zero(m);
+    bracket(m, 691, 26);
+    lower(m, "cut", 5, 661);
+    const auto stop = first(m).work.at(1).place;
+    bracket(m, 683, 26);
+    const auto& work = first(m).work;
+    require(work[0].level == 683 && work[0].steps == 26, "the moved limit missed its units");
+    require(work[1].place == stop && work[1].steps == 26 - 5, "the moved limit remade the stop");
+    const auto fills = m.point(607);
+    require(fills.size() == 1 && fills[0].steps == 26 - 5, "wrong stop fill");
+}
+
+// Derived, not measured. The stop is at zero, but the limit has units, so the group has not
+// emptied the exit. The next call goes on record for both, and the one after it, for six again,
+// makes both anew.
+void one_price_at_zero() {
+    auto m = holding();
+    m.order({"add", "add"}, Side::Buy, 13);
+    require(m.jump(641).size() == 1, "missing second opening");
+    m.start();
+    bracket(m, 691, 6);
+    lower(m, "one", 2, 655);
+    bracket(m, 683, 6);
+    lower(m, "two", 4, 659);
+    require(first(m).work.at(0).steps == 2 && first(m).work.at(1).steps == 0,
+            "NOT COMPARED: expected the stop alone at zero");
+    bracket(m, 683, 9);
+    lower(m, "three", 4, 663);
+    bracket(m, 683, 6);
+    const auto fills = m.point(607);
+    require(fills.size() == 1 && fills[0].steps == 6, "the stop at zero kept its older record");
+}
+
+// Derived, not measured. A better price of the trail works like the last call sent again: the
+// stop moves and has all its units, the limit keeps what the group has left it.
+void better_price_is_a_call() {
+    auto m = holding();
+    const auto call = [&](double units) {
+        m.exit(take, {"lot"}, QuantityIntent::units(units),
+               {{Price::Limit, 701}, {Price::Trail, 665, false, 20}});
+    };
+    call(14);
+    reduce_to_zero(m);
+    call(26);
+    lower(m, "cut", 5, 661);
+    require(m.point(665).empty() && first(m).work.at(1).steps == 26,
+            "NOT COMPARED: expected a stop with all its units");
+    const auto fills = m.point(701);
+    require(fills.size() == 1 && fills[0].steps == 26 - 5, "the better price remade the limit");
+}
+
+// Derived, not measured. The group empties X, and in the same point its trail sees a better
+// price and gives it a stop with its units. That stop is on record where it stands now. So
+// the neighbour's look leaves it as the group has lowered it since.
+void moved_stop_is_on_record() {
+    auto m = holding();
+    m.exit(take, {"lot"}, QuantityIntent::units(14), {{Price::Trail, 641, false, 20}});
+    m.order({"add", "add", 0, 0, From::NextPoint, group}, Side::Buy, 13, {Price::Stop, 653});
+    require(m.point(653).size() == 1 && first(m).work.at(0).level == 653 - 20
+            && first(m).work[0].steps == 14, "NOT COMPARED: expected a moved stop with its units");
+    m.start();
+    m.exit({"cut", "cut", 0, 0, From::NextPoint, group}, {"add"}, QuantityIntent::units(3),
+           {{Price::Stop, 649}});
+    require(m.point(649).size() == 1, "missing grouped sale");
+    m.start();
+    m.exit({"later", "later"}, {"lot"}, QuantityIntent::all(), {{Price::Limit, 719}});
+    const auto fills = m.point(653 - 20);
+    require(fills.size() == 1 && fills[0].steps == 14 - 3, "the look gave the moved stop its units back");
+}
+
+// The rule is recorded on TradingView; the numbers here are our own. The sale takes X's units and
+// leaves 14 beside a lot of -14, so nothing is held. In the same point a better price gives X its
+// units back, because the calls still count with 23. The next look finds nothing held and takes
+// them again, although the stop is on record where it stands.
+void back_from_zero_is_asked_again() {
+    auto m = holding();
+    m.entry({"less", "less"}, Side::Buy, 1, 9, {}, OrderSize{23, 23});
+    require(m.jump(641).size() == 1 && m.held() == 23, "missing lot below zero");
+    m.start();
+    m.exit(take, {"lot"}, QuantityIntent::units(11), {{Price::Trail, 641, false, 20}});
+    m.order({"sale", "sale", 0, 0, From::NextPoint, group}, Side::Sell, 23, {Price::Limit, 653});
+    require(m.point(653).size() == 1 && m.held() == 0 && first(m).work.at(0).level == 653 - 20
+            && first(m).work[0].steps == 11, "NOT COMPARED: expected the stop back with its units");
+    m.start();
+    m.cancel("absent");
+    require(m.point(653 - 20).empty(), "the exit kept its units with nothing held");
+}
+
+// Derived, not measured. X's trail still waits for its start, so the limit is all that X has, and
+// the group has emptied it. The first call leaves it at zero, and the second gives it 26 beside
+// the older record. So the neighbour's look brings back what the group has taken since.
+void waiting_trail_has_no_order() {
+    auto m = holding();
+    const auto call = [&](double units) {
+        m.exit(take, {"lot"}, QuantityIntent::units(units),
+               {{Price::Limit, 701}, {Price::Trail, 665, false, 20}});
+    };
+    call(14);
+    reduce_to_zero(m);
+    call(14);
+    call(26);
+    lower(m, "cut", 5, 661);
+    m.exit({"later", "later"}, {"lot"}, QuantityIntent::all(), {{Price::Limit, 719}});
+    const auto fills = m.point(701);
+    require(fills.size() == 1 && fills[0].steps == 26, "the waiting trail counted as an order");
+}
+
+// Derived, not measured: the rule says that a call back to the record leaves the order alone
+// and the record right again. So nothing stands beside it, and a look that could give X no
+// more than ten leaves the order for 26 as it is.
+void look_after_the_call_back() {
+    Limits::Terms terms;
+    Limits limits(terms);
+    auto m = holding(Side::Buy, nullptr, &limits);
+    const auto call = [&](double price, double units) {
+        m.exit(take, {"lot"}, QuantityIntent::units(units), {{Price::Limit, price}});
+    };
+    call(701, 14);
+    reduce_to_zero(m);
+    call(691, 26);
+    call(701, 14);
+    terms.day_fills = 0; // reached from the start
+    terms.left_to_calls = 10;
+    limits.declare(terms);
+    m.restore(m.state()); // no look has seen this book yet, so the cancel makes one
+    m.cancel("absent");
+    const auto fills = m.point(691);
+    require(fills.size() == 1 && fills[0].steps == 26, "the look changed the order at 691");
+}
+
+// Derived: the second cut leaves X at zero beside the original record. The last call counts
+// only while X has units, so the repeat makes it anew, behind the rival on the added lot.
 void repeat_after_second_zero() {
     for (auto side : {Side::Buy, Side::Sell}) for (bool fifo : {true, false}) {
         Account account({1, 1}, {100000, 1, 1, 1, Terms::Percent, 0, fifo});
@@ -263,27 +422,36 @@ void repeat_after_second_zero() {
                 "NOT COMPARED: expected 14 on record and 26 granted before the repeat");
         m.exit({"M", "M"}, {"add"}, QuantityIntent::units(3), {{Price::Limit, shared_limit(m)}});
         call_x(m, 26);
-        const auto repeated = first(m).work.at(0);
         const auto fills = m.point(shared_limit(m));
-        require(fills.size() == 1 && fills[0].terms.key == "M" && fills[0].steps == 3,
-                "the repeat brought X back beside M");
-        require(repeated.place == cut.place && repeated.steps == 0, "the empty order moved");
+        // expectation corrected: M 3 alone -> M 3, X 26, because an order without units is
+        // compared with its record alone, and that has 14.
+        require(fills.size() == 2 && fills[0].terms.key == "M" && fills[0].steps == 3
+                && fills[1].terms.key == "X" && fills[1].steps == 26,
+                "the repeat left X without units");
     }
 }
 
-// A look capped at the recorded 14 keeps the order. It is not a call for 14.
+// The limit leaves X 14, the number on record, but X claims 26. So the look makes it anew for 14:
+// the rule is recorded on TradingView; the numbers here are our own. Derived, not measured: that
+// ends the memory of the last call.
 void repeat_after_book_look() {
     for (auto side : {Side::Buy, Side::Sell}) {
-        Steps room = 14;
-        Machine m({1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; },
-                  nullptr, [&] { return room; });
-        m.restore(after_group_cut(side).snapshot());
+        Limits::Terms terms;
+        Limits limits(terms);
+        auto m = after_group_cut(side, nullptr, &limits);
+        terms.day_fills = 0; // reached from the start
+        terms.left_to_calls = 14;
+        limits.declare(terms);
+        m.restore(m.state()); // no look has seen this book yet, so the cancel makes one
         m.cancel("absent");
-        require(first(m).made == 14 && first(m).work[0].steps == 21,
-                "NOT COMPARED: expected grant 14 and 21 standing at the look");
-        room = 26;
+        // expectation corrected: 21 -> 14 standing at the look and X 21, M 3 -> M 3, X 26,
+        // because a look leaves alone only what claims and gets just what is on record.
+        require(first(m).made == 14 && first(m).work[0].steps == 14,
+                "NOT COMPARED: expected X made anew for 14 at the look");
+        terms.left_to_calls = 26;
+        limits.declare(terms);
         call_x(m, 26);
-        expect_after_f(m, "X", 21, "M", 3);
+        expect_after_f(m, "M", 3, "X", 26);
     }
 }
 
@@ -302,10 +470,11 @@ void third_size_after_cut() {
 }
 
 // Rule 10. The repeated stop asks for four again.
-// Derived, not measured: prices, younger lot first and stop sizes from
-// the recorded trades. The exit on an absent lot is omitted.
+// Derived, not measured: prices, younger lot first ("newer" has place 0
+// of 16, "older" 10) and stop sizes from the recorded trades. The exit
+// on an absent lot is omitted.
 void repeat_with_lower_grant() {
-    Machine m({1, 1}, [](const auto&, auto, auto younger) { return younger; });
+    Machine m({1, 1});
     m.start();
     m.order({"older", "older"}, Side::Buy, 4);
     m.order({"newer", "newer"}, Side::Buy, 6);
@@ -331,7 +500,7 @@ void repeat_with_lower_grant() {
 constexpr double step = 0.25;
 
 Machine open_lot(Side side, double units) {
-    Machine m({step, 1}, [](const auto&, auto, auto) { return std::size_t{0}; });
+    Machine m({step, 1});
     m.start();
     m.order({"lot", "lot"}, side, units);
     require(m.jump(641).size() == 1, "missing opening");
@@ -431,6 +600,14 @@ int main() {
         {"one lot looks", one_lot_looks},
         {"look after cut", look_after_cut},
         {"direct repeat after cut", direct_repeat_after_cut},
+        {"look after the repeat", look_after_the_repeat},
+        {"last call of each price", last_call_of_each_price},
+        {"one price at zero", one_price_at_zero},
+        {"better price is a call", better_price_is_a_call},
+        {"moved stop is on record", moved_stop_is_on_record},
+        {"back from zero is asked again", back_from_zero_is_asked_again},
+        {"waiting trail has no order", waiting_trail_has_no_order},
+        {"look after the call back", look_after_the_call_back},
         {"repeat after second zero", repeat_after_second_zero},
         {"repeat after book look", repeat_after_book_look},
         {"call back to record after cut", call_back_to_record_after_cut},

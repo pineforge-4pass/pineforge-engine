@@ -144,6 +144,9 @@ std::vector<std::int64_t> reference_multi_day_stamps(
     const bool every_day = session.empty() || session == "24x7";
     const auto trades = [&](std::int64_t d) {
         if (exchange_calendar && d >= first && d <= last) return held.count(d) > 0;
+        // expectation corrected: skip weekends -> count a held weekend,
+        // because the weekday default fills gaps only. These feeds name no days.
+        if (held.count(d)) return true;
         const std::int64_t weekday = ((d % 7) + 7 + 4) % 7;  // 0 Sunday; 1970-01-01 a Thursday
         return every_day || (weekday >= 1 && weekday <= 5);
     };
@@ -1215,9 +1218,8 @@ void test_no_partition_where_the_table_was_empty() {
         CHECK(reference_of(sc, 3, false).empty());
         CHECK(make_partition(sc, 3, false) == nullptr);
     }
-    // A session that does not parse, and a chart whose first bar is a
-    // Saturday on a weekday rule (no period opens at or before it): whatever
-    // the stored table gave, the generated partition gives the same.
+    // A session that does not parse has no plan. A Saturday at the start
+    // of the year now opens a period when the feed has that day.
     {
         Scenario sc = crypto_daily("no-session", civil(2020, 1, 1), 400);
         sc.session = "not a session";
@@ -1557,18 +1559,30 @@ void compare_date_order_host(const Scenario& sc) {
         if (sc.session == "24x7" || (sc.session == "1930-1945" && minute >= 1170 && minute < 1185))
             held.chart.push_back(bar);
     }
-    for (const bool exchange : {false, true}) {
-        const std::string ctx = sc.name + (exchange ? " stock host" : " crypto host");
-        const auto stamps = reference_of(held, 2, exchange);
+    // Without a list the type of the symbol says whether the held dates count and whether an early
+    // end completes a pair. With one neither does. This one names a date after the bars.
+    struct Kind {
+        const char* name;
+        const char* type;
+        bool listed, exchange;
+    };
+    for (const Kind& kind : {Kind{" crypto host", "crypto", false, false},
+                             Kind{" stock host", "stock", false, true},
+                             Kind{" stock host with a list", "stock", true, false}}) {
+        const std::string ctx = sc.name + kind.name;
+        const auto stamps = reference_of(held, 2, kind.exchange);
         CHECK_CTX(!stamps.empty(), ctx + " expected held dates");
         if (stamps.empty()) continue;
         TimeframeAggregator ref = stored_partition(sc, 2, stamps);
-        ref.set_early_close_completes(exchange);  // Same host symbol-class rule.
+        ref.set_early_close_completes(kind.exchange);  // Same host symbol-class rule.
         DateOrderHostProbe probe;
         const auto handle = static_cast<pf_strategy_t>(&probe);
         strategy_set_syminfo_timezone(handle, sc.tz.c_str());
         strategy_set_syminfo_session(handle, sc.session.c_str());
-        strategy_set_syminfo_type(handle, exchange ? "stock" : "crypto");
+        strategy_set_syminfo_type(handle, kind.type);
+        if (kind.listed) {
+            CHECK_CTX(strategy_add_syminfo_session_holiday(handle, 20290102) == 0, ctx + " takes the list");
+        }
         probe.run(sc.chart.data(), static_cast<int>(sc.chart.size()), sc.input_tf, sc.input_tf,
                   false, 4, MagnifierDistribution::ENDPOINTS);
         CHECK_CTX(probe.last_error().empty(), ctx + " host run succeeds");
@@ -1582,8 +1596,11 @@ void compare_date_order_host(const Scenario& sc) {
             const auto ms = sc.chart[i].timestamp;
             if (child < held.chart.size() && held.chart[child].timestamp == ms) {
                 ++child;
+                // One bar a day doesn't reach the usual close of a pair. Where the hours end it, the
+                // first bar of the next pair completes it. Derived from the rule for single days:
+                // no recording has a pair without a list.
                 std::optional<std::int64_t> next;
-                if (child < held.chart.size()) next = held.chart[child].timestamp;
+                if (kind.exchange && child < held.chart.size()) next = held.chart[child].timestamp;
                 if (ref.bucket_open_ms(ms) >= start) {
                     expected = ref.feed(sc.chart[i], next);
                     ++feeds;

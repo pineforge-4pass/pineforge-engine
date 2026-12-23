@@ -47,7 +47,7 @@ NativeRunSpec spec(const char* key,double fee=0) {
 void start_stream(Host& h) {
   // Preserve the existing nonempty warmup contract. Seed the realtime
   // interval before submitting so these print cases do not also consume a
-  // CarriedOpen (whose separate limit-only behavior has its own witness).
+  // CarriedOpen.
   auto begin=std::exchange(h.begin,{});
   const Bar warmup{100,100,100,100,1,T-60000};
   ++checks;
@@ -106,18 +106,18 @@ void stop_limit_models() {
   h.begin=[&](Host& x){auto r=tx(1);r.trigger=no::StopLimit{101,102};p=put(x,r);};
   auto s=spec("R2-T3");s.slippage_ticks=200;CHECK(h.configure_native(s).status==NativeSetupStatus::Applied);
   const Bar b{100,103,99,102,1,T};h.run(&b,1);CHECK(h.native_state().kind==NativeLifecycleKind::Completed);
-  // derived from rule 13: limits have no slippage.
-  // expectation corrected: 102 -> 101, because the limit can fill at activation.
-  auto f=fills(h,p);CHECK(f.size()==1);if(f.size()==1){CHECK(f[0].raw_price==101);CHECK(f[0].resolved_price==101);}
+  // The limit fills where its stop is met, and 101 + 2.00 is held at its own 102.
+  // expectation corrected: 101 -> 102, because the bound "caps the resolved fill at the level after slippage" (native-engine.md).
+  auto f=fills(h,p);CHECK(f.size()==1);if(f.size()==1){CHECK(f[0].raw_price==101);CHECK(f[0].resolved_price==102);}
   scenario="T4 discrete stop limit gap";Host d;no::RequestHandle q;
   d.begin=[&](Host& x){auto r=tx(1);r.trigger=no::StopLimit{101,102};q=put(x,r);};
   auto ds=spec("R2-T8");ds.slippage_ticks=200;CHECK(d.configure_native(ds).status==NativeSetupStatus::Applied);
   start_stream(d);d.tick(0,100);d.tick(1,103);CHECK(fills(d,q).empty());
   auto activated=events<no::ActivatedEvent>(d);CHECK(activated.size()==1);
   if(activated.size()==1){CHECK(activated[0].kind==no::ActivationKind::StopLimit);CHECK(activated[0].reached_price==103 && activated[0].cursor.t==0);}
-  // derived from rule 13: limits have no slippage.
+  // The slipped 104 is held at the limit.
   // rules :149,151,155. The bid is not good at 103 when the stop arms.
-  // rules :149,151,155. expectation corrected: 100 -> 102, because the return crosses the waiting limit without slip.
+  // rules :149,151,155. expectation corrected: 100 -> 102, because the return crosses the waiting limit.
   d.tick(2,100);auto df=fills(d,q);CHECK(df.size()==1);if(df.size()==1){CHECK(df[0].raw_price==102);CHECK(df[0].resolved_price==102);}
   finish(d);
 }
@@ -170,12 +170,13 @@ void close_lifetime() {
   if(f.size()==1){CHECK(f[0].closed_units==1 && f[0].terminal);CHECK(f[0].terminal_reason==no::AppliedTerminalReason::TargetExhausted);}
   put(h,tx(1));h.tick(2,100);near(h.physical_position().signed_units,1);CHECK(fills(h,close).size()==1);finish(h);
   scenario="C5 close cannot cross cycle";Host c;c.begin=[](Host& x){put(x,tx(5));};start(c,"R2-C5");c.tick(0,100);
-  auto reverse=tx(-6);reverse.trigger=no::Limit{105};auto rev=put(c,reverse);
   auto closing=rd(2,"cut");put(c,closing);
   auto tail=rd(1);tail.trigger=no::Limit{110};auto old=put(c,tail);
   c.tick(1,100);near(c.physical_position().signed_units,3);
-  // A second market cut leaves one unit for the limit to reverse.
+  // A second market cut, sent before the limit, leaves one unit for it to reverse:
+  // the order that was sent first trades first.
   put(c,closing);
+  auto reverse=tx(-6);reverse.trigger=no::Limit{105};auto rev=put(c,reverse);
   c.tick(2,105);near(c.physical_position().signed_units,-5);
   const auto cf=fills_named(c,"cut"), rf=fills(c,rev);
   CHECK(cf.size()==2);CHECK(rf.size()==1);
@@ -212,14 +213,14 @@ void deferred_group_receipts() {
     auto c=event_rd(parent);c.trigger=no::Limit{200};c.group=no::Member{7,0,no::GroupEffect::Reduce};child=put(x,c);
     auto r=tx(2,"A");r.group=no::Member{7,1,no::GroupEffect::Reduce};a=put(x,r);r.label="B";b=put(x,r);};
   start(h,"R2-G6");h.tick(0,100);CHECK(fills(h,parent).empty());auto af=fills(h,a),bf=fills(h,b);CHECK(af.size()==1 && bf.size()==1);
-  // derived: include/pineforge/native_order.hpp:593
-  // expectation corrected: 2 -> 0, because market fills A and B do not join the reduce group.
+  // derived: docs/pages/native-engine.md, the group rules
+  // expectation corrected: 2 -> 0, because an exit waiting for its parent receives no group adjustment.
   CHECK(events<no::DeferredGroupAdjustmentEvent>(h).empty());
   h.tick(1,105);auto pf=fills(h,parent);CHECK(pf.size()==1);auto bound=events<no::QuantityBoundEvent>(h);CHECK(bound.size()==1);
   if(bound.size()==1 && pf.size()==1) {
     CHECK(bound[0].source.ordinal==pf[0].ordinal && bound[0].source_units==5);
-    // derived: docs/order-machine.md:514
-    // expectation corrected: 4/4/2 -> 0/0/0, because neither market fill contributed a deduction.
+    // derived: docs/pages/native-engine.md, the group rules
+    // expectation corrected: 4/4/2 -> 0/0/0, because neither market fill reached the waiting child.
     CHECK(bound[0].pending_total==0 && bound[0].effective_deduction==0 && bound[0].prior_adjustment_ids.empty());
   }
   CHECK(fills(h,child).empty());h.tick(2,200);auto cf=fills(h,child);CHECK(cf.size()==1);
@@ -248,14 +249,19 @@ void persistent_trail(double sign) {
   near(h.physical_position().signed_units,0);finish(h);
 }
 void group_actual_quantity() {
-  scenario="Different group kinds keep their quantities";Host h;h.begin=[](Host& x){put(x,tx(-1));};start(h,"R2-G2");h.tick(0,100);
+  scenario="G2 physical group quantity";Host h;h.begin=[](Host& x){put(x,tx(-1));};start(h,"R2-G2");h.tick(0,100);
   auto a=tx(2);a.group=no::Member{7,1,no::GroupEffect::Reduce};auto parent=put(h,a);
   auto b=tx(5);b.trigger=no::Limit{95};b.group=no::Member{7,2,no::GroupEffect::Cancel};auto sibling=put(h,b);
   h.tick(1,100);auto f=fills(h,parent);CHECK(f.size()==1);CHECK(fills(h,sibling).empty());
-  CHECK(events<no::ReservationReducedEvent>(h).empty());
+  // expectation corrected: 0 -> 1 reductions, 5 -> 3 units, position 6 -> 4, because what happens to
+  // the others of a group is what the order that traded names (include/pineforge/native_order.hpp,
+  // GroupEffect). These are the values of version 1.16.0 again.
+  auto reductions=events<no::ReservationReducedEvent>(h);CHECK(reductions.size()==1);
+  if(reductions.size()==1 && f.size()==1){CHECK(reductions[0].cause.ordinal==f[0].ordinal);CHECK(reductions[0].recipient==sibling);CHECK(reductions[0].requested_delta==2 && reductions[0].actual_deduction==2);}
   CHECK(cancellations(h,sibling).empty());
-  h.tick(2,95);auto sf=fills(h,sibling);CHECK(sf.size()==1);if(sf.size()==1)CHECK(sf[0].opened_units==5);
-  near(h.physical_position().signed_units,6);near(h.physical_position().average_price,(100+5*95)/6.0);finish(h);
+  h.tick(2,95);auto sf=fills(h,sibling);CHECK(sf.size()==1);if(sf.size()==1)CHECK(sf[0].opened_units==3);
+  // Three units at 95 on the one held at 100: 385 / 4 = 96.25.
+  near(h.physical_position().signed_units,4);near(h.physical_position().average_price,96.25);finish(h);
 }
 void group_before_dependencies() {
   scenario="group cancellation precedes closing descendant cleanup";Host h;no::RequestHandle parent,child,grandchild,filler;
@@ -266,9 +272,19 @@ void group_before_dependencies() {
   start(h,"R2-G8");h.tick(0,100);
   auto f=fills(h,filler);
   auto pc=cancellations(h,parent),cc=cancellations(h,child),gc=cancellations(h,grandchild);
-  // derived: include/pineforge/native_order.hpp:593
-  // expectation corrected: 1/1/1 -> 0/0/0 cancellations, because F is a market order.
-  CHECK(f.size()==1 && pc.empty() && cc.empty() && gc.empty());
+  // expectation corrected: 0/0/0 -> 1/1/1 cancellations, because "a market order is a member of its
+  // group like any other order" (include/pineforge/native_order.hpp, Member). F's fill ends P, and C
+  // goes with P. C's own child has no group and ends with C.
+  CHECK(f.size()==1 && pc.size()==1 && cc.size()==1 && gc.size()==1);
+  if(f.size()==1 && pc.size()==1 && cc.size()==1 && gc.size()==1){
+    CHECK(pc[0].reason==no::CancelReason::Group && pc[0].cause && pc[0].cause->ordinal==f[0].ordinal);
+    // expectation corrected: OwnerGone with P's end as its cause -> Group with F's fill as its cause,
+    // because "Group comes first: the fill of another member ended it, also by taking its lots or its
+    // parent" (include/pineforge/native_order.hpp, CancelReason). Version 1.16.0 has these values.
+    CHECK(cc[0].reason==no::CancelReason::Group && cc[0].cause && cc[0].cause->ordinal==f[0].ordinal);
+    CHECK(gc[0].reason==no::CancelReason::OwnerGone && gc[0].cause && gc[0].cause->ordinal==cc[0].ordinal);
+    CHECK(pc[0].ordinal<cc[0].ordinal && cc[0].ordinal<gc[0].ordinal);
+  }
   CHECK(fills(h,parent).empty() && fills(h,child).empty() && fills(h,grandchild).empty());finish(h);
 }
 void market_surface_rejections() {
@@ -298,14 +314,12 @@ void nonfinite_limit_distance() {
 }
 
 void nonfinite_slippage() {
-  scenario="fill-through cannot hide nonfinite slippage";
+  scenario="limit cannot hide nonfinite slippage";
   for(double sign:{1.0,-1.0}) {
     Host h;no::RequestHandle handle;
+    h.begin=[&](Host& x){auto r=tx(sign);r.trigger=no::Limit{100};handle=put(x,r);};
     auto s=spec(sign>0?"R2-slip-overflow-L":"R2-slip-overflow-S");
     s.price_tick=std::numeric_limits<double>::max();s.slippage_ticks=2;
-    // derived from rule 12a: the buy stands one tick up, the sell on 0 ticks.
-    // Both limits allow the two ticks of slippage that overflow.
-    h.begin=[&](Host& x){auto r=tx(sign);r.trigger=no::Limit{sign>0?s.price_tick:0,true};handle=put(x,r);};
     CHECK(h.configure_native(s).status==NativeSetupStatus::Applied);
     start_stream(h);h.tick(0,100);
     CHECK(fills(h,handle).empty());
@@ -314,38 +328,40 @@ void nonfinite_slippage() {
   }
 }
 void slippage_at_match(double sign) {
-  scenario="only prices that take slippage overflow";
+  scenario="limit cannot hide nonfinite slippage";
   Host h;
   auto s=spec(sign>0?"slip-match-L":"slip-match-S");
-  // 100 rounds to tick 0. Eight ticks cost 2^1024 in either direction.
-  // The bounded limit keeps tick 0, a finite price for explicit units.
+  // Eight ticks cost 2^1024 in either direction, more than a double can hold.
+  // The bounded limit's level 100 is finite, but it never stands in for such a price.
   s.price_tick=0x1p1021;s.slippage_ticks=8;
   CHECK(h.configure_native(s).status==NativeSetupStatus::Applied);
   start_stream(h);
   if(h.native_state().kind!=NativeLifecycleKind::Running)return;
   const auto market=put(h,tx(sign,"market"));
-  auto r=tx(sign,"stop");r.trigger=no::Stop{0};const auto stop=put(h,r);
-  r=tx(sign,"through");r.trigger=no::Limit{0,true};const auto through=put(h,r);
-  r=tx(sign,"bounded");r.trigger=no::Limit{0};const auto bounded=put(h,r);
+  // The levels move from 0 to the price itself, because without a price grid a print
+  // is compared as it is: 100 no longer counts as tick 0 (native-engine.md, "Price grid").
+  auto r=tx(sign,"stop");r.trigger=no::Stop{100};const auto stop=put(h,r);
+  r=tx(sign,"through");r.trigger=no::Limit{100,true};const auto through=put(h,r);
+  r=tx(sign,"bounded");r.trigger=no::Limit{100};const auto bounded=put(h,r);
   h.tick(0,100);
   const auto rejected=events<no::MatchRejectedEvent>(h);
-  CHECK(rejected.size()==3);
-  for(const auto& id:{market,stop,through}) {
+  // expectation corrected: the bounded limit's fill at its level -> its refusal, because it takes slippage:
+  // "A nonfinite resolved price rejects a queued match with `NonpositivePrice`" (native-engine.md).
+  CHECK(rejected.size()==4);
+  for(const auto& id:{market,stop,through,bounded}) {
     CHECK(fills(h,id).empty());
     int count=0;
     for(const auto& e:rejected)
       if(e.definition && e.handle()==id && e.reason==no::MatchRejectReason::NonpositivePrice)++count;
     CHECK(count==1);
   }
-  const auto f=fills(h,bounded);CHECK(f.size()==1);
-  if(f.size()==1)CHECK(f[0].resolved_price==0 && f[0].opened_units==sign);
-  near(h.physical_position().signed_units,sign);finish(h);
+  near(h.physical_position().signed_units,0);finish(h);
 }
 void large_finite_slippage(double sign) {
   scenario="large finite slippage is applied once";
   Host h;
   auto s=spec(sign>0?"slip-finite-L":"slip-finite-S");
-  // 100 still rounds to zero. 32 ticks of 2^900 give +/-2^905.
+  // 32 ticks of 2^900 give +/-2^905, and beside that 100 is less than the last bit.
   s.price_tick=0x1p900;s.slippage_ticks=32;s.point_value=0x1p-905;
   CHECK(h.configure_native(s).status==NativeSetupStatus::Applied);
   start_stream(h);

@@ -5,9 +5,12 @@
 
 #include "report_modes_fix_fixture.hpp"
 
+#include <cstdint>
 #include <iostream>
 #include <limits>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace {
 using namespace pineforge;
@@ -19,6 +22,166 @@ constexpr Bar bars[] = {
     {100, 100, 100, 100, 1, 180'000},
     {100, 100, 100, 100, 1, 240'000},
 };
+
+// A missing last trade must allow the first order. Observe both the call
+// and the next open so a skipped order cannot look like a delayed fill.
+struct Entries : source::PineStrategyHost {
+    using Orders = std::vector<std::pair<int, std::string>>;
+    Orders placed, filled;
+
+    explicit Entries(int limit) {
+        source::PineStrategyConfig config;
+        config.pyramiding = limit;
+        configure_pine_strategy(config);
+    }
+
+    void enter(const char* id, bool buy) {
+        strategy_entry(id, buy);
+        placed.emplace_back(pine_bar_index(), id);
+    }
+
+    void observe() {
+        if (open_trade_entry_bar_index(0) == pine_bar_index())
+            filled.emplace_back(pine_bar_index(), signed_position_size() > 0 ? "Long" : "Short");
+    }
+};
+
+struct Alternate final : Entries {
+    Alternate() : Entries(1) {}
+    void on_source_bar(const Bar&) override {
+        observe();
+        const double last = closed_trade_size(trade_count() - 1);
+        if (signed_position_size() == 0 && last <= 0) enter("Long", true);
+        if (signed_position_size() == 0 && last > 0) enter("Short", false);
+        if (pine_bar_index() % 5 == 4) strategy_close_all();
+    }
+};
+
+struct AddBelowOnePercent final : Entries {
+    AddBelowOnePercent() : Entries(3) {}
+    void on_source_bar(const Bar&) override {
+        observe();
+        if (open_trade_profit_percent(position_entry_count_ - 1) < 1) enter("Long", true);
+    }
+};
+
+struct EnterWhileNoneIsOpen final : Entries {
+    EnterWhileNoneIsOpen() : Entries(3) {}
+    void on_source_bar(const Bar&) override {
+        observe();
+        if (open_trade_size(0) == 0) enter("Long", true);
+    }
+};
+
+bool first_orders() {
+    Bar prices[12];
+    for (int i = 0; i < 12; ++i) prices[i] = {100, 100, 100, 100, 1, (i + 1) * 60'000};
+    Alternate alternate;
+    alternate.run(prices, 12, "1", "1");
+    // Each close fills five bars after the preceding entry was placed.
+    bool ok = alternate.last_error().empty()
+        && alternate.placed == Entries::Orders{{0, "Long"}, {5, "Short"}, {10, "Long"}}
+        && alternate.filled == Entries::Orders{{1, "Long"}, {6, "Short"}, {11, "Long"}};
+    if (!ok) std::cerr << "FAIL expected long, short, long on bars 0, 5, 10 and fills on 1, 6, 11: "
+                       << alternate.last_error() << '\n';
+
+    // The first fill gains two percent, so no second order is due.
+    prices[1] = {100, 102, 100, 102, 1, 120'000};
+    AddBelowOnePercent add;
+    add.run(prices, 2, "1", "1");
+    if (!add.last_error().empty() || add.placed != Entries::Orders{{0, "Long"}}
+        || add.filled != Entries::Orders{{1, "Long"}}) {
+        std::cerr << "FAIL expected the first long on bar 0 and its fill on bar 1: "
+                  << add.last_error() << '\n';
+        ok = false;
+    }
+
+    // The size is zero until the first lot stands, then no order follows.
+    EnterWhileNoneIsOpen first;
+    first.run(prices, 3, "1", "1");
+    if (!first.last_error().empty() || first.placed != Entries::Orders{{0, "Long"}}
+        || first.filled != Entries::Orders{{1, "Long"}}) {
+        std::cerr << "FAIL expected one long, asked for on bar 0 while no trade was open: "
+                  << first.last_error() << '\n';
+        ok = false;
+    }
+    return ok;
+}
+
+// Cancelling the stop lets the next close request the original eight
+// units again. The part left after closing the position opens a new lot.
+struct CloseAfterCancel final : source::PineStrategyHost {
+    bool buy;
+    double first_qty;
+    std::uint64_t site;
+    std::string comment;
+
+    CloseAfterCancel(bool buy, double first_qty, std::uint64_t site, const char* comment)
+        : buy(buy), first_qty(first_qty), site(site), comment(comment) {
+        source::PineStrategyConfig config;
+        config.margin_long = config.margin_short = 0;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(1);
+        set_syminfo_metadata("qty_step", 1);
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() == 0) strategy_entry("L", buy, missing, missing, 8);
+        if (pine_bar_index() == 1) strategy_exit("X", "L", missing, buy ? 50 : 150);
+        if (pine_bar_index() == 2) {
+            strategy_close("L", "", first_qty, missing, false, 1);
+            strategy_cancel("X");
+            if (site) strategy_close("L", comment, missing, missing, false, site);
+            else strategy_close_all(comment);
+        }
+    }
+
+    bool read(const char* id, const char* text, int units) const {
+        const int actions = stream_order_actions_len();
+        if (live_position_size() != units || position_entry_count_ != 1 || actions < 1) {
+            std::cerr << "NOT COMPARED " << id << ": units " << live_position_size() << '/' << units
+                      << ", lots " << position_entry_count_ << "/1, actions " << actions << "/at least 1\n";
+            return false;
+        }
+        const auto action = stream_order_action_at(actions - 1);
+        const auto actual = open_trade_entry_comment(0);
+        if (action.is_entry && action.order_id == id && action.comment == text
+            && open_trade_entry_id(0) == id && actual == text && open_trade_entry_comment(na<int>()) == text)
+            return true;
+        std::cerr << "FAIL " << units << " units: expected " << id << " / " << text << ", got "
+                  << open_trade_entry_id(0) << " / " << actual << ", action " << action.order_id
+                  << " / " << action.comment << '\n';
+        return false;
+    }
+
+    bool play(const char* id, const char* text, int excess) {
+        if (!stream_begin(bars, 1, "1", "1") || !stream_push_bar(bars[1])) {
+            std::cerr << "NOT COMPARED " << id << ": expected entry bar, got " << last_error() << '\n';
+            return false;
+        }
+        bool ok = read("L", "L", buy ? 8 : -8);
+        stream_order_actions_clear();
+        if (!stream_push_bar(bars[2]) || !stream_push_bar(bars[3])) {
+            std::cerr << "NOT COMPARED " << id << ": expected close fills, got " << last_error() << '\n';
+            return false;
+        }
+        ok &= read(id, text, buy ? -excess : excess);
+        return stream_end(false) && ok;
+    }
+};
+
+bool cancelled_stop(bool buy) {
+    // TradingView uses the written close's number for its id, but the
+    // trade list's name for its comment unless the caller supplied one.
+    constexpr auto name = "Close entry(s) order L";
+    constexpr auto position = "Close position order";
+    bool ok = CloseAfterCancel(buy, missing, 2, "").play("Close entry(s) order strategy.close_1", name, 8);
+    ok &= CloseAfterCancel(buy, 3, 4, "").play("Close entry(s) order strategy.close_3", name, 3);
+    ok &= CloseAfterCancel(buy, missing, 3, "mine").play("Close entry(s) order strategy.close_2", "mine", 8);
+    ok &= CloseAfterCancel(buy, missing, 0, "").play(position, position, 8);
+    ok &= CloseAfterCancel(buy, missing, 0, "mine").play(position, "mine", 8);
+    return ok;
+}
 
 struct Case {
     const char* entry;
@@ -194,19 +357,17 @@ bool check(const Case& input) {
     const std::string K0 = input.target ? "Close entry(s) order strategy.close_0" : "Close position order";
     const std::string K1 = "Close entry(s) order strategy.close_1";
     const auto& open_name = input.split ? K1 : K0;
-    const auto& open_text = input.comment.empty() ? open_name : input.comment;
-    // expectation corrected: Up/Down -> K0/K1, because rules :552 name a lot a close opens by the close's own order id.
+    // The lot keeps the opening order's id.
     expect("open entry id", host.open_id, open_name);
-    // expectation corrected: Up -> K0/K1, because rules :552 name a lot a close opens by the close's own order id.
-    expect("open entry comment", host.open_text, open_text);
+    // expectation corrected: order id -> trade name, because TradingView uses the listed name for a blank comment.
+    expect("open entry comment", host.open_text, text);
     expect("preceding order", host.stream_order_action_at(0).order_id, "trim");
     for (int i = 1; i <= opened; ++i) {
         const auto& action = host.stream_order_action_at(i);
         if (action.is_entry != (i == opened)) return false;
-        // expectation corrected: Up/Down -> K0/K1, because rules :552 name a lot a close opens by the close's own order id.
         expect(action.is_entry ? "opening action" : "closing action", action.order_id, i == 1 ? K0 : open_name);
-        // expectation corrected: Up -> K0/K1, because rules :552 name a lot a close opens by the close's own order id.
-        expect("action comment", action.comment, action.is_entry ? open_text : text);
+        // expectation corrected: order id -> trade name, because both sides of a fill share its comment.
+        expect("action comment", action.comment, text);
     }
     const auto lot = host.stream_order_action_at(opened).entry_incarnation;
     host.stream_order_actions_clear();
@@ -235,7 +396,10 @@ bool check(const Case& input) {
 } // namespace
 
 int main() {
-    // rules :97, :99, :552: actions and open trades use the order id; closed rows name the target.
+    bool ok = first_orders();
+    ok &= cancelled_stop(true);
+    ok &= cancelled_stop(false);
+    // Actions and open lots keep the order id. Report rows name the target.
     const bool blank = check({"Up", true, "", false, "Close entry(s) order Up"});
     const bool commented = check({"Down", false, "turn around", false, "Close entry(s) order Down"});
     const bool two_sites = check({"Up", true, "", true, "Close entry(s) order Up"});
@@ -244,7 +408,7 @@ int main() {
     const Case named{"L", true, "", false, "Close entry(s) order L"};
     const Case empty{"L", true, "", false, position, ""};
     const Case all{"L", true, "", false, position, nullptr};
-    bool ok = blank && commented && two_sites;
+    ok &= blank && commented && two_sites;
     ok &= check(named);
     ok &= check(empty);
     ok &= check(all);

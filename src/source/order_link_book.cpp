@@ -1,10 +1,9 @@
 #include "order_link_run.hpp"
+#include "pine_host_reads.hpp"
 #include "../engine_internal.hpp"
 #include "../engine_settlement_stage.hpp"
-#include "../engine_value_invalid.hpp"
 #include "../native_execution_consumer.hpp"
 #include "../native_matching.hpp"
-#include "../report_replay.hpp"
 
 #include <orders/closes.hpp>
 #include <pineforge/order_action.hpp>
@@ -19,12 +18,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-
-namespace pineforge::order_machine {
-order_action::CommissionBasis order_ticket(const Terms&, double, double, double);
-double booked_average(EntryValue, double, std::size_t,
-    const std::function<std::pair<double, double>(std::size_t)>&, double, double);
-}
 
 namespace pineforge::source {
 namespace {
@@ -42,8 +35,8 @@ Trade reported_cut(const order_machine::Account::Closed& cut, double units, doub
     row.pnl_pct = internal::closed_trade_return_percent(row, point_value, rate);
     row.max_runup = cut.run_up;
     row.max_drawdown = std::abs(cut.drawdown);
-    row.sampled_max_runup = cut.run_up_percent;
-    row.sampled_max_drawdown = cut.drawdown_percent;
+    row.sampled_max_runup_pct = cut.run_up_percent;
+    row.sampled_max_drawdown_pct = cut.drawdown_percent;
     return row;
 }
 
@@ -63,25 +56,6 @@ void require_applied(execution::Status status, const char* part, std::uint64_t i
     }
     throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
         std::string("Could not ") + part + " fill " + std::to_string(incarnation) + ": " + name);
-}
-
-report::ReplayTrade original_trade(const Trade& row, std::uint64_t settlement,
-                                   std::uint64_t parent, std::size_t slice,
-                                   std::size_t slices, std::size_t child, double units) {
-    report::ReplayTrade marker;
-    marker.marked = true;
-    marker.settlement = settlement;
-    marker.parent = parent;
-    marker.slice = slice;
-    marker.slices = slices;
-    marker.child = child;
-    marker.transaction_qty = units;
-    marker.whole_qty = row.qty;
-    marker.whole_pnl = row.pnl;
-    marker.whole_commission = row.commission;
-    marker.whole_runup = row.max_runup;
-    marker.whole_drawdown = row.max_drawdown;
-    return marker;
 }
 
 native_order::DefinitionRef journal_definition(const native_order::WorkingRequestCore& core,
@@ -136,14 +110,15 @@ memlink_a::Accepted::Record OrderLink::Run::child_order(
     return row;
 }
 
-native_order::RequestDefinition OrderLink::Run::placement(const order_machine::Order& order,
-                                                          std::size_t ref) const {
+std::shared_ptr<native_order::RequestDefinition> OrderLink::Run::placement(
+        const order_machine::Order& order, std::size_t ref) const {
     const bool buy = order.side == order_machine::Side::Buy;
     Notes::Local text;
     const auto note = notes.read(ref, &text);
-    native_order::RequestDefinition definition;
-    definition.handle = {NativeExecutionConsumer::bound(host).request_core().identity(), order.place};
-    auto& request = definition.request;
+    auto definition = std::allocate_shared<native_order::RequestDefinition>(
+        ::pineforge::detail::Live<native_order::RequestDefinition>{});
+    definition->handle = {NativeExecutionConsumer::bound(host).request_core().identity(), order.place};
+    auto& request = definition->request;
     request.label = note.id;
     request.comment = note.comment;
     request.call_ordinal = order.place;
@@ -154,9 +129,9 @@ native_order::RequestDefinition OrderLink::Run::placement(const order_machine::O
 }
 
 void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
-    auto& consumer = NativeExecutionConsumer::bound(host);
-    if (!consumer.running()) return;
-    const auto& identity = consumer.request_core().identity();
+    // Only a row for the journal asks the run. An exit that is sent anew behind
+    // its opening has none, and the quiet bars of its script go on together.
+    if (detail::run_kind(host) != NativeLifecycleKind::Running) return;
     const auto& orders = machine.orders();
     // Calls append new turns, even if a cancellation invalidated the
     // resting prefix. Requeues during matching precede `previous`.
@@ -167,18 +142,20 @@ void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
         while (first != orders.begin() && (first - 1)->place > previous) --first;
     }
     auto& accepted = machine.accepted_orders;
-    if (accepted.retire(machine, previous, orders.end() - first, legs_looked_up == machine.book_revision()))
-        legs_looked_up = machine.book_revision();
+    if (accepted.retire(machine, previous, orders.end() - first, legs_looked_up == machine.legs_left()))
+        legs_looked_up = machine.legs_left();
 
     const auto old_parents = accepted.parents();
     for (auto it = first; it != orders.end(); ++it) {
         const auto& order = *it;
-        if (order.margin || order.close) continue;
+        // A request of the host is in the journal already.
+        if (order.margin || order.close || requested(order.terms)) continue;
+        auto& consumer = detail::run_consumer(host);
         NativeExecutionConsumer::OrderSource source{};
         auto receipt = consumer.take_order_acceptance(host, order.place, &source);
         if (!receipt) {
             source = {machine.sender(order).ref, order.steps};
-            auto kept = std::make_shared<native_order::RequestDefinition>(placement(order, source.label));
+            auto kept = placement(order, source.label);
             consumer.publish_accepted_order(host, kept);
             receipt = std::move(kept);
         }
@@ -191,39 +168,41 @@ void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
         return leg.kind != order_machine::Price::Market && std::isfinite(leg.level);
     };
     std::size_t covers = 0, old_covers = 0;
-    Pending added(order_pool);
+    std::optional<Pending> added;
     for (const auto& cover : machine.cover()) {
         if (std::none_of(cover.legs.begin(), cover.legs.end(), deferred)) continue;
         ++covers;
         const bool fresh = cover.number > previous;
         if (!fresh) ++old_covers;
-        // The journal gives the cover's ticket to its first distance, or to
-        // its first fixed price if it has none. It names a child, not a turn.
-        const bool has_distance = std::any_of(cover.legs.begin(), cover.legs.end(),
-            [&](const auto& leg) { return leg.from_opening && deferred(leg); });
+        // The first price that waits has the exit's own number, each other one a new number.
         auto available = fresh ? cover.number : order_machine::Ticket{};
-        for (auto it = fresh ? orders.begin() : first; it != orders.end(); ++it) {
-            const auto& order = *it;
-            if (order.margin || order.close || !cover.scope.includes(order.terms.lot_id)) continue;
+        const auto publish = [&](std::size_t, const order_machine::Order& order) {
+            // The exits on the lot of a request are written as it opens.
+            if (order.margin || order.close || requested(order.terms)) return;
+            auto& consumer = detail::run_consumer(host);
             const bool buy = order.side == order_machine::Side::Buy;
-            const native_order::RequestHandle parent{identity, machine.incarnation(order.place)};
+            const native_order::RequestHandle parent{consumer.request_core().identity(),
+                                                     machine.incarnation(order.place)};
             for (std::size_t i = 0; i < cover.legs.size(); ++i) {
                 const auto& leg = cover.legs[i];
                 if (!deferred(leg)) continue;
                 const ChildKey key{parent.incarnation, cover.number, i};
-                const auto ticket = available && (leg.from_opening || !has_distance)
-                    ? std::exchange(available, 0) : machine.reserve_ticket();
+                const auto ticket = available ? std::exchange(available, 0) : machine.reserve_ticket();
                 if (!ticket)
                     throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {}, "child order identity exhausted");
                 const auto child = child_order(parent, buy, cover.number, i, leg, std::nullopt, ticket);
                 const auto birth = consumer.publish_accepted_order(host,
-                    child.definition(cover.terms.key, texts.at(child.text)));
+                    child.definition(cover.terms.key.letters(), texts.at(child.text)));
                 // The journal names both kinds now. Measured on TradingView
                 // with owned scripts (2026-12-22): an exit takes its place
                 // in the queue when its lot opens.
-                added.items.push_back({key, {ticket, birth, 0}});
+                if (!added) added.emplace(order_pool);
+                added->items.push_back({key, {ticket, birth}});
             }
-        }
+        };
+        if (fresh) machine.each_order(cover.scope.id, publish);
+        else for (auto it = first; it != orders.end(); ++it)
+            if (cover.scope.includes(it->terms.lot_id)) publish(0, *it);
     }
     // Only a withdrawal can shrink the old set. Compact it in key order
     // before merging the newly published pairs into the same storage.
@@ -245,19 +224,19 @@ void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
         items.resize(kept);
     }
     accepted.published(machine.state().tail, covers);
-    if (added.empty()) return;
+    if (!added) return;
     // Publish in cover/queue/leg order above, then merge in digest order.
     // push_back doubles capacity; resize by one would copy every prefix.
-    added.items.stable_sort([](const auto& a, const auto& b) { return a.key < b.key; });
-    if (items.empty() && items.capacity() < added.size()) {
-        pending_children = std::move(added);
+    added->items.stable_sort([](const auto& a, const auto& b) { return a.key < b.key; });
+    if (items.empty() && items.capacity() < added->size()) {
+        pending_children = std::move(*added);
         return;
     }
-    auto old = items.size(), fresh = added.size();
-    for (const auto& row : added.items) items.push_back(row);
+    auto old = items.size(), fresh = added->size();
+    for (const auto& row : added->items) items.push_back(row);
     if (!old || items[old - 1].key < items[old].key) return;
     while (fresh) {
-        const auto row = added.items[fresh - 1];
+        const auto row = added->items[fresh - 1];
         while (old && row.key < items[old - 1].key) {
             items.set(old + fresh - 1, items[old - 1]);
             --old;
@@ -270,9 +249,14 @@ void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
 void OrderLink::Run::activated(const order_machine::Instruction& terms, order_machine::Ticket place,
         order_machine::Trigger trigger, double price, order_machine::Side side, order_machine::Steps steps,
         order_machine::Ticket owner) {
+    if (requested(terms)) return requests.hears->activated(terms, place, trigger, price, side, steps, owner);
     using namespace native_order;
+    // The lot sees the first best price of its trail. A start that counts to zero ticks makes it
+    // zero, even when the price at the call is better.
+    if (owner) account.observe_lot(owner, trigger.level == 0 ? 0 : price);
     // Project the same definition and cursor as a match, with all units still outstanding.
-    order_machine::Fill order{terms, side, 0, price, {}, 0, 0, owner, 0, false, false, place, steps};
+    order_machine::Fill order{terms, side, 0, price, {}, 0, 0, owner, 0, false,
+                              order_machine::Deal::None, place, steps};
     order.trigger = trigger;
     const auto match = execution_event(order, {price, terms.key, {}}, Note::Order);
     if (!match.definition) return;
@@ -282,6 +266,55 @@ void OrderLink::Run::activated(const order_machine::Instruction& terms, order_ma
     // A child can start before the machine delivers its opening and enrollment.
     if (owner && !openings.find(owner)) opening_starts.add(owner, std::move(event));
     else NativeExecutionConsumer::bound(host).publish_activation(host, std::move(event));
+}
+
+NativeCoordinate OrderLink::Run::point_of(const order_machine::Instruction& terms) const {
+    // A completed batch can still receive the opening print of the next bar.
+    NativeDecisionContext stamp{};
+    stamp.coordinate.input_interval_index = bar.index;
+    stamp.coordinate.effective_time_ms = bar.time_ms;
+    const auto* current = NativeExecutionConsumer::bound(host).current_point();
+    const auto& decision = current ? current->decision : stamp;
+    auto point = decision.coordinate;
+    point.interval_index = bar.index;
+    point.open_ms = bar.time_ms;
+    // A script's own close trades there by itself. A margin call comes from the account, and a
+    // request of the host has its turn in the round.
+    const bool at_once = terms.from == order_machine::From::ThisPoint
+        && !order_machine::is_account_call(terms) && !requested(terms);
+    if (host.scheduler_.input_is_observed_ticks()) {
+        point.effective_time_ms = std::max(point.effective_time_ms,
+                                           decision.decision_floor_ms);
+        // The closing round keeps the calculation's clock and the last print's price.
+        if (closing && point.provenance == NativePriceProvenance::Calculation && !at_once) {
+            point.provenance = NativePriceProvenance::AfterCalculationClose;
+            point.path_phase = NativePathPhase::Close;
+        }
+        return point;
+    }
+    point.effective_time_ms = bar.time_ms;
+    point.source_price_time_ms = source_time_ms;
+    point.path_phase = phase;
+    if (closing && at_once) {
+        point.path_phase = NativePathPhase::None;
+        point.provenance = NativePriceProvenance::CurrentExecution;
+    } else if (closing) {
+        point.provenance = NativePriceProvenance::AfterCalculationClose;
+        // The execution follows the calculation. The chart open
+        // labels the trade, even when the quote arrived later.
+        point.effective_time_ms = decision.coordinate.effective_time_ms;
+    } else if (phase == NativePathPhase::Open) {
+        point.provenance = NativePriceProvenance::ModeledOHLCOpen;
+    } else {
+        point.provenance = phase == NativePathPhase::Close
+            ? NativePriceProvenance::ModeledOHLCClose : NativePriceProvenance::Confirmed;
+    }
+    return point;
+}
+
+// A live fill uses the settling calculation or print's effective time.
+std::int64_t OrderLink::Run::written_at(const NativeCoordinate& point) const {
+    return host.scheduler_.input_is_observed_ticks() ? point.effective_time_ms : bar.time_ms;
 }
 
 native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
@@ -329,53 +362,15 @@ native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
     }
     event.definition = std::move(definition);
 
-    // A completed batch can still receive the opening print of the next bar.
-    NativeDecisionContext stamp{};
-    stamp.coordinate.input_interval_index = bar.index;
-    stamp.coordinate.effective_time_ms = bar.time_ms;
-    const auto& decision = current ? current->decision : stamp;
     auto& point = event.cursor.point;
-    point = decision.coordinate;
-    point.interval_index = bar.index;
-    point.open_ms = bar.time_ms;
-    event.raw_price = current && point.provenance == NativePriceProvenance::ObservedPrint
+    point = point_of(fill.terms);
+    event.raw_price = current && current->decision.coordinate.provenance == NativePriceProvenance::ObservedPrint
         ? current->price : machine.state().here;
     event.resolved_price = fill.price;
-    if (host.scheduler_.input_is_observed_ticks()) {
-        point.effective_time_ms = std::max(point.effective_time_ms,
-                                           decision.decision_floor_ms);
-        // The closing round keeps the calculation's clock and the last print's price.
-        if (closing && point.provenance == NativePriceProvenance::Calculation
-            && (order_machine::is_account_call(fill.terms)
-                || fill.terms.from == order_machine::From::NextPoint)) {
-            point.provenance = NativePriceProvenance::AfterCalculationClose;
-            point.path_phase = NativePathPhase::Close;
-        }
-    } else {
-        point.effective_time_ms = bar.time_ms;
-        point.source_price_time_ms = source_time_ms;
-        point.path_phase = phase;
-        // A margin call there comes from the account, not from a script's close.
-        if (closing && !order_machine::is_account_call(fill.terms)
-            && fill.terms.from == order_machine::From::ThisPoint) {
-            point.path_phase = NativePathPhase::None;
-            point.provenance = NativePriceProvenance::CurrentExecution;
-        } else if (closing) {
-            point.provenance = NativePriceProvenance::AfterCalculationClose;
-            // The execution follows the calculation. The chart open
-            // labels the trade, even when the quote arrived later.
-            point.effective_time_ms = decision.coordinate.effective_time_ms;
-        } else if (phase == NativePathPhase::Open) {
-            point.provenance = NativePriceProvenance::ModeledOHLCOpen;
-        } else {
-            point.provenance = phase == NativePathPhase::Close
-                ? NativePriceProvenance::ModeledOHLCClose : NativePriceProvenance::Confirmed;
-            // Fills on a move precede passed(). so_far.close still starts this stretch.
-            if (!at_point) {
-                const auto t = native_matching::t_for_price(so_far.close, destination, event.raw_price);
-                if (t && *t >= 0 && *t <= 1) event.cursor.t = *t;
-            }
-        }
+    // Fills on a move precede passed(). so_far.close still starts this stretch.
+    if (on_the_way()) {
+        const auto t = native_matching::t_for_price(so_far.close, destination, event.raw_price);
+        if (t && *t >= 0 && *t <= 1) event.cursor.t = *t;
     }
     event.remaining_before = native_order::RemainingProjectionUnits{before};
     event.remaining_after = native_order::RemainingProjectionUnits{left};
@@ -440,35 +435,29 @@ void OrderLink::label_opening(std::size_t index, std::string& entry_id) const {
 }
 
 native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::Fill& fill,
-                                                           pine::orders::Sender sender,
-                                                           bool whole_child) {
-    // Script orders have a key. The account puts its name on the lot instead.
+                                                           pine::orders::Sender sender) {
     const Note margin{Note::MarginCall, {}, order_machine::margin_call_comment};
     Notes::Local text;
     const auto note = fill.margin ? margin : notes.read(sender.ref, &text);
-    const auto& order_id = fill.margin ? fill.terms.lot_id : fill.terms.key;
-    execution::Fill part{fill.price, order_id, std::string(note.comment)};
-    using Intent = Trade::ExitIntent;
+    // Every order has an id of its own, an account's close too. The request, a new lot and
+    // the trade rows show it. Only a script's close and a margin call name their rows otherwise.
+    execution::Fill part{fill.price, fill.terms.lot_id, std::string(note.comment)};
 
-    // The request and any new lot keep the order id. Only trade rows use labels.
-    PineStrategyHost::NativeSettlementStage stage;
-    stage.exit_id = note.id;
-    std::string exit_id;
+    std::string_view exit_id = part.id;
+    std::string named;
     const auto intent = note.label_trade([&](std::string name) {
-        exit_id = std::move(name);
-        stage.exit_id = exit_id;
+        named = std::move(name);
+        exit_id = named;
     });
     switch (note.kind) {
     case Note::Exit:
         part.comment = texts.at(sender.text);
         break;
     case Note::MarginCall:
-        stage.exit_id = pine::orders::close_all_id;
+        exit_id = pine::orders::close_all_id;
         part.close_cause = execution::CloseCause::Liquidation;
         break;
     case Note::Limit:
-        stage.exit_id = note.comment; // Every risk close shows its reason as the exit id; daily loss and drawdown use the same reason text as the Pine route.
-        part.id = fill.opened ? std::string(note.comment) : std::string{}; // A new lot takes the reason.
         part.close_cause = note.reason == RiskReason::FillsPerDay
             ? execution::CloseCause::FillCap : execution::CloseCause::RiskLimit;
         break;
@@ -495,11 +484,21 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
         return event;
     }
     part.incarnation = event.definition ? event.handle().incarnation : last_opening + 1;
-    // A live fill uses the settling calculation or print's effective time.
-    const auto& point = event.cursor.point;
-    const auto time = host.scheduler_.input_is_observed_ticks()
-        ? point.effective_time_ms : bar.time_ms;
-    const execution::PhysicalExecutionContext context{time, bar.index, std::nullopt, rate};
+    const auto result = write_rows(fill, {part, exit_id, intent, note.kind == Note::Exit,
+                                          written_at(event.cursor.point)});
+    event.closed_units = result.closed_units;
+    event.current_ticket = result.current_ticket;
+    if (result.opened_lot_incarnation) {
+        event.opened_units = result.opened_units;
+        event.opened_lot_incarnation = result.opened_lot_incarnation;
+    }
+    event.cycle_after = host.position_cycle_seq_;
+    return event;
+}
+
+execution::Result OrderLink::Run::write_rows(const order_machine::Fill& fill, const Words& words) {
+    const auto& part = words.part;
+    const execution::PhysicalExecutionContext context{words.time, bar.index, std::nullopt, rate};
 
     using order_machine::book_units;
     using order_machine::Steps;
@@ -508,316 +507,122 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     if (entry_lots.size() != host.pyramid_entries_.size())
         require_applied(Status::InvalidBook, action, part.incarnation);
 
-    // A round can already have traded past this fill. Spend this fill alone,
-    // in the order in which its rows belong in the trade list.
+    // A round can already have traded past this fill. The account has spent every fill of it on
+    // its lots, and this list loses what the cuts of this one took. They stand in front: on
+    // lots of the other side, until the units of the fill are used up. The rest opens a lot.
+    PineStrategyHost::NativeSettlementStage stage;
+    stage.exit_id = words.exit_id;
     stage.fx = rate;
     stage.was_long = host.position_side_ == PositionSide::LONG;
     stage.incoming = fill.side == order_machine::Side::Buy ? PositionSide::LONG : PositionSide::SHORT;
     if (!fill.steps) require_applied(Status::InvalidQuantity, action, part.incarnation);
-    const double whole = event.filled_working;
-    // A close by id ends the machine's lots. FIFO spends the order on this
-    // list's own lots, oldest first: beside a lot below zero the list can end
-    // and open other lots than the machine.
-    const bool by_id = whole_child || settings.close_by_id;
-    stage.closes = by_id ? !fill.taken.empty()
-                         : !entry_lots.empty() && host.position_side_ != stage.incoming;
-    if (stage.closes) {
-        // How many lots the fill ends, the last one perhaps in part.
-        std::size_t cuts = fill.taken.size();
-        if (!by_id) {
-            cuts = 0;
-            for (Steps rest = fill.steps; rest && cuts < entry_lots.size(); ++cuts)
-                rest = order_machine::difference(rest, std::min(entry_lots[cuts].steps, rest));
-        }
-        stage.prepare(host, entry_lots.size(), cuts);
-        count_work(&order_action::TradeWork::listed, entry_lots.size());
-        for (std::size_t i = 0; i < entry_lots.size(); ++i)
-            stage.survivors.push_back(pineforge::detail::StagedLot::capture(i, host.pyramid_entries_[i]));
-    } else {
-        // A fill that only opens leaves every lot in place, with the fees paid on them.
-        stage.prepare(host, 0, 0);
-        stage.prefix.count = entry_lots.size();
-        stage.prefix.fees = host.open_entry_fee_total_;
+    const double whole = book_units(fill.steps, market.step);
+    Steps opened = fill.steps;
+    std::size_t cuts = 0;
+    for (; opened && cuts < rows.size(); ++cuts) {
+        const auto cut = rows[cuts];
+        if (cut.side == fill.side) break;
+        opened = order_machine::difference(opened, cut.units());
     }
+    stage.closes = cuts > 0;
+    stage.prepare(host, cuts);
 
-    // The ticket and its shares use the sizes booked on this fill.
-    stage.ticket = order_action::commission_basis(host.execution_ticket(part, whole, rate), whole);
-    Steps due = fill.steps;
-    const bool priced = !whole_child && (event.definition || !rows.empty());
-    const auto take = [&](std::size_t i, Steps count) {
-        auto& lot = entry_lots[i];
-        if (!count || count > lot.steps || count > due)
-            require_applied(Status::InvalidQuantity, action, part.incarnation);
-        if (lot.opening != host.pyramid_entries_[i].entry_incarnation)
+    // The fee that the account has booked for this fill. A lot that it opens bears its share.
+    stage.ticket = account.fee_for(fill.price, fill.steps, rate);
+    // Lend the numbers of the cuts to the settlement stage until it has
+    // emitted this fill's trade rows.
+    using Slice = PineStrategyHost::NativeSettlementStage::Slice;
+    Slice single{};
+    std::vector<Slice, ::pineforge::detail::Live<Slice>> multiple(cuts > 1 ? cuts : 0);
+    stage.close_slices = multiple.empty() ? &single : multiple.data();
+    stage.close_slice_count = cuts;
+    // Give the host the rows and what is left of their lots together. Its ordinary
+    // quantity walk would split the same order a second time in units.
+    std::size_t at = 0; // A cut mostly takes the lot behind the last one.
+    for (std::size_t i = 0; i < cuts; ++i, ++at) {
+        const auto cut = rows[i];
+        if (at == entry_lots.size() || entry_lots[at].ticket != cut.lot)
+            at = list_index(cut.lot).value_or(entry_lots.size());
+        if (at == entry_lots.size() || entry_lots[at].opening != host.pyramid_entries_[at].entry_incarnation)
             require_applied(Status::InvalidBook, action, part.incarnation);
-        if (priced) {
-            // The account spent the same order on the same lots.
-            const auto next = stage.closing_indices.size();
-            const auto cut = next < rows.size() ? rows[next] : Cuts::Row{};
-            if (cut.lot != lot.ticket || cut.units() != count)
-                require_applied(Status::InvalidBook, action, part.incarnation);
-        }
+        auto& lot = entry_lots[at];
+        const Steps count = cut.units();
+        if (count > lot.steps) require_applied(Status::InvalidQuantity, action, part.incarnation);
         lot.steps = order_machine::difference(lot.steps, count);
-        due = order_machine::difference(due, count);
-        stage.closing_indices.push_back(i);
+        stage.closing_indices.push_back(at);
         stage.closing_quantities.push_back(count == fill.steps ? whole : book_units(count, market.step));
+        auto left = pineforge::detail::StagedLot::capture(at, host.pyramid_entries_[at]);
+        left.reduce(book_units(lot.steps, market.step));
+        stage.cut_lots.push_back(left);
         if (lot.steps) {
-            stage.survivors[i].reduce(book_units(lot.steps, market.step));
+            ++stage.rests;
             account.read_to(0); // The entry's results follow its units.
         }
-    };
-    // Account for closed lots before marking the remaining position.
-    if (by_id) {
-        for (const auto& taken : fill.taken) {
-            const auto index = list_index(taken.lot);
-            if (!index) require_applied(Status::InvalidBook, action, part.incarnation);
-            take(*index, taken.steps);
-        }
-        if (due != fill.opened) require_applied(Status::InvalidBook, action, part.incarnation);
-    } else if (stage.closes) {
-        for (std::size_t i = 0; i < entry_lots.size() && due; ++i)
-            take(i, std::min(entry_lots[i].steps, due));
+        stage.close_slices[i] = {reported_cut(cut, stage.closing_quantities[i], settings.point_value, rate),
+                                 {cut.booked, cut.open_fees}};
     }
-    const Steps opened = due;
+    stage.order_cuts();
+    stage.untouched = entry_lots.size() - cuts;
     stage.opening = opened == fill.steps ? whole : book_units(opened, market.step);
     stage.closed = opened ? book_units(order_machine::difference(fill.steps, opened), market.step) : whole;
 
-    // The account has already priced these cuts. Lend their numbers to
-    // the settlement stage until it has emitted this fill's trade rows.
-    Trade single{};
-    std::vector<Trade> multiple;
-    if (!whole_child && !rows.empty() && stage.closes) {
-        stage.close_slice_count = stage.closing_indices.size();
-        if (stage.close_slice_count > 1) multiple.resize(stage.close_slice_count);
-        stage.close_slices = multiple.empty() ? &single : multiple.data();
-        for (std::size_t i = 0; i < stage.close_slice_count; ++i)
-            stage.close_slices[i] = reported_cut(rows[i], stage.closing_quantities[i], settings.point_value, rate);
-    }
-
-    // Give the host the rows and the surviving lots together. Its ordinary
-    // quantity walk would split the same order a second time in units.
-    // Only a cut makes the sums of the list anew: they have to stay
-    // additions in the order of the list.
-    ListSum sum;
-    if (stage.closes) {
-        std::size_t survivors = 0;
-        for (std::size_t i = 0; i < entry_lots.size(); ++i) {
-            if (!entry_lots[i].steps) continue;
-            const auto& kept = stage.survivors[i];
-            sum.add(entry_lots[i].steps, kept.price, kept.qty);
-            if (survivors != i) stage.survivors[survivors] = kept;
-            ++survivors;
-        }
-        stage.survivors.resize(survivors);
-    } else if (list_sum) {
-        sum = *list_sum;
-    } else {
-        count_work(&order_action::TradeWork::listed, entry_lots.size());
-        for (std::size_t i = 0; i < entry_lots.size(); ++i)
-            sum.add(entry_lots[i].steps, host.pyramid_entries_[i].price, host.pyramid_entries_[i].qty);
-    }
-    const Steps total = opened + sum.steps;
-    stage.after_qty = total == opened ? stage.opening : book_units(total, market.step);
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    if (opened)
-        stage.ticket.amount = internal::fixture_execution_value("fee.opening", stage.ticket.amount);
-#endif
-    stage.after_price = order_machine::booked_average(sum.value, stage.after_qty, 0, {}, part.price, stage.opening);
+    // The script reads the position as the account has it behind this fill: in the units
+    // that its money takes, at its average price. The lots keep their sizes. A fill that
+    // opens leaves lots of its own side only, any other one of the other side. Adding zero
+    // clears a minus sign.
+    const auto position = positions.front();
+    const auto side = opened ? fill.side : order_machine::other_side(fill.side);
+    stage.after_qty = order_machine::along(side, position.units) + 0.0;
+    stage.after_price = position.average + 0.0;
+    stage.after_fees = position.fees;
 
     stage.phase = PineStrategyHost::NativeSettlementStage::Phase::Ready;
     stage.status = Status::Applied;
-    stage.exit_from_bracket = note.kind == Note::Exit;
-    stage.exit_intent = intent;
+    stage.exit_from_bracket = words.from_exit;
+    stage.exit_intent = words.intent;
     // Settlement presents rows to the stream before returning to the desk.
     stage.label_entry = [this](std::size_t index, std::string& id) { label_opening(index, id); };
-    const auto result = host.settle_source_staged_execution(stage, part, {}, context);
+    const auto cycle = host.position_cycle_seq_;
+    const auto result = stage.commit_staged(host, part, context);
     require_applied(result.status, action, part.incarnation);
     if (fill_bar_opens.emplace(bar.index, bar.time_ms)) {
         fill_bar_digest.i(bar.index);
         fill_bar_digest.i(bar.time_ms);
     }
-    event.closed_units = result.closed_units;
-    event.current_ticket = result.current_ticket;
     closed += result.closed_trade_count;
-    if (intent != Intent::Unspecified && result.closed_trade_count) {
+    if (words.intent != Trade::ExitIntent::Unspecified && result.closed_trade_count) {
         exit_intent_digest.u(result.first_trade_index);
         exit_intent_digest.u(result.closed_trade_count);
-        exit_intent_digest.u(static_cast<std::uint8_t>(intent));
+        exit_intent_digest.u(static_cast<std::uint8_t>(words.intent));
     }
-    if (stage.closes)
-        entry_lots.erase(std::remove_if(entry_lots.begin(), entry_lots.end(), [&](const ListedLot& lot) {
-            if (!lot.steps) spent(lot.ticket, Book::List);
-            return !lot.steps;
-        }), entry_lots.end());
+    std::vector<order_machine::Ticket> gone; // for the requests that name them
+    if (stage.closes) {
+        // Only lots that this fill has cut can be gone.
+        const auto from = entry_lots.begin() + static_cast<std::ptrdiff_t>(stage.cut_lots[0].index);
+        const auto to = entry_lots.begin() + static_cast<std::ptrdiff_t>(stage.cut_lots[cuts - 1].index + 1);
+        entry_lots.erase(std::remove_if(from, to, [&](const ListedLot& lot) {
+            if (lot.steps) return false;
+            spent(lot.ticket, Book::List);
+            if (requests.in_turn) gone.push_back(lot.opening);
+            return true;
+        }), to);
+    }
     for (const auto& taken : fill.taken)
         if (!taken.remaining) spent(taken.lot, Book::Machine);
     std::uint64_t place = 0;
     if (opened) {
-        event.opened_units = result.opened_units;
-        event.opened_lot_incarnation = result.opened_lot_incarnation;
         place = entry_lots.empty() ? 1 : entry_lots.back().place + 1;
         entry_lots.push_back({fill.place, part.incarnation, opened, place});
-        sum.add(opened, part.price, stage.opening);
     }
-    list_sum = sum;
     last_opening = part.incarnation;
     // The machine and the list need not both open a lot. Either names it by the order.
     if (place || fill.opened) openings.set(fill.place, {last_opening, place, fill.opened != 0});
-    event.cycle_after = host.position_cycle_seq_;
+    if (!gone.empty()) requests.link->lost_openings(gone, part.incarnation);
+    // The report's buying and holding starts at the run's first opening.
+    if (cycle != 1 && host.position_cycle_seq_ == 1)
+        host.record_first_fill(host.pyramid_entries_.back().price, rate);
     host.count_broker_fill();
-    return event;
-}
-
-bool OrderLink::Run::book_children() {
-    using order_machine::book_units;
-    using order_machine::Steps;
-    const auto count = children.size();
-    const auto& lots = host.pyramid_entries_;
-    if (count < 2 || count != entry_lots.size() || count != lots.size())
-        return false;
-
-    // A prior FIFO close can leave the machine and the account holding
-    // different lots. Match all the children before spending any of them.
-    struct Opening {
-        Steps left = 0;
-        std::size_t turn = 0;
-        ClosedLotExcursion excursion;
-    };
-    order_machine::storage::Rows<Opening> originals(settlement_pool);
-    originals.resize(count);
-    order_machine::storage::Rows<std::size_t> order(settlement_pool);
-    order.reserve(count);
-    for (const auto& child : children) {
-        const auto& taken = child.taken.front();
-        const auto index = list_index(taken.lot);
-        if (!index) return false;
-        const auto& lot = entry_lots[*index];
-        if (lots[*index].entry_incarnation != lot.opening
-            || lot.steps != child.steps || taken.steps != child.steps
-            || lots[*index].qty != book_units(lot.steps, market.step)
-            || originals[*index].left)
-            return false;
-        originals.set(*index, {lot.steps, order.size(), {}});
-        order.push_back(*index);
-    }
-
-    const bool reordered = !std::is_sorted(order.begin(), order.end());
-    struct Slice {
-        std::size_t lot, child;
-        Steps steps;
-    };
-    order_machine::storage::Rows<Slice> slices(settlement_pool);
-    slices.reserve(child_rows);
-
-    // Identify the lots closed by this fill.
-    for (std::size_t i = 0; i < count; ++i) {
-        const auto child = order[i];
-        Steps wanted = children[i].steps;
-        while (wanted > 0) {
-            if (slices.size() == child_rows) return false;
-            const auto& cut = rows[slices.size()];
-            const auto lot = list_index(cut.lot).value();
-            auto original = originals[lot];
-            const Steps taken = std::abs(cut.steps);
-            if (taken <= 0 || taken != std::min(original.left, wanted))
-                return false;
-            original.left -= taken;
-            slices.push_back({lot, child, taken});
-            original.excursion.favorable += cut.run_up;
-            original.excursion.adverse += std::abs(cut.drawdown);
-            originals.set(lot, original);
-            wanted -= taken;
-        }
-    }
-    if (slices.size() != child_rows) return false;
-    const bool fifo = std::any_of(slices.begin(), slices.end(),
-        [](const Slice& slice) { return slice.lot != slice.child; });
-
-    // Only replay needs the original transactions. The account's cuts
-    // already say which lot each child closed.
-    auto* replay = host.report_replay_state();
-    TradeLedger whole(std::size_t{0});
-    whole.set_scratch_directory(host.report_scratch_directory());
-    const execution::PhysicalExecutionContext context{bar.time_ms, bar.index, std::nullopt, rate};
-    for (std::size_t i = 0; replay && fifo && i < count; ++i) {
-        const auto& original = originals[i];
-        const auto& lot = lots[i];
-        const auto& child = children[original.turn];
-        const auto exit_fee = order_machine::order_ticket(terms, rate, child.price, lot.qty).amount;
-        auto row = host.build_close_trade_with_costs(lot, lot.qty, child.price,
-            child.side == order_machine::Side::Sell, host.open_entry_commission(lot),
-            exit_fee, context, &original.excursion, false);
-        label_opening(i, row.entry_id);
-        whole.push_back(std::move(row));
-    }
-
-    // Reserve counter space for the whole group before publishing the first child.
-    if (fifo) {
-        std::int64_t wins = host.win_trades_count_, losses = host.loss_trades_count_;
-        std::int64_t evens = host.eventrades_count_;
-        for (std::size_t i = 0; i < slices.size(); ++i) {
-            const auto cut = rows[i];
-            const auto slice = slices[i];
-            const auto row = reported_cut(cut, book_units(slice.steps, market.step), settings.point_value, rate);
-            if (!(row.qty > 0)) {
-                for (const auto& opening : originals) {
-                    const auto child = children[opening.turn];
-                    settle(child, child.label, true);
-                }
-                throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                              "invalid amended trade quantity");
-            }
-            if (row.pnl > 0) ++wins;
-            else if (row.pnl < 0) ++losses;
-            else ++evens;
-        }
-        if (std::max({wins, losses, evens}) > std::numeric_limits<int>::max())
-            throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
-                                             "closed trade counter exhausted");
-    }
-
-    const auto first = host.closed_trade_count();
-    for (std::size_t i = 0; i < count; ++i) {
-        const auto& child = children[i];
-        const auto start = host.closed_trade_count();
-        auto event = settle(child, child.label);
-        for (auto j = start; j < host.closed_trade_count(); ++j) rows.pop_front();
-
-        // Each fill owns exactly the rows it appended. Its callback records
-        // their phase, including every slice produced by a split.
-        event.first_trade_index = start;
-        event.closed_trade_count = host.closed_trade_count() - start;
-        if (i + 1 == count && replay && reordered) {
-            const auto settlement = replay->recut_tail(first, count);
-            // The previous child advanced the journal. No driver point
-            // separates these fills. The broker count is a different clock.
-            const auto& consumer = NativeExecutionConsumer::bound(host);
-            const auto parent = event.definition ? consumer.request_core().last_ordinal() + 1
-                                                 : host.broker_fill_event_seq_;
-            for (std::size_t j = 0; j < slices.size(); ++j) {
-                const auto& slice = slices[j];
-                const auto original = fifo ? whole.numeric_at(slice.lot) : host.trades_.numeric_at(first + j);
-                double units, child_fee = 0;
-                if (fifo) {
-                    const auto transaction = whole.numeric_at(slice.child);
-                    units = transaction.qty;
-                    child_fee = transaction.exit_commission;
-                } else {
-                    units = book_units(slice.steps, market.step);
-                }
-                auto marker = original_trade(original, settlement + slice.lot, parent, j,
-                                             slices.size(), slice.child, units);
-                marker.fifo = fifo;
-                // A disabled fee has no operands. An enabled fee can round to zero.
-                if (fifo && terms.fee != 0.0)
-                    marker.exit_fees = report::ReplayTrade::ExitFees{
-                        original.exit_commission, child_fee};
-                replay->replace(first + j, marker);
-            }
-        }
-        publish(std::move(event), child);
-    }
-    return true;
+    return result;
 }
 
 } // namespace pineforge::source

@@ -211,7 +211,7 @@ public:
             strategy_entry(id, is_long, kNaN, kNaN, qty, id, "", 0, -1);
         };
         const auto close_all = [&](const char* comment) {
-            strategy_close("", comment, kNaN, kNaN, false);
+            strategy_close_all(comment);
         };
         if (open_bar && position == 0.0) entry("H", dow != 6, q60);
         if (act_bar && position != 0.0) {
@@ -288,7 +288,7 @@ public:
             }
         }
         if (live && hm == 660 && signed_position_size() != 0.0)
-            strategy_close("", "", kNaN, kNaN, false);
+            strategy_close_all();
     }
 };
 

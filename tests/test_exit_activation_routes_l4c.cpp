@@ -3,15 +3,12 @@
 #define signed_position_size live_position_size
 #include "oracle_fixture_config_shim.hpp"
 
-#include <pineforge/compat/pine/exit_activation.hpp>
-
 #include <cmath>
 #include <cstdio>
 #include <limits>
 #include <vector>
 
 using namespace pineforge;
-using namespace pineforge::compat::pine;
 
 namespace {
 int checks = 0;

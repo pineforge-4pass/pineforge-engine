@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_index_keys_come_and_go)
+pineforge_add_unit_test(test_index_keys_come_and_go)

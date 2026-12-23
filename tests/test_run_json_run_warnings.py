@@ -342,6 +342,8 @@ def test_strategy_docker_report_keeps_optional_warnings(tmp_path, monkeypatch, p
     expected = {
         "trades": [], "net_profit": 12.5, "input_bars_processed": 5,
         "trace": [], "trace_names": [], "broker_state_hash": [], "equity_curve_time_ms": [],
+        # This report names no capital and no largest win or loss in percent.
+        "initial_capital": None, "largest_win_pct": None, "largest_loss_pct": None,
     }
     if payload is CANONICAL:
         expected["diagnostics"] = {"warnings": [WARNING]}
@@ -437,3 +439,56 @@ def test_native_strategy_wrapper_binds_and_reads_warnings(tmp_path, monkeypatch)
     assert result["trades"] == []
     assert strategy.lib.strategy_get_run_warnings.argtypes == [ctypes.c_void_p]
     assert strategy.lib.strategy_get_run_warnings.restype is ctypes.c_char_p
+
+
+def test_native_engine_reports_hours_that_name_no_days(tmp_path):
+    # This strategy is linked with the engine, so the engine raises the warning.
+    hours = "1900-0745,0830-1320"
+    syminfo = tmp_path / "syminfo.json"
+    syminfo.write_text(json.dumps({"timezone": "UTC", "session": hours}), encoding="utf-8")
+    with contextlib.redirect_stdout(io.StringIO()) as stdout:
+        status = run_json.main([
+            "--so", os.environ["PF_OWN_FEEDS_SO"],
+            "--ohlcv", str(csv_file(tmp_path, step=3_600_000)),
+            "--input-tf", "60", "--script-tf", "60", "--syminfo", str(syminfo),
+        ])
+    assert status == 0, stdout.getvalue()
+    assert json.loads(stdout.getvalue())["diagnostics"].get("warnings") == [
+        {"args": {"session": hours}, "code": "session_days_not_named"}]
+
+
+def test_native_engine_reports_bars_outside_named_hours(tmp_path):
+    # The five hourly bars open from 00:00 through 04:00 UTC, on both sides of these hours.
+    hours = "0100-0400"
+    syminfo = tmp_path / "syminfo.json"
+    syminfo.write_text(json.dumps({"timezone": "UTC", "session": hours}), encoding="utf-8")
+    with contextlib.redirect_stdout(io.StringIO()) as stdout:
+        status = run_json.main([
+            "--so", os.environ["PF_OWN_FEEDS_SO"],
+            "--ohlcv", str(csv_file(tmp_path, step=3_600_000)),
+            "--input-tf", "60", "--script-tf", "60", "--syminfo", str(syminfo),
+        ])
+    assert status == 0, stdout.getvalue()
+    assert json.loads(stdout.getvalue())["diagnostics"].get("warnings") == [
+        {"args": {"session": hours}, "code": "bars_outside_named_hours"}]
+
+
+@pytest.mark.parametrize("facts", [{}, {"mincontract": 1}], ids=["missing", "whole-unit"])
+def test_native_engine_reports_missing_quantity_step(tmp_path, facts):
+    # The strategy declares percent of equity even when the entry supplies its own units.
+    syminfo = tmp_path / "syminfo.json"
+    syminfo.write_text(json.dumps(facts), encoding="utf-8")
+    with contextlib.redirect_stdout(io.StringIO()) as stdout:
+        status = run_json.main([
+            "--so", os.environ["PINEFORGE_ENTRY_PERCENT_LIBRARY"],
+            "--ohlcv", str(csv_file(tmp_path, step=3_600_000)),
+            "--input-tf", "60", "--script-tf", "60", "--syminfo", str(syminfo),
+            "--inputs", json.dumps({"Quantity": "2"}),
+        ])
+    assert status == 0, stdout.getvalue()
+    diagnostics = json.loads(stdout.getvalue())["diagnostics"]
+    if "mincontract" in facts:
+        assert "warnings" not in diagnostics
+    else:
+        assert diagnostics.get("warnings") == [
+            {"args": {"default_qty_type": "percent_of_equity"}, "code": "quantity_step_missing"}]

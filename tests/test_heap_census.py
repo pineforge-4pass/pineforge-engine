@@ -74,7 +74,7 @@ class CensusEvidence(unittest.TestCase):
                 "CancelledEvent", "NotWorkingEvent", "InvalidHandleEvent", "NoEffectEvent",
                 "MatchRejectedEvent", "ExecutionAppliedEvent", "CloseBoundEvent", "ActivatedEvent",
                 "ReservationReducedEvent", "DeferredGroupAdjustmentEvent", "QuantityBoundEvent",
-                "ArmedEvent", "TermsResolvedEvent", "MarginCallReceipt", "NativeRiskEvent")) + ">"
+                "ArmedEvent", "TermsResolvedEvent", "MarginCallEvent", "NativeRiskEvent")) + ">"
         frames = (
             ("L19a", "pineforge::native_order_v9::WorkingRequestCore::index_committed("
              + command_event + " const&) (src/native_order.cpp:1206)"),

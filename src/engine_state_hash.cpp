@@ -2,12 +2,12 @@
 // hash_host_extension; the source adapter's fold is the PineStrategyHost
 // override in src/source/pine_state_hash.cpp.
 #include "engine_internal.hpp"
-#include "broker_state_hash_internal.hpp"
 #include "native_execution_consumer.hpp"
 
 #include <pineforge/query_refusal.hpp>
 
 #include <cmath>
+#include <cstring>
 
 namespace pineforge {
 
@@ -75,7 +75,7 @@ uint64_t BacktestEngine::broker_state_hash_projection() const {
 uint64_t BacktestEngine::broker_state_hash_from_execution_hash(
         std::uint64_t execution_hash) const {
     BrokerStateHashSink f;
-    f.s("pineforge-broker-state/v21");
+    f.s("pineforge-broker-state/v22");
     f.u(execution_hash);
 
     // --- Position core ---
@@ -88,51 +88,36 @@ uint64_t BacktestEngine::broker_state_hash_from_execution_hash(
     f.i(position_cycle_seq_);
     f.i(next_position_cycle_seq_);
 
-    f.b(opening_obligations_.pending());
-    if (const auto& receipt = opening_obligations_.peek()) {
-        const auto& owner = receipt->owner();
-        f.i(owner.positionCycle);
-        f.u(owner.producerFill);
-        f.u(owner.orderIncarnation);
-        f.i(owner.barIndex);
-        f.i(owner.timestamp);
-        f.i(static_cast<int64_t>(receipt->decision()));
-        f.b(receipt->requires_adverse_pass());
-        f.d(receipt->raw_fill_base());
-    }
-
     // --- Physical lots ---
     f.u(pyramid_entries_.size());
+    double open_fees = 0.0;
     for (const auto& e : pyramid_entries_) {
+        open_fees += open_entry_commission(e);
         f.d(e.price); f.i(e.time); f.d(e.qty); f.s(e.entry_id);
         f.i(static_cast<int64_t>(e.entry_bar_index));
         f.s(e.entry_comment);
         f.d(e.max_runup); f.d(e.max_drawdown);
         f.b(e.skip_entry_bar_high); f.b(e.skip_entry_bar_low);
-        f.commission({e.entry_commission_account, e.entry_commission_count}, e.qty);
+        f.commission({e.entry_commission_paid, e.entry_commission_count}, e.qty);
         f.u(e.entry_incarnation);
-        // The lot's sampled extremes (PyramidEntry::sampled_max_runup), folded
+        // The lot's sampled extremes (PyramidEntry::sampled_max_runup_pct), folded
         // only where they differ from the carried pair: every lot whose carried
         // pair no host re-expressed folds exactly as before.
         const bool sampled_runup_differs =
-            !std::isnan(e.sampled_max_runup) && e.sampled_max_runup != e.max_runup;
+            !std::isnan(e.sampled_max_runup_pct) && e.sampled_max_runup_pct != e.max_runup;
         const bool sampled_drawdown_differs =
-            !std::isnan(e.sampled_max_drawdown) && e.sampled_max_drawdown != e.max_drawdown;
+            !std::isnan(e.sampled_max_drawdown_pct) && e.sampled_max_drawdown_pct != e.max_drawdown;
         if (sampled_runup_differs || sampled_drawdown_differs) {
-            f.d(sampled_runup_differs ? e.sampled_max_runup : e.max_runup);
-            f.d(sampled_drawdown_differs ? e.sampled_max_drawdown : e.max_drawdown);
+            f.d(sampled_runup_differs ? e.sampled_max_runup_pct : e.max_runup);
+            f.d(sampled_drawdown_differs ? e.sampled_max_drawdown_pct : e.max_drawdown);
         }
+        if (e.uncounted != 0.0) { f.s("lot-uncounted/v1"); f.d(e.uncounted); }
     }
-
-    // The trade excursion input is separate from the best on each exit.
-    f.d(fold_exit_trail_peak_);
-
-    f.b(position_close_obligation_.pending());
-    if (const auto& request = position_close_obligation_.peek()) {
-        f.u(request->action_id);
-        f.i(request->position_cycle);
-        f.i(request->after_bar);
-        f.s(request->comment);
+    // The sum in the losses has had other additions than these lots, so its last bits
+    // can differ from theirs.
+    if (losses_hold_open_fees()
+        && std::memcmp(&open_fees, &open_entry_fee_total_, sizeof open_fees) != 0) {
+        f.s("open-fee-sum/v1"); f.d(open_entry_fee_total_);
     }
 
     f.d(net_profit_sum_);
@@ -144,8 +129,6 @@ uint64_t BacktestEngine::broker_state_hash_from_execution_hash(
     f.u(next_order_incarnation_);
     f.u(broker_fill_event_seq_);
 
-    f.b(account_currency_fx_broker_epoch_initialized_);
-    f.u(static_cast<uint64_t>(account_currency_fx_broker_epoch_));
     f.d(account_currency_fx_broker_rate_);
     if (account_fx_identity_) { // These host inputs were not folded with the active rates.
         f.s("account-fx:identity"); f.d(account_currency_fx_);

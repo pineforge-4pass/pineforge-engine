@@ -149,7 +149,7 @@ public:
 // per case name, for one timeframe.
 void read_changes(const Feed& feed, const char* tf, std::vector<std::string>& first_miss,
                   const std::vector<std::string>& cases) {
-    const TimeframeAggregator aggregator(tf, "15", kZone, kSession);
+    const TimeframeAggregator aggregator(tf, "15", kZone, kSession, pineforge::native_calendar::as_written);
     for (std::size_t i = 1; i < feed.bars.size(); ++i) {
         bool expected = false;
         if (tf[0] == 'D') expected = feed.trading_day[i] != feed.trading_day[i - 1];
@@ -202,7 +202,7 @@ int main() {
                            taipei_ms(days_from_civil(2025, 6, 3), 15, 0)});
         ChartPartition chart;
         const pineforge::NativeDayPartitionScope partition(&chart.prepare(bars));
-        TimeframeAggregator aggregator("D", "15", kZone, kSession);
+        TimeframeAggregator aggregator("D", "15", kZone, kSession, pineforge::native_calendar::as_written);
         std::vector<int> sizes;
         for (std::size_t i = 0; i < bars.size(); ++i) {
             std::optional<std::int64_t> next;

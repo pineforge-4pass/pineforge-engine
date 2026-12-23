@@ -8,23 +8,11 @@
 namespace {
 using namespace pineforge::order_machine;
 
-struct ScriptMoney final : Money {
-    Account account;
-
-    explicit ScriptMoney(const Market& market) : account(market, {64}) {}
-    Allowed asked(const Asked& call) override { return account.asked(call); }
-    Due booked(const Booked& lot, Steps waiting) override { return account.booked(lot, waiting); }
-    Due look(double price, Steps waiting) override { return account.look(price, waiting); }
-    std::string margin_call_id(Ticket number) const override {
-        return "Margin call " + std::to_string(number);
-    }
-};
-
 bool call_number(bool cancel) {
     const char* name = cancel ? "cancel before issue" : "keep until issue";
     Market market{1, 1};
-    ScriptMoney money(market);
-    pine::orders::Desk machine(market, order_words::lot_rank, &money);
+    Account money(market, Terms{64});
+    pine::orders::Desk machine(market, &money);
     machine.jump(10);
     machine.start();
     machine.order({"held", "held"}, Side::Sell, 5);
@@ -60,7 +48,7 @@ bool call_number(bool cancel) {
                       << (fills.empty() ? 0 : fills.front().place) << '\n';
             return false;
         }
-        if (fills.front().terms.lot_id == money.margin_call_id(0)
+        if (fills.front().terms.lot_id == "Margin call 0"
             && machine.state().margin_calls == 1) return true;
         std::cerr << name << " FAIL: expected 'Margin call 0', count 1; got '"
                   << fills.front().terms.lot_id << "', count " << machine.state().margin_calls << '\n';
@@ -81,7 +69,7 @@ bool call_number(bool cancel) {
     }
     const auto& id = orders.front().terms.lot_id;
     const auto count = machine.state().margin_calls;
-    if (id == money.margin_call_id(1) && count == 2 && before_look == 1) return true;
+    if (id == "Margin call 1" && count == 2 && before_look == 1) return true;
     std::cerr << name << " FAIL: expected count 1 before look, then 'Margin call 1', count 2; got count "
               << before_look << ", then '" << id << "', count " << count << '\n';
     return false;

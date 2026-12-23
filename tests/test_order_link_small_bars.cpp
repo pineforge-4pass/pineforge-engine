@@ -218,6 +218,45 @@ void limits_from_small_close() {
     check("other limit on the way down", 68, lots[2].entry_price);
 }
 
+// The rule is recorded on TradingView; the prices here are our own. A close that trades at once
+// and a limit, both sent at a small close, trade at the next small open, the close first. The
+// limit is the older order, and its price lies between that close and that open.
+void close_beside_limit() {
+    Strategy s;
+    s.begin(true, true);
+    s.link.bar({100, 100, 100, 100, 86'400'000, 0, 0}, [&](const OrderLink::Piece&, bool) {
+        // The stop arms at the high. The limit fills on the way back, before the small close.
+        s.link.order("held", true, 102, 104, 1, {}, {}, 0);
+    });
+    const ChartBar day{100, 104, 96, 97, 172'800'000, 1, 1,
+                       {{100, 104, 99, 101}, {97, 98, 96, 97}}};
+    int replies = 0;
+    s.link.bar(day, [&](const OrderLink::Piece& point, bool closing) {
+        if (closing) return;
+        if (++replies == 1) {
+            check("calculation at the small close", 101, point.close);
+            check("units at the small close", 1, s.signed_position_size());
+            s.link.order("beside", true, 99, none, 1, {}, {}, 0);
+            s.link.close_all({}, true);
+        } else {
+            check("calculation at the next small open", 97, point.close);
+            check("both have traded before it", 1, s.signed_position_size());
+        }
+    });
+    s.link.end();
+    check("one calculation at the small close, one at the open", 2, replies);
+    const auto lots = s.native_open_lots(day.close);
+    check("one closed trade", 1u, s.closed_trade_count());
+    check("one lot left", 1u, lots.size());
+    if (s.closed_trade_count() != 1 || lots.size() != 1) return;
+    check("closed lot", "held", s.closed_trade(0).entry_id);
+    check("close at the next small open", 97, s.closed_trade(0).exit_price);
+    check("lot of the limit", "beside", lots[0].entry_label);
+    check("limit at the next small open", 97, lots[0].entry_price);
+    // With the limit first, two units would have been held for a moment.
+    check("largest position", 1, s.max_contracts_held_all());
+}
+
 // Recorded: f-st-4, f-st-8. Every stop calculates, but a jump has no round before it.
 void every_history_point() {
     Strategy s;
@@ -265,6 +304,43 @@ void trail_at_small_close() {
     check("one trailing exit", 1u, s.closed_trade_count());
     if (s.closed_trade_count() == 1)
         check("trail from the smaller close", 95, s.closed_trade(0).exit_price);
+}
+
+// The rule is recorded on TradingView; the prices here are our own. A stop that the trails' look at
+// a small close puts at that very price trades at the next small open.
+void stop_put_at_small_close() {
+    Strategy s;
+    s.begin(true, true);
+    const auto trail = [&](double offset) {
+        OrderLink::Exit exit{};
+        exit.id = "trail"; // on every lot
+        exit.percent = 100;
+        exit.qty = exit.limit = exit.stop = exit.profit = exit.loss = exit.trail_points = none;
+        exit.trail_price = 105;
+        exit.trail_offset = offset;
+        s.link.exit(exit);
+    };
+    s.link.bar({100, 100, 100, 100, 86'400'000, 0, 0}, [&](const OrderLink::Piece&, bool) {
+        s.link.order("first", true, none, none, 1, {}, {}, 0);
+        // The stop arms on the way up to 107. The limit fills on the way back.
+        s.link.order("second", true, 104, 106, 1, {}, {}, 0);
+        trail(4);
+    });
+    // The first trail starts at 105 and sells at 103. The second takes over that start with its
+    // pause used up, so the way up doesn't halt there, and it starts at the close of 106.
+    const ChartBar day{104, 107, 100, 103, 172'800'000, 1, 1,
+                       {{104, 107, 100, 106}, {102, 104, 101, 103}}};
+    s.link.bar(day, [&](const OrderLink::Piece& point, bool closing) {
+        // Without a distance the stop stands at the best price.
+        if (!closing && point.close == 100) trail(0);
+    });
+    s.link.end();
+    check("two trailing exits", 2u, s.closed_trade_count());
+    if (s.closed_trade_count() != 2) return;
+    check("first trail", 103, s.closed_trade(0).exit_price);
+    const auto second = s.closed_trade(1);
+    check("lot of the second trail", "second", second.entry_id);
+    check("stop put at the small close", 102, second.exit_price);
 }
 
 void small_bars(const ChartBar& day) {
@@ -476,11 +552,13 @@ int main() {
     small_bars(day);
     small_close_and_gap();
     trail_at_small_close();
+    stop_put_at_small_close();
     refill_at_small_bars();
     fill_before_small_close(32, true);
     fill_before_small_close(35, false);
     market_from_chart_open();
     limits_from_small_close();
+    close_beside_limit();
     every_history_point();
     fill_limit_at_second_extreme(108, "limit close at the first high", 108);
     fill_limit_at_second_extreme(112, "limit close at the last high", 112);

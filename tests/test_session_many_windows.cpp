@@ -62,8 +62,9 @@ void check_session(int windows) {
                                            "15", "UTC", "24x7"),
            day_close);
 
-    pineforge::TimeframeAggregator daily("D", "15", "UTC", session);
-    pineforge::TimeframeAggregator hourly("60", "15", "UTC", session);
+    using pineforge::native_calendar::as_written;
+    pineforge::TimeframeAggregator daily("D", "15", "UTC", session, as_written);
+    pineforge::TimeframeAggregator hourly("60", "15", "UTC", session, as_written);
     for (int hour = 1; hour <= windows; ++hour) {
         for (int quarter = 0; quarter < 2; ++quarter) {
             const int minute = hour * 60 + quarter * 15;
@@ -121,8 +122,9 @@ void check_normalized_windows() {
     const int64_t origin = kMonday + 1320 * kMinute;
     const int64_t day_close = origin + 570 * kMinute;
     for (const auto& [windows, session, grid_open_at_2300] : schedules) {
-        pineforge::TimeframeAggregator daily("D", "15", utc, session);
-        pineforge::TimeframeAggregator hourly("60", "15", utc, session);
+        using pineforge::native_calendar::as_written;
+        pineforge::TimeframeAggregator daily("D", "15", utc, session, as_written);
+        pineforge::TimeframeAggregator hourly("60", "15", utc, session, as_written);
         int children = 0;
         for (int offset = 0; offset < 570; offset += 15) {
             if (!active(offset)) continue;

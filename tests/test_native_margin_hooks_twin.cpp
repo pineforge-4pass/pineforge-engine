@@ -32,8 +32,8 @@ namespace {
 //
 //   MG-A  the paid opening fee is in the equity of the margin look
 //   MG-B  ten-significant-digit money — the machine's own
-//   MG-F  4x shortfall sizing         — NativeMarginModel::shortfall_multiple
-//   MG-G  whole-drop band             — one whole unit below one step
+//   MG-F  4x shortfall sizing         — NativeMarginModel::margin_call_multiple
+//   MG-G  whole-drop band             — a script's one whole unit below one step
 //   MG-H  placement and fill price    — the machine's own
 //
 // MG-I (the adapter's 19 scheduling exceptions) is deliberately NOT re-lowered
@@ -114,7 +114,7 @@ struct TvNativeHost final : Host {
         Host::on_native_bar(bar, context);
         if (bars++ == 0) (void)put(*this, tx(config.units, "entry"));
     }
-    void on_margin_call(const no::MarginCallEvent& event) override {
+    void on_native_margin_call(const no::MarginCallEvent& event) override {
         margin_calls.push_back(event);
     }
 };
@@ -123,6 +123,7 @@ NativeRunSpec tv_spec(const char* key, const TvConfig& config) {
     NativeRunSpec s = margin_spec(key);
     s.initial_capital = config.capital;
     s.price_tick = config.mintick;
+    s.ten_digit_money = true; // money is rounded alike on both sides
     // The same slippage on both sides; the kernel applies it to the price of a
     // margin call itself.
     s.slippage_ticks = static_cast<std::uint32_t>(config.slippage);
@@ -141,9 +142,12 @@ NativeRunSpec tv_spec(const char* key, const TvConfig& config) {
     m.initial_short = admission;
     m.maintenance_long = fraction;
     m.maintenance_short = fraction;
-    // Rules 21a and 21b (MG-F, MG-G): a call cuts four times the whole steps
-    // of the shortfall, or one whole unit when there is not a single step.
-    m.shortfall_multiple = 4.0;
+    // A script's call cuts four times the whole steps of the shortfall (MG-F),
+    // without a single step one whole unit (MG-G). A program's call cuts the
+    // whole steps in four times the shortfall.
+    m.margin_call_multiple = 4.0;
+    // A script's call leaves out what it costs, so its twin does.
+    m.margin_call_covers_cost = false;
     s.margin = m;
     return s;
 }
@@ -163,10 +167,12 @@ std::vector<Slice> adapter_slices(const TvAdapterHost& host) {
 
 std::vector<Slice> run_twin(const char* label, const TvConfig& config,
                             const std::vector<Bar>& bars,
-                            std::vector<std::optional<double>>* levels = nullptr) {
+                            std::vector<std::optional<double>>* levels = nullptr,
+                            std::vector<Slice>* scripted = nullptr) {
     TvAdapterHost adapter(config);
     adapter.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(adapter.last_error().empty());
+    if (scripted) *scripted = adapter_slices(adapter);
 
     TvNativeHost kernel;
     kernel.config = config;
@@ -183,7 +189,8 @@ std::vector<Slice> run_twin(const char* label, const TvConfig& config,
 // MG-F + MG-H. The leveraged long of test_margin_call_l4a.cpp: 20 units at
 // 100 on a 50 % margin, then a bar whose low is 95.
 //   restore = (20*95*0.5 - (1000 + 20*(95-100))) / (95*0.5) = 1.0526315789473684
-//   The call books four times the whole step count at the adverse mark of 95.
+//   The program's call books four times that, cut to whole steps, at the
+//   adverse mark of 95.
 void twin_leveraged_long() {
     TvConfig config;
     config.capital = 1000.0;
@@ -194,8 +201,11 @@ void twin_leveraged_long() {
     std::vector<std::optional<double>> levels;
     const auto rows = run_twin("MG-F/H", config, bars, &levels);
     REQUIRE(rows.size() == 1);
-    // Rule 21b: floor((950 - 900) / (95 * 0.5) / 1e-8) = 105263157 whole steps before multiplying by four.
-    CHECK(rows[0].units == 105263157.0 * 4.0 * 1e-8);
+    // floor(4 * (950 - 900) / (95 * 0.5) / 1e-8) = 421052631 whole steps.
+    // Source: docs/pages/native-engine.md: "A margin call sells the shortage times
+    // `margin_call_multiple`, cut to whole steps and at most what is held."
+    // expectation corrected: 4 * 105263157 steps -> 421052631, because the cut comes after the multiple.
+    CHECK(rows[0].units == 421052631.0 * 1e-8);
     CHECK(rows[0].price == 95.0);
     // The level of the 20 units when bar 1 opens, before the call:
     //   (1000 - 20*100) / (20 * (0.5 - 1)) = 100
@@ -207,7 +217,8 @@ void twin_leveraged_long() {
 // MG-F on the short side, with the whole path: 10 units short at 100 on a
 // 100 % margin, then a bar reaching 105.
 //   restore = (10*105 - (1000 + 10*(100-105))) / 105 = 0.9523809523809523
-//   The call books four times the whole step count at the adverse mark of 105.
+//   The program's call books four times that, cut to whole steps, at the
+//   adverse mark of 105.
 void twin_short_adverse_high() {
     TvConfig config;
     config.capital = 1000.0;
@@ -217,7 +228,7 @@ void twin_short_adverse_high() {
                                    ohlc(1, 100.0, 105.0, 99.5, 104.0)};
     const auto rows = run_twin("MG-F2", config, bars);
     REQUIRE(rows.size() == 1);
-    // Rule 21b: floor(100 / 105 / 1e-8) = 95238095 whole steps before multiplying by four.
+    // floor(4 * 100 / 105 / 1e-8) = 380952380 whole steps, four times 95238095 as well.
     CHECK(rows[0].units == 95238095.0 * 4.0 * 1e-8);
     CHECK(rows[0].price == 105.0);
 }
@@ -284,18 +295,27 @@ void twin_cash_commission_equity_and_level() {
     CHECK(!kernel.margin_calls.empty());
     REQUIRE(kernel.level_at_bar_open.size() == 2);
     REQUIRE(kernel.level_at_bar_open[1].has_value());
-    // PROVISIONAL (fee in the check's equity): the level rests on closed equity
-    // less the open lot's paid fee, (990 - 20 * 100) / (20 * (0.5 - 1)) = 101.
-    CHECK(*kernel.level_at_bar_open[1] == 101.0);
+    // The program's call has traded at the close that filled the entry: 0.8 at 100,
+    // for a fee of 10 more. PROVISIONAL (fee in the check's equity): the level rests
+    // on closed equity less the open lot's paid fee,
+    // (980 - 19.2 * 100) / (19.2 * (0.5 - 1)) = 940 / 9.6 = 97.9166...
+    // Source: docs/pages/native-engine.md: "A margin call trades at once, at the
+    // price at which the account's look finds the shortage: ... a close".
+    // expectation corrected: 101 with all 20 held -> 940 / 9.6 with 19.2 held.
+    CHECK(std::abs(*kernel.level_at_bar_open[1] - 940.0 / 9.6) < 1e-9);
 }
 
 // MG-B + MG-G. A lot worth less than one unit of account puts the
-// requirement on a ten-significant-digit grid. The margin look reads the
-// mark on the 0.01 tick, so a move inside one tick is no move.
+// requirement on a ten-significant-digit grid. The script's margin look reads
+// the mark on the 0.01 tick, so a move inside one tick is no move.
 // derived from rules 6h and 21a (copy j :46 / :215)
 //   mark     = 99.999999996 and 100.000000004 on the 0.01 tick = 100
 //   required = r(20 * 100 * 0.5) = 1000.0
 //   missing = r(1000.0 - 1000.00000005) = r(-0.00000005) < 0 (no shortfall)
+// The program's look reads the low as it is:
+//   equity   = 1000.00000005 + 20*(99.999999996 - 100) = 999.99999997
+//   missing  = 1000.0 - 999.99999997 = 0.00000003
+//   units    = 4 * 0.00000003 / (99.999999996 * 0.5), under one 0.001 step
 // So bar 1 makes no call.
 // The whole-drop band (21b, one whole unit) is checked on the ladder in
 // twin_ladder_whole_drop below.
@@ -312,15 +332,20 @@ void twin_rounded_money_and_whole_drop() {
     REQUIRE(rows.empty());
 }
 
-// MG-G on the 0.01 ladder. A shortfall below one qty step's margin floors
-// to no whole step, so the call closes one whole unit.
+// MG-G on the 0.01 ladder. A shortfall below one qty step's margin floors to
+// no whole step. The script's call then closes one whole unit, the program's
+// call only the whole steps in the multiple.
 // derived from rules 6h, 21a and 21b
 //   mark     = 99.99, the low, on the tick
 //   equity   = 1000.08 + 20*(99.99 - 100) = 999.88
 //   required = r(20 * 99.99 * 0.5) = 999.9
 //   missing  = r(999.9 - 999.88) = 0.02
 //   restore  = 0.02 / (99.99 * 0.5) = 0.0004, under one 0.001 step
-//   units    = one whole unit (21b), below the 20 held
+//   script   = one whole unit, below the 20 held
+//   program  = floor(4 * 0.0004 / 0.001) = 1 step of 0.001
+// Source of the program's units: docs/pages/native-engine.md: "A margin call sells
+// the shortage times `margin_call_multiple`, cut to whole steps and at most what is
+// held. If that leaves none, there is no call."
 void twin_ladder_whole_drop() {
     TvConfig config;
     config.capital = 1000.08;
@@ -329,9 +354,17 @@ void twin_ladder_whole_drop() {
     config.qty_step = 0.001;
     const std::vector<Bar> bars = {ohlc(0, 100.0, 100.0, 100.0, 100.0),
                                    ohlc(1, 100.0, 100.0, 99.99, 100.0)};
-    const auto rows = run_twin("MG-G2", config, bars);
+    std::vector<Slice> scripted;
+    const auto rows = run_twin("MG-G2", config, bars, nullptr, &scripted);
+    REQUIRE(scripted.size() == 1);
+    CHECK(scripted[0].units == 1.0);
+    // expectation corrected: 99.99 -> 9999 * 0.01, one last bit more, because a script's fill is booked
+    // so. docs/order-machine.md: "Pine reads `count × tick` in double arithmetic."
+    CHECK(scripted[0].price == 9999 * 0.01);
     REQUIRE(rows.size() == 1);
-    CHECK(rows[0].units == 1.0);
+    // expectation corrected: 1 -> 0.001, because one whole unit is the script's rule.
+    CHECK(rows[0].units == 0.001);
+    CHECK(rows[0].price == 99.99);
 }
 
 // MG-F3 (R5 lane F7: the D2 question, decided). The gridded shortfall:
@@ -340,6 +373,9 @@ void twin_ladder_whole_drop() {
 //   restore = (20*93.9*0.5 - (1000 + 20*(93.9-100))) / (93.9*0.5)
 //           = 1.2992545260915842
 //   TradingView = floor(1.2992...) * 4 = 4 lots, floored again = 4
+//   a program   = floor(1.2992... * 4) = floor(5.197) = 5
+// Source of the program's units: docs/pages/native-engine.md: "A margin call sells
+// the shortage times `margin_call_multiple`, cut to whole steps and at most what is held."
 void twin_gridded_shortfall() {
     TvConfig config;
     config.capital = 1000.0;
@@ -348,10 +384,14 @@ void twin_gridded_shortfall() {
     config.qty_step = 1.0;
     const std::vector<Bar> bars = {ohlc(0, 100.0, 100.0, 100.0, 100.0),
                                    ohlc(1, 100.0, 100.5, 93.9, 94.0)};
-    const auto rows = run_twin("MG-F3", config, bars);
+    std::vector<Slice> scripted;
+    const auto rows = run_twin("MG-F3", config, bars, nullptr, &scripted);
+    REQUIRE(scripted.size() == 1);
+    CHECK(scripted[0].units == 4.0);
+    CHECK(scripted[0].price == 93.9);
     REQUIRE(rows.size() == 1);
-    // Rule 21b: four times one whole step.
-    CHECK(rows[0].units == 4.0);
+    // expectation corrected: 4 -> 5, because cutting before the multiple is the script's rule.
+    CHECK(rows[0].units == 5.0);
     CHECK(rows[0].price == 93.9);
 }
 
@@ -361,8 +401,9 @@ void twin_gridded_shortfall() {
 //   TradingView (the adapter) revalues at the broker open: 100*100*1.001 =
 //   10010 against 10000, restore 10/100.1 = 0.0999.. -> 0.0999 lots, 4x =
 //   0.3996, executed AT bar 2's open (100) before any resting order sees it.
-//   The kernel looks at the same open and books the same call there, on its
-//   strict and its tolerant feed.
+//   The kernel looks at the same open, on its strict and its tolerant feed. A
+//   program's long at full maintenance is never called; a short of the same size
+//   is, with the same numbers: 0.3996 at 100.
 void twin_fx_roll_broker_open() {
     TvConfig config;
     config.capital = 10000.0;
@@ -389,14 +430,18 @@ void twin_fx_roll_broker_open() {
     REQUIRE(adapter.row(0).exit_time == step_ms);
 
     // Also exercise the tolerant feed with a zero low.
+    for (const double units : {100.0, -100.0})
     for (const auto& [tolerant, third] : {
              std::pair{true, bars[2]}, std::pair{false, bars[2]},
              std::pair{true, ohlc(2, 100.0, 101.0, 0.0, 97.0)}}) {
         TvNativeHost kernel;
         kernel.config = config;
+        kernel.config.units = units;
         auto spec = tv_spec(tolerant ? "MG-FX-tolerant" : "MG-FX-strict", config);
         auto input = bars;
         input[2] = third;
+        // A rise above the open would leave the short without money a second time.
+        if (units < 0) input[2].high = input[2].open;
         if (tolerant) {
             // The shape PineExecutionAdapter::project() declares.
             spec.slot_label_policy = NativeSlotLabelPolicy::FeedTolerant;
@@ -409,6 +454,13 @@ void twin_fx_roll_broker_open() {
         REQUIRE(kernel.configure_native_fx_curve(curve).status == NativeSetupStatus::Applied);
         kernel.run(input.data(), static_cast<int>(input.size()));
         CHECK(kernel.last_error().empty());
+        if (units > 0) {
+            // Source: docs/pages/native-engine.md: "A long with a maintenance of 1 is
+            // never called: no sale restores its money." 1.16.0 has no level for it either.
+            // expectation corrected: one call of 0.3996 at 100 -> no call.
+            CHECK(kernel.margin_calls.empty());
+            continue;
+        }
         REQUIRE(kernel.margin_calls.size() == 1);
         const auto& call = kernel.margin_calls[0];
         std::printf("         kernel (%s) %.17g @ %.17g\n",
@@ -417,7 +469,7 @@ void twin_fx_roll_broker_open() {
         CHECK(std::abs(call.units - 0.3996) < 1e-12);
         CHECK(call.fill_price == 100.0);
         CHECK(call.bar_time_ms == step_ms);
-        const auto receipts = events<no::MarginCallReceipt>(kernel);
+        const auto receipts = events<no::MarginCallEvent>(kernel);
         REQUIRE(receipts.size() == 1);
         CHECK(receipts[0].cursor.point.interval_index == 2);
         CHECK(receipts[0].cursor.point.path_phase == NativePathPhase::Open);

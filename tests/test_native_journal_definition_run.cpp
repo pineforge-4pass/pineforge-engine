@@ -79,6 +79,7 @@ void test() {
     no::WorkingRequestCore other({run.session_key, 8});
     no::Request request{no::Transact::sum(-1.0, -0.1), "issue-967", ""};
     request.fill_priority = {7, 2};
+    request.batch = 5;
     const auto foreign = submit(other, request, 2, 11);
 
     std::array<std::byte, 256 * page_size> storage{};
@@ -169,6 +170,7 @@ void test() {
     equal("FAIL", "stored exact remainder", amount.roundoff, sent.roundoff);
     equal("FAIL", "stored open priority", restored.fill_priority.open, request.fill_priority.open);
     equal("FAIL", "stored path priority", restored.fill_priority.path, request.fill_priority.path);
+    equal("FAIL", "stored batch", restored.batch, request.batch);
     const no::RequestHandle target{other_session, 3};
     auto linked = std::make_shared<no::RequestDefinition>(*same_run);
     linked->handle.incarnation = 3;

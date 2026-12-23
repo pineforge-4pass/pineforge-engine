@@ -15,8 +15,7 @@ it into corpus/data/derived/ (gitignored):
                                         above — cold-start probes and
                                         benchmark runners (bench inputs
                                         must stay historically
-                                        comparable), and the harness's
-                                        window-bounds fallback
+                                        comparable)
 
 Resample rule: open=first positive-volume row (or first row when the
 bucket is entirely zero-volume), high=max, low=min, close=last,
@@ -235,7 +234,7 @@ def ensure_derived(verbose: bool = False, *, corpus_root=None,
 if __name__ == "__main__":
     import argparse
 
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     ap.add_argument("--corpus-root", type=Path, default=None,
                     help="Mounted corpus root (default: checkout corpus/).")
     ap.add_argument("--derived-workspace", type=Path, default=None,

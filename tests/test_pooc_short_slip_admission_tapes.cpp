@@ -235,8 +235,7 @@ private:
     void entry(const char* id, bool is_long, const char* comment) {
         strategy_entry(id, is_long, kNaN, kNaN, kNaN, comment);
     }
-    // strategy.close_all(comment=...), as codegen lowers it.
-    void close_all(const char* comment) { strategy_close("", comment, kNaN, kNaN, false); }
+    void close_all(const char* comment) { strategy_close_all(comment); }
 
     Script script_;
 };

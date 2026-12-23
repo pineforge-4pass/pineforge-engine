@@ -75,8 +75,6 @@ COMMAND_CENSUS_EXEMPTIONS = (
     ('scripts/test_example_runner.py', 'unnamed before this change'),
     ('scripts/test_issue_1226_native_feed_range_start_warmup.py',
      'runs as the CTest row test_issue_1226_native_feed_range_start_warmup'),
-    ('scripts/test_market_admission_schema.py', 'unnamed before this change'),
-    ('scripts/test_native_command_after_split.py', 'unnamed before this change'),
     ('scripts/test_native_cpp_versions.py', 'unnamed before this change'),
     ('scripts/test_native_feature_rulings.py', 'unnamed before this change'),
     ('scripts/test_native_include_independence.py', 'unnamed before this change'),

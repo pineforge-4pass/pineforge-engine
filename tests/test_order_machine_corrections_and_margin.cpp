@@ -41,7 +41,7 @@ std::string describe(const std::vector<Fill>& fills) {
     std::string text;
     for (const auto& fill : fills) {
         if (!text.empty()) text += "; ";
-        text += fill.margin ? std::string("margin call") : fill.terms.key;
+        text += fill.margin ? std::string("margin call") : fill.terms.key.text();
         text += fill.side == Side::Buy ? " buys " : " sells ";
         text += std::to_string(fill.steps) + " at " + std::to_string(fill.price);
         if (fill.refused) text += " (refused)";
@@ -77,7 +77,7 @@ void expect_cut(const Fill& fill, std::initializer_list<Taken> cuts, const std::
 }
 
 Machine machine() {
-    return Machine({1, 1}, order_words::lot_rank);
+    return Machine({1, 1});
 }
 
 // A long lot of the named entry, opened at 100 by a plain order.
@@ -257,7 +257,7 @@ void one_exit_id_on_two_lots() {
 struct Turn final : Host {
     Market market{1, 1};
     Account account;
-    Machine machine{market, order_words::lot_rank, &account};
+    Machine machine{market, &account};
     Run run{machine, When{true, false, false}, *this};
     bool oldest_first;
     int bar = 0;

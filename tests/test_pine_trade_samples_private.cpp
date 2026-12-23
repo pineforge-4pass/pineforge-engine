@@ -227,7 +227,7 @@ struct Samples final : source::PineStrategyHost {
         PyramidEntry lot{};
         lot.price = r.price;
         lot.qty = r.qty;
-        lot.entry_commission_account = r.fee / lot.qty;
+        lot.entry_commission_paid = r.fee / lot.qty;
         lot.max_drawdown = r.open_loss;
         pyramid_entries_.push_back(lot);
         current_bar_.close = r.mark;
@@ -250,7 +250,7 @@ struct Samples final : source::PineStrategyHost {
         PyramidEntry lot{};
         lot.price = r.price;
         lot.qty = r.qty;
-        lot.entry_commission_account = r.fee / lot.qty;
+        lot.entry_commission_paid = r.fee / lot.qty;
         lot.max_runup = r.runup;
         lot.max_drawdown = r.open_loss;
         pyramid_entries_.push_back(lot);
@@ -280,7 +280,7 @@ struct Samples final : source::PineStrategyHost {
             if (i + 1 == r.ids.size()) lot.entry_comment = trade.entry_comment = r.comment;
             lot.price = trade.entry_price = r.price;
             lot.qty = trade.qty = r.qty;
-            lot.entry_commission_account = r.fee / r.qty;
+            lot.entry_commission_paid = r.fee / r.qty;
             trade.entry_commission = r.fee;
             lot.time = trade.entry_time = r.time;
             lot.entry_bar_index = trade.entry_bar_index = r.bar;

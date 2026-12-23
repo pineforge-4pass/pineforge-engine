@@ -49,8 +49,6 @@ FROZEN_BLOBS = {
         '05715d8900efbf9a02a6d17b00a3d25e14a831f0208ff63197a0b56e5e90e9cc',
     'tests/ownership/probes/report/buy_hold_return_overflow/NOTES.md':
         'cd3f14bdab8ccc2e1cb1ed35688bfe1f4c4bd8d7fe81e136999fc36089a50bef',
-    'tests/test_adapter_quiet_bar_pinned.inc':
-        'c1c3673fe0b1affe9f5b6ffbbfffaac3720468e4a0cb22062dba50939e02ef9f',
     'tests/test_publication_witness_pinned.inc':
         '66d265cda7522e3e0b94af6296b1facade99740b0923d3b1b27ab2faa4b1d69d',
 }

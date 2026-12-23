@@ -7,22 +7,34 @@ namespace pineforge::batch {
 // The bar files of one run: the bars of each kind and the size of the files. A
 // plan takes a number of bars in place of a file.
 struct BarFiles {
+    // closed_trades: as many as the caller says, or one for each bar of the chart.
     // area_bytes: the size of the scratch area, 0 for a run without one.
-    enum Count { chart_bars, feed_bars, own_feed_bars, aux_bars, symbols, feeds, area_bytes, count_kinds };
+    enum Count {
+        chart_bars, closed_trades, feed_bars, own_feed_bars, aux_bars, symbols, feeds, area_bytes, count_kinds
+    };
     std::array<std::uint64_t, count_kinds> counts{};
     vector<std::uint64_t> symbol_bars; // for each other symbol, all its feeds together
+    std::map<string, std::uint64_t> csv_rows; // of each CSV file
     std::uint64_t file_bytes = 0;
     // The run's warnings can hold a list with a row for each bar of the chart: the most that
     // such a row takes in work files, and its text in the report.
     std::uint64_t warning_work = 0, warning_text = 0;
+    // The most that waiting orders, open lots and their exits take in work files at one moment, and
+    // in the report the lots that are open at its end, both above their room in the small files.
+    std::uint64_t live_work = 0, live_report = 0;
+    std::uint64_t trade_work;   // each closed trade in work files, with its names
+    bool has_sink;              // the engine publishes the rows of closed trades while the run goes on
+    bool rows_returned = false; // and gives them back then
     bool makes_no_file; // for the lists of its report, so that list stays with the engine
     BarFiles(const Options& o, const Inputs& in);
-    void add_warnings(const pf_memory_plan_v1& plan);
+    // What the engine names for the files of the run.
+    void add_plan(const pf_memory_plan_v1& plan);
     // For each bar of the chart, with so many recorded series.
     std::uint64_t chart_work(std::uint64_t series) const;
     std::uint64_t chart_report(std::uint64_t series) const;
-    // The most that the work files of the run take, with so many recorded series.
+    // The most that the work files of the run take, with so many recorded series, and its report.
     std::uint64_t work_bytes(std::uint64_t series) const;
+    std::uint64_t report_bytes(std::uint64_t series) const;
     // The same with the small files.
     std::uint64_t work_limit(std::uint64_t series) const;
     // All room for the run's own files. The report is written when the engine's files are
@@ -31,6 +43,8 @@ struct BarFiles {
     std::uint64_t file_limit(std::uint64_t series) const;
     // The scratch area that a jailed run of these files needs.
     std::uint64_t area(std::uint64_t series) const;
+    // For a run that made more closed trades than have room here; else empty.
+    string trades_advice(std::int64_t made) const;
 };
 
 // Read from a handle that has the settings of the run and never runs.
@@ -60,11 +74,15 @@ class ProcessMemory : BarFiles {
     std::uint64_t former_data_limit_ = 0; // of the system, before hold()
     std::optional<std::uint64_t> limit_, store_limit_, made_area_, container_limit_;
     std::uint64_t named_files_;           // the library and the generated source
-    std::uint64_t usual_container_ = 0;   // with room for a closed trade on every bar
-    std::uint64_t smallest_container_ = 0, file_share_ = 0, named_area_ = 0; // from the memory of a container
+    // For a container whose files lie in memory: with room for all closed trades that are counted,
+    // with room for none, what each of them adds, and the size below which nothing starts.
+    std::uint64_t usual_container_ = 0, bare_container_ = 0, trade_container_ = 0, refused_below_ = 0;
+    std::uint64_t taken_ = 0;             // what neither the program nor the run's own files get of a container
+    // From the memory of a container. A report channel keeps a copy of the report there.
+    std::uint64_t smallest_container_ = 0, file_share_ = 0, channel_share_ = 0, named_area_ = 0;
     std::optional<pf_memory_plan_v1> plan_;
     std::uint32_t open_ = 0;
-    bool limited_, contained_, recorded_, channel_, jailed_, keeps_text_, held_ = false;
+    bool limited_, contained_, recorded_, channel_, jailed_, in_memory_, keeps_text_, held_ = false;
 
     std::uint64_t counted(const Part& part) const;
     std::uint64_t counted() const;     // what grows with the counts, in all parts
@@ -74,8 +92,10 @@ class ProcessMemory : BarFiles {
     std::uint64_t store_share() const;
     std::uint64_t container_share() const;
     std::uint64_t files() const;       // the bar files, and the work files and the report outside the process
+    std::uint64_t trade_files() const; // what a closed trade adds to them
     // The number for a container that starts this run, with the files that lie in its memory.
     std::uint64_t container(std::uint64_t in_memory) const;
+    void count_containers();
     void share_container();
     std::uint64_t minimum() const;
     std::uint64_t limit() const { return limit_.value_or(number()); }
@@ -84,10 +104,15 @@ class ProcessMemory : BarFiles {
     string parts(std::uint64_t stores) const;
     string open_places() const;
     string advice() const;
-    string exhausted() const;
+    // What has room in a container of the size to order. The second one says it for a run that has
+    // ended in a smaller container.
+    string enough() const;
+    string larger() const;
+    // told: the engine's own words. Its sentence about names that found no room comes first.
+    string exhausted(const string& told = {}) const;
 public:
     // Make it with the library loaded and before the first bar is read.
-    ProcessMemory(const Options& o, const Inputs& in, const BarFiles& bar_files, bool checked);
+    ProcessMemory(const Options& o, const Inputs& in, const BarFiles& bar_files);
     std::int64_t chart_rows() const { return static_cast<std::int64_t>(counts[chart_bars]); }
     void add(const EngineMemory& asked);
     // The one number for this run: the same for the same files, settings and script.
@@ -106,11 +131,14 @@ public:
     void hold(int output);
     bool held() const { return held_; }
     // Gives back the reserve that hold() kept, and tells what happened.
-    Failure failure() const;
+    Failure failure(const string& told) const;
     // For a run whose scratch area was too small.
     string area_advice() const;
     // The sentence about the limit for work files, for a run that has it from its container.
     string share_advice(string told) const;
+    // Tells the program that watches the run how much of the container its copy of the report may
+    // take, and the size of that container for its own sentence. Before the first byte of a report.
+    void tell_channel(int fd) const;
 };
 
 // The memory that the system gives this container, from the files under `root`. Nothing: no limit.

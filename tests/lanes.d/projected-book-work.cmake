@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_projected_book_work)
+pineforge_add_unit_test(test_projected_book_work)

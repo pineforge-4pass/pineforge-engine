@@ -28,7 +28,7 @@ struct Script final : Host {
     const bool all;     // strategy.close_all, or else strategy.close("L")
     const bool another; // one more close in the calculation at the bar's close
     const Side side;
-    orders::Desk machine{Market{1, 1}, order_words::lot_rank};
+    orders::Desk machine{Market{1, 1}};
     orders::Settings settings{1, 1, 1};
     Run run{machine, {true}, *this};
     std::vector<Fill> fills;
@@ -46,26 +46,25 @@ struct Script final : Host {
     Side other_side() const { return side == Side::Buy ? Side::Sell : Side::Buy; }
     std::string id() const { return all ? orders::close_all_id : orders::close_id(1); }
 
-    void send(const orders::Moment& now, bool immediately) {
+    void send(bool immediately) {
         orders::CloseCall call{all ? "" : "L", 1};
         call.immediately = immediately;
-        if (all) orders::close_all(machine, settings, now, call);
-        else orders::close(machine, settings, now, call);
+        if (all) orders::close_all(machine, settings, call);
+        else orders::close(machine, settings, call);
     }
 
     bool passed(double) override { return false; }
     void filled(const Fill& fill) override { fills.push_back(fill); }
-    void calculate(double price, bool closing) override {
-        const orders::Moment now{price, 10'000, 1, closing};
+    void calculate(double, bool closing) override {
         switch (++calculations) {
         case 1: // after the fill at the open
             CHECK(!closing && machine.held() == lot());
-            send(now, false);
-            send(now, true);
+            send(false);
+            send(true);
             break;
         case 2: // the close of that bar
             CHECK(closing && machine.held() == lot());
-            if (another) orders::close(machine, settings, now, {"L", 2, 1});
+            if (another) orders::close(machine, settings, {"L", 2, 1});
             break;
         case 3: // the next close
             if (!another) machine.order({"out", "out"}, other_side(), 10);

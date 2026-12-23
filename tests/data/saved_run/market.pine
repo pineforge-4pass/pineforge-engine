@@ -1,0 +1,18 @@
+//@version=6
+strategy("Restart, orders at market", overlay = true)
+fast = ta.ema(close, 9)
+var float highest = 0.0
+var int crossings = 0
+if high > highest
+    highest := high
+if ta.cross(close, fast)
+    crossings += 1
+up = ta.crossover(close, fast)
+down = ta.crossunder(close, fast)
+if up
+    strategy.entry("Long", strategy.long)
+if down
+    strategy.close("Long")
+plot(fast)
+plot(highest)
+plot(crossings)

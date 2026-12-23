@@ -3,11 +3,13 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <iostream>
 #include <limits>
 #include <string>
 #include <variant>
+#include <vector>
 
 namespace {
 using namespace pineforge;
@@ -251,9 +253,9 @@ void missing_values() {
     Strategy s;
     s.play(0, 50, [&](bool) { s.strategy_entry("only", true, 45, none, 1); });
     pf_pending_order_v1_t item{};
-    // Derived from the machine's state; the old value had no TradingView reading.
-    check(s.pending_intent_view().copy_v1(0, &item) == 0 && item.incarnation == 0
-          && !item.quantity_reservation_present, "order without placement receipts");
+    // expectation corrected: 0 -> 1, because this is the first order in a fresh book.
+    check(s.pending_intent_view().copy_v1(0, &item) == 0 && item.incarnation == 1
+          && !item.quantity_reservation_present, "first order without a reservation");
     item.size = 7;
     check(s.pending_intent_view().copy_v1(1, &item) == -1 && item.size == 7,
           "missing host row");
@@ -305,7 +307,6 @@ struct Waiting final : source::PineStrategyHost {
         const int count = test == Read::Children || (test == Read::Reduction && later) ? 2 : 1;
         check(strategy_pending_orders_len(this) == count && pending_order_count() == count
               && static_cast<int>(source_pending_view().size()) == count, "wrong waiting row count");
-        const auto snapshots = adapter_.fixture_pending_snapshots();
         const auto row = [&](int index, const char* id, double held, double requested, double working) {
             pf_pending_order_v1_t p{};
             const int status = strategy_pending_order_get(this, index, &p, sizeof p);
@@ -326,13 +327,16 @@ struct Waiting final : source::PineStrategyHost {
             const auto& view = source_pending_view();
             check(index < static_cast<int>(view.size()) && view[index].id == id
                   && view[index].qty == working, "bulk and indexed working units disagree");
-            if (index < static_cast<int>(snapshots.size())) {
-                const auto& s = snapshots[index].snapshot;
-                check(s.requested_qty == requested && s.projection_remaining_qty == working
-                      && s.sizing.fx == p.sizing_fx && s.sizing.mark == p.sizing_mark
-                      && s.sizing.equity == p.sizing_equity && s.sizing.price == p.sizing_price,
-                      "adapter snapshot lost placement facts");
-            } else check(false, "missing adapter snapshot");
+            int visited = 0;
+            adapter_.visit_fixture_pending([&](const auto& order) {
+                if (visited++ != index) return true;
+                check(order.requested_units == requested && order.units == working
+                      && order.sizing_fx == p.sizing_fx && order.sizing_mark == p.sizing_mark
+                      && order.sizing_equity == p.sizing_equity && order.sizing_price == p.sizing_price,
+                      "standing order lost placement facts");
+                return true;
+            });
+            check(index < visited, "missing standing order");
             return p;
         };
         switch (test) {
@@ -369,6 +373,7 @@ struct Waiting final : source::PineStrategyHost {
             check(guard.limit_price == 120 && guard.loss_ticks == 20, "missing waiting price");
             if (!later) break;
             int fixed = 0, relative = 0;
+            std::vector<std::uint64_t> numbers;
             for (const auto& event : native_events(0)) {
                 if (!event.command) continue;
                 const auto* accepted = std::get_if<native_order::AcceptedEvent>(&*event.command);
@@ -378,8 +383,11 @@ struct Waiting final : source::PineStrategyHost {
                       "waiting price not linked to parent");
                 fixed += std::holds_alternative<native_order::Limit>(request.trigger);
                 relative += std::holds_alternative<native_order::FromOwnerFill>(request.anchor);
+                numbers.push_back(accepted->handle().incarnation);
             }
             check(fixed == 1 && relative == 1, "both prices must be accepted before the fill");
+            // The entry is order 1 and the exit order 2. The limit has the exit's number.
+            check(numbers == std::vector<std::uint64_t>{2, 3}, "the prices of an exit are numbered in their order");
             strategy_order("ahead", false, 1, 120);
             break;
         }

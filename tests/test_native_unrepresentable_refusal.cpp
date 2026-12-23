@@ -1,9 +1,8 @@
 // R5 lane K-ULP4 (audit X1): no ordinary quantity request stops a run.
 //
-// A request the settlement cannot book exactly on the book it meets -- the
-// execution::Status::UnrepresentableQuantity of next_close_split, of
-// order_action::plan and of an opening the surviving book absorbs
-// (src/engine_execution.cpp) -- ends THAT request with a typed
+// A request that the book it meets cannot count -- a size below one unit or past
+// the count, or on a grid a close that would split a lot between two steps
+// (Machine::allocation, src/order_machine.cpp) -- ends THAT request with a typed
 // MatchRejected(MatchRejectReason::UnrepresentableQuantity), C word
 // PF_NATIVE_MATCH_REJECT_UNREPRESENTABLE_QUANTITY; nothing moves and the run
 // goes on (NativeExecutionConsumer::consume_matched_request). Until this lane
@@ -35,6 +34,8 @@
 //                      OffGrid
 //   grid-boundary-*    the boundary is held at the candidate too: a book that
 //                      changed after submit refuses it, typed
+//   grid-list-boundary a list's boundary follows the order of the book, not the
+//                      order the list is given in
 //   scoped-dust        one sale spends both small lots exactly
 //   grid-after-dust    the AUDIT4 F5b/c/d continuations: open, an oversized
 //                      Reduce and a reversal after the whole-scope close
@@ -48,8 +49,7 @@
 //                      to the book it meets closes that book whole
 //   grid-fraction-*    a fraction net of a sibling's claim or after an
 //                      earlier market sale uses the remaining balance
-// Every C++ case runs on the request core's staged and direct paths, which
-// must agree bit for bit, hashes included, and every run completes.
+// Every run completes.
 //
 // Fail-before: compiled against 91d65ad6 the TU stops at its first use of
 // MatchRejectReason::UnrepresentableQuantity (no such enumerator). With that
@@ -64,6 +64,7 @@
 // Source-free: the kernel-only profile registers the row.
 #include "../src/engine_internal.hpp"
 #include "../src/native_execution_consumer.hpp"
+#include "planted_lots.hpp"
 
 #include <pineforge/native_c_api.h>
 #include <pineforge/native_host.hpp>
@@ -133,32 +134,21 @@ struct StepOutcome {
     int submit = -1;              // -1 accepted, else the RequestRejectReason
     int terminal = 0;             // 0 none, 1 applied, 2 MatchRejected, 3 NoEffect
     unsigned reason = 0;          // the MatchRejectReason
+    bool satisfied = false;       // applied, and nothing of its size is left over
     std::vector<double> closed, opened, filled;
     std::vector<double> rows;
     std::vector<double> book;     // signed lot units after the step
-    bool operator==(const StepOutcome& o) const {
-        return submit == o.submit && terminal == o.terminal && reason == o.reason
-            && closed == o.closed && opened == o.opened && filled == o.filled
-            && rows == o.rows && book == o.book;
-    }
 };
 
 struct Outcome {
     bool completed = false;
     unsigned code = 0, discriminator = 0;
     std::vector<StepOutcome> steps;
-    std::uint64_t continuation = 0, broker = 0;
     // execute_current's answer for a `current` case, and the preview before it.
     int current_kind = -1;        // index of the NativeCurrentExecutionResult alternative
     unsigned current_reason = 0;
     std::optional<ex::Status> preview_readiness;
     bool current_threw = false;
-    bool operator==(const Outcome& o) const {
-        return completed == o.completed && code == o.code && discriminator == o.discriminator
-            && steps == o.steps && continuation == o.continuation && broker == o.broker
-            && current_kind == o.current_kind && current_reason == o.current_reason
-            && preview_readiness == o.preview_readiness && current_threw == o.current_threw;
-    }
 };
 
 NativeRunSpec spec_for(const Case& c) {
@@ -206,18 +196,15 @@ public:
         pyramid_entries_.at(index).qty = units;
         position_qty_ = 0;
         for (const auto& lot : pyramid_entries_) position_qty_ += lot.qty;
-        // The order machine owns the matching book. Import the fixture
-        // mutation just as a direct settlement imports its surviving lots.
-        NativeExecutionConsumer::import_settlement(*this, {ex::Status::Applied});
+        // The order machine owns the matching book, so it has to know.
+        planted::Engine::tell(*this);
     }
 };
 
 // Places step k at bar 2k and reads the book at bar 2k + 2.
 class Host final : public GridFixture {
 public:
-    Host(const Case& c, bool direct) : case_(c) {
-        as_native_consumer(execution_consumer()).set_direct_mutation(direct);
-    }
+    explicit Host(const Case& c) : case_(c) {}
     void on_native_run_begin() override { bar_ = 0; }
     no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
         auto terms = NativeStrategyHost::resolve_execution_terms(facts);
@@ -303,8 +290,8 @@ private:
     int bar_ = 0;
 };
 
-Outcome run_cpp(const Case& c, bool direct) {
-    auto host = std::make_unique<Host>(c, direct);
+Outcome run_cpp(const Case& c) {
+    auto host = std::make_unique<Host>(c);
     Outcome out;
     CHECK(host->configure_native(spec_for(c)).status == NativeSetupStatus::Applied);
     std::vector<Bar> bars;
@@ -332,6 +319,7 @@ Outcome run_cpp(const Case& c, bool direct) {
                 const auto rows = host->row_units(a->first_trade_index, a->closed_trade_count);
                 step.rows.insert(step.rows.end(), rows.begin(), rows.end());
                 if (a->terminal) step.terminal = 1;
+                step.satisfied = a->terminal_reason == no::AppliedTerminalReason::WorkingUnitsSatisfied;
             } else if (const auto* r = std::get_if<no::MatchRejectedEvent>(&*row.command)) {
                 if (r->handle().incarnation != inc) continue;
                 step.terminal = 2;
@@ -344,8 +332,6 @@ Outcome run_cpp(const Case& c, bool direct) {
     if (!out.steps.empty() && out.steps.back().book.empty() && !host->book().empty()) {
         out.steps.back().book = host->book();
     }
-    out.continuation = host->native_continuation_hash();
-    out.broker = host->broker_state_hash();
     out.preview_readiness = host->preview;
     out.current_kind = host->current_kind;
     out.current_reason = host->current_reason;
@@ -353,8 +339,8 @@ Outcome run_cpp(const Case& c, bool direct) {
     return out;
 }
 
-void print_outcome(const char* path, const Outcome& o) {
-    std::printf("  %-6s completed=%d code=%u discriminator=%u\n", path, o.completed ? 1 : 0,
+void print_outcome(const Outcome& o) {
+    std::printf("  completed=%d code=%u discriminator=%u\n", o.completed ? 1 : 0,
                 o.code, o.discriminator);
     for (std::size_t k = 0; k < o.steps.size(); ++k) {
         const auto& s = o.steps[k];
@@ -369,19 +355,16 @@ void print_outcome(const char* path, const Outcome& o) {
     }
 }
 
-// Runs both twins, prints them, requires them equal and complete.
+// Runs a case, prints it and requires it complete.
 Outcome run_case(const Case& c) {
     scenario = c.name;
-    const Outcome staged = run_cpp(c, false);
-    const Outcome direct = run_cpp(c, true);
+    const Outcome out = run_cpp(c);
     std::printf("%s\n", c.name);
-    print_outcome("staged", staged);
-    print_outcome("direct", direct);
-    CHECK(staged == direct);
-    CHECK(staged.completed);
-    CHECK(staged.code == 0 && staged.discriminator == 0);
-    CHECK(staged.steps.size() == c.steps.size());
-    return staged;
+    print_outcome(out);
+    CHECK(out.completed);
+    CHECK(out.code == 0 && out.discriminator == 0);
+    CHECK(out.steps.size() == c.steps.size());
+    return out;
 }
 
 void refused_at_submit(const Outcome& o, std::size_t k, const std::vector<double>& book) {
@@ -673,13 +656,17 @@ void refusal_cases() {
     }
     {
         // derived from rule 18 and the 1e-8 unit
+        // One whole step below the lot. A few last bits below it would close the lot whole.
+        // expectation corrected, here and in the sizes below: a count times 1e-8 -> the count divided
+        // by 1e8, because a size "reads as the `double` next to its decimal"
+        // (docs/pages/native-engine.md, "How the account reckons").
+        constexpr double cut = 0.19999999;
         const auto o = run_case({"cut-remainder", with(survivor_book,
-            {{Step::Reduce, std::nextafter(kBelowLot, 0.0)}, {Step::Reduce, 1.0}, {Step::Flatten, 0.0}})});
-        constexpr double cut = 19'999'999 * 1e-8;
+            {{Step::Reduce, cut}, {Step::Reduce, 1.0}, {Step::Flatten, 0.0}})});
         // expectation corrected: (1.5 - 1.3) - cut -> 1e-8, because the cut leaves one whole step.
         constexpr double left = 1e-8;
-        // expectation corrected: 2.9 - (1.0 - left) -> 190,000,001 * 1e-8, because the second lot gives 99,999,999 steps.
-        constexpr double last = 190'000'001 * 1e-8;
+        // expectation corrected: 2.9 - (1.0 - left) -> 1.90000001, because the second lot gives 99,999,999 steps.
+        constexpr double last = 1.90000001;
         filled(o, 3, cut, 0.0, cut, {left, 2.9});
         filled(o, 4, 1.0, 0.0, 1.0, {last});
         filled(o, 5, last, 0.0, last, {});
@@ -734,9 +721,9 @@ void refusal_cases() {
     // The raw difference requests just under 20,000,000 steps.
     {
         const auto o = run_case({"control-lot", with(survivor_book, {{Step::Reduce, kBelowLot}})});
-        constexpr double cut = 19'999'999 * 1e-8;
-        // expectation corrected: (1.5 - 1.3) - cut -> 1e-8, because only 19,999,999 of 20,000,000 steps sell.
-        filled(o, 3, cut, 0.0, cut, {1e-8, 2.9});
+        // expectation corrected: 19,999,999 -> 20,000,000 steps sell, because "a size within four last bits
+        // of a whole count is that count" (docs/pages/native-engine.md, `quantity_grid`).
+        filled(o, 3, 0.2, 0.0, 0.2, {2.9});
     }
     {
         const auto o = run_case({"control-total", with(survivor_book, {{Step::Reduce, 3.1}})});
@@ -789,7 +776,7 @@ void grid_cases() {
     CHECK(!no::quantity_on_grid(left_b, 0.1));
     CHECK(!no::quantity_on_grid(left_c, 0.1));
     // A share of one closes everything held, on the grid or not. A smaller
-    // share claims at least one step, capped by the amount held.
+    // share is cut to whole steps.
     {
         const auto o = run_case({"grid-fraction-no-fill",
             {{Step::Transact, 0.1}, {Step::Seed, left_a, 0},
@@ -811,8 +798,10 @@ void grid_cases() {
     }
     // Derived, not measured: 75% of 0.1875 is 0.140625, which rounds
     // down to one step of 0.1 and leaves 0.0875.
-    // expectation corrected: 0.1875 - 0.1 -> 0.08750000000000001, because the book keeps 8,750,000 units.
-    constexpr double rest_b = 8'750'000 * 1e-8;
+    // expectation corrected: 0.1875 - 0.1 -> 0.0875, because the book keeps 8,750,000 units, and a
+    // size "reads as the `double` next to its decimal" (docs/pages/native-engine.md, "How the account
+    // reckons").
+    constexpr double rest_b = 0.0875;
     {
         const auto o = run_case({"grid-fraction-part",
             {{Step::Transact, 0.2}, {Step::Seed, left_b, 0},
@@ -859,20 +848,23 @@ void grid_cases() {
     // Not a boundary: a Book-scope Reduce of the second lot's size would take
     // it FIFO from the first, on-grid lot and leave an off-grid split, so it
     // is still OffGrid; so is any Transact (it could open), and any other
-    // off-grid quantity.
+    // off-grid quantity: one unit of 0.00000001 below the whole book is one.
     {
         const double big = 0.125;
         const auto o = run_case({"grid-off-grid-still-refused",
             {{Step::Transact, 0.5}, {Step::Transact, 0.1}, {Step::Seed, big, 1},
-             {Step::Reduce, big}, {Step::Transact, -0.5 - big},
+             {Step::Reduce, big}, {Step::Transact, -0.5 - big}, {Step::Reduce, 0.62499999},
              {Step::Reduce, std::nextafter(0.5 + big, 0.0)}}, 0.1});
-        CHECK(o.steps.size() == 6);
-        if (o.steps.size() == 6) {
+        CHECK(o.steps.size() == 7);
+        if (o.steps.size() == 7) {
             CHECK(o.steps[3].submit == static_cast<int>(no::RequestRejectReason::OffGrid));
             CHECK(o.steps[4].submit == static_cast<int>(no::RequestRejectReason::OffGrid));
             CHECK(o.steps[5].submit == static_cast<int>(no::RequestRejectReason::OffGrid));
             CHECK(o.steps[5].book == std::vector<double>({0.5, big}));
         }
+        // expectation corrected: OffGrid -> filled, because "a number nearer to what is held than one unit
+        // of 0.00000001 means all of it" (docs/pages/native-engine.md, "What a host gets from a quantity").
+        filled(o, 6, 0.5 + big, 0.0, 0.5 + big, {});
     }
     // The boundary must still hold when the Reduce matches. {A', 0.5}, A' =
     // 0.125: a bound close of A' and an Independent Reduce{A'} in
@@ -888,7 +880,7 @@ void grid_cases() {
         refused(o, 3, {0.5});
     }
     // A host that adds the sizes it holds gets 0.42500000000000004, one bit
-    // above the counted 0.425. That is still the whole book.
+    // above the counted 0.425. That is still the whole book, and the whole order.
     {
         const double head = 0.125;
         const double added = head + 0.1 + 0.2;
@@ -900,6 +892,7 @@ void grid_cases() {
         if (o.steps.size() == 5) {
             CHECK(o.steps[3].book == std::vector<double>({head, 0.1, 0.2}));
             CHECK(o.steps[4].submit == -1 && o.steps[4].terminal == 1);
+            CHECK(o.steps[4].satisfied);
             CHECK(o.steps[4].book.empty());
         }
     }
@@ -953,9 +946,7 @@ using Script = std::map<int, std::function<void(ScriptHost&)>>;
 
 class ScriptHost final : public GridFixture {
 public:
-    ScriptHost(Script script, bool direct) : script_(std::move(script)) {
-        as_native_consumer(execution_consumer()).set_direct_mutation(direct);
-    }
+    explicit ScriptHost(Script script) : script_(std::move(script)) {}
     void on_native_run_begin() override { bar_ = 0; }
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         const auto it = script_.find(bar_++);
@@ -1006,17 +997,11 @@ struct ScriptOutcome {
     std::map<std::string, int> submits;
     std::map<std::string, Terminal> terminals;
     std::vector<double> book;
-    std::uint64_t continuation = 0, broker = 0;
-    bool operator==(const ScriptOutcome& o) const {
-        return completed == o.completed && code == o.code && discriminator == o.discriminator
-            && submits == o.submits && terminals == o.terminals && book == o.book
-            && continuation == o.continuation && broker == o.broker;
-    }
 };
 
 ScriptOutcome run_script_once(const char* name, const Script& script, std::optional<double> grid,
-                              const std::vector<Bar>& bars, bool direct) {
-    ScriptHost host(script, direct);
+                              const std::vector<Bar>& bars) {
+    ScriptHost host(script);
     Case c{name, {}, grid};
     CHECK(host.configure_native(spec_for(c)).status == NativeSetupStatus::Applied);
     host.run(bars.data(), static_cast<int>(bars.size()));
@@ -1047,31 +1032,27 @@ ScriptOutcome run_script_once(const char* name, const Script& script, std::optio
         out.terminals[label] = t;
     }
     out.book = host.book();
-    out.continuation = host.native_continuation_hash();
-    out.broker = host.broker_state_hash();
     return out;
 }
 
-// Both twins, required equal and complete.
+// Runs a script, prints it and requires it complete.
 ScriptOutcome run_script(const char* name, const Script& script, std::optional<double> grid,
                          const std::vector<Bar>& bars) {
     scenario = name;
-    const ScriptOutcome staged = run_script_once(name, script, grid, bars, false);
-    const ScriptOutcome direct = run_script_once(name, script, grid, bars, true);
-    std::printf("%s: completed=%d code=%u book:", name, staged.completed ? 1 : 0, staged.code);
-    for (double lot : staged.book) std::printf(" %a", lot);
+    const ScriptOutcome out = run_script_once(name, script, grid, bars);
+    std::printf("%s: completed=%d code=%u book:", name, out.completed ? 1 : 0, out.code);
+    for (double lot : out.book) std::printf(" %a", lot);
     std::printf("\n");
-    for (const auto& [label, t] : staged.terminals) {
+    for (const auto& [label, t] : out.terminals) {
         std::printf("  %-12s terminal=%d reason=%u closed:", label.c_str(), t.kind, t.reason);
         for (double q : t.closed) std::printf(" %a", q);
         std::printf(" rows:");
         for (double q : t.rows) std::printf(" %a", q);
         std::printf("\n");
     }
-    CHECK(staged == direct);
-    CHECK(staged.completed);
-    CHECK(staged.code == 0 && staged.discriminator == 0);
-    return staged;
+    CHECK(out.completed);
+    CHECK(out.code == 0 && out.discriminator == 0);
+    return out;
 }
 
 std::vector<Bar> flat_bars(int n, std::map<int, std::pair<double, double>> high_low = {}) {
@@ -1138,8 +1119,11 @@ void scripted_grid_cases() {
         const auto free = run_script("grid-stop-after-partial-no-grid", s, std::nullopt, bars);
         CHECK(terminal_of(free, "stop") == stop);
     }
-    // Both orders are market orders, and a market order is in no group (rule
-    // 14). The buy takes nothing off the sale, which ends at the second lot.
+    // Two market orders of one group. The buy of 0.3 takes 0.3 off the sale,
+    // and the 0.325 left ends at no lot of {0.5, A', 0.3}.
+    // expectation corrected: the sale's fill of 0.625 -> refused, because "a
+    // market order is a member of its group like any other order"
+    // (include/pineforge/native_order.hpp, Member).
     {
         auto s = dust_book_script();
         s[6] = [u](ScriptHost& h) {
@@ -1154,10 +1138,9 @@ void scripted_grid_cases() {
         CHECK(o.submits.empty());
         CHECK(terminal_of(o, "oca-open").kind == 1);
         const auto& close = terminal_of(o, "oca-close");
-        CHECK(close.kind == 1);
-        CHECK(close.closed == std::vector<double>({u}));
-        CHECK(close.rows == std::vector<double>({0.5, a}));
-        CHECK(o.book == std::vector<double>({0.3}));
+        CHECK(close.kind == 2 && close.reason == kUnrepresentable);
+        CHECK(close.closed.empty() && close.rows.empty());
+        CHECK(o.book == std::vector<double>({0.5, a, 0.3}));
     }
     // A take-profit in the stop's OCA-Reduce group fills first; the stop's
     // remaining, fl(U - 0.3), is the book it then meets, {0.2, A'}, and closes
@@ -1184,6 +1167,72 @@ void scripted_grid_cases() {
         CHECK(stop.closed == std::vector<double>({two + a}));
         CHECK(stop.rows == std::vector<double>({two, a}));
         CHECK(o.book.empty());
+    }
+    // The same beside a first lot of 0.7, long and short. The stop is sent with 0.7 + 0.125, and
+    // the take-profit takes 0.3 of it. As doubles that leaves 0.5249999999999999, a last bit below
+    // the 0.525 that the book counts then (0.4 + 0.125). That is still the whole book.
+    for (const bool is_long : {true, false}) {
+        const double side = is_long ? 1.0 : -1.0, all = 0.7 + a;
+        CHECK(all - 0.3 < 0.4 + a && !no::quantity_on_grid(all - 0.3, 0.1));
+        Script s;
+        s[0] = [side](ScriptHost& h) { h.put("open-0.7", script_request(no::Transact{side * 0.7})); };
+        s[2] = [side](ScriptHost& h) { h.put("second", script_request(no::Transact{side * 0.1})); };
+        s[4] = [a](ScriptHost& h) { h.seed(1, a); };
+        s[6] = [all, side](ScriptHost& h) {
+            auto stop = script_request(no::Reduce{no::ExplicitUnits{all}});
+            stop.trigger = no::Stop{kPrice - side * 10.0};
+            stop.group = no::Member{5, 1, no::GroupEffect::Reduce};
+            h.put("stop", stop);
+            auto take = script_request(no::Reduce{no::ExplicitUnits{0.3}});
+            take.trigger = no::Limit{kPrice + side * 10.0};
+            take.group = no::Member{5, 2, no::GroupEffect::Reduce};
+            h.put("take", take);
+        };
+        const std::pair<double, double> up{111.0, kPrice}, down{kPrice, 89.0};
+        const auto o = run_script(is_long ? "grid-oca-last-bit-long" : "grid-oca-last-bit-short", s, 0.1,
+                                  flat_bars(20, {{10, is_long ? up : down}, {14, is_long ? down : up}}));
+        CHECK(o.submits.empty());
+        CHECK(terminal_of(o, "take").kind == 1);
+        const auto& stop = terminal_of(o, "stop");
+        CHECK(stop.kind == 1);
+        CHECK(stop.closed == std::vector<double>({0.525}));
+        CHECK(stop.rows == std::vector<double>({0.4, a}));
+        CHECK(o.book.empty());
+    }
+    // A list's lots are summed in the order of the book, whatever order the list
+    // is given in. The book is {0.5, 0.125, 0.075} and the list names the last
+    // lot, then the middle one. 0.125 ends at the middle lot and closes it whole.
+    // 0.075 ends at none.
+    {
+        const double last = 0.075;
+        CHECK(!no::quantity_on_grid(last, 0.1));
+        Script s;
+        s[0] = [](ScriptHost& h) { h.put("open-0.5", script_request(no::Transact{0.5})); };
+        s[2] = [](ScriptHost& h) {
+            h.put("middle", script_request(no::Transact{0.1}));
+            h.put("last", script_request(no::Transact{0.1}));
+        };
+        s[4] = [a, last](ScriptHost& h) {
+            h.seed(1, a);
+            h.seed(2, last);
+        };
+        s[6] = [a, last](ScriptHost& h) {
+            const auto close = [&h](const char* label, double units) {
+                auto request = script_request(no::Reduce{no::ExplicitUnits{units}});
+                request.owner = no::BindOpenings{{h.handles["last"], h.handles["middle"]}, h.cycle()};
+                h.put(label, request);
+            };
+            close("ends-at-none", last);
+            close("ends-at-middle", a);
+        };
+        const auto o = run_script("grid-list-boundary", s, 0.1, flat_bars(10));
+        const auto refusal = o.submits.find("ends-at-none");
+        CHECK(o.submits.size() == 1 && refusal != o.submits.end()
+              && refusal->second == static_cast<int>(no::RequestRejectReason::OffGrid));
+        const auto& close = terminal_of(o, "ends-at-middle");
+        CHECK(close.kind == 1);
+        CHECK(close.closed == std::vector<double>({a}) && close.rows == std::vector<double>({a}));
+        CHECK(o.book == std::vector<double>({0.5, last}));
     }
     // These balances lie between grid steps. Next to a sibling's claim, a
     // share of one and a share just below one ask for the same steps.
@@ -1261,24 +1310,18 @@ void scripted_grid_cases() {
         all.trigger = no::Limit{kPrice};
         h.put("fraction", all);
     });
-    // Both sales are at market, so neither is in the group they name. With no
-    // cut waiting, a share of one closes the rest of the book whole.
-    {
-        auto s = dust_book_script();
-        s[6] = [&](ScriptHost& h) {
-            auto take = script_request(no::Reduce{no::ExplicitUnits{0.3}});
-            take.group = no::Member{9, 1, no::GroupEffect::Reduce};
-            h.put("take", take);
-            auto all = fraction(1.0, no::ScopeClaim::Gross);
-            all.group = no::Member{9, 2, no::GroupEffect::Reduce};
-            h.put("fraction", all);
-        };
-        const auto o = run_script("grid-fraction-market-group", s, 0.1, flat_bars(24));
-        CHECK(o.submits.empty());
-        CHECK(terminal_of(o, "take").kind == 1);
-        CHECK(terminal_of(o, "fraction").kind == 1);
-        CHECK(o.book.empty());
-    }
+    // The same at market.
+    // expectation corrected: a share of one closed the rest of the book whole
+    // -> it is rounded like the share just below one, because the cut of the
+    // first sale waits for its size here too.
+    floored_like("grid-fraction-market-group", 0.0, [&](ScriptHost& h, double f) {
+        auto take = script_request(no::Reduce{no::ExplicitUnits{0.3}});
+        take.group = no::Member{9, 1, no::GroupEffect::Reduce};
+        h.put("take", take);
+        auto all = fraction(f, no::ScopeClaim::Gross);
+        all.group = no::Member{9, 2, no::GroupEffect::Reduce};
+        h.put("fraction", all);
+    });
 }
 
 }  // namespace

@@ -41,15 +41,16 @@ public:
 
     // Holds the process to its limit, with the last words of this program.
     void hold();
-    // Gives back the reserve that hold() kept, and tells what happened.
-    std::string failure() const;
+    // Gives back the reserve that hold() kept, and tells what happened. told: the engine's
+    // own words. Its sentence about names that found no room comes first.
+    std::string failure(const std::string& told) const;
 
 private:
     std::uint64_t rows_ = 0, bars_ = 0, reading_ = 0, engine_ = 0;
     std::uint64_t input_ = 0, delivery_ = 0, web_ = 0, status_ = 0;
     std::optional<pf_memory_plan_v1> plan_;
     Parts counted_parts() const override;
-    std::string ending() const;
+    std::string ending(const std::string& told = {}) const;
 };
 
 // Gives every later thread the stack that LiveMemory counts for it.

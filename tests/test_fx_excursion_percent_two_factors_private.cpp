@@ -133,7 +133,7 @@ struct Settled final : source::PineStrategyHost {
         PyramidEntry lot{};
         lot.price = r.price;
         lot.qty = r.qty;
-        lot.entry_commission_account = r.fee / r.qty;
+        lot.entry_commission_paid = r.fee / r.qty;
         lot.max_runup = r.runup;
         lot.max_drawdown = r.drawdown;
         pyramid_entries_.push_back(lot);

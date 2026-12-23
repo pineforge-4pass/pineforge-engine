@@ -132,11 +132,8 @@ void the_window_keeps_absolute_positions() {
     CHECK(core.retire_history(third) == 0);
     CHECK(core.retire_history(1) == 0);
 
-    // A later install reports its range in absolute positions.
-    auto prepared = core.prepare_cancel(handles[5], ord);
-    auto installed = core.install_cancel(std::move(prepared));
-    CHECK(std::holds_alternative<no::CommandInstalled<no::CancelResult>>(installed));
-    const auto& cancelled = std::get<no::CommandInstalled<no::CancelResult>>(installed);
+    // A later command reports its range in absolute positions.
+    const auto cancelled = core.apply_cancel(handles[5], ord);
     ++ord;
     CHECK(cancelled.events.first_index == end);
     CHECK(cancelled.events.count == 1);
@@ -161,6 +158,29 @@ void the_window_keeps_absolute_positions() {
     core.reset(no::RunIdentity{"journal-window", 2});
     CHECK(core.history_base() == 0 && core.history_end() == 0 && core.retired_through() == 0);
     CHECK(core.issued_incarnations().empty());
+}
+
+// A window that has let everything go writes its next event where the last ones lay. So a
+// run that keeps no event goes through the memory of one bar's events again and again.
+void an_empty_window_starts_in_the_same_place() {
+    const no::RunIdentity run{"journal-window-place", 1};
+    no::WorkingRequestCore core(run);
+    uint64_t inc = 1;
+    uint64_t ord = 1;
+    no::RequestHandle handle = *core.submit(limit(1.0, 90.0), 0, inc, ord).handle;
+    const no::CommandEvent* const place = core.event_at(no::EventId{run, core.last_ordinal()});
+    CHECK(place != nullptr);
+    int elsewhere = 0;
+    for (int i = 0; i < 100; ++i) {
+        CHECK(core.retire_history(core.last_ordinal()) == 1);
+        const auto replaced = core.replace(handle, limit(1.0, 80.0 - i % 7), 0, inc, ord);
+        CHECK(replaced.status == no::ReplaceStatus::Replaced);
+        handle = *replaced.successor;
+        const no::CommandEvent* const event = core.event_at(no::EventId{run, replaced.event_ordinal});
+        CHECK(event && std::holds_alternative<no::ReplacedEvent>(*event));
+        elsewhere += event != place;
+    }
+    CHECK(elsewhere == 0);
 }
 
 // ── 2. the chain index against the journal ────────────────────────────────
@@ -480,49 +500,30 @@ no::EvaluationContext evaluation_at(uint64_t point) {
     ctx.cursor.point.effective_time_ms = 1000;
     ctx.cursor.point.provenance = NativePriceProvenance::ObservedPrint;
     ctx.driver_class = no::DriverEligibilityClass::ObservedPrint;
-    ctx.existing_matching_bit = true;
     return ctx;
 }
 
-// Fill `target` for `units` at 100, as the consumer would: evaluate, then
-// execute with committed facts.
+// Fill `target` for `units` at 100, as the consumer would, with committed facts.
 no::EventId fill(no::WorkingRequestCore& core, uint64_t& ord, const no::RunIdentity& run,
                  const no::RequestHandle& target, double units, uint64_t point,
-                 const no::PositionIdentity& before, const no::PositionIdentity& after) {
-    no::TargetObservation observation;
-    observation.current_position = before;
-    auto eval = core.prepare_evaluation(target, evaluation_at(point), observation, ord);
-    if (auto* mutation = std::get_if<no::PreparedMutation>(&eval)) {
-        auto installed = core.install_mutation(std::move(*mutation));
-        CHECK(std::holds_alternative<no::Installed>(installed));
-        if (auto* ok = std::get_if<no::Installed>(&installed)) ord += ok->events.count;
-    }
+                 const no::PositionIdentity& before) {
     no::ExecutionProposal proposal;
-    const auto* live = core.find_live(target);
-    CHECK(live != nullptr);
-    if (!live) return {};
     proposal.cursor.point.ordinal = point;
     proposal.cursor.point.effective_time_ms = 1000;
     proposal.raw_price = 100;
     proposal.resolved_price = 100;
     proposal.physical_action = no::Transact{units};
     proposal.pre_fill = before;
-    proposal.pre_target.current_position = before;
     proposal.inspected_opened_units = units;
     proposal.inspected_current_ticket = 1;
-    auto prep = core.prepare_execution(target, proposal, ord);
-    CHECK(std::holds_alternative<no::PreparedExecution>(prep));
-    if (!std::holds_alternative<no::PreparedExecution>(prep)) return {};
     no::CommittedExecutionFacts facts;
     facts.result.status = execution::Status::Applied;
     facts.result.opened_units = units;
     facts.result.current_ticket = 1;
     facts.cycle_after = 1;
-    facts.post_target.current_position = after;
-    facts.committed_action = no::Transact{units};
-    auto installed = core.install_execution(std::get<no::PreparedExecution>(std::move(prep)), facts);
+    const auto installed = core.apply_execution(target, proposal, facts, ord);
     CHECK(std::holds_alternative<no::Installed>(installed));
-    if (auto* ok = std::get_if<no::Installed>(&installed)) ord += ok->events.count;
+    if (const auto* ok = std::get_if<no::Installed>(&installed)) ord += ok->events.count;
     const auto* applied = std::get_if<no::ExecutionAppliedEvent>(&core.history().back());
     CHECK(applied != nullptr);
     return applied ? no::EventId{run, applied->ordinal} : no::EventId{};
@@ -535,8 +536,8 @@ std::vector<std::string> drive_group_book(bool retire) {
     std::vector<std::string> trace;
     auto parent_req = limit(5, 50, "parent");
     book.parent = *core.submit(parent_req, 0, book.inc, book.ord).handle;
-    // Only standing prices participate in a group. Defer the two buys'
-    // quantities until the parent fills; a waiting child has no standing order.
+    // Defer the two buys' quantities until the parent fills; a waiting child
+    // has no standing order.
     auto submit_recipient = [&](const char* label, std::int64_t cohort) {
         no::Request r{no::HostSized{no::HostSizedKind::Open, no::Side::Long}, label, ""};
         r.trigger = no::Limit{100.0};
@@ -548,15 +549,11 @@ std::vector<std::string> drive_group_book(bool retire) {
     auto filler_req = limit(2, 60, "F10");
     filler_req.group = no::Member{7, 1, no::GroupEffect::Reduce};
     book.filler = *core.submit(filler_req, 0, book.inc, book.ord).handle;
-    book.cause = fill(core, book.ord, run, book.filler, 2, 20, no::PositionFlat{},
-                      no::PositionNonflat{1, no::Side::Long});
-    for (const auto& recipient : core.group_recipients(book.cause)) {
-        auto effect = core.prepare_group_effect(book.cause, recipient, book.ord);
-        CHECK(std::holds_alternative<no::PreparedMutation>(effect));
-        if (auto* mutation = std::get_if<no::PreparedMutation>(&effect)) {
-            auto installed = core.install_mutation(std::move(*mutation));
-            if (auto* ok = std::get_if<no::Installed>(&installed)) book.ord += ok->events.count;
-        }
+    book.cause = fill(core, book.ord, run, book.filler, 2, 20, no::PositionFlat{});
+    for (const auto& recipient : {book.first, book.second}) {
+        const auto effect = core.apply_group_effect(book.cause, recipient, book.ord);
+        CHECK(std::holds_alternative<no::Installed>(effect));
+        if (const auto* ok = std::get_if<no::Installed>(&effect)) book.ord += ok->events.count;
     }
     // Both recipients now carry a one-receipt deferred chain.
     uint64_t head = 0;
@@ -579,7 +576,6 @@ std::vector<std::string> drive_group_book(bool retire) {
     }
     // Resolve both orders from the parent's actual fill after retirement.
     const auto parent_fill = fill(core, book.ord, run, book.parent, 5, 30,
-                                  no::PositionNonflat{1, no::Side::Long},
                                   no::PositionNonflat{1, no::Side::Long});
     const auto* opened = std::get_if<no::ExecutionAppliedEvent>(core.event_at(parent_fill));
     CHECK(opened && opened->handle() == book.parent && opened->opened_units == 5);
@@ -587,32 +583,28 @@ std::vector<std::string> drive_group_book(bool retire) {
     input.raw_price = input.default_resolved_price = input.terms.resolved_price = 100;
     if (opened) input.terms.units = opened->opened_units;
     for (const auto& handle : {book.first, book.second}) {
-        auto terms = core.prepare_terms(handle, evaluation_at(30), input, book.ord);
-        CHECK(std::holds_alternative<no::PreparedMutation>(terms));
-        if (auto* error = std::get_if<no::PreparationError>(&terms)) {
+        const auto terms = core.apply_terms(handle, evaluation_at(30), input, book.ord);
+        CHECK(std::holds_alternative<no::Installed>(terms));
+        if (const auto* error = std::get_if<no::PreparationError>(&terms)) {
             trace.push_back("error " + std::to_string(static_cast<int>(error->code)));
             continue;
         }
-        if (auto* mutation = std::get_if<no::PreparedMutation>(&terms)) {
-            auto installed = core.install_mutation(std::move(*mutation));
-            CHECK(std::holds_alternative<no::Installed>(installed));
-            if (auto* ok = std::get_if<no::Installed>(&installed)) {
-                CHECK(ok->events.count == 1);
-                book.ord += ok->events.count;
-                for (std::size_t i = 0; i < ok->events.count; ++i) {
-                    const auto& event = core.history_at(ok->events.first_index + i);
-                    std::string row = std::to_string(event.index()) + "@" + std::to_string(ordinal_of(event));
-                    CHECK(std::holds_alternative<no::TermsResolvedEvent>(event));
-                    if (const auto* bound = std::get_if<no::TermsResolvedEvent>(&event)) {
-                        CHECK(bound->handle() == handle && bound->prior_adjustment_ids.size() == 1);
-                        CHECK(bound->pending_total == 2 && bound->effective_deduction == 2);
-                        row += " ids";
-                        for (const auto& id : bound->prior_adjustment_ids) row += " " + std::to_string(id.ordinal);
-                        row += " total " + std::to_string(bound->pending_total)
-                            + " deduction " + std::to_string(bound->effective_deduction);
-                    }
-                    trace.push_back(row);
+        if (const auto* ok = std::get_if<no::Installed>(&terms)) {
+            CHECK(ok->events.count == 1);
+            book.ord += ok->events.count;
+            for (std::size_t i = 0; i < ok->events.count; ++i) {
+                const auto& event = core.history_at(ok->events.first_index + i);
+                std::string row = std::to_string(event.index()) + "@" + std::to_string(ordinal_of(event));
+                CHECK(std::holds_alternative<no::TermsResolvedEvent>(event));
+                if (const auto* bound = std::get_if<no::TermsResolvedEvent>(&event)) {
+                    CHECK(bound->handle() == handle && bound->prior_adjustment_ids.size() == 1);
+                    CHECK(bound->pending_total == 2 && bound->effective_deduction == 2);
+                    row += " ids";
+                    for (const auto& id : bound->prior_adjustment_ids) row += " " + std::to_string(id.ordinal);
+                    row += " total " + std::to_string(bound->pending_total)
+                        + " deduction " + std::to_string(bound->effective_deduction);
                 }
+                trace.push_back(row);
             }
         } else {
             trace.push_back("nochange");
@@ -659,20 +651,16 @@ void a_trail_carries_its_arm_ordinal() {
         no::EvaluationContext context;
         context.cursor = cursor_at(point);
         context.driver_class = no::DriverEligibilityClass::ObservedPrint;
-        context.existing_matching_bit = true;
-        no::TargetObservation book;
-        book.current_position = no::PositionNonflat{1, no::Side::Long};
-        const auto result = core.apply_evaluation(target, context, book, ord);
+        const auto result = core.apply_book_binding(
+            target, context, no::PositionNonflat{1, no::Side::Long}, ord);
         CHECK(std::holds_alternative<no::Installed>(result));
         if (const auto* installed = std::get_if<no::Installed>(&result)) ord += installed->events.count;
     };
     bind(handle, 20);
     const auto transition = [&](const no::TriggerTransition& step) -> uint64_t {
-        auto prepared = core.prepare_trigger(handle, step, no::DriverEligibilityClass::ObservedPrint, ord);
-        CHECK(std::holds_alternative<no::PreparedMutation>(prepared));
-        if (!std::holds_alternative<no::PreparedMutation>(prepared)) return 0;
-        auto installed = core.install_mutation(std::get<no::PreparedMutation>(std::move(prepared)));
+        const auto installed = core.apply_trigger(handle, step, ord);
         CHECK(std::holds_alternative<no::Installed>(installed));
+        if (!std::holds_alternative<no::Installed>(installed)) return 0;
         const auto& range = std::get<no::Installed>(installed).events;
         ord += range.count;
         return ordinal_of(core.history_at(range.first_index));
@@ -710,10 +698,9 @@ void a_trail_carries_its_arm_ordinal() {
     const no::RequestHandle second = *core.submit(fresh, 0, inc, ord).handle;
     bind(second, 40);
     auto step2 = [&](const no::TriggerTransition& step) -> uint64_t {
-        auto prepared = core.prepare_trigger(second, step, no::DriverEligibilityClass::ObservedPrint, ord);
-        CHECK(std::holds_alternative<no::PreparedMutation>(prepared));
-        if (!std::holds_alternative<no::PreparedMutation>(prepared)) return 0;
-        auto installed = core.install_mutation(std::get<no::PreparedMutation>(std::move(prepared)));
+        const auto installed = core.apply_trigger(second, step, ord);
+        CHECK(std::holds_alternative<no::Installed>(installed));
+        if (!std::holds_alternative<no::Installed>(installed)) return 0;
         const auto& range = std::get<no::Installed>(installed).events;
         ord += range.count;
         return ordinal_of(core.history_at(range.first_index));
@@ -737,6 +724,7 @@ void a_trail_carries_its_arm_ordinal() {
 
 int main() {
     the_window_keeps_absolute_positions();
+    an_empty_window_starts_in_the_same_place();
     for (uint64_t seed : {11ULL, 29ULL, 47ULL, 83ULL}) the_chain_index_answers_what_the_journal_did(seed);
     membership_is_not_a_chain_walk();
     a_live_chain_pins_the_window();

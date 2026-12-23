@@ -247,11 +247,10 @@ class SourceCloneVolatile(unittest.TestCase):
             self.assert_ordinary_files(destination, near_names)
 
     def test_every_tree_cloning_guard_uses_the_helper(self):
-        # A fifth guard that clones ROOT must be added to this list.
+        # A fourth guard that clones ROOT must be added to this list.
         guards = (
             "test_pending_intent_view_mutations.py",
             "test_broker_state_hash_coverage.py",
-            "test_market_admission_schema.py",
             "test_aggregate_cpp_versions.py",
         )
         for guard in guards:

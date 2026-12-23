@@ -55,8 +55,9 @@ void reflection_contract() {
     // expectation corrected: NaN -> 110, because the stop row also carries the limit.
     CHECK(std::abs(row.limit_price - 110) < 1e-9);
     CHECK(std::abs(row.stop_price - 95) < 1e-9);
-    // Derived from the general path (no special case); no TradingView reading; probe P-LL-working-X filed
-    CHECK(row.birth_cause == static_cast<int>(OrderBirthCause::Unattributed));
+    // expectation corrected: unattributed -> chart, because the script calls X on bar 1.
+    CHECK(row.birth_cause == static_cast<int>(OrderBirthCause::ChartEvaluation));
+    CHECK(row.birth_bar == 1);
     // expectation corrected: absent -> 110 and 95, because the exit keeps both original prices.
     CHECK(row.legs_definition_value_present == 1);
     CHECK(row.legs_definition_stop_price == 95);

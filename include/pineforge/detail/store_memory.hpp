@@ -14,13 +14,13 @@ namespace pineforge::detail {
 
 // Indices in the run's private accounting array, not descriptor keys.
 enum class Store : unsigned {
-    ledger, trade, dependency, exit, book, position, roots, receipts, segments,
-    equity, history, calendar, recorded, projection, orders, names, matches,
-    output, lots, materialized, fill, opening, report, desk, events, match,
-    order, lot, subscriptions, spans, diagnostics, feeds, ticks, snapshots,
+    ledger, roots, receipts, segments, equity, history, calendar, recorded,
+    orders, names, matches,
+    output, lots, materialized, fill, opening, report, events, match,
+    order, subscriptions, spans, diagnostics, feeds, ticks, snapshots,
     points, requests, instruments, sites, delivery, callers, days,
-    notes, definitions, tickets, settlement, inputs, rates, pending, roster,
-    intent, partitions, owners, script, pages, descriptors, journal, rows, count
+    notes, definitions, settlement, inputs, rates,
+    intent, partitions, script, pages, descriptors, journal, rows, count
 };
 
 class StoreMemory {

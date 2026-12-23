@@ -5,12 +5,16 @@
 #include <pineforge/native_module.hpp>
 #include "native_live_replay_observer.hpp"
 
+#include <limits>
 #include <optional>
 #include <string>
 
 namespace {
 
 namespace no = pineforge::native_order;
+
+// Any finite number is a price. A limit at infinity is refused.
+constexpr double kNoPrice = std::numeric_limits<double>::infinity();
 
 class ReplayNativeStrategy : public pineforge::NativeStrategyHost {
     int bars_ = 0;
@@ -35,11 +39,11 @@ class ReplayNativeStrategy : public pineforge::NativeStrategyHost {
             return;
         }
         no::Request bad_sub{no::Transact{1.0}, "lc-sub-rej", "submit-reject-at-fill"};
-        bad_sub.trigger = no::Limit{-5.0};
+        bad_sub.trigger = no::Limit{kNoPrice};
         (void)submit(bad_sub);
 
         no::Request bad_rep{no::Transact{1.0}, "lc-rep-rej", "replace-reject-at-fill"};
-        bad_rep.trigger = no::Limit{-5.0};
+        bad_rep.trigger = no::Limit{kNoPrice};
         (void)replace(*lc_cancel_target_, bad_rep);
 
         (void)cancel(*lc_cancel_target_);

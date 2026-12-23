@@ -1,4 +1,6 @@
 #include <pineforge/detail/scratch_file.hpp>
+#include <pineforge/engine.hpp>
+#include <pineforge/trade_ledger.hpp>
 
 #include <algorithm>
 #include <array>
@@ -517,10 +519,39 @@ void discard_dead_batch() {
     require(writes.calls == 1 && writes.pages == 2 && writes.bytes == image.size(),
             "truncated pages reached the file");
 }
+
+// A run that has its file sends closed rows there 64 at a time, in one call.
+// The pages in memory stay with its other files.
+void closed_rows() {
+    constexpr std::size_t blocks = 100;
+    ScratchRun::Scope scope(std::make_shared<ScratchRun>(budget));
+    spill(budget);
+    ScratchFile other;
+    other.open("other");
+    const Bytes kept(48, 29);
+    other.write(0, kept.data(), kept.size());
+    pineforge::TradeLedger ledger{std::size_t{0}};
+    // The first row goes alone, and the last one sends the 64 before it.
+    const std::size_t count = blocks * pineforge::TradeLedger::kResidentRows + 2;
+    for (std::size_t i = 0; i < count; ++i) {
+        pineforge::Trade row{};
+        row.qty = static_cast<double>(i);
+        ledger.push_back(row);
+    }
+    const auto calls = writes.calls;
+    check(other, kept);
+    std::fprintf(stderr, "closed rows: %zu blocks in %zu calls, another file read %llu times\n",
+                 blocks, calls, static_cast<unsigned long long>(other.backing_reads()));
+    require(other.backing_reads() == 0, "closed rows pushed another file's page out of memory");
+    require(calls <= blocks + 1, "a block of closed rows took more than one call");
+    for (std::size_t i = 0; i < count; ++i)
+        require(ledger.at(i).qty == static_cast<double>(i), "closed row");
+}
 } // namespace
 
 int main() {
     try {
+        closed_rows();
         count_writes();
         mixed_bytes(2 * frame * 8);
         mixed_bytes(pineforge::CacheDefaults::default_history_bytes);

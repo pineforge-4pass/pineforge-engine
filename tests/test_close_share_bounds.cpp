@@ -21,13 +21,13 @@ constexpr double price = 100;
 constexpr double units = 4;
 constexpr int bars = 4;
 
-void send_close(Host& host, const char* entry, double share) {
-    host.strategy_close(entry, "", omitted, share);
+void send_close(Host& host, const char* entry, double share, double size = omitted) {
+    host.strategy_close(entry, "", size, share);
 }
 
 // The limit is the flat price, so the units of this exit trade at the next open.
-void send_exit(Host& host, double share) {
-    host.strategy_exit("x", "a", price, omitted, omitted, omitted, omitted, share);
+void send_exit(Host& host, double share, double size = omitted) {
+    host.strategy_exit("x", "a", price, omitted, omitted, omitted, omitted, share, "", size);
 }
 
 struct Row {
@@ -43,7 +43,8 @@ const Row rows[] = {
     {"close of 0 percent", [](Host& host) { send_close(host, "a", 0); }, "strategy.close"},
     {"exit of 0 percent", [](Host& host) { send_exit(host, 0); }, "strategy.exit"},
     // The recorded text asks for a positive value. A negative one is none either.
-    {"close of a negative share", [](Host& host) { send_close(host, "a", -1); }, "strategy.close"},
+    {"close of a negative share", [](Host& host) { send_close(host, "a", -5); }, "strategy.close"},
+    {"exit of a negative share", [](Host& host) { send_exit(host, -5); }, "strategy.exit"},
     // "Below one step, use `qty_percent` if given, otherwise everything in scope."
     {"close without a share", [](Host& host) { send_close(host, "a", omitted); }, nullptr, units},
     // "Use the share if given, otherwise the whole lot."
@@ -58,6 +59,25 @@ const Row rows[] = {
      "must_not_exceed_100"},
     {"close of 100 percent", [](Host& host) { send_close(host, "a", 100); }, nullptr, units},
     {"exit of 100 percent", [](Host& host) { send_exit(host, 100); }, nullptr, units},
+    // Recorded on TradingView under FIFO, derived for ANY: beside a size the share isn't
+    // looked at. Each of these six calls closes its one unit, and the script goes on.
+    {"close of 1 unit and 0 percent", [](Host& host) { send_close(host, "a", 0, 1); }, nullptr, 1},
+    {"close of 1 unit and -5 percent", [](Host& host) { send_close(host, "a", -5, 1); }, nullptr, 1},
+    {"close of 1 unit and 150 percent", [](Host& host) { send_close(host, "a", 150, 1); }, nullptr, 1},
+    {"exit of 1 unit and 0 percent", [](Host& host) { send_exit(host, 0, 1); }, nullptr, 1},
+    {"exit of 1 unit and -5 percent", [](Host& host) { send_exit(host, -5, 1); }, nullptr, 1},
+    {"exit of 1 unit and 150 percent", [](Host& host) { send_exit(host, 150, 1); }, nullptr, 1},
+    // Recorded on TradingView for a close, derived for an exit: beside a size of `na`, of 0 or
+    // below one step the share is asked. `na` is how the calls above name no size.
+    {"close of 0 units and 0 percent", [](Host& host) { send_close(host, "a", 0, 0); }, "strategy.close"},
+    {"close of a tenth of a step and 150 percent", [](Host& host) { send_close(host, "a", 150, 0.1); },
+     "strategy.close", 0, "must_not_exceed_100"},
+    {"exit of half a unit and 0 percent", [](Host& host) { send_exit(host, 0, 0.5); }, "strategy.exit"},
+    // Derived: an exit left without a price asks the same. It never trades.
+    {"exit without a price, 1 unit and 0 percent",
+     [](Host& host) { host.strategy_exit_cancel_bracket("x", "a", "", 0, 1); }},
+    {"exit without a price, 0 percent",
+     [](Host& host) { host.strategy_exit_cancel_bracket("x", "a", "", 0); }, "strategy.exit"},
     // A close that names no open lot does nothing. No recording shows it with 0
     // percent, so the script goes on as before.
     {"close of 0 percent without a lot", [](Host& host) { send_close(host, "b", 0); }},
@@ -65,9 +85,10 @@ const Row rows[] = {
 
 class Book final : public Host {
 public:
-    Book(const Row& row, bool is_long) : row_(row), is_long_(is_long) {
+    Book(const Row& row, bool is_long, bool any) : row_(row), is_long_(is_long) {
         attach_pine_execution_adapter();
         source::PineStrategyConfig config;
+        config.close_entries_rule_any = any;
         config.initial_capital = 1e6;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
         config.margin_long = config.margin_short = 0;
@@ -94,12 +115,12 @@ private:
     bool is_long_;
 };
 
-bool check(const Row& row, bool is_long) {
-    const char* side = is_long ? "long" : "short";
+bool check(const Row& row, bool is_long, bool any) {
+    const char* side = is_long ? any ? "long, ANY" : "long" : any ? "short, ANY" : "short";
     const double sign = is_long ? 1 : -1;
     std::vector<Bar> feed;
     for (int i = 1; i <= bars; ++i) feed.push_back({price, price, price, price, 1, 60'000LL * i});
-    Book book(row, is_long);
+    Book book(row, is_long, any);
     book.run(feed.data(), bars, "1", "1");
     if (book.held != sign * units) {
         std::printf("NOT COMPARED %s, %s: expected %.0f units held at the call, got %.0f, error '%s'\n",
@@ -137,6 +158,7 @@ bool check(const Row& row, bool is_long) {
 int main() {
     bool ok = true;
     for (const Row& row : rows)
-        for (const bool is_long : {true, false}) ok = check(row, is_long) && ok;
+        for (const bool is_long : {true, false})
+            for (const bool any : {false, true}) ok = check(row, is_long, any) && ok; // one question for both rules
     return ok ? 0 : 1;
 }

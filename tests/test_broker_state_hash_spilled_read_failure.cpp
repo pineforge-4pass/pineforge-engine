@@ -276,6 +276,10 @@ public:
     void on_source_bar(const Bar&) override {
         ++bar_;
         if (bar_ == 1) {
+            // The hash readers belong to the Pine host, but the spill belongs
+            // to its native request book. A script's run takes no order there,
+            // so this one opens the queue again.
+            bind_trade_account(const_cast<order_machine::Account&>(*trade_account()), *trade_book());
             for (std::size_t i = 0; i != kResidentRows; ++i) place(i);
             return;
         }
@@ -304,8 +308,6 @@ public:
 
 private:
     void place(std::size_t i) {
-        // The hash readers belong to the Pine host, but the spill belongs
-        // to its native request book. Pine orders stay in the link.
         CHECK(submit(limit_buy(50.0 - static_cast<double>(i % 100) * 0.25)).handle.has_value());
     }
 

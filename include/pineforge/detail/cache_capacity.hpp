@@ -27,7 +27,7 @@ struct CacheCapacity {
         return {capacity_bytes, page_size};
     }
 
-    std::size_t lines(std::size_t page_size) const noexcept {
+    constexpr std::size_t lines(std::size_t page_size) const noexcept {
         const auto charged = detail::ReadThroughCache::line_bytes(page_size);
         return charged == 0 ? 0 : capacity_bytes / charged;
     }

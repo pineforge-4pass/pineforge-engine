@@ -158,7 +158,10 @@ int check_case(const OrderSizes& sizes, bool held_long, Prefix prefix, bool retr
     };
     fill("base", 1, base, 0, sign * base);
     // Rule 5 of docs/order-machine.md: a closed trade shows the name of its close.
-    if (flatten && !all) fill("Close position order", 3, base, base, 0);
+    // expectation corrected for an empty name: Close position order -> strategy.close_0,
+    // because the same page gives an order the id "`Close entry(s) order
+    // strategy.close_<k>` for a close", and only close_all is a close of all lots.
+    if (flatten && !all) fill("Close entry(s) order strategy.close_0", 3, base, base, 0);
     if (!asleep && all) fill("Close position order", 3, base, base, 0);
     if (!asleep && split) {
         fill("Close entry(s) order strategy.close_0", 3, 2, 2, 0, "first");
@@ -307,13 +310,14 @@ int check_empty_targets() {
     check.label("first key", host.keys[0], "Close entry(s) order strategy.close_0");
     check.label("intervening order", host.keys[1], "add");
     check.label("second key", host.keys[2], "Close entry(s) order strategy.close_1");
-    check.label("corrected close", host.keys[3], "Close position order");
+    // expectation corrected: Close position order -> strategy.close_0, as above.
+    check.label("corrected close", host.keys[3], "Close entry(s) order strategy.close_0");
     check.label("next intervening order", host.keys[4], "add");
     check.number("distinct site tickets", host.tickets[0] != host.tickets[1], 1);
     const char* comments[] = {"first", "second", "fourth"};
     const char* labels[] = {"Close entry(s) order strategy.close_0",
                             "Close entry(s) order strategy.close_1",
-                            "Close position order"};
+                            "Close entry(s) order strategy.close_0"};
     for (int i = 0; i < 3; ++i) {
         check.label("fill " + std::to_string(i), host.labels[i], labels[i]);
         check.label("comment " + std::to_string(i), host.get_trade(i).exit_comment, comments[i]);

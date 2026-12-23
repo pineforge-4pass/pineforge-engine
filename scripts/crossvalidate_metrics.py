@@ -157,8 +157,7 @@ def run_engine(strategy_dir: Path, ohlcv: Path, trim_end_ms: int | None) -> dict
     if not isinstance(params, dict):
         params = {}
 
-    ohlcv_path, run_kwargs = rs.inputs_run_kwargs(
-        params, strategy_dir, ohlcv, ohlcv_end_ms=trim_end_ms)
+    ohlcv_path, run_kwargs = rs.inputs_run_kwargs(params, strategy_dir, ohlcv)
 
     captured: dict = {}
 
@@ -178,7 +177,8 @@ def run_engine(strategy_dir: Path, ohlcv: Path, trim_end_ms: int | None) -> dict
         captured["net_profit"] = float(report.net_profit)
         captured["total_trades"] = int(report.total_trades)
 
-    strat.run(ohlcv_path, params=params, on_report=_grab, **run_kwargs)
+    strat.run(ohlcv_path, params=params, ohlcv_end_ms=trim_end_ms,
+              on_report=_grab, **run_kwargs)
     captured["chart_tz"] = run_kwargs["chart_timezone"]
     return captured
 

@@ -1,0 +1,6 @@
+/* A library as it was before it could hand over the rows of a report file:
+   this function is missing, every other one stays. */
+{
+  local:
+    pf_report_rows_take_v1;
+};

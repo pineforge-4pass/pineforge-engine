@@ -92,7 +92,7 @@ public:
 
     int charged() const {
         const auto& risk = source::OrderLinkTest::active(link_).risk;
-        return risk.limits.fills_per_day > 0 ? static_cast<int>(risk.fills()) : 0;
+        return risk.limits().fills_per_day > 0 ? static_cast<int>(risk.fills()) : 0;
     }
     std::int64_t new_entry_time() const { return open_trade_entry_time(call_ == Call::Add ? 1 : 0); }
 

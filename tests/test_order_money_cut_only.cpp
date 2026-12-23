@@ -15,7 +15,7 @@ struct Desk {
     Machine m;
 
     Desk(double capital, double long_margin)
-        : account(market, {capital, 1, long_margin, 1}), m(market, order_words::lot_rank, &account) {
+        : account(market, {capital, 1, long_margin, 1}), m(market, &account) {
         m.jump(43);
         m.start();
         m.order({"held", "held"}, Side::Sell, 6, {Price::Limit, 43});
@@ -90,6 +90,49 @@ void opening() {
     assert(fills.size() == 1 && fills[0].opened == 1 && fills[0].price == 34);
     assert(m.held() == -7);
 }
+
+// An order says when the account is asked for its money. A unit costs 100 here, and there is
+// money for ten. What comes in or goes out between the call and the fill counts for an order
+// that is asked at its fill. One that is asked at both has to fit twice.
+void asked_when_the_order_says() {
+    using At = Funding::At;
+    // No order is larger for it: Funding stands behind a bool, in front of a field of four bytes.
+    static_assert(sizeof(bool) + sizeof(Funding) <= alignof(std::optional<std::uint32_t>));
+    struct Row {
+        At at;
+        Steps units;
+        double booked; // between the call and the fill
+        bool placed, trades;
+    };
+    const Row rows[] = {
+        {At::Call, 11, 0, false, false},   {At::Fill, 11, 0, true, false},    {At::Both, 11, 0, false, false},
+        {At::Call, 11, 100, false, false}, {At::Fill, 11, 100, true, true},   {At::Both, 11, 100, false, false},
+        {At::Call, 10, -100, true, true},  {At::Fill, 10, -100, true, false}, {At::Both, 10, -100, true, false},
+    };
+    for (const auto side : {Side::Buy, Side::Sell}) {
+        for (const auto& row : rows) {
+            const Market market{1, 1};
+            Terms terms;
+            terms.capital = 1000;
+            terms.maintenance_long = terms.maintenance_short = 0; // no margin call
+            Account account(market, terms);
+            pineforge::order_machine::Machine m(market, &account);
+            m.jump(100);
+            m.start();
+            Instruction order{"order", "order"};
+            order.funding.at = row.at;
+            const auto sent = m.place(m.quote(order, side, row.units, {}));
+            assert(sent.at(0).what == (row.placed ? Outcome::What::Placed : Outcome::What::Refused));
+            assert(sent[0].why == (row.placed ? Outcome::Why::None : Outcome::Why::Money));
+            account.book_result(row.booked);
+            const auto fills = m.jump(100);
+            assert(fills.size() == std::size_t(row.placed));
+            assert(fills.empty() || !fills[0].refused == row.trades);
+            const Steps held = row.trades ? row.units : 0;
+            assert(m.held() == (side == Side::Buy ? held : -held) && m.orders().empty());
+        }
+    }
+}
 } // namespace
 
 int main() {
@@ -97,4 +140,5 @@ int main() {
     stop_cut();
     inside_limit_cut();
     opening();
+    asked_when_the_order_says();
 }

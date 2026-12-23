@@ -1,11 +1,9 @@
-# Lane REL10: the four public spellings ADR-0001 "Deprecated public spellings"
+# Lane REL10: the two public fields ADR-0001 "Deprecated public spellings"
 # scheduled for removal are gone at 1.0 -- pf_equity_stats_t::sharpe_tv /
-# sortino_tv (the public C header) and pineforge::exit_legs::Domain::Coof /
-# MagnifierCoof (the standalone lifecycle_v1 C++ header). This row holds:
+# sortino_tv (the public C header). This row holds:
 #
-#   1. the 1.0 spellings (sharpe_monthly, sortino_monthly, FillRecalc,
-#      MagnifierFillRecalc) compile clean under -Werror, in strict C99
-#      (-pedantic-errors) and in C++17;
+#   1. the 1.0 spellings (sharpe_monthly, sortino_monthly) compile clean under
+#      -Werror, in strict C99 (-pedantic-errors) and in C++17;
 #   2. each removed spelling, compiled alone, fails with the compiler's
 #      unknown-member diagnostic that names it. Deprecation warnings are
 #      suppressed for those compiles, so a spelling that was still declared,
@@ -42,17 +40,16 @@ function(compile_probe compiler source out_status out_text)
 endfunction()
 
 set(failures 0)
+set(names sharpe_tv sortino_tv)
 foreach(language C CXX)
     if(language STREQUAL "C")
         set(compiler "${PF_CC}")
         set(flags -std=c99 -pedantic-errors)
         set(source removed_spellings_probe.c)
-        set(names sharpe_tv sortino_tv)
     else()
         set(compiler "${PF_CXX}")
         set(flags -std=c++17)
         set(source removed_spellings_probe.cpp)
-        set(names Coof MagnifierCoof sharpe_tv sortino_tv)
     endif()
 
     compile_probe("${compiler}" "${source}" status text ${flags} -Werror)
@@ -97,4 +94,4 @@ if(failures GREATER 0)
     message(FATAL_ERROR "removed public spellings: ${failures} failure(s)")
 endif()
 message(STATUS "removed public spellings: the 1.0 spellings compile clean, "
-               "all four removed spellings are unknown")
+               "both removed spellings are unknown")

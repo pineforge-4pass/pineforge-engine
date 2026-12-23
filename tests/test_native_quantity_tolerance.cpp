@@ -25,8 +25,8 @@
 //   c-host             the extension's quantity-tolerance tail, its mask
 //                      bit refused from the fifth layout, a bad value refused
 //                      with its field word
-// Every C++ case runs staged and direct on the request core, and with the
-// fused one-lot settlement on and off, and all four must agree bit for bit.
+// Every C++ case runs with the fused one-lot settlement on and off, and the two
+// must agree bit for bit.
 //
 // Fail-before: compiled against 91d65ad6 the TU stops at its first use of
 // MatchRejectReason::UnrepresentableQuantity (no such enumerator), then at
@@ -135,9 +135,7 @@ NativeRunSpec base_spec(const char* key) {
 
 class Host final : public NativeStrategyHost {
 public:
-    Host(const Case& c, bool direct) : case_(c) {
-        as_native_consumer(execution_consumer()).set_direct_mutation(direct);
-    }
+    explicit Host(const Case& c) : case_(c) {}
     void on_native_run_begin() override { bar_ = 0; }
     no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
         auto terms = NativeStrategyHost::resolve_execution_terms(facts);
@@ -192,9 +190,9 @@ private:
     int bar_ = 0;
 };
 
-Outcome run_cpp(const Case& c, bool direct, bool fused, std::optional<double> grid = {}) {
+Outcome run_cpp(const Case& c, bool fused, std::optional<double> grid = {}) {
     internal::set_fused_settlement(fused);
-    auto host = std::make_unique<Host>(c, direct);
+    auto host = std::make_unique<Host>(c);
     Outcome out;
     auto spec = base_spec((std::string("k-ulp4-tol-") + c.name).c_str());
     spec.quantity_tolerance = c.tolerance;
@@ -256,18 +254,14 @@ void print_outcome(const Outcome& o) {
     }
 }
 
-// All four twins agree and the run completes.
+// Both twins agree and the run completes.
 Outcome run_case(const Case& c, std::optional<double> grid = {}) {
     scenario = c.name;
-    const Outcome a = run_cpp(c, false, true, grid);
-    const Outcome b = run_cpp(c, true, true, grid);
-    const Outcome d = run_cpp(c, false, false, grid);
-    const Outcome e = run_cpp(c, true, false, grid);
+    const Outcome a = run_cpp(c, true, grid);
+    const Outcome b = run_cpp(c, false, grid);
     std::printf("%s (quantity_tolerance=%g)\n", c.name, c.tolerance ? *c.tolerance : 0.0);
     print_outcome(a);
     CHECK(a == b);
-    CHECK(a == d);
-    CHECK(a == e);
     CHECK(a.completed);
     CHECK(a.code == 0);
     CHECK(a.steps.size() == c.steps.size());
@@ -317,16 +311,16 @@ std::vector<Step> with(std::vector<Step> steps, const std::vector<Step>& more) {
     return steps;
 }
 
+// expectation corrected, here and in every size below: a count times 1e-8 -> the
+// count divided by 1e8, because a size "reads as the `double` next to its decimal"
+// (docs/pages/native-engine.md, "How the account reckons").
 void settlement_cases() {
     {
         constexpr double lot = 0.12;
-        constexpr double charged = 12'000'000 * 1e-8;
         const auto o = run_case({"whole-lot-on-grid", {{Step::Transact, lot},
-                                                       {Step::Reduce, charged}}}, 1e-8);
-        // expectation corrected: 0.12 -> 0.12000000000000001, because the opening reports 12,000,000 steps.
-        filled(o, 0, 0.0, charged, charged, {}, {charged});
-        // expectation corrected: 0.12 -> 0.12000000000000001, because the trade takes the whole booked lot.
-        filled(o, 1, charged, 0.0, charged, {charged}, {});
+                                                       {Step::Reduce, lot}}}, 1e-8);
+        filled(o, 0, 0.0, lot, lot, {}, {lot});
+        filled(o, 1, lot, 0.0, lot, {lot}, {});
     }
     const double s02 = kSurvivor;
     const std::vector<Step> survivor_book = {
@@ -356,7 +350,7 @@ void settlement_cases() {
         // expectation corrected: 0.19999999 -> 0.2, because tolerance applies before the unit cut.
         // The first lot holds 20 million units. Only the second lot supplies the next close.
         filled(o, 3, 0.2, 0.0, 0.2, {0.2}, {2.9});
-        filled(o, 4, 1.0, 0.0, 1.0, {1.0}, {190'000'000 * 1e-8});
+        filled(o, 4, 1.0, 0.0, 1.0, {1.0}, {1.9});
     }
     {
         // derived from rule 18 and the 1e-8 unit
@@ -364,8 +358,8 @@ void settlement_cases() {
             {{Step::Transact, 0x1p-55}, {Step::Transact, 2.9}, {Step::Reduce, 1.0}}});
         refused_at_submit(o, 0, {});
         filled(o, 1, 0.0, 2.9, 2.9, {}, {2.9});
-        // expectation corrected: 2.9 - 1.0 -> 190,000,000 * 1e-8, because the book subtracts whole steps.
-        filled(o, 2, 1.0, 0.0, 1.0, {1.0}, {190'000'000 * 1e-8});
+        // expectation corrected: 2.9 - 1.0 -> 1.9, because the book subtracts whole steps.
+        filled(o, 2, 1.0, 0.0, 1.0, {1.0}, {1.9});
     }
     {
         // derived from rule 18 and the 1e-8 unit
@@ -378,8 +372,8 @@ void settlement_cases() {
         const auto o = run_case({"refused-head-cross",
             {{Step::Transact, 0x1p-55}, {Step::Transact, 2.9}, {Step::Transact, -10.0}}});
         refused_at_submit(o, 0, {});
-        // expectation corrected: -(10 - 2.9) -> -710,000,000 * 1e-8, because the sale opens the excess steps short.
-        constexpr double short_lot = -710'000'000 * 1e-8;
+        // expectation corrected: -(10 - 2.9) -> -7.1, because the sale opens the excess steps short.
+        constexpr double short_lot = -7.1;
         filled(o, 2, 2.9, short_lot, 10.0, {2.9}, {short_lot});
     }
     {
@@ -456,9 +450,12 @@ void settlement_cases() {
         refused_at_submit(o, 1, {2.9});
     }
     // expectation corrected: allocation failure -> refusal, because only the
-    // 2^60 opening exceeds the count. The reduction spends all 1024 units.
+    // 2^64 opening exceeds the count. The reduction spends all 1024 units.
+    // expectation corrected: 2^60 -> 2^64 units are too many, because the unit of
+    // the book grows up to a whole one (docs/pages/native-engine.md, "What a host
+    // gets from a quantity").
     {
-        const double big = std::ldexp(1.0, 60);
+        const double big = std::ldexp(1.0, 64);
         const Case c{"still-refused-huge-lot",
             {{Step::Transact, 1024.0}, {Step::Transact, big}, {Step::Reduce, 1025.0}}};
         const auto o = run_case(c);
@@ -466,6 +463,22 @@ void settlement_cases() {
         refused_at_submit(o, 1, {1024.0});
         filled(o, 2, 1024.0, 0.0, 1024.0, {1024.0}, {});
     }
+}
+
+// The size in the request that a run refused at its call, without its sign.
+double refused_size(const NativeStrategyHost& host) {
+    for (const auto& row : host.native_events(0)) {
+        if (!row.command) continue;
+        const auto* sent = std::get_if<no::RejectedEvent>(&*row.command);
+        const auto* changed = std::get_if<no::ReplaceRejectedEvent>(&*row.command);
+        if (!sent && !changed) continue;
+        const auto& intent = (sent ? sent->request : changed->attempted).intent;
+        if (const auto* flow = std::get_if<no::Transact>(&intent)) return std::abs(flow->signed_units);
+        if (const auto* turn = std::get_if<no::ReverseTo>(&intent)) return std::abs(turn->signed_units);
+        if (const auto* cut = std::get_if<no::Reduce>(&intent))
+            if (const auto* units = std::get_if<no::ExplicitUnits>(&cut->size)) return units->units;
+    }
+    return 0;
 }
 
 // A declared step can divide a request that the book cannot count.
@@ -491,7 +504,7 @@ struct FineGridHost final : NativeStrategyHost {
         } else if (i == 1) {
             CHECK(physical_position().signed_units == (reducing ? 4e-8 : 0.0));
             auto bad = order(amount, "fractional");
-            const auto reason = amount == 0x1p60 ? no::RequestRejectReason::InvalidQuantity
+            const auto reason = amount == 0x1p64 ? no::RequestRejectReason::InvalidQuantity
                                                  : no::RequestRejectReason::OffGrid;
             if (resting) bad.trigger = no::Limit{reducing ? 101.0 : 99.0};
             if (replacing) {
@@ -524,22 +537,28 @@ struct FineGridHost final : NativeStrategyHost {
 void fine_grid_admission() {
     const Bar bars[] = {{100, 100, 100, 100, 10, 60000}, {100, 100, 100, 100, 10, 120000},
                         {100, 102, 98, 100, 10, 180000}, {100, 100, 100, 100, 10, 240000}};
-    for (double amount : {5e-10, 1.5e-8, 0x1p60}) {
+    // expectation corrected: 2^60 -> 2^64 units are too many to open, because the unit of the
+    // book grows up to a whole one.
+    for (double amount : {5e-10, 1.5e-8, 0x1p64}) {
         for (bool reducing : {false, true}) {
+            // A close of any size closes what is held (test_native_growing_unit).
+            if (reducing && amount == 0x1p64) continue;
             for (bool resting : {false, true}) {
                 for (bool replacing : {false, true}) {
-                    scenario = amount == 0x1p60 ? "overflow" : amount < 1e-8 ? "sub-unit" : "one-and-a-half";
+                    scenario = amount == 0x1p64 ? "overflow" : amount < 1e-8 ? "sub-unit" : "one-and-a-half";
                     scenario += reducing ? "-reduce" : "-open";
                     scenario += resting ? "-limit" : "-market";
                     scenario += replacing ? "-replace" : "-submit";
                     FineGridHost host(amount, reducing, resting, replacing);
                     auto spec = base_spec(scenario.c_str());
-                    if (amount != 0x1p60) spec.quantity_grid = 1e-10;
+                    if (amount != 0x1p64) spec.quantity_grid = 1e-10;
                     CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
                     host.run(bars, 4);
                     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
                     CHECK(host.last_error().empty());
                     CHECK(host.physical_position().signed_units == 2e-8);
+                    // The refusal keeps a size between two steps as it was asked for.
+                    if (spec.quantity_grid) CHECK(refused_size(host) == amount);
                     int later = 0;
                     for (const auto& row : host.native_events(0)) {
                         if (!row.command) continue;
@@ -551,6 +570,63 @@ void fine_grid_admission() {
                     CHECK(later == 1);
                 }
             }
+        }
+    }
+}
+
+// An order that turns the position and a trail that names units meet the declared
+// step at their call too. 1.5 units lie between two steps of 1.
+struct HalfStepHost final : NativeStrategyHost {
+    bool trailing, replacing;
+    int bar = 0;
+
+    HalfStepHost(bool trailing, bool replacing) : trailing(trailing), replacing(replacing) {}
+
+    no::Request order(double units, const char* label) const {
+        if (!trailing) return {no::ReverseTo{-units}, label, ""};
+        no::Request request{no::Transact{-units}, label, ""};
+        request.trigger = no::Trail{1.0};
+        return request;
+    }
+
+    void on_native_bar(const Bar&, const NativeDecisionContext&) override {
+        if (++bar == 1) CHECK(submit({no::Transact{4.0}, "lots", ""}).handle);
+        if (bar != 2) return;
+        CHECK(physical_position().signed_units == 4.0);
+        const auto half = order(1.5, "half");
+        if (!replacing) {
+            const auto result = submit(half);
+            CHECK(result.status == no::SubmitStatus::Rejected);
+            CHECK(result.reason == no::RequestRejectReason::OffGrid);
+            return;
+        }
+        auto old = order(1.0, "whole");
+        old.trigger = no::Limit{150.0};
+        const auto first = submit(old);
+        CHECK(first.handle);
+        if (!first.handle) return;
+        const auto result = replace(*first.handle, half);
+        CHECK(result.status == no::ReplaceStatus::ReplaceRejected);
+        CHECK(result.reason == no::RequestRejectReason::OffGrid);
+        CHECK(native_working_requests().size() == 1);
+    }
+};
+
+void half_step_admission() {
+    const Bar bars[] = {{100, 100, 100, 100, 10, 60000}, {100, 100, 100, 100, 10, 120000},
+                        {100, 102, 98, 100, 10, 180000}};
+    for (bool trailing : {false, true}) {
+        for (bool replacing : {false, true}) {
+            scenario = trailing ? "half-step-trail" : "half-step-turn";
+            scenario += replacing ? "-replace" : "-submit";
+            HalfStepHost host(trailing, replacing);
+            auto spec = base_spec(scenario.c_str());
+            spec.quantity_grid = 1.0;
+            CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+            host.run(bars, 3);
+            CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
+            CHECK(refused_size(host) == 1.5);
+            CHECK(host.physical_position().signed_units == 4.0);
         }
     }
 }
@@ -754,6 +830,7 @@ void c_cases() {
 
 int main() {
     fine_grid_admission();
+    half_step_admission();
     settlement_cases();
     spec_cases();
     c_cases();

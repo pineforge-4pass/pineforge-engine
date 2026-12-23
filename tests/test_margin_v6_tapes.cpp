@@ -241,7 +241,7 @@ public:
     }
 
 private:
-    void close_all(const char* comment) { strategy_close("", comment, kNaN, kNaN, false); }
+    void close_all(const char* comment) { strategy_close_all(comment); }
     void cleanup() {
         strategy_cancel_all();
         close_all("cleanup");

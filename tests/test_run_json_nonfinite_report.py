@@ -313,7 +313,7 @@ class Harness:
                 stack.enter_context(mock.patch.object(runner, "load_strategy", return_value=library))
                 stack.enter_context(mock.patch.object(swp, "SelectedPrimaryPlanner", selected.FakePlanner))
                 stack.enter_context(mock.patch.object(
-                    runner, "normalize_release_provenance", lambda p, c, r, k: p))
+                    runner, "normalize_release_provenance", lambda p, *args: p))
                 stack.enter_context(mock.patch.object(runner, "build_report_dict", side_effect=build))
                 stack.enter_context(mock.patch.object(runner.time, "time", return_value=10.0))
                 stack.enter_context(mock.patch.object(rpt, "RunPhaseWriter", FixedWriter))

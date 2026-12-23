@@ -43,21 +43,25 @@ constexpr std::size_t allowance = 1 << 20;
 // at the end of the warm-up and sells them on the next bar. The number of bars is
 // even; it alone decides how many equity points and state hashes there are.
 // `row_bytes`, when it is given, is the room for report rows on the heap. Rows
-// that need more go to a mapped file, which held() does not see.
+// that need more go to a mapped file, which held() does not see. Under a report of
+// its own marks the host marks a point in every calculation.
 struct Warmed final : Host {
     const int bar_count;
-    explicit Warmed(int lots, int bars_in_warmup = warmup_bars, std::size_t row_bytes = 0)
+    explicit Warmed(int lots, int bars_in_warmup = warmup_bars, std::size_t row_bytes = 0,
+                    NativeReportPolicy report = NativeReportPolicy::KernelRecorded)
         : bar_count(bars_in_warmup) {
+        const bool marks = report == NativeReportPolicy::KernelRecordedAtHostMarks;
         if (row_bytes) {
             CacheDefaults policy;
             policy.output_cache_bytes = row_bytes;
             set_cache_policy(policy);
         }
         auto config = l2_fixture::report_spec("live-first-read");
-        config.report_policy = NativeReportPolicy::KernelRecorded;
+        config.report_policy = report;
         config.initial_capital = 1e9;
-        calculation = [lots, last = bar_count - 2](Host& host) {
+        calculation = [lots, marks, last = bar_count - 2](Host& host) {
             const int i = host.calculations - 1;
+            if (marks) CHECK(host.mark_native_report_point(T + i * 60000));
             const bool held = host.physical_position().signed_units != 0.0;
             if (i > last || i % 2) {
                 if (held) put(host, flat());
@@ -67,7 +71,7 @@ struct Warmed final : Host {
             for (int n = 0; n < orders; ++n) put(host, tx(1));
         };
         REQUIRE(configure_native(config).status == NativeSetupStatus::Applied);
-        set_broker_state_hash_recording(true);
+        set_broker_state_hash_recording(!marks);
         const auto bars = l2_fixture::feed(bar_count);
         REQUIRE(stream_begin(bars.data(), bar_count, "1", "1"));
         mark();
@@ -156,6 +160,17 @@ void same_bytes(int lots, bool v2, bool whole_report) {
     host.next_input();
     CHECK(pieces.update(host, 1) == list.update(host, 1));
     CHECK(pieces.deltas.full_json() == list.deltas.full_json());
+}
+
+// A host that marks its report itself is asked as well whether its presenter
+// needs the whole report.
+void at_own_marks(bool whole_report) {
+    Directory directory;
+    Warmed host(2, warmup_bars, 0, NativeReportPolicy::KernelRecordedAtHostMarks);
+    host.whole_report = whole_report;
+    Reader reader(directory.path, false);
+    reader.begin(host);
+    CHECK(reader.accumulator.work().fallback_report_reads == (whole_report ? 1u : 0u));
 }
 
 template<class Read>
@@ -359,8 +374,7 @@ void text_held_by_sqlite() {
     }
 }
 
-// No checkpoint can be folded over a first report above 1 MiB. The attempt at a
-// boundary input says so without reading that report back.
+// A large first report and its checkpoint both fit through the fixed buffers.
 void checkpoint_attempt_held() {
     Directory directory;
     Warmed host(60);
@@ -368,14 +382,24 @@ void checkpoint_attempt_held() {
     pieces.begin(host);
     LedgerOptions options;
     options.report_checkpoint_interval = 1;
-    Ledger ledger(directory.path + "/ledger.sqlite3", deployment, options);
-    ledger.verify_first_report([&](ReportByteSink& sink) { pieces.deltas.write_first(sink); });
-    host.next_input();
-    const auto delta = pieces.update(host, 1);
-    CHECK(held([&] { ledger.commit_input(0, "{}", 1, {}, delta); }) < allowance);
-    const auto diagnostic = ledger.checkpoint_diagnostic();
-    REQUIRE(diagnostic.has_value());
-    CHECK(diagnostic->cursor == 1 && diagnostic->build_count == 1);
+    const auto path = directory.path + "/ledger.sqlite3";
+    {
+        Ledger ledger(path, deployment, options);
+        ledger.verify_first_report([&](ReportByteSink& sink) { pieces.deltas.write_first(sink); });
+        REQUIRE(stored_type(path) == "blob");
+        host.next_input();
+        const auto delta = pieces.update(host, 1);
+        CHECK(held([&] { ledger.commit_input(0, "{}", 1, {}, delta); }) < allowance);
+        // expectation corrected: one build failure -> none, because the fold streams cursor 0.
+        CHECK(!ledger.checkpoint_diagnostic());
+    }
+    Ledger reopened(path, deployment, options);
+    const auto expected = pieces.deltas.full_json();
+    REQUIRE(expected.size() > allowance);
+    CHECK(held([&] {
+        REQUIRE(reopened.verified_report_checkpoint(1) == 1);
+        reopened.verify_report_checkpoint(1, expected);
+    }) < allowance);
 }
 }  // namespace
 
@@ -386,6 +410,8 @@ int main() {
         for (const bool v2 : {false, true})
             for (const bool whole_report : {false, true})
                 test("the same bytes", [&] { same_bytes(lots, v2, whole_report); });
+    for (const bool whole_report : {false, true})
+        test("a report of the host's own marks", [&] { at_own_marks(whole_report); });
     test("the rows held at once", rows_held);
     test("the closed trades the engine holds at once", trades_read);
     test("the bars held at once", bars_held);

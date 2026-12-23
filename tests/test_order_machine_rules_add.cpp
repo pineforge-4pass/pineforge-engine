@@ -21,10 +21,8 @@ void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-std::size_t in_order(const std::string&, std::size_t, std::size_t) { return 0; }
-
 struct Walk : Host {
-    Machine machine{{1, 1}, in_order};
+    Machine machine{{1, 1}};
     Run run{machine, {}, *this};
 
     bool passed(double) override { return false; }
@@ -57,7 +55,7 @@ void extreme_at_open() {
 // The rule is recorded on TradingView; the cases here are our own.
 void name_order() {
     const auto open = [](const std::string& names) {
-        Machine m({1, 1}, order_words::lot_rank);
+        Machine m({1, 1});
         m.start();
         for (char name : names) {
             const std::string id(1, name);
@@ -68,10 +66,10 @@ void name_order() {
         return m;
     };
     const auto trade = [](const Machine& saved, const std::string& expected) {
-        Machine m({1, 1}, order_words::lot_rank);
-        m.restore(saved.snapshot());
+        Machine m({1, 1});
+        m.restore(saved.state());
         std::map<Ticket, char> owners;
-        for (const auto& lot : m.lots()) owners.emplace(lot.number, lot.id.at(0));
+        for (const auto& lot : m.lots()) owners.emplace(lot.number, lot.id.text().at(0));
         if (owners.size() != expected.size())
             throw std::runtime_error("NOT COMPARED: expected " + std::to_string(expected.size())
                                      + " lots, got " + std::to_string(owners.size()));
@@ -110,7 +108,7 @@ void trail_at_call(Side side, double offset) {
     const bool long_lot = side == Side::Buy;
     const double d = long_lot ? 1 : -1;
     const auto check = [&](double level, bool distance, double start, std::optional<double> best) {
-        Machine m({1, 1}, in_order);
+        Machine m({1, 1});
         m.start();
         m.order({"lot", "lot"}, side, 1);
         m.jump(100);
@@ -122,8 +120,8 @@ void trail_at_call(Side side, double offset) {
         require(exit.trail.start == start && exit.trail.best == best, "wrong start or best at call");
         const auto stop = exit.work.at(0).level;
         require(best ? stop == *best - d*offset : !stop, "wrong stop at call");
-        Machine resumed({1, 1}, in_order);
-        resumed.restore(m.snapshot());
+        pineforge::order_machine::Machine resumed({1, 1});
+        resumed.restore(m.state());
         const auto fills = resumed.jump(100 + 5*d);
         if (best == 0) {
             require(fills.size() == 1 && fills.front().price == 95 && fills.front().steps == 1
@@ -143,8 +141,28 @@ void trail_at_call(Side side, double offset) {
     if (!long_lot) check(0.25, false, 0, 0);
 }
 
+// The market says whether a start of 0 is none. Where it isn't, 0 is a price like any other:
+// a short's trail waits for it, a long's has it behind it already.
+void zero_start_on_a_leg(Side side, bool none, std::optional<double> best) {
+    const double d = side == Side::Buy ? 1 : -1;
+    Market market{1, 1};
+    market.zero_start_is_none = none;
+    pineforge::order_machine::Machine m(market);
+    m.start();
+    m.place(m.quote({"lot", "lot"}, side, 1, {}));
+    m.jump(100);
+    m.point(100 + 4*d);
+    m.start();
+    m.protect({{"guard", "guard"}, {}, QuantityIntent::all(), {{Price::Trail, 0, false, 3}}});
+    const auto trail = m.lots().at(0).exits.at(0).trail;
+    require(trail.start == 0 && trail.best == best, "wrong best at the call for a start of 0");
+    // A best of 0 puts a short's stop at 0 + 3. The open at 95 is above it.
+    const auto fills = m.jump(100 + 5*d);
+    require(fills.size() == (best == 0 ? 1u : 0u), "wrong fill behind a start of 0");
+}
+
 void repeat_zero_start() {
-    Machine m({1, 1}, in_order);
+    Machine m({1, 1});
     m.start();
     m.order({"lot", "lot"}, Side::Buy, 1);
     m.jump(100);
@@ -166,7 +184,7 @@ void repeat_zero_start() {
 }
 
 void zero_start_claim() {
-    Machine m({1, 1}, in_order);
+    Machine m({1, 1});
     m.start();
     m.order({"lot", "lot"}, Side::Sell, 2);
     m.jump(100);
@@ -206,7 +224,7 @@ void zero_start_claim() {
 
 // The rule is recorded on TradingView; the cases here are our own.
 void repeat_stop(double start, double offset) {
-    Machine m({1, 1}, in_order);
+    Machine m({1, 1});
     m.start();
     m.order({"elm", "elm"}, Side::Buy, 17);
     m.jump(61);
@@ -236,7 +254,7 @@ void repeat_stop(double start, double offset) {
 
 // The rule is recorded on TradingView; the cases here are our own.
 void group_lifetime() {
-    Machine m({1, 1}, in_order);
+    Machine m({1, 1});
     m.start();
     m.order({"ash", "ash"}, Side::Buy, 19);
     m.jump(83);
@@ -274,7 +292,7 @@ void group_lifetime() {
 
 // The rule is recorded on TradingView; the cases here are our own.
 void no_units() {
-    Machine m({1, 1}, in_order);
+    Machine m({1, 1});
     m.start();
     m.order({"fir", "fir"}, Side::Buy, 9);
     m.jump(37);
@@ -296,25 +314,27 @@ void spent_before_division() {
         const double d = side == Side::Buy ? 1 : -1;
         const auto half = QuantityIntent::fraction(1, 2);
         Account account({1, 1}, {10000, 1, 1, 1, Terms::Percent, 0, fifo});
-        Machine m({1, 1}, in_order, &account);
-        m.start_calculation(100);
-        m.order({"lot", "lot"}, side, 10);
         const Scope fills{named ? "lot" : ""}, stays{named ? "" : "lot"};
-        m.exit({"X", "X"}, fills, half, {{Price::Limit, 100 + 4*d}});
-        m.exit(grouped("X"), stays, half, {{Price::Limit, 100 + 8*d}});
-        require(m.jump(100).size() == 1 && m.lots().at(0).exits.size() == 2,
-                "NOT COMPARED: expected one opening and two X claims");
-        const auto first = m.point(100 + 4*d);
-        require(first.size() == 1 && first.front().steps == 5 && m.lots()[0].exits.size() == 1,
-                "NOT COMPARED: expected one half filled and one still standing");
-        m.start();
-        const auto saved = m.snapshot();
-        Machine other({1, 1}, in_order);
-        other.restore(saved);
-        const auto before = other.point(100 + 8*d);
+        const auto one_half_filled = [&](Money* money) {
+            Machine m({1, 1}, money);
+            m.start_calculation(100);
+            m.order({"lot", "lot"}, side, 10);
+            m.exit({"X", "X"}, fills, half, {{Price::Limit, 100 + 4*d}});
+            m.exit(grouped("X"), stays, half, {{Price::Limit, 100 + 8*d}});
+            require(m.jump(100).size() == 1 && m.lots().at(0).exits.size() == 2,
+                    "NOT COMPARED: expected one opening and two X claims");
+            const auto first = m.point(100 + 4*d);
+            require(first.size() == 1 && first.front().steps == 5 && m.lots()[0].exits.size() == 1,
+                    "NOT COMPARED: expected one half filled and one still standing");
+            m.start();
+            return m;
+        };
+        auto untouched = one_half_filled(nullptr);
+        const auto before = untouched.point(100 + 8*d);
         require(before.size() == 1 && before.front().terms.key == "X" && before.front().steps == 5,
                 "standing half vanished before the look");
 
+        auto m = one_half_filled(&account);
         m.exit({"later", "later"}, {}, QuantityIntent::all(), {{Price::Limit, 100 + 12*d}});
         const auto& exits = m.lots()[0].exits;
         require(exits.size() == 1 && exits[0].terms.key == "later" && exits[0].made == 5,
@@ -325,20 +345,92 @@ void spent_before_division() {
         require(last.size() == 1 && last.front().terms.key == "later" && last.front().steps == 5,
                 "the later exit did not trade the remaining half");
 
-        other.restore(saved);
-        other.exit({"X", "X"}, {"lot"}, half, {{Price::Limit, 100 + 6*d}});
+        auto repeated = one_half_filled(nullptr);
+        repeated.exit({"X", "X"}, {"lot"}, half, {{Price::Limit, 100 + 6*d}});
         // expectation corrected: 0 -> 1 standing exit, because a spent id
         // does not cover this lot. The old order can trade until the next look.
-        require(other.lots()[0].exits.size() == 1 && other.point(100 + 6*d).empty(),
+        require(repeated.lots()[0].exits.size() == 1 && repeated.point(100 + 6*d).empty(),
                 "the spent call removed or repriced the standing half");
-        const auto kept = other.point(100 + 8*d);
+        const auto kept = repeated.point(100 + 8*d);
         require(kept.size() == 1 && kept.front().place == before.front().place
-                && kept.front().steps == 5 && other.held() == 0,
+                && kept.front().steps == 5 && repeated.held() == 0,
                 "the standing half lost its place or units after the spent call");
-        other.restore(saved);
-        other.cancel("absent");
-        require(other.lots()[0].exits.empty(), "a cancel missed the spent id");
+        auto cancelled = one_half_filled(nullptr);
+        cancelled.cancel("absent");
+        require(cancelled.lots()[0].exits.empty(), "a cancel missed the spent id");
     }
+}
+
+// On a bare machine the exits themselves say that their key takes from a lot once. After
+// the first five the next look then takes the other X out, and a later exit gets the five
+// that are left. Unsaid, that X keeps its five and trades them at its own price.
+void spent_key_on_a_bare_machine(Side side, bool once) {
+    const double d = side == Side::Buy ? 1 : -1;
+    const auto half = QuantityIntent::fraction(1, 2);
+    pineforge::order_machine::Machine m({1, 1});
+    m.start();
+    m.place(m.quote({"lot", "lot"}, side, 10, {}));
+    Instruction x{"X", "X"}, later{"later", "later"};
+    x.once_per_lot = later.once_per_lot = once;
+    // Both are sent before the lot opens, so it gets one exit of each.
+    m.protect({x, {"lot"}, half, {{Price::Limit, 100 + 4*d}}});
+    m.protect({x, {}, half, {{Price::Limit, 100 + 8*d}}});
+    m.jump(100);
+    require(m.point(100 + 4*d).size() == 1 && m.held() == 5*d,
+            "NOT COMPARED: expected one half filled");
+    m.start();
+    m.protect({later, {}, QuantityIntent::all(), {{Price::Limit, 100 + 12*d}}});
+    const auto& exits = m.lots().at(0).exits;
+    require(exits.size() == (once ? 1u : 2u) && exits.back().terms.key == "later"
+            && exits.back().made == (once ? 5 : 0), "wrong exits after the first five");
+    require(m.point(100 + 8*d).size() == (once ? 0u : 1u), "wrong fill at the other X's price");
+}
+
+// On a bare machine a call finds the exits it changes by itself. Two calls of one key that take
+// from a lot once are one exit with the prices of the second. Unsaid, each has its own, and the
+// first has claimed all ten units. With a number for each call the second can have all ten as well.
+void call_again_on_a_bare_machine(Side side, bool once, bool numbered) {
+    const double d = side == Side::Buy ? 1 : -1;
+    pineforge::order_machine::Machine m({1, 1});
+    m.start();
+    m.place(m.quote({"lot", "lot"}, side, 10, {}));
+    m.jump(100);
+    Instruction x{"X", "X"};
+    x.once_per_lot = once;
+    for (double limit : {100 + 4*d, 100 + 8*d}) {
+        m.start();
+        x.call += numbered;
+        m.protect({x, {}, QuantityIntent::all(), {{Price::Limit, limit}}});
+    }
+    const auto& exits = m.lots().at(0).exits;
+    require(exits.size() == (once ? 1u : 2u) && exits.back().work.at(0).level == 100 + 8*d
+            && exits.back().made == (once || numbered ? 10 : 0), "wrong exits after the second call");
+    require(m.point(100 + 4*d).size() == (once ? 0u : 1u), "wrong fill at the first call's price");
+}
+
+// X takes five of ten units at 104. A second X gets no claim on the five left. Another key gets
+// them, and so does X where it does not say that it takes from a lot once. The spent key goes
+// with its lot.
+void second_claim_on_a_bare_machine(Side side, bool once, const std::string& key) {
+    const double d = side == Side::Buy ? 1 : -1;
+    pineforge::order_machine::Machine m({1, 1});
+    m.start();
+    m.place(m.quote({"lot", "lot"}, side, 10, {}));
+    m.jump(100);
+    Instruction first{"X", "X"}, second{key, key};
+    first.once_per_lot = second.once_per_lot = once;
+    m.start();
+    m.protect({first, {}, QuantityIntent::units(5), {{Price::Limit, 100 + 4*d}}});
+    require(m.point(100 + 4*d).size() == 1 && m.held() == 5*d && m.lots().at(0).exits.empty(),
+            "NOT COMPARED: expected five units left and no exit");
+    m.start();
+    m.protect({second, {}, QuantityIntent::all(), {{Price::Limit, 100 + 8*d}}});
+    const bool spent = once && key == "X";
+    require(m.lots().at(0).exits.size() == (spent ? 0u : 1u), "wrong claim on the five units left");
+    m.start();
+    m.place(m.quote({"end", "end"}, side == Side::Buy ? Side::Sell : Side::Buy, 5, {}));
+    require(m.jump(100 + 5*d).size() == 1 && m.lots().empty(), "NOT COMPARED: the lot did not close");
+    require(m.state().takers.empty() && m.state().spent_keys.empty(), "a spent key outlived its lot");
 }
 
 // A better trail price can be the first look after the cut. Both trails
@@ -346,7 +438,7 @@ void spent_before_division() {
 void trails_after_spent_exit() {
     for (auto side : {Side::Buy, Side::Sell}) {
         const double d = side == Side::Buy ? 1 : -1;
-        Machine m({1, 1}, in_order);
+        Machine m({1, 1});
         m.start();
         m.order({"lot", "lot"}, side, 10);
         m.exit({"X", "X"}, {"lot"}, QuantityIntent::units(3), {{Price::Limit, 100 + 4*d}});
@@ -371,7 +463,7 @@ void called_again(Side side, Price::Kind kind, Steps units) {
     const double d = side == Side::Buy ? 1 : -1;
     const Side out = side == Side::Buy ? Side::Sell : Side::Buy;
     const Price at{kind, 100 + (kind == Price::Limit ? 5 * d : -5 * d)};
-    Machine m({1, 1}, in_order);
+    Machine m({1, 1});
     m.start();
     m.order({"lot", "lot"}, side, 4);
     require(m.jump(100).size() == 1, "NOT COMPARED: expected one opening");
@@ -387,6 +479,64 @@ void called_again(Side side, Price::Kind kind, Steps units) {
             units == 3 ? "the same order called again lost its place"
                        : "an order with other units kept its place");
 }
+
+// The rule is recorded on TradingView; the case here is our own. An exit without a lot waits
+// for an order of its id. The first such order only closes one of the two units held on the
+// other side, and the exit goes on waiting. The next one closes the last of them and opens a
+// unit, and the exit sells that one.
+void waits_past_an_order_that_only_closes(Side side, bool fifo) {
+    const double d = side == Side::Buy ? 1 : -1;
+    const Side other = side == Side::Buy ? Side::Sell : Side::Buy;
+    Account account({1, 1}, {10000, 1, 1, 1, Terms::Percent, 0, fifo});
+    Machine m({1, 1}, &account);
+    m.start_calculation(100);
+    m.order({"base", "base"}, other, 2);
+    require(m.jump(100).size() == 1 && m.held() == -2*d,
+            "NOT COMPARED: expected two units on the other side");
+    m.start();
+    m.order({"lot", "lot"}, side, 1);
+    m.exit({"X", "X"}, {"lot"}, QuantityIntent::all(), {{Price::Limit, 100 + 10*d}});
+    require(m.jump(100).size() == 1 && m.held() == -d,
+            "NOT COMPARED: the first order had to close one unit");
+    m.start();
+    m.order({"lot", "lot"}, side, 2);
+    require(m.jump(100).size() == 1 && m.held() == d,
+            "NOT COMPARED: the second order had to close one unit and open one");
+    const auto fills = m.point(100 + 10*d);
+    require(fills.size() == 1 && fills.front().terms.key == "X" && fills.front().steps == 1
+            && m.held() == 0, "an order that only closed ended the wait of the exit");
+}
+
+// The rule is recorded on TradingView; the case here is our own. An entry and two exits stand in
+// one reducing group. The exit of the lot that the entry's fill opens has all its units, though it
+// was called before. The exit of the older lot stands on the other side from the entry, and a fill
+// takes the other side to zero (docs/order-machine.md: "Take the other side to zero").
+void exit_of_the_lot_that_opens(Side side) {
+    const double d = side == Side::Buy ? 1 : -1;
+    Machine m({1, 1});
+    m.start();
+    m.order({"old", "old"}, side, 10);
+    require(m.jump(100).size() == 1, "NOT COMPARED: expected one opening");
+    m.start();
+    m.exit(grouped("trim"), {"old"}, QuantityIntent::all(), {{Price::Stop, 100 - 9*d}});
+    m.order(grouped("new"), side, 4, {Price::Limit, 100 - 3*d});
+    m.exit(grouped("guard"), {"new"}, QuantityIntent::all(), {{Price::Stop, 100 - 6*d}});
+    require(m.point(100 - 3*d).size() == 1 && m.held() == 14*d, "NOT COMPARED: expected a second lot");
+    const auto guard = m.point(100 - 6*d);
+    require(guard.size() == 1 && guard.front().terms.key == "guard" && guard.front().steps == 4,
+            "an entry's fill lowered the exit of its own lot");
+    // expectation corrected: 2 -> no fill, because a fill lowers only the orders of its own side by
+    // its units. The guard's fill takes nothing from the older lot, so nothing gives trim units again.
+    require(m.point(100 - 9*d).empty() && m.held() == 10*d,
+            "an entry's fill left units to the exit of an older lot");
+    // The exit stays on its lot, and a call with another price gives it all its units again
+    // (docs/order-machine.md: "An order that says something new is made anew, and with units").
+    m.start();
+    m.exit(grouped("trim"), {"old"}, QuantityIntent::all(), {{Price::Stop, 100 - 10*d}});
+    const auto trim = m.point(100 - 10*d);
+    require(trim.size() == 1 && trim.front().terms.key == "trim" && trim.front().steps == 10
+            && m.held() == 0, "an exit that its group had emptied didn't trade all its units when called again");
+}
 } // namespace
 
 int main() {
@@ -395,6 +545,9 @@ int main() {
         name_order();
         for (auto side : {Side::Sell, Side::Buy})
             for (double offset : {2., 7.}) trail_at_call(side, offset);
+        zero_start_on_a_leg(Side::Sell, true, 0);
+        zero_start_on_a_leg(Side::Sell, false, std::nullopt);
+        for (bool none : {true, false}) zero_start_on_a_leg(Side::Buy, none, 104);
         repeat_zero_start();
         zero_start_claim();
         repeat_stop(60, 8);
@@ -402,10 +555,23 @@ int main() {
         group_lifetime();
         no_units();
         spent_before_division();
+        for (auto side : {Side::Buy, Side::Sell}) {
+            for (bool once : {true, false}) {
+                spent_key_on_a_bare_machine(side, once);
+                call_again_on_a_bare_machine(side, once, false);
+            }
+            call_again_on_a_bare_machine(side, false, true);
+            second_claim_on_a_bare_machine(side, true, "X");
+            second_claim_on_a_bare_machine(side, true, "Y");
+            second_claim_on_a_bare_machine(side, false, "X");
+        }
         trails_after_spent_exit();
         for (auto side : {Side::Buy, Side::Sell})
             for (auto kind : {Price::Stop, Price::Limit})
                 for (Steps units : {2, 3}) called_again(side, kind, units);
+        for (auto side : {Side::Buy, Side::Sell})
+            for (bool fifo : {true, false}) waits_past_an_order_that_only_closes(side, fifo);
+        for (auto side : {Side::Buy, Side::Sell}) exit_of_the_lot_that_opens(side);
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

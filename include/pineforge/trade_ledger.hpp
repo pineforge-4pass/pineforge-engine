@@ -28,7 +28,8 @@ class BacktestEngine;
 // A kResidentRows descriptor window and an equally sized fixed byte tail of
 // the string payload stay in memory. All four string payloads and all older
 // mutable/sealed descriptors use the existing run-owned positional scratch
-// files. A separate, budgeted read cache retains numeric records and up to
+// files. In a run's shared file each of the two goes out when its place is
+// full. A separate, budgeted read cache retains numeric records and up to
 // kCacheStringBytes of decoded string bytes per row. The default uses a fixed
 // byte allowance and associative eviction, independent of retained history.
 // Wider rows retain their numeric records in the cache and use scratch only
@@ -144,8 +145,8 @@ public:
     // Valid rows: [0,1048576]; invalid/late settings throw a coded
     // std::invalid_argument (setting_rejected, reason value_above_maximum
     // or frozen). Legacy initial geometry: 65,536; maximum: 1,048,576.
-    // On 64-bit targets, entries plus the page directory cost 20,449,280 B
-    // at 65,536 rows and 327,188,480 B at maximum, plus the fixed base.
+    // On 64-bit targets, entries plus the page directory cost 23,595,008 B
+    // at 65,536 rows and 377,520,128 B at maximum, plus the fixed base.
     void set_cache_rows(size_type rows);
     // Standalone inclusive byte allowance for entries plus owning pointers.
     // Selects the largest row cap that fits, without the legacy row ceiling;
@@ -164,7 +165,9 @@ public:
     // Placement follows the row count: up to cache_rows() rows, row n owns slot n (one way);
     // with more rows, four-way sets (a final partial set is permitted) use bounded rank
     // replacement. A crossing drops the cached rows, keeps the pages. Writes only fill an
-    // existing cache; no rebuild or coexisting allocation. Retirement may release every hot page.
+    // existing cache; no rebuild or coexisting allocation. Retirement may release every hot page,
+    // so a ledger that gives its rows up caches a new row only when it leaves the window of
+    // descriptors before anybody has read it.
     // The fixed base (with the zero-row read workspace), directory and entry pages count once.
     size_type cache_resident_bytes() const;
     enum class CacheBypassReason : std::uint32_t { none, allocation_failed };
@@ -312,10 +315,6 @@ public:
     // Valid indices keep the checked retained-row contract of *_equals.
     bool entry_id_matches(int index, std::string_view rhs) const;
     bool exit_id_matches(int index, std::string_view rhs) const;
-    // Compare the nonempty suffix after prefix, or return nullopt if absent
-    // or if index is outside [0,size()).
-    std::optional<bool> exit_id_suffix_matches(int index, std::string_view prefix,
-                                               std::string_view rhs) const;
     bool entry_comment_matches(int index, std::string_view rhs) const;
     bool exit_comment_matches(int index, std::string_view rhs) const;
 
@@ -324,34 +323,65 @@ private:
     friend class NativeExecutionConsumer;
     friend class NativeStrategyHost;
     friend struct detail::TradeLedgerStorageProbe;
-    struct SealFields {
-        std::int64_t exit_time;
-        std::uint64_t entry_incarnation;
-    };
-    SealFields seal_fields(size_type global) const;
+    // The exit time of a row where it lies, without a decoded copy.
+    std::int64_t seal_time(size_type global) const;
+    // A row on its way into the report. A ledger that gives its rows up hands each one
+    // out once, so it reads the row where it lies and keeps no decoded copy.
+    Trade report_row(size_type global) const;
 
-    // A prospective close needs the same numeric bits but owns no ledger
-    // offsets. Its text still belongs to the live lot and the current fill.
-    using StagedRecord = std::array<std::byte, kRecordBytes>;
-    static StagedRecord stage_numeric(const Trade& row) noexcept;
-    static Trade read_staged_numeric(const StagedRecord& bytes);
+    struct CloseFacts {
+        std::uint64_t closes_before_entry : 56;
+        std::uint64_t cause : 3;
+        std::uint64_t exit_intent : 2;
+        std::uint64_t is_long : 1;
+        std::uint64_t exit_from_bracket : 1;
+        std::uint64_t open_at_end : 1;
+    };
+    // A row without its texts, as it lies in the window and in the file. Who closes a lot
+    // fills it once, and only a reader has a Trade made of it. Until the row is booked its
+    // texts belong to the live lot and the current fill. No field has a default: room for
+    // the rows of a large fill is made without writing to it.
+    struct Numbers {
+        std::int64_t entry_time, exit_time;
+        double entry_price, exit_price, qty, pnl, pnl_pct;
+        std::int32_t entry_bar_index, exit_bar_index;
+        double max_runup, max_drawdown, commission;
+        std::uint64_t entry_incarnation;
+        CloseFacts close;
+        double entry_commission, exit_commission;
+        // The result of all rows with this one, and the entry fees still held behind it.
+        double cumulative_pnl, outstanding;
+        double sampled_max_runup_pct, sampled_max_drawdown_pct;
+    };
+    static Numbers numbers_of(const Trade& row, double outstanding = 0.0) noexcept;
+    static Trade trade_of(const Numbers& numbers);
     struct PercentFold {
         // Keep the signed list sum with the ordered percentage sums so a
         // seal or a rewind preserves the exact sequence of additions.
         double pnl_sum = 0.0, gains = 0.0, losses = 0.0;
         double all_sum = 0.0, win_sum = 0.0, loss_sum = 0.0;
         size_type all_count = 0, win_count = 0, loss_count = 0;
+        // Without a jump: nobody can foretell whether the next row wins. No sum is ever
+        // minus zero, so adding zero leaves it as it is.
         void add(double pnl, double pct) noexcept {
+            const bool won = pnl > 0.0, lost = pnl < 0.0;
             pnl_sum += pnl;
-            (pnl > 0.0 ? gains : losses) += pnl;
+            gains += won ? pnl : 0.0;
+            losses += won ? 0.0 : pnl;
             all_sum += pct;
+            win_sum += won ? pct : 0.0;
+            loss_sum += lost ? pct : 0.0;
             ++all_count;
-            if (pnl > 0.0) { win_sum += pct; ++win_count; }
-            else if (pnl < 0.0) { loss_sum += pct; ++loss_count; }
+            win_count += won;
+            loss_count += lost;
         }
     };
     const PercentFold& percent_fold() const;
     void rebuild_close_totals(size_type first_row);
+
+    // A row's four texts, read where their owners keep them.
+    struct Texts { std::string_view entry_id, entry_comment, exit_comment, exit_id; };
+    void append(const Numbers& numbers, const Texts& texts);
 
     // Run-begin policy and non-public storage census; neither changes this
     // installed object's layout or the logical trade/hash representation.
@@ -364,7 +394,6 @@ private:
         check_not_released();
         return fallback;
     }
-    void check_history_read(size_type) const;
     // Legacy file/arena extents; a retained capability's fstat extent enters
     // the first slot once, with zero in the second. Never RSS/charge/blocks.
     std::array<std::uint64_t, 2> scratch_storage_bytes() const;

@@ -1,4 +1,6 @@
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND TEST_SOURCES test_month_boundary_work)
     pineforge_add_unit_test(test_month_boundary_work)
+    list(APPEND TEST_SOURCES test_zone_month_work)
+    pineforge_add_unit_test(test_zone_month_work)
 endif()

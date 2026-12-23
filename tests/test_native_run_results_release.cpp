@@ -407,7 +407,7 @@ ReleaseResult batch_sink_case(Measurements& out) {
                 ++accepted;
             } else if (const auto* row = std::get_if<no::ReplacedEvent>(&*event.command)) {
                 require(!row->kept_handle() && row->successor_definition->root == row->predecessor()
-                        && (core.*lookup(RootReader{}))(row->successor().incarnation, nullptr)
+                        && (core.*lookup(RootReader{}))(row->successor().incarnation)
                             == row->predecessor().incarnation,
                         "fixture: replacement did not publish its predecessor as root");
                 require(row->successor_request().label == order_label("entry", 1, replaced),

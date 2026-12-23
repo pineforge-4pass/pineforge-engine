@@ -87,7 +87,7 @@ bool same_trade(const Trade& a, const Trade& b) {
         &Trade::entry_bar_index, &Trade::exit_bar_index, &Trade::entry_id, &Trade::entry_comment,
         &Trade::exit_comment, &Trade::exit_id, &Trade::exit_from_bracket, &Trade::max_runup,
         &Trade::max_drawdown, &Trade::commission, &Trade::entry_incarnation, &Trade::open_at_end,
-        &Trade::close_cause, &Trade::sampled_max_runup, &Trade::sampled_max_drawdown,
+        &Trade::close_cause, &Trade::sampled_max_runup_pct, &Trade::sampled_max_drawdown_pct,
         &Trade::exit_intent, &Trade::entry_commission, &Trade::exit_commission,
         &Trade::cumulative_pnl, &Trade::closes_before_entry);
 }

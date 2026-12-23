@@ -126,9 +126,13 @@ Outcome jump(const JumpRow& row, int side, bool adds) {
     return got;
 }
 
-// Second road: a live feed that sends every print. The orders trade over the prints since the last
-// calculation or mark, but the account looks at each print by itself and can make the close there.
-// It has its turn after a calculation, or at the next print if the feed only marks the chart.
+// Second road: a live feed that marks the states of the chart. At each state the orders trade first,
+// then the account looks, once. The close has its turn behind the calculation there, or at the next
+// state if the script has none. Between two states nobody sees a price, so no order can fill between
+// the look and that turn.
+// expectation corrected: 10 and 5 -> 15 and 0 in each row of the daily loss with M, because the
+// account no longer looks ahead of M, at the trade itself. Recorded on TradingView: all 57 forced
+// sales of two scripts that calculate at every tick stand at a state, with the units counted there.
 struct LiveRow {
     const char* name;
     Limit limit; // 90 in all rows
@@ -139,18 +143,18 @@ struct LiveRow {
 };
 
 constexpr LiveRow live_rows[] = {
-    // At the print of -10 the loss is 10 * 10 = 100. M fills at -8 on the way there.
-    {"daily loss", Limit::DailyLoss, true, 1'000'000, 0, 10, 5},
-    {"daily loss, nothing fills in between", Limit::DailyLoss, false, 1'000'000, 0, 10, 0},
+    // At the state of -10 M has filled at -8, on the way there. The loss is 10 * 10 + 5 * 2 = 110.
+    {"daily loss", Limit::DailyLoss, true, 1'000'000, 0, 15, 0},
+    {"daily loss, without M", Limit::DailyLoss, false, 1'000'000, 0, 10, 0},
     // Half the value is needed. With M it is 15 * 92 / 2 = 690, short 15 * 108 / 2 = 810, and the
-    // account has 700 - 10 * 8 = 620. The missing money doesn't resize the close either.
-    {"daily loss, too little money for M", Limit::DailyLoss, true, 700, 0, 10, 5},
-    // M is the day's second filled order. The look after it makes that limit's close for all 15.
+    // account has 700 - 10 * 8 = 620. The missing money doesn't resize the close.
+    {"daily loss, too little money for M", Limit::DailyLoss, true, 700, 0, 15, 0},
+    // M is the day's second filled order, so one look finds both limits reached. They share the close.
     {"daily loss, then the count of filled orders", Limit::DailyLoss, true, 1'000'000, 2, 15, 0},
-    // The prints are -10 and 5. A stop at -5 cuts 3 units at the first one, 10 * 10 = 100 down, and
-    // the look there makes the close. M has its stop at 3 and fills at the second one.
+    // At -10 a stop at -5 cuts 3 units, 10 * 10 = 100 down, and the look makes the close. The next
+    // state is at 5. M has its stop at 3 and fills there, behind the close.
     {"drawdown", Limit::Drawdown, true, 1'000'000, 0, 7, 5},
-    {"drawdown, nothing fills in between", Limit::Drawdown, false, 1'000'000, 0, 7, 0},
+    {"drawdown, without M", Limit::Drawdown, false, 1'000'000, 0, 7, 0},
 };
 
 struct Live final : source::PineStrategyHost {
@@ -178,7 +182,10 @@ struct Live final : source::PineStrategyHost {
 
     double price(double ticks) const { return 100 + side * ticks; }
     double position() const { return side * signed_position_size(); }
-    void read() { got.read(link_, position()); }
+    // The first reading that finds the close waiting counts.
+    void read() {
+        if (!got.waiting) got.read(link_, position());
+    }
 
     void on_source_bar(const Bar&) override {
         if (stream_is_realtime()) return read();
@@ -206,23 +213,21 @@ struct Live final : source::PineStrategyHost {
         check(stream_begin(warmup, 2, "1", "1"), "begin");
         print(0);
         mark(0);
-        double last = -10;
-        print(last);
-        if (row.limit == Limit::Drawdown) print(last = 5);
-        mark(last);
-        if (!every_tick) {
-            read();
-            print(--last);
-        }
-        got.settle(*this, position(), price(last));
+        print(-10);
+        mark(-10);
+        if (!every_tick) read();
+        const double next = row.limit == Limit::Drawdown ? 5 : -11;
+        print(next);
+        mark(next);
+        got.settle(*this, position(), price(every_tick ? -10 : next));
         check(stream_end(false), "end");
     }
 };
 
-bool compare(const std::string& name, const Outcome& got, double made, double stays) {
-    if (got.held != made + stays) {
+bool compare(const std::string& name, const Outcome& got, double held, double made, double stays) {
+    if (got.held != held) {
         std::cerr << "NOT COMPARED " << name << ": " << got.held << " units held before the close, "
-                  << "expected " << made + stays << '\n';
+                  << "expected " << held << '\n';
         return false;
     }
     if (got.waiting == made && got.closed == made && got.stays == stays && got.one_price)
@@ -252,9 +257,10 @@ extern "C" int strategy_capabilities_receipt(pf_strategy_t strategy, char* json,
 
 int main() {
     bool ok = true;
-    const auto run = [&](const std::string& name, double made, double stays, const auto& play) {
+    const auto run = [&](const std::string& name, double held, double made, double stays,
+                         const auto& play) {
         try {
-            if (!compare(name, play(), made, stays)) ok = false;
+            if (!compare(name, play(), held, made, stays)) ok = false;
         } catch (const std::exception& error) {
             std::cerr << "NOT COMPARED " << name << ": " << error.what() << '\n';
             ok = false;
@@ -266,13 +272,14 @@ int main() {
             for (const bool adds : {true, false})
                 run(way + "smaller bars, " + row.name
                         + (adds ? "" : ", nothing fills in between"),
-                    row.made, adds ? 5 : 0, [&] { return jump(row, side, adds); });
+                    row.made + (adds ? 5 : 0), row.made, adds ? 5 : 0,
+                    [&] { return jump(row, side, adds); });
         for (const auto& row : live_rows)
             for (const bool every_tick : {true, false})
                 for (const bool any : {false, true})
                     run(way + "live, " + (every_tick ? "every tick, " : "marks, ")
                             + (any ? "ANY, " : "FIFO, ") + row.name,
-                        row.made, row.stays, [&] {
+                        row.made, row.made, row.stays, [&] {
                             Live live(row, side, every_tick, any);
                             live.play();
                             return live.got;

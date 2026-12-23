@@ -249,8 +249,8 @@ static void test_atr_tr_warmup() {
     CHECK(near(var.compute(8.0), 8.0 / 3.0, 1e-12));
     // pop oldest (4): window {6,8,10} → still 8/3.
     CHECK(near(var.compute(10.0), 8.0 / 3.0, 1e-12));
-    // na input → na (line 458-460), window untouched.
-    CHECK(is_na(var.compute(na<double>())));
+    // expectation corrected: na -> 8/3, because the last three values are still {6,8,10}.
+    CHECK(near(var.compute(na<double>()), 8.0 / 3.0, 1e-12));
 }
 
 // ============================================================================

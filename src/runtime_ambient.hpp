@@ -3,10 +3,10 @@
  * runtime_ambient.hpp -- RUNTIME-PRIVATE header (src/, never installed).
  *
  * The library's per-thread runtime state, kept in one block (the per-pump state cache):
- * the TA bar context (ta::bar_context), the EMA seeding default
- * (ta::ema_na_warmup_flag) and the chart's native day partition
- * (active_native_day_partition). Their accessors keep their signatures and
- * their answers; what moved is where the state lives while a run pumps.
+ * the TA bar context (ta::bar_context), the EMA seeding default (ta::ema_na_warmup_flag),
+ * the chart's native day partition (active_native_day_partition), the bar that a full map
+ * names and the bounds of lists (detail::list_limits). Their accessors keep their signatures
+ * and their answers; what moved is where the state lives while a run pumps.
  *
  * A host sets these around each calculation it runs -- the Pine host around
  * every script bar it publishes -- and each of those writes used to be a
@@ -39,6 +39,19 @@ struct RuntimeAmbient {
     const NativeDayPartition* day_partition = nullptr;
     bool ema_na_warmup = false;
     ta::BarContext bar_context{};
+    detail::MapBarContext map_bar{};
+    const detail::ListLimits* run_limits = nullptr;  // while a call of a run is on
+    detail::ListLimits caller_limits{};              // between the calls
+
+    // Answers what was in force. A host that is called has been made, so its
+    // defaults no longer stand beside the caller's choices.
+    const detail::ListLimits* exchange_limits(const detail::ListLimits* run) noexcept {
+        if (!run_limits)
+            caller_limits.array.usual = caller_limits.matrix.usual = caller_limits.map.usual = 0;
+        const auto* const before = run_limits;
+        run_limits = run;
+        return before;
+    }
 };
 
 // The calling thread's state: the block in force, and the thread's own.
@@ -47,6 +60,9 @@ struct RuntimeAmbient {
 struct ThreadRuntimeAmbient {
     RuntimeAmbient* installed = nullptr;  // a pump's block, or null: `own`
     RuntimeAmbient own{};
+    // ta::previous_bar_close. No block carries it: the bar scopes set it and
+    // put it back themselves.
+    double previous_close = std::numeric_limits<double>::quiet_NaN();
 };
 extern thread_local ThreadRuntimeAmbient tl_runtime_ambient;
 
@@ -121,72 +137,34 @@ private:
 
 class AmbientBarContextScope {
 public:
-    AmbientBarContextScope(RuntimeAmbient* block, long long bar_index, long long origin) noexcept
-        : block_(block), prior_(block ? block->bar_context : ta::bar_context()) {
-        ta::BarContext& context = block_ ? block_->bar_context : ta::bar_context();
-        context.installed = true;
-        context.bar_index = bar_index;
-        context.origin = origin;
+    AmbientBarContextScope(RuntimeAmbient* block, long long bar_index, long long origin,
+                           double previous_close = na<double>()) noexcept
+        : block_(block), prior_(in_force().bar_context), prior_map_(in_force().map_bar),
+          close_(tl_runtime_ambient.previous_close), prior_close_(close_) {
+        RuntimeAmbient& ambient = in_force();
+        ambient.bar_context.installed = true;
+        ambient.bar_context.bar_index = bar_index;
+        ambient.bar_context.origin = origin;
+        ambient.map_bar.use_ambient_context = true;  // a full map names this bar
+        close_ = previous_close;
     }
     ~AmbientBarContextScope() {
-        (block_ ? block_->bar_context : ta::bar_context()) = prior_;
+        RuntimeAmbient& ambient = in_force();
+        ambient.map_bar = prior_map_;
+        ambient.bar_context = prior_;
+        close_ = prior_close_;
     }
     AmbientBarContextScope(const AmbientBarContextScope&) = delete;
     AmbientBarContextScope& operator=(const AmbientBarContextScope&) = delete;
 
 private:
+    RuntimeAmbient& in_force() const noexcept { return block_ ? *block_ : runtime_ambient(); }
+
     RuntimeAmbient* block_;
     ta::BarContext prior_;
-    detail::MapBarContextScope map_context_;
-};
-
-// Whether the chart symbol's day starts at a roll before its first trade, as
-// a host declares it for the symbol on a handle with set_syminfo_metadata
-// under kDayRollMetadataKey. The declaration describes the feed; it does
-// not shift the first window of the symbol's session.
-inline constexpr const char* kDayRollMetadataKey = "day_starts_before_first_trade";
-inline constexpr signed char kDayRollUnset = -1;
-inline constexpr signed char kDayRollNo = 0;
-inline constexpr signed char kDayRollYes = 1;
-
-inline const std::string& day_roll_key() {
-    static const std::string key(kDayRollMetadataKey);
-    return key;
-}
-
-inline signed char day_roll_from_metadata(double value) noexcept {
-    return value == 0.0 ? kDayRollNo : value == 1.0 ? kDayRollYes : kDayRollUnset;
-}
-
-// The calling thread's declared day roll; defined in timeframe.cpp.
-extern thread_local signed char tl_day_roll;
-
-// The day stamp's lead under the declared day roll: none where the host
-// declared that the day starts at the first trade.
-inline int declared_stamp_lead(int lead) noexcept {
-    return lead != 0 && tl_day_roll == kDayRollNo ? 0 : lead;
-}
-
-// Holds a declared day roll on the calling thread for its lifetime, then the
-// value held before. The engine opens one around each public call with its
-// handle's value (the metadata value; NaN when none), so everything the call
-// computes for the chart symbol reads the same day: the day partition it
-// prepares, the requested-timeframe grids, the script's bars. The requested
-// context of another symbol opens one with kDayRollUnset, so the chart
-// symbol's fact never reaches the clock of the symbol it requests.
-class DayRollScope {
-public:
-    explicit DayRollScope(signed char day_roll) noexcept : prior_(tl_day_roll) {
-        tl_day_roll = day_roll;
-    }
-    explicit DayRollScope(double metadata_value) noexcept
-        : DayRollScope(day_roll_from_metadata(metadata_value)) {}
-    ~DayRollScope() { tl_day_roll = prior_; }
-    DayRollScope(const DayRollScope&) = delete;
-    DayRollScope& operator=(const DayRollScope&) = delete;
-
-private:
-    signed char prior_;
+    detail::MapBarContext prior_map_;
+    double& close_;       // the thread's, looked up once a scope
+    double prior_close_;
 };
 
 }  // namespace internal

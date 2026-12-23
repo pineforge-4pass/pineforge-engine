@@ -17,7 +17,7 @@ int failures = 0;
 
 const Bar kBars[] = {point(100, 60'000), point(100, 120'000), point(100, 180'000)};
 
-enum class Shape { CLIPPED_FULL, OVER_FULL, HALF_LOT };
+enum class Shape { CLIPPED_FULL, OVER_FULL, HALF_LOT, NAMED_FULL };
 
 class HeldExit final : public source::L4dPineHost {
 public:
@@ -38,6 +38,8 @@ public:
             strategy_exit("X", "E", 120.0, 90.0, missing, missing, missing, 150.0);
         if (shape_ == Shape::HALF_LOT)
             strategy_exit("X", "E", 120.0, 90.0, missing, missing, missing, 50.0);
+        if (shape_ == Shape::NAMED_FULL)
+            strategy_exit("X", "E", 120.0, 90.0, missing, missing, missing, 100.0);
         rows = pending_rows(this);
     }
 private:
@@ -76,10 +78,25 @@ void requested_percent_is_reported() {
         CHECK(1462, below->quantity_intent_denominator == 100.0);
     }
 }
+
+// #1462: an exit that names 100 percent asked for a share, unlike one that
+// names nothing.
+void named_full_percent_is_a_share() {
+    HeldExit script(Shape::NAMED_FULL); script.run(kBars, 3, "1", "1");
+    CHECK(1462, script.last_error().empty());
+    const auto* row = find(script.rows, "X");
+    CHECK(1462, row != nullptr);
+    if (!row) return;
+    CHECK(1462, row->qty_percent == 100.0);
+    CHECK(1462, row->quantity_intent_kind == 3U);
+    CHECK(1462, row->quantity_intent_numerator == 100.0);
+    CHECK(1462, row->quantity_intent_denominator == 100.0);
+}
 } // namespace
 
 int main() {
     clipped_full_exit_keeps_its_kind();
     requested_percent_is_reported();
+    named_full_percent_is_a_share();
     return failures == 0 ? 0 : 1;
 }

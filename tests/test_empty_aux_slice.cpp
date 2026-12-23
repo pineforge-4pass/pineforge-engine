@@ -49,12 +49,19 @@ int main() {
             host.run(chart.data(), static_cast<int>(chart.size()), "60", "60");
             if (!host.last_error().empty() || host.reads[0].size() != chart.size()) return 2;
 
-            // The empty hours can select a native row but cannot create one.
+            // An hour without finer bars is one bar of the request itself. The third hour
+            // opens in the second requested bar, so that one is there also where the
+            // official bars lack it.
+            // expectation corrected: the value before and no miss -> the third hour's
+            // close and one miss, because a request with lookahead takes such an hour as
+            // one without does. Source, CHANGELOG.md: higher timeframes "now use the chart
+            // candle whenever the finer feed has no bars for that time", "with and without
+            // lookahead".
             const Price carry = gaps ? Price{} : Price{rows[0].close};
             const std::vector<Price> expected{rows[0].close, carry,
-                middle ? Price{rows[1].close} : carry, rows[2].close};
-            if (host.reads[0] != expected || host.evaluations[0] != static_cast<int>(native.size())
-                || host.native_security_misses() != 0) return 3;
+                middle ? rows[1].close : chart[2].close, rows[2].close};
+            if (host.reads[0] != expected || host.evaluations[0] != 3
+                || host.native_security_misses() != (middle ? 0 : 1)) return 3;
             const Price prior = gaps ? Price{} : Price{aux[0].close};
             const std::vector<Price> finer{aux[0].close, prior, prior, aux[1].close};
             if (host.reads[1] != finer || host.evaluations[1] != 2) return 4;

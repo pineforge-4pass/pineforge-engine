@@ -181,7 +181,7 @@ public:
         if (t == at(18, 45)) entry("C-L", true, "C long");
         if (t == at(6, 45) || t == at(15, 30) || t == at(20, 45)) {
             strategy_cancel_all();
-            strategy_close("", "cleanup", kNaN, kNaN, false);
+            strategy_close_all("cleanup");
         }
     }
 

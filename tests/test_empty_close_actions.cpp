@@ -139,7 +139,7 @@ bool check(Submit submit, const char* cancel_id, std::initializer_list<Exit> exp
 // Pause on the last bar before trading starts, while the call is still pending.
 bool before_start(Submit submit, std::uint64_t& digest) {
     CloseOrders host(submit, nullptr);
-    // Source: derived: rules :251, put the three warmup bars before UTC midnight.
+    // docs/order-machine.md, rule 25 (recorded on TradingView): put the three warmup bars before UTC midnight.
     auto input = std::vector<Bar>(bars, bars + 4);
     for (auto& bar : input) bar.timestamp += 86'400'000 - bars[3].timestamp;
     const pf_selected_window_config_v1 window{sizeof(window), 1, input[3].timestamp, input[3].timestamp + 60'000};

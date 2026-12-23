@@ -1,8 +1,8 @@
 #include "pine_value_admit_doors.hpp"
 #include "pine_value_admission.hpp"
-#include <orders/sizes.hpp>
 #include <pineforge/engine.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <string_view>
 
@@ -39,6 +39,9 @@ bool valid_utf8(std::string_view text) noexcept {
 }
 
 void admit_text(const std::string& text, const char* field) {
+    // Plain letters hold nothing of what is refused here.
+    if (std::all_of(text.begin(), text.end(),
+                    [](unsigned char letter) { return letter >= 0x20 && letter < 0x80; })) return;
     admit_comment(text, field);
     // IDs, entry selectors and OCA names feed separator-delimited adapter
     // keys. Inspect the entire string, including bytes after an embedded NUL.
@@ -82,29 +85,29 @@ void admit_strategy_close_token(const std::string& id, const std::string& commen
     admit_strategy_close(id, comment, qty, qty_percent, immediately);
 }
 
-void admit_strategy_close_all() noexcept {}
+void admit_strategy_close_all(const std::string& comment) {
+    admit_comment(comment, value_field::close_all_comment);
+}
 
 void admit_strategy_exit(const std::string& id, const std::string& from_entry,
                          double, double, double, double, double,
-                         double qty_percent, const std::string& comment, double,
+                         double, const std::string& comment, double,
                          const std::string& oca_name, double, double,
                          const std::optional<std::string>& comment_profit,
                          const std::optional<std::string>& comment_loss,
                          const std::optional<std::string>& comment_trailing,
-                         const std::string& alert_message, const std::string& alert_profit,
-                         const std::string& alert_loss, const std::string& alert_trailing) {
+                         const ExitAlertTexts* alerts) {
     admit_text(id, value_field::exit_id);
     admit_text(from_entry, value_field::exit_from_entry);
     admit_comment(comment, value_field::exit_comment);
     admit_exit_leg_comments(comment_profit, comment_loss, comment_trailing);
-    admit_exit_alert_texts(alert_message, alert_profit, alert_loss, alert_trailing);
+    if (alerts) admit_exit_alert_texts(*alerts);
     admit_text(oca_name, value_field::exit_oca_name);
-    ::pine::orders::check_share(qty_percent, "strategy.exit");
 }
 
 void admit_strategy_exit_cancel_bracket(const std::string& exit_id,
                                         const std::string& from_entry,
-                                        const std::string& comment) {
+                                        const std::string& comment, double, double) {
     admit_text(exit_id, value_field::exit_cancel_bracket_exit_id);
     admit_text(from_entry, value_field::exit_cancel_bracket_from_entry);
     admit_comment(comment, value_field::exit_cancel_bracket_comment);

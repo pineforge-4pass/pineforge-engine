@@ -7,19 +7,12 @@
  * that close on the same bar is another: from a long, close then short then
  * a third fill trips the cap at the short. Only when the opposite entry was
  * placed BEFORE the close has the entry's reversal already closed the
- * position, so the close is void and the bar is one fill. The Pine cap's
- * declared "count full closes" candidate (intraday_cap_count_pooc_full_close
- * _fills) let the co-queued opposite entry inherit the close's slot whatever
- * the order the script placed them in, so the close-then-entry bar was one
- * fill and the cap tripped a bar late (rule CAP-ORDER).
+ * position, so the close is void and the bar is one fill.
  *
- * The three candidate switches of the Pine cap (a held-direction entry that
- * pyramiding makes a no-op is not a fill; the cap's close for a same-bar
- * process_orders_on_close fill is taken at the next open; a full close is a
- * fill) are TradingView's count, so a script's own
- * strategy.risk.max_intraday_filled_orders statement now turns on every
- * switch its host did not declare (rule CAP-ON). The base engine left them
- * off unless declared, and counted the no-op entries of day A as fills.
+ * A held-direction entry that pyramiding makes a no-op is not a fill; the
+ * cap's close for a same-bar process_orders_on_close fill is taken at the
+ * next open; a full close is a fill. A script's own
+ * strategy.risk.max_intraday_filled_orders statement is all it takes.
  *
  * Each row replays TradingView's own tape of a synthetic probe
  * (tests/fixtures/intraday_cap_tv, lab tv exports on BINANCE:ETHUSDT.P 15)
@@ -183,16 +176,11 @@ enum class Probe { Abc, Rev };
 // them.
 class ProbeHost final : public source::PineStrategyHost {
 public:
-    ProbeHost(Probe probe, bool declare_switches, const source::PineStrategyConfig& config)
+    ProbeHost(Probe probe, const source::PineStrategyConfig& config)
         : probe_(probe) {
         attach_pine_execution_adapter();
         configure_pine_strategy(config);
         set_syminfo_metadata("qty_step", kLot);
-        if (declare_switches) {
-            set_syminfo_metadata("intraday_cap_skip_noop_market_fills", 1.0);
-            set_syminfo_metadata("intraday_cap_defer_pooc_close", 1.0);
-            set_syminfo_metadata("intraday_cap_count_pooc_full_close_fills", 1.0);
-        }
     }
 
     void on_source_bar(const Bar&) override {
@@ -209,7 +197,7 @@ private:
     void close(const char* id, const char* comment, std::uint64_t token) {
         strategy_close(id, comment, kNaN, kNaN, false, token);
     }
-    void cleanup() { strategy_close("", "cleanup", kNaN, kNaN, false); }
+    void cleanup() { strategy_close_all("cleanup"); }
 
     // A: a long, three same-direction entry calls while it is held, a close,
     // then a new long. B: a long, a close, then a short that is the day's
@@ -265,7 +253,7 @@ struct Run {
 
 // The engine's trades closed inside the bars (a position still open at the
 // last bar is closed there by the range end and is not a tape trade).
-Run run(Probe probe, bool declare_switches, std::int64_t end_ms) {
+Run run(Probe probe, std::int64_t end_ms) {
     source::PineStrategyConfig config{};
     config.process_orders_on_close = true;
     config.initial_capital = 100000.0;
@@ -274,7 +262,7 @@ Run run(Probe probe, bool declare_switches, std::int64_t end_ms) {
     config.pyramiding = 0;
     config.commission_value = 0.0;
     config.slippage = 0;
-    ProbeHost host(probe, declare_switches, config);
+    ProbeHost host(probe, config);
     host.set_trade_start_time(kTradeStartMs);
     const std::vector<Bar> bars = feed();
     host.run(bars.data(), static_cast<int>(bars.size()), "15", "15", false);
@@ -312,27 +300,12 @@ int main() {
     CHECK(tapes["w10-cap-abc"].trades.size() == 6);
     CHECK(tapes["w10-cap-rev"].trades.size() == 8);
 
-    // The run declares the Pine cap's three candidate switches, as a host
-    // that opts into them does.
+    // The script's own strategy.risk.max_intraday_filled_orders statement
+    // counts as TradingView does.
     for (const auto& [name, probe] : {std::pair<const char*, Probe>{"w10-cap-abc", Probe::Abc},
                                       std::pair<const char*, Probe>{"w10-cap-rev", Probe::Rev}}) {
-        std::printf("-- %s, switches declared\n", name);
-        const Run lane = run(probe, true, end_ms);
-        CHECK(lane.error.empty());
-        CHECK(lane.trades == tapes[name].trades);
-        if (lane.trades != tapes[name].trades) {
-            show("tape", tapes[name].trades);
-            show("engine", lane.trades);
-        }
-    }
-
-    // The run declares nothing, as a generated strategy's host does: the
-    // script's own strategy.risk.max_intraday_filled_orders statement counts
-    // as TradingView does (rule CAP-ON).
-    for (const auto& [name, probe] : {std::pair<const char*, Probe>{"w10-cap-abc", Probe::Abc},
-                                      std::pair<const char*, Probe>{"w10-cap-rev", Probe::Rev}}) {
-        std::printf("-- %s, nothing declared\n", name);
-        const Run lane = run(probe, false, end_ms);
+        std::printf("-- %s\n", name);
+        const Run lane = run(probe, end_ms);
         CHECK(lane.error.empty());
         CHECK(lane.trades == tapes[name].trades);
         if (lane.trades != tapes[name].trades) {

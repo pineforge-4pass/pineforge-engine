@@ -17,10 +17,14 @@ constexpr std::int64_t stamp(int hhmm) {
 }
 
 enum class Sample { traded, gap };
+// Whether windows joined by a comma lie on one grid or, read as written, each on its own.
+enum class Reading { one_grid, as_written };
 
-bool check_labels(const char* session, const char* tf, int hhmm, int label, int calendar_label,
-                  Sample sample = Sample::traded) {
-    const auto calendar = nc::parse_session(session, "UTC");
+bool check(const char* session, const char* tf, int hhmm, int label, Sample sample = Sample::traded,
+           Reading reading = Reading::one_grid) {
+    const bool as_written = reading == Reading::as_written;
+    const auto calendar = as_written ? nc::parse_session(session, "UTC", nc::as_written)
+                                     : nc::parse_session(session, "UTC");
     const auto target = nc::parse_timeframe(tf);
     if (!calendar || !target) {
         std::printf("NOT COMPARED %s %s at %04d: need session=1 timeframe=1, got %d %d\n",
@@ -40,7 +44,8 @@ bool check_labels(const char* session, const char* tf, int hhmm, int label, int 
         return false;
     }
 
-    pineforge::TimeframeAggregator agg(tf, "1", "UTC", session);
+    auto agg = as_written ? pineforge::TimeframeAggregator(tf, "1", "UTC", session, nc::as_written)
+                          : pineforge::TimeframeAggregator(tf, "1", "UTC", session);
     std::int64_t open;
     if (want_traded) {
         // Wednesday's input closes Tuesday's sparse aggregate.
@@ -62,15 +67,11 @@ bool check_labels(const char* session, const char* tf, int hhmm, int label, int 
         return false;
     }
     const auto expected = stamp(label);
-    const bool ok = open == expected && interval->open_ms == stamp(calendar_label);
-    std::printf("%s %s %s at %04d: want %04d/%04d, aggregator %lld, calendar %lld\n",
-                ok ? "PASS" : "FAIL", session, tf, hhmm, label, calendar_label,
+    const bool ok = open == expected && interval->open_ms == expected;
+    std::printf("%s %s %s at %04d: want %04d, aggregator %lld, calendar %lld\n",
+                ok ? "PASS" : "FAIL", session, tf, hhmm, label,
                 static_cast<long long>(open), static_cast<long long>(interval->open_ms));
     return ok;
-}
-
-bool check(const char* session, const char* tf, int hhmm, int label, Sample sample = Sample::traded) {
-    return check_labels(session, tf, hhmm, label, label, sample);
 }
 
 bool check_night_and_day(const char* session, int night_label, int day_label) {
@@ -106,6 +107,8 @@ int main() {
     ok &= check_night_and_day("1500-0500,0845-1345", 0, 845);
     // The mask admits the same cells: 15:00 + 9h = 00:00 and 08:45 + 0h = 08:45.
     ok &= check_night_and_day("1500-0500,0845-1345:23456", 0, 845);
+    // Day listed first: the same cells. One grid from 08:45 would have a cell at 00:45.
+    ok &= check_night_and_day("0845-1345,1500-0500", 0, 845);
 
     // #1407: 09:30 + 1h = 10:30. After the close, 09:30 + 7h = 16:30, past the last cell at 15:30.
     ok &= check_traded_and_gap("0930-1600", 1035, 1030, 1640, 1630);
@@ -113,16 +116,29 @@ int main() {
     ok &= check_traded_and_gap("1700-1600", 1820, 1800, 1620, 1600);
     // Both hourly grids have an 18:00 cell.
     ok &= check("1800-1700", "60", 1815, 1800);
-    // Session-grid special of #1407, kept for 2.0.0; a 1800-1700 session's day opens at 18:00 without it; removed in 2.0.1.
-    ok &= check_labels("1800-1700", "240", 1815, 1700, 1800);
+    // expectation corrected: 17:00 -> 18:00, because the count begins where the hours begin.
+    ok &= check("1800-1700", "240", 1815, 1800);
+    // With hours from 17:00 it begins there, also when the first trade comes at 18:00.
+    ok &= check("1700-1700", "240", 1815, 1700);
     // 09:15 + 1h = 10:15. After the close, +7h = 16:15, past the last traded cell at 15:15.
     ok &= check_traded_and_gap("0915-1530", 1025, 1015, 1620, 1615);
 
-    // Each comma restarts at the next regular open.
-    ok &= check("0930-1130,1300-1600", "60", 1310, 1300);
+    // expectation corrected: 13:00, 08:30 and 19:00 -> 12:30, 08:00 and 19:30, because windows
+    // joined by a comma count from the first one's open (native-engine.md: "Windows joined by a
+    // comma lie on one grid").
+    // 09:30 + 3h = 12:30 contains 13:10, despite trading reopening at 13:00.
+    ok &= check("0930-1130,1300-1600", "60", 1310, 1230);
     ok &= check("0930-1200,1300-1600", "60", 1010, 930);
+    // 18:00 + 18h = 12:00 at the reopen. In the gap, +9h = 03:00, past the last night cell at 01:00.
     ok &= check_traded_and_gap("1800-0200,1200-1300", 1210, 1200, 310, 300);
-    ok &= check("1900-0745,0830-1320", "60", 840, 830);
-    ok &= check("0830-1320,1900-0745", "60", 1940, 1900);
+    // Count through the break from 19:00: 19:00 + 13h = 08:00 contains the traded minute 08:40.
+    ok &= check("1900-0745,0830-1320", "60", 840, 800);
+    // With 08:30 listed first, 08:30 + 11h = 19:30 contains 19:40, rather than the 19:00 reopen.
+    ok &= check("0830-1320,1900-0745", "60", 1940, 1930);
+
+    // Read as written, each comma restarts at the next regular open.
+    ok &= check("0930-1130,1300-1600", "60", 1310, 1300, Sample::traded, Reading::as_written);
+    ok &= check("1900-0745,0830-1320", "60", 840, 830, Sample::traded, Reading::as_written);
+    ok &= check("0830-1320,1900-0745", "60", 1940, 1900, Sample::traded, Reading::as_written);
     return ok ? 0 : 1;
 }

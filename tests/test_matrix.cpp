@@ -69,6 +69,50 @@ static void test_multiply() {
     std::printf("  PASS test_multiply\n");
 }
 
+static void test_multiply_adds_in_order() {
+    // Added in another order, each of these sums is 2. Recorded on TradingView.
+    struct Row {
+        const char* name;
+        int rows, inner, columns;
+        int places[4];
+        double cells[4], expected;
+    };
+    const Row table[] = {
+        {"five products", 1, 5, 2, {0, 1, 2, 3}, {1e16, 1, -1e16, 1}, 1},
+        {"one row", 1, 20, 2, {0, 1, 2, 3}, {1e16, 1, -1e16, 1}, 1},
+        {"two rows", 2, 20, 2, {0, 1, 2, 3}, {1e16, 1, -1e16, 1}, 1},
+        {"one column", 2, 160, 1, {0, 16, 17, 32}, {1e16, 1, 1, -1e16}, 0},
+        {"600 products", 2, 600, 2, {0, 310, 311, 599}, {1e16, 1, 1, -1e16}, 0},
+    };
+    int wrong = 0;
+    const auto compare = [&](const char* name, const PineMatrix& product, double expected) {
+        for (int r = 0; r < product.rows(); ++r) {
+            for (int c = 0; c < product.columns(); ++c) {
+                const double value = product.get(r, c);
+                if (value == expected) continue;
+                std::fprintf(stderr, "FAIL: mult, %s [%d,%d]: %.17g, expected %.17g\n",
+                             name, r, c, value, expected);
+                ++wrong;
+            }
+        }
+    };
+    for (const auto& row : table) {
+        auto left = PineMatrix::new_(row.rows, row.inner, 0.0);
+        for (int r = 0; r < row.rows; ++r)
+            for (int i = 0; i < 4; ++i) left.set(r, row.places[i], row.cells[i]);
+        compare(row.name, left.mult(PineMatrix::new_(row.inner, row.columns, 1.0)), row.expected);
+    }
+    // -2^40 + (2^40 + 2^10) * (1 - 2^-30): the product is rounded before it is added.
+    auto left = PineMatrix::new_(2, 2, -0x1p40);
+    left.set(0, 1, 0x1p40 + 0x1p10);
+    left.set(1, 1, 0x1p40 + 0x1p10);
+    auto right = PineMatrix::new_(2, 1, 1.0);
+    right.set(1, 0, 1 - 0x1p-30);
+    compare("a rounded product", left.mult(right), 0);
+    if (wrong) std::abort();
+    std::printf("  PASS test_multiply_adds_in_order\n");
+}
+
 static void test_det_inv() {
     // [1 2; 3 4], det = -2
     auto m = PineMatrix::new_(2, 2, 0.0);
@@ -319,6 +363,57 @@ static void test_mode_diff() {
     std::printf("  PASS test_mode_diff\n");
 }
 
+// The statistics leave missing cells out, wherever they stand. An infinite cell
+// counts for the mode; the others read it only if it fills the matrix.
+static void test_statistics_missing_cells() {
+    constexpr double gap = std::numeric_limits<double>::quiet_NaN();
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    struct Row {
+        double cells[4];  // The first row, then the second.
+        double mode, min, max, avg;
+    };
+    // Recorded on TradingView. An average of 23 / 3 reads 7.6666666667 there.
+    const Row rows[] = {
+        {{gap, 7, 7, 9}, 7, 7, 9, 23.0 / 3},
+        {{9, 7, 7, gap}, 7, 7, 9, 23.0 / 3},
+        {{9, gap, gap, 7}, 7, 7, 9, 8},
+        {{gap, gap, gap, 5}, 5, 5, 5, 5},
+        {{gap, gap, gap, gap}, gap, gap, gap, gap},
+        {{inf, 7, 7, 9}, 7, 7, 9, 23.0 / 3},
+        {{9, 7, 7, -inf}, 7, 7, 9, 23.0 / 3},
+        {{inf, inf, 7, 9}, inf, 7, 9, 8},
+        {{inf, inf, inf, inf}, inf, inf, inf, inf},
+        {{inf, inf, inf, -inf}, inf, gap, gap, gap},
+        {{inf, -inf, inf, -inf}, -inf, gap, gap, gap},
+        {{inf, gap, gap, gap}, inf, gap, gap, gap},
+        {{inf, 5, -inf, gap}, -inf, 5, 5, 5},
+        {{gap, 5, inf, gap}, 5, 5, 5, 5},
+    };
+    const auto check = [](const PineMatrix& m, const Row& want) {
+        const auto same = [](double got, double value) {
+            return std::isnan(value) ? std::isnan(got) : got == value;
+        };
+        assert(same(m.mode(), want.mode));
+        assert(same(m.min(), want.min));
+        assert(same(m.max(), want.max));
+        assert(same(m.avg(), want.avg));
+    };
+    const auto grid = [](const double* cells) {
+        auto m = PineMatrix::new_(2, 2, 0.0);
+        for (int i = 0; i < 4; ++i) m.set(i / 2, i % 2, cells[i]);
+        return m;
+    };
+    for (const Row& row : rows) check(grid(row.cells), row);
+    const Row none{{}, gap, gap, gap, gap};
+    check(PineMatrix::new_(0, 0, 0.0), none);
+    check(PineMatrix::new_(0, 3, 0.0), none);
+    // The average adds the cells row by row.
+    const double across[] = {1e16, 1, -1e16, 1}, down[] = {1e16, -1e16, 1, 1};
+    assert(grid(across).avg() == 0.25);
+    assert(grid(down).avg() == 0.5);
+    std::printf("  PASS test_statistics_missing_cells\n");
+}
+
 static void test_pinv_rank_trace() {
     // Singular 2x2 has rank 1 and well-defined pseudo-inverse.
     auto s = PineMatrix::new_(2, 2, 0.0);
@@ -421,6 +516,7 @@ int main() {
     test_row_col_access();
     test_transpose();
     test_multiply();
+    test_multiply_adds_in_order();
     test_det_inv();
     test_eigenvalues();
     test_eigenvalues_near_singular_symmetric();
@@ -437,6 +533,7 @@ int main() {
     test_swap_rows_columns_copy();
     test_sort_concat();
     test_mode_diff();
+    test_statistics_missing_cells();
     test_pinv_rank_trace();
     test_eigenvectors_basic();
     test_kron();

@@ -249,9 +249,10 @@ public:
     }
     explicit ScratchRun(std::size_t budget, std::string directory = {},
                         std::size_t window_bytes = CacheDefaults::default_spill_bytes,
-                        std::shared_ptr<StoreMemory> memory = {})
+                        std::shared_ptr<StoreMemory> memory = {},
+                        LiveMemory::Limits living = {})
         : directory_(std::move(directory)), budget_(budget),
-          memory_(std::move(memory)),
+          memory_(std::move(memory)), living_(living),
           slots_(std::min(Frames::maximum, std::min(pool_bytes(), window_bytes) / sizeof(Line))) {}
     const std::shared_ptr<StoreMemory>& memory() const noexcept { return memory_; }
     bool limited() const noexcept { return memory_ && memory_->limited(); }
@@ -282,6 +283,7 @@ public:
               prior_memory_(std::exchange(StoreMemory::current(), active() ? active()->memory_ : nullptr)),
               prior_living_(std::exchange(LiveMemory::current(), active() ? &active()->living_ : nullptr)) {}
         ~Scope() {
+            if (auto* living = LiveMemory::current()) living->leave();
             LiveMemory::current() = prior_living_;
             StoreMemory::current() = std::move(prior_memory_);
             active() = std::move(previous_);
@@ -312,6 +314,7 @@ public:
     void write_positional(Part& part, std::uint64_t offset, const void* data, std::size_t length);
     void observe(OwnedStorage& out) const noexcept;
     void* pin_mapping(Part& part, std::size_t bytes);
+    void* map_space(Part& part, std::size_t bytes);
 
 private:
     friend class ScratchFile;
@@ -361,7 +364,9 @@ private:
             std::array<unsigned char, page_bytes> data;
             Directory pieces;
         };
-        Line() noexcept : data{} {}
+        // A page keeps the bytes it was allocated with: [begin, size()) tells
+        // which of them have been written, and nothing reads the others.
+        Line() noexcept {}
         std::uint64_t offset() const noexcept { return last - last % page_bytes; }
         std::size_t size() const noexcept { return last % page_bytes + 1; }
     };
@@ -537,9 +542,9 @@ public:
     // Default unknown, retained by clear/reopen and moves; file mode ignores
     // it. ScratchFile remains noncopyable; owners cloning a store reapply it.
     // IdPairStore uses separate labels for its data and index files.
-    // Other labels include curve (equity scratch shared by SpillCurve/read windows)
-    // and position_tail (the separate position spill). Rehash replacement files
-    // inherit their index label before open(); prefixes are never identities.
+    // Another label is curve (equity scratch shared by SpillCurve/read windows).
+    // Rehash replacement files inherit their index label before open();
+    // prefixes are never identities.
     void set_store(ScratchStore store) noexcept { region_.store = store; }
 
     // Opt in before opening. Only the ledger/phase consumers request this;
@@ -607,6 +612,10 @@ public:
     // Lend a completed numeric report a contiguous address range. The owner
     // must unmap it before closing or changing the extent of this file.
     void* map_report_rows(std::size_t bytes) const;
+    // The same for a file of the run at work that holds nothing yet. The space is
+    // made first, so a full disk is an error here and no signal at a later write.
+    // The bytes are whatever stood there before.
+    void* map_space(std::size_t bytes);
     int descriptor() const noexcept {
         if (shared_disk()) return disk_->run->descriptor();
         if (quota()) quota()->borrow_descriptor();
@@ -744,12 +753,14 @@ public:
             disk_ = std::move(part);
             return;
         }
+        const bool in_memory = work_files_in_memory();
         std::string refusal;
         int directory_error = 0;
         bool memory = false;
-        const auto directory = visit_scratch_directory(directory_, directory_error, memory,
+        const auto directory = in_memory ? std::string_view() :
+            visit_scratch_directory(directory_, directory_error, memory,
             scratch_directory_filesystem_type, [&](std::string_view part) { refusal += part; });
-        if (directory.empty()) {
+        if (directory.empty() && !in_memory) {
             // Keep the resolver's errno and the established typed raiser for
             // bounded and unbounded stores alike.
             io_error(directory_error, refusal.c_str());
@@ -765,7 +776,8 @@ public:
             disk_ = std::make_unique<ScratchRun::Part>();
             disk_->counted = std::make_unique<WorkFiles::File>(std::move(counted));
         }
-        const int opened = name.build(directory, directory.back() == '/' ? "" : "/", prefix, "-XXXXXX")
+        const int opened = in_memory ? open_memory_file() :
+            name.build(directory, directory.back() == '/' ? "" : "/", prefix, "-XXXXXX")
             ? ::mkstemp(name.data()) : -1;
         if (opened < 0) {
             const int error = errno;
@@ -785,7 +797,7 @@ public:
             disk_.reset();
             throw;
         }
-        if (::unlink(name.data()) != 0) {
+        if (!in_memory && ::unlink(name.data()) != 0) {
             const int error = errno;
             ::close(opened);
             disk_.reset();
@@ -801,7 +813,7 @@ public:
         }
         fd_ = opened;
         if (disk_ && disk_->counted) disk_->counted->opened(fd_);
-        if (bounded_cache_enabled()) {
+        if (bounded_cache_enabled() && !in_memory) {
 #if defined(__linux__)
             struct statfs backing{};
             if (::fstatfs(fd_, &backing) != 0) {
@@ -1064,6 +1076,7 @@ public:
             }
         }
     }
+    const std::string& directory() const noexcept { return directory_; }
 
 private:
     friend class ScratchRun;
@@ -1073,6 +1086,7 @@ private:
         return disk_ && disk_->counted ? disk_->counted->admit(offset, bytes) : bytes;
     }
     void write_pages(std::uint64_t at, iovec* spans, std::size_t count, std::size_t bytes);
+    void make_space(std::uint64_t at, std::size_t bytes);
     template<class Operation> void disk_io(Operation operation) const {
         try { operation(); }
         catch (const ReportScratchIoError& error) {
@@ -1216,6 +1230,10 @@ inline void ScratchRun::attach(const std::string& directory) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (work_files_) work_files_->require_limit();
     if (attached_) return;
+    if (work_files_in_memory()) {
+        attached_ = true; // without a directory
+        return;
+    }
     // The result directory governs every part, even the first one opened.
     // Validate it only when a disk user actually attaches.
     const auto& requested = directory_.empty() ? directory : directory_;

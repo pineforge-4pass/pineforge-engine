@@ -1,23 +1,23 @@
 #include <pineforge/str_utils.hpp>
 #include <pineforge/detail/diagnostic_input.hpp>
-#include <pineforge/order_action.hpp>
+#include <pineforge/price_grid.hpp>
 #include <pineforge/run_failure.hpp>
 #include "str_utils_internal.hpp"
 #include "timezone.hpp"
+#include "timezone_names.hpp"
 #include <charconv>
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
 #include <ctime>
 #include <new>
-#include <sstream>
 #include <stdexcept>
 #include <string>
-#include <iomanip>
 #include <algorithm>
 #include <array>
 #include <cstring>
 #include <system_error>
 #include <type_traits>
-#include <utility>
 
 namespace pineforge {
 
@@ -25,9 +25,10 @@ namespace pineforge {
 //
 // The published rendering of Pine's str.tostring / str.format numbers, which
 // TradingView's exported tapes pin (the codegen formatter's rule, lane C6b).
-// Decimal widths normally round half-up on the shortest round-trip spelling.
-// Wide number patterns round the binary value to nearest at their precision
-// limit. Kernel order, fill and settlement code never calls these.
+// A number has all the digits of its shortest round-trip spelling. Under a
+// pattern str.tostring rounds those digits, a half up; without one, under a
+// percent sign and in str.format the exact value is rounded. Kernel order,
+// fill and settlement code never calls these.
 
 namespace {
 
@@ -56,110 +57,6 @@ std::string_view trim_blanks(std::string_view value) {
     return value.substr(first, last - first + 1);
 }
 
-void increment_digits(std::string& digits) {
-    for (size_t i = digits.size(); i > 0; --i) {
-        if (digits[i - 1] != '9') {
-            ++digits[i - 1];
-            return;
-        }
-        digits[i - 1] = '0';
-    }
-    digits.insert(digits.begin(), '1');
-}
-
-// `value` times 10^decimal_shift with between min_fraction and max_fraction
-// fraction digits, grouped by thousands when asked. A missing value prints
-// as NaN; a value that rounds to zero has no sign.
-std::string decimal_text(double value, int min_fraction, int max_fraction,
-                         bool grouping, int decimal_shift = 0) {
-    if (is_na(value)) return "NaN";
-    max_fraction = std::max(0, max_fraction);
-    min_fraction = std::max(0, std::min(min_fraction, max_fraction));
-
-    char buffer[128];
-    const auto converted = std::to_chars(buffer, buffer + sizeof buffer, value);
-    if (converted.ec != std::errc{})
-        throw coded<std::runtime_error>(RunFailureCode::engine_invariant, {},
-                                        "shortest-decimal conversion failed");
-    std::string spelling(buffer, converted.ptr);
-    const bool negative = !spelling.empty() && spelling[0] == '-';
-    if (negative) spelling.erase(0, 1);
-
-    const size_t exponent_pos = spelling.find_first_of("eE");
-    const std::string mantissa = spelling.substr(0, exponent_pos);
-    int exponent = 0;
-    if (exponent_pos != std::string::npos) {
-        size_t i = exponent_pos + 1;
-        bool exponent_negative = false;
-        if (i < spelling.size() && (spelling[i] == '+' || spelling[i] == '-')) {
-            exponent_negative = spelling[i] == '-';
-            ++i;
-        }
-        for (; i < spelling.size(); ++i)
-            exponent = exponent * 10 + (spelling[i] - '0');
-        if (exponent_negative) exponent = -exponent;
-    }
-
-    std::string digits;
-    int decimal_point = 0;
-    bool after_point = false;
-    for (char ch : mantissa) {
-        if (ch == '.') {
-            after_point = true;
-        } else {
-            digits += ch;
-            if (!after_point) ++decimal_point;
-        }
-    }
-    decimal_point += exponent + decimal_shift;
-    const size_t leading_zeroes = digits.find_first_not_of('0');
-    if (leading_zeroes == std::string::npos) {
-        digits = "0";
-        decimal_point = 1;
-    } else {
-        digits.erase(0, leading_zeroes);
-        decimal_point -= static_cast<int>(leading_zeroes);
-    }
-    // Optional places beyond the shortest spelling cannot add digits.
-    max_fraction = std::max(min_fraction, std::min(
-        max_fraction, static_cast<int>(digits.size()) - decimal_point));
-    std::string units;
-    if (digits == "0") {
-        units = "0";
-    } else {
-        const auto keep = static_cast<std::int64_t>(decimal_point) + max_fraction;
-        if (keep < 0) {
-            units = "0";
-        } else if (keep == 0) {
-            units = digits[0] >= '5' ? "1" : "0";
-        } else if (keep >= static_cast<int>(digits.size())) {
-            units = digits;
-            units.append(static_cast<size_t>(keep) - digits.size(), '0');
-        } else {
-            units = digits.substr(0, static_cast<size_t>(keep));
-            if (digits[static_cast<size_t>(keep)] >= '5') increment_digits(units);
-        }
-    }
-    const bool nonzero = units.find_first_not_of('0') != std::string::npos;
-    if (!nonzero) units = "0";
-    if (units.size() <= static_cast<size_t>(max_fraction))
-        units.insert(0, static_cast<size_t>(max_fraction) + 1 - units.size(), '0');
-    const size_t integer_size = units.size() - static_cast<size_t>(max_fraction);
-    std::string integer = units.substr(0, integer_size);
-    std::string fraction = units.substr(integer_size);
-    while (fraction.size() > static_cast<size_t>(min_fraction) && fraction.back() == '0')
-        fraction.pop_back();
-    if (grouping) {
-        std::string grouped;
-        for (size_t i = 0; i < integer_size; ++i) {
-            if (i && (integer_size - i) % 3 == 0) grouped += ',';
-            grouped += integer[i];
-        }
-        integer = grouped;
-    }
-    return (negative && nonzero ? "-" : "") + integer + (fraction.empty() ? "" : "." + fraction);
-}
-
 DiagnosticCode format_code(std::string_view text) {
     return detail::input_code(text);
 }
@@ -178,223 +75,348 @@ ScriptString trim_blanks(const ScriptString& value) {
     return value.substr(first, last - first);
 }
 
-// Fixed storage for the binary64 spelling, rounding carry, sign, point,
-// grouping and affixes. The fraction bound allows subnormal exponents,
-// significant digits and the twelve-place volume shift. Required zeros
-// beyond that bound are written directly to the output.
-struct NumberText {
-    static constexpr std::size_t integer_digits =
-        static_cast<std::size_t>(std::numeric_limits<double>::max_exponent10) + 4;
-    static constexpr std::uint64_t fraction_digits = -std::numeric_limits<double>::min_exponent10
-        + 2 * std::numeric_limits<double>::max_digits10 + 12;
-    static constexpr std::size_t capacity = integer_digits + integer_digits / 3 + fraction_digits + 4;
-    std::array<char, capacity> data{};
-    std::size_t size = 0;
-    std::uint64_t zero_padding = 0;
-    bool deferred_percent() const noexcept { return zero_padding != 0 && data[size - 1] == '%'; }
-    std::string_view view() const noexcept { return {data.data(), size - deferred_percent()}; }
-    void append(char ch) { data[size++] = ch; }
-    void append(std::string_view text);
-    template<class Output> void append_padding(Output& output) const;
-    ScriptString to_script_string(detail::o1::Store& store) const;
+// Collects a text in pieces, so that a long one needs no storage of its own.
+template <class Output> class TextPieces {
+public:
+    explicit TextPieces(Output& output) : output_(output) {}
+    void operator+=(char c) {
+        if (size_ == data_.size()) flush();
+        data_[size_++] = c;
+    }
+    void operator+=(std::string_view text) { for (const char c : text) *this += c; }
+    void flush() {
+        output_ += std::string_view(data_.data(), size_);
+        size_ = 0;
+    }
+private:
+    Output& output_;
+    std::array<char, 256> data_{};
+    std::size_t size_ = 0;
 };
-NumberText script_decimal_text(double value, int min_fraction, int max_fraction,
-                               bool grouping, int decimal_shift = 0,
-                               int significant_digits = std::numeric_limits<int>::max()) {
-    NumberText result;
-    if (is_na(value)) { result.append("NaN"); return result; }
-    max_fraction = std::clamp(max_fraction, 0, static_cast<int>(NumberText::fraction_digits));
-    min_fraction = std::max(0, std::min(min_fraction, max_fraction));
-    std::array<char, std::numeric_limits<double>::max_digits10 + 8> spelling{};
-    const auto converted = std::to_chars(spelling.data(), spelling.data() + spelling.size(), value);
-    if (converted.ec != std::errc{})
+
+// Spells a number that isn't negative with the digits its text has. A whole number has all
+// of them below 2^58. From there on its last digit is rounded to a zero, from 2^61 on its
+// last two. From 2^63 on it has the fewest digits that lie closer to it than half the way
+// to the next number.
+std::to_chars_result spell_digits(char* first, char* last, double size) {
+    if (size < 0x1p58) return std::to_chars(first, last, size);
+    if (size < 0x1p63) {
+        const std::uint64_t cut = size < 0x1p61 ? 10 : 100;
+        return std::to_chars(first, last, (static_cast<std::uint64_t>(size) + cut / 2) / cut * cut);
+    }
+    const auto shortest = std::to_chars(first, last, size, std::chars_format::scientific);
+    // The shortest spelling reads back, but it can lie exactly half-way. Without its factors
+    // of two it then has 54 bits, one more than a number holds.
+    const char* const exponent = std::find(first, shortest.ptr, 'e');
+    std::uint64_t bits = 0;
+    int places = -1;
+    for (const char* at = first; at != exponent; ++at) {
+        if (*at == '.') continue;
+        bits = bits * 10 + static_cast<std::uint64_t>(*at - '0');
+        ++places;
+    }
+    int zeros = 0;
+    std::from_chars(exponent + 2, shortest.ptr, zeros);
+    zeros -= places;
+    while (bits % 2 == 0) bits /= 2;
+    for (; zeros > 0 && bits >> 54 == 0; --zeros) bits *= 5;
+    if (zeros != 0 || bits >> 53 != 1) return shortest;
+    // Add digits until the spelling moves.
+    std::to_chars_result longer{};
+    do longer = std::to_chars(first, last, size, std::chars_format::scientific, ++places);
+    while (*(std::find(first, longer.ptr, 'e') - 1) == '0');
+    return longer;
+}
+
+// The digits of a number's text without the zeros at both ends, and the place of the
+// decimal point in them. A zero has none.
+struct NumberDigits {
+    std::array<char, std::numeric_limits<double>::max_digits10 + 8> data{};
+    std::int64_t count = 0, point = 0;
+    // On both sides of the digits stand zeros.
+    char operator[](std::int64_t at) const {
+        return at >= 0 && at < count ? data[static_cast<std::size_t>(at)] : '0';
+    }
+};
+
+NumberDigits number_digits(double size) {
+    NumberDigits digits;
+    char spelling[std::tuple_size_v<decltype(digits.data)>];
+    const auto written = spell_digits(spelling, spelling + sizeof spelling, size);
+    if (written.ec != std::errc{})
         throw coded<std::runtime_error>(RunFailureCode::engine_invariant, {},
                                         "shortest-decimal conversion failed");
-    const auto spelling_size = static_cast<std::size_t>(converted.ptr - spelling.data());
-    const bool negative = spelling[0] == '-';
-    std::size_t exponent_at = negative ? 1 : 0;
-    while (exponent_at < spelling_size && spelling[exponent_at] != 'e' &&
-           spelling[exponent_at] != 'E') ++exponent_at;
-    int exponent = 0;
-    if (exponent_at != spelling_size) {
-        auto at = exponent_at + 1;
-        const bool minus = at < spelling_size && spelling[at] == '-';
-        if (at < spelling_size && (spelling[at] == '-' || spelling[at] == '+')) ++at;
-        for (; at < spelling_size; ++at) exponent = exponent * 10 + spelling[at] - '0';
-        if (minus) exponent = -exponent;
+    const char* const exponent = std::find(spelling, written.ptr, 'e');
+    bool fraction = false;
+    for (const char* at = spelling; at != exponent; ++at) {
+        if (*at == '.') { fraction = true; continue; }
+        const bool leading = digits.count == 0 && *at == '0';
+        if (!leading) digits.data[static_cast<std::size_t>(digits.count++)] = *at;
+        if (!fraction) ++digits.point;
+        if (leading) --digits.point;
     }
-    // A shortest FIXED spelling can contain more digits than max_digits10
-    // (e.g. an exactly representable 18-digit integer). It is still no longer
-    // than the scientific alternative bounded by the spelling buffer.
-    std::array<char, std::numeric_limits<double>::max_digits10 + 8> digits{};
-    std::size_t digit_count = 0;
-    int decimal_point = 0;
-    bool after_point = false;
-    for (std::size_t at = negative ? 1 : 0; at < exponent_at; ++at) {
-        const auto ch = spelling[at];
-        if (ch == '.') after_point = true;
-        else {
-            digits[digit_count++] = ch;
-            if (!after_point) ++decimal_point;
+    if (exponent != written.ptr) {
+        int power = 0;
+        std::from_chars(exponent + 2, written.ptr, power);
+        digits.point += exponent[1] == '-' ? -power : power;
+    }
+    while (digits.count > 0 && digits[digits.count - 1] == '0') --digits.count;
+    return digits;
+}
+
+// Cuts the digits behind the first `keep` of them. With `exact` the number itself decides
+// about a single 5, for it can be less than the half or more. An exact half goes up; with
+// `even` it goes to the even digit, unless the number is whole.
+void cut_digits(NumberDigits& digits, std::int64_t keep, double size, bool exact, bool even) {
+    if (keep >= digits.count) return;
+    bool up = keep >= 0 && digits[keep] >= '5';
+    if (up && exact && keep + 1 == digits.count && digits[keep] == '5') {
+        char all[80];
+        std::to_chars(all, all + sizeof all, size, std::chars_format::scientific, 60);
+        all[1] = all[0]; // The point stood there.
+        int side = 0;
+        for (std::int64_t at = 0; at <= 60 && side == 0; ++at) side = all[at + 1] - digits[at];
+        up = side > 0 || (side == 0 && (!even || size == std::floor(size)
+                                        || digits[keep - 1] % 2 != 0));
+    }
+    digits.count = std::max<std::int64_t>(keep, 0);
+    if (up) {
+        while (digits.count > 0 && digits[digits.count - 1] == '9') --digits.count;
+        if (digits.count > 0) {
+            ++digits.data[static_cast<std::size_t>(digits.count - 1)];
+        } else {
+            digits.data[static_cast<std::size_t>(digits.count++)] = '1';
+            ++digits.point;
         }
     }
-    decimal_point += exponent + decimal_shift;
-    std::size_t leading = 0;
-    while (leading < digit_count && digits[leading] == '0') ++leading;
-    if (leading == digit_count) {
-        digits[0] = '0'; digit_count = 1; decimal_point = 1;
-    } else {
-        std::memmove(digits.data(), digits.data() + leading, digit_count - leading);
-        digit_count -= leading;
-        decimal_point -= static_cast<int>(leading);
-    }
-    std::array<char, NumberText::integer_digits + NumberText::fraction_digits> units{};
-    std::size_t unit_count = 0;
-    int keep = decimal_point + max_fraction;
-    if (keep > significant_digits && decimal_point < significant_digits) {
-        const auto rounded = std::to_chars(spelling.data(), spelling.data() + spelling.size(),
-            value, std::chars_format::scientific, significant_digits - 1);
-        if (rounded.ec != std::errc{})
-            throw coded<std::runtime_error>(RunFailureCode::engine_invariant, {},
-                                            "scientific decimal conversion failed");
-        const char* at = spelling.data() + (negative ? 1 : 0);
-        digit_count = 0;
-        while (*at != 'e') {
-            if (*at != '.') digits[digit_count++] = *at;
-            ++at;
-        }
+    while (digits.count > 0 && digits[digits.count - 1] == '0') --digits.count;
+    if (digits.count == 0) digits.point = 0;
+}
+
+// The number nearest to the digits of a number's text up to `places` behind the point.
+double round_digits(double value, std::int64_t places) {
+    NumberDigits digits = number_digits(std::fabs(value));
+    if (digits.point + places >= digits.count) return value;
+    cut_digits(digits, digits.point + places, value, false, false);
+    char text[64] = "0";
+    char* const end = std::copy_n(digits.data.begin(), digits.count, text + 1);
+    *end = 'e';
+    std::to_chars(end + 1, text + sizeof text - 1, digits.point - digits.count);
+    return std::copysign(std::strtod(text, nullptr), value);
+}
+
+template <class Text>
+bool stands_at(const Text& text, typename Text::size_type at, std::string_view sign) {
+    for (const char c : sign) {
+        if (at >= text.size() || text[at] != c) return false;
         ++at;
-        const bool negative_exponent = *at++ == '-';
-        int rounded_exponent = 0;
-        while (at != rounded.ptr) rounded_exponent = rounded_exponent * 10 + (*at++ - '0');
-        // Rounding can carry into a new power of ten before the pattern shift.
-        decimal_point = 1 + (negative_exponent ? -rounded_exponent : rounded_exponent) + decimal_shift;
-        keep = decimal_point + max_fraction;
     }
-    if ((digit_count == 1 && digits[0] == '0') || keep < 0) {
-        units[unit_count++] = '0';
-    } else if (keep == 0) {
-        units[unit_count++] = digits[0] >= '5' ? '1' : '0';
-    } else {
-        const auto kept = static_cast<std::size_t>(keep);
-        const auto copied = std::min(kept, digit_count);
-        std::memcpy(units.data(), digits.data(), copied);
-        unit_count = kept;
-        std::fill(units.begin() + static_cast<std::ptrdiff_t>(copied),
-                  units.begin() + static_cast<std::ptrdiff_t>(unit_count), '0');
-        if (kept < digit_count && digits[kept] >= '5') {
-            std::size_t at = unit_count;
-            while (at != 0 && units[at - 1] == '9') units[--at] = '0';
-            if (at != 0) ++units[at - 1];
-            else {
-                std::memmove(units.data() + 1, units.data(), unit_count);
-                units[0] = '1'; ++unit_count;
+    return true;
+}
+
+// The characters of a text in a number pattern, from `at` to one of the signs in `end`.
+// Quotes hide a sign, and two of them are one.
+template <class Text> struct PatternText {
+    const Text& pattern;
+    typename Text::size_type at;
+    std::string_view end;
+    bool quoted;
+    char letter;
+    // Takes the next character, if there is one.
+    bool next() {
+        for (; at < pattern.size(); ++at) {
+            letter = pattern[at];
+            if (letter != '\'') {
+                if (!quoted && end.find(letter) != end.npos) return false;
+            } else if (at + 1 < pattern.size() && pattern[at + 1] == letter) {
+                ++at;
+            } else {
+                quoted = !quoted;
+                continue;
+            }
+            ++at;
+            return true;
+        }
+        return false;
+    }
+};
+
+// A number pattern, read as Java's DecimalFormat reads it: a text, the places for the
+// digits and a text again, and behind a ; the two texts of a number below zero. The texts
+// stay in the pattern.
+template <class Text> struct NumberPattern {
+    using Index = typename Text::size_type;
+    const Text& pattern;
+    Index back_at = 0, below_front_at = 0, below_back_at = 0;
+    bool own_below = false;                // A number below zero has two texts of its own.
+    std::int64_t whole = 0, zeros = 0;     // The places in front of the point; those always written.
+    std::int64_t places = 0, required = 0; // The same behind the point.
+    bool point = false;
+    std::int64_t group = -1;               // The places behind the last comma.
+    std::int64_t power = 0;                // The digits an exponent has at least.
+    double factor = 1;
+
+    PatternText<Text> front() const { return {pattern, 0, "#0,.;", false, '\0'}; }
+    PatternText<Text> back() const { return {pattern, back_at, ";", false, '\0'}; }
+    PatternText<Text> below_front() const { return {pattern, below_front_at, "#0,.", false, '\0'}; }
+    PatternText<Text> below_back() const { return {pattern, below_back_at, ";", false, '\0'}; }
+
+    explicit NumberPattern(const Text& source) : pattern(source) {
+        Index at = read_factor(front());
+        for (; at < pattern.size(); ++at) {
+            const char c = pattern[at];
+            if (c == '0' || c == '#') {
+                ++(point ? places : whole);
+                if (c == '0') ++(point ? required : zeros);
+                if (!point && group >= 0) ++group;
+            } else if (c == ',') {
+                if (!point) group = 0;
+            } else if (c == '.') {
+                point = true;
+            } else {
+                break;
+            }
+        }
+        // Without any 0 the place in front of the point is written all the same, or else
+        // the first one behind it.
+        if (point && zeros + required == 0) {
+            zeros = std::min<std::int64_t>(whole, 1);
+            required = std::min<std::int64_t>(places, 1 - zeros);
+        }
+        if (whole + places > 0 && stands_at(pattern, at, "E0"))
+            while (++at < pattern.size() && pattern[at] == '0') ++power;
+        back_at = at;
+        at = read_factor(back());
+        if (at + 1 >= pattern.size()) return;
+        below_front_at = at + 1;
+        auto other = below_front();
+        while (other.next()) {}
+        for (at = other.at; at < pattern.size(); ++at)
+            if (std::string_view("#0,.E").find(pattern[at]) == std::string_view::npos) break;
+        below_back_at = at;
+        own_below = !same(front(), below_front()) || !same(back(), below_back());
+    }
+
+    // Reads a text to its end. A % in it multiplies the number by 100, a ‰ by 1000.
+    Index read_factor(PatternText<Text> text) {
+        while (text.next()) {
+            if (text.quoted) continue;
+            if (text.letter == '%') factor = 100;
+            if (stands_at(pattern, text.at - 1, "‰")) factor = 1000;
+        }
+        return text.at;
+    }
+
+    static bool same(PatternText<Text> a, PatternText<Text> b) {
+        for (;;) {
+            const bool more = a.next();
+            if (more != b.next()) return false;
+            if (!more) return true;
+            if (a.letter != b.letter) return false;
+        }
+    }
+
+    // In str.format the sign for a currency stands for the dollar.
+    template <class Output>
+    void write_text(PatternText<Text> text, bool message, Output& out) const {
+        while (text.next()) {
+            if (message && !text.quoted && stands_at(pattern, text.at - 1, "¤")) {
+                text.next();
+                out += '$';
+            } else {
+                out += text.letter;
             }
         }
     }
-    bool nonzero = false;
-    for (std::size_t at = 0; at < unit_count; ++at) nonzero = nonzero || units[at] != '0';
-    if (!nonzero) { units[0] = '0'; unit_count = 1; }
-    const auto max_digits = static_cast<std::size_t>(max_fraction);
-    if (unit_count <= max_digits) {
-        const auto padding = max_digits + 1 - unit_count;
-        std::memmove(units.data() + padding, units.data(), unit_count);
-        std::fill_n(units.data(), padding, '0');
-        unit_count += padding;
-    }
-    const auto integer_size = unit_count - max_digits;
-    auto fraction_size = max_digits;
-    while (fraction_size > static_cast<std::size_t>(min_fraction) &&
-           units[integer_size + fraction_size - 1] == '0') --fraction_size;
-    if (negative && nonzero) result.append('-');
-    for (std::size_t at = 0; at < integer_size; ++at) {
-        if (grouping && at != 0 && (integer_size - at) % 3 == 0) result.append(',');
-        result.append(units[at]);
-    }
-    if (fraction_size != 0) {
-        result.append('.');
-        result.append(std::string_view(units.data() + integer_size, fraction_size));
-    }
-    return result;
-}
 
-NumberText render_number_pattern(double value, std::uint64_t required, std::uint64_t places,
-                                 bool grouping, bool percent) {
-    // Wide patterns round the exact binary value to the nearest 16 significant
-    // digits only when the integer part has fewer digits than that limit.
-    constexpr int pattern_significant_digits = 16;
-    const auto required_here = std::min(required, NumberText::fraction_digits);
-    auto result = script_decimal_text(value, static_cast<int>(required_here),
-        static_cast<int>(std::min(places, NumberText::fraction_digits)), grouping,
-        percent ? 2 : 0, pattern_significant_digits);
-    if (percent) result.append('%');
-    result.zero_padding = required - required_here;
-    return result;
-}
-
-// A decimal pattern: '0' is a required fraction digit and '#' an optional
-// one, a ',' before the point groups by thousands, and a '%' anywhere scales
-// by 100 and appends the sign.
-NumberText script_pattern_text(double value, std::string_view pattern) {
-    if (is_na(value)) return script_decimal_text(value, 0, 0, false);
-    const auto fmt = trim_blanks(pattern);
-    const size_t dot = fmt.find('.');
-    const auto integer = fmt.substr(0, dot);
-    const auto fraction = dot == std::string::npos ? std::string_view{} : fmt.substr(dot + 1);
-    const auto places = std::count_if(fraction.begin(), fraction.end(),
-        [](char c) { return c == '0' || c == '#'; });
-    const auto required = std::count(fraction.begin(), fraction.end(), '0');
-    const bool grouping = integer.find(',') != std::string::npos;
-    const bool percent = fmt.find('%') != std::string::npos;
-    return render_number_pattern(value, required, places, grouping, percent);
-}
-
-NumberText script_pattern_text(double value, const ScriptString& pattern) {
-    if (is_na(value)) return script_decimal_text(value, 0, 0, false);
-    const auto fmt = trim_blanks(pattern);
-    std::uint64_t required = 0, optional = 0;
-    bool fraction = false, grouping = false, percent = false;
-    std::array<char, ScriptString::chunk_bytes> buffer{};
-    for (ScriptString::size_type offset = 0; offset < fmt.size();) {
-        const auto n = fmt.read(offset, buffer.data(), buffer.size());
-        for (std::size_t i = 0; i < n; ++i) {
-            const char ch = buffer[i];
-            if (ch == '.' && !fraction) { fraction = true; continue; }
-            grouping = grouping || (!fraction && ch == ',');
-            percent = percent || ch == '%';
-            if (fraction) { required += ch == '0'; optional += ch == '#'; }
+    template <class Output> void write_digits(const NumberDigits& digits, Output& out) const {
+        std::int64_t first = digits.point, left = std::max(first, zeros);
+        std::int64_t behind = required, exponent = 0;
+        if (power > 0) {
+            // With more places than zeros in front of the point the exponent is a multiple
+            // of the places.
+            const std::int64_t step = whole > std::max<std::int64_t>(zeros, 1) ? whole : 0;
+            left = step ? 1 : zeros;
+            if (digits.count > 0) {
+                exponent = !step ? first - zeros
+                    : (first > 0 ? first - 1 : first - step) / step * step;
+                left = first = first - exponent;
+            }
+            behind = std::max<std::int64_t>(0, zeros + required - left);
         }
-        offset += n;
+        const std::int64_t end = std::max(digits.count, first + behind);
+        if (left <= 0 && end <= first) out += '0';
+        for (; left > 0; --left) {
+            out += digits[first - left];
+            if (power == 0 && group > 0 && left > 1 && (left - 1) % group == 0) out += ',';
+        }
+        if (end > first || (point && places == 0)) out += '.';
+        for (std::int64_t at = first; at < end; ++at) out += digits[at];
+        if (power > 0) {
+            char size[24];
+            const char* const last = std::to_chars(size, size + sizeof size, std::abs(exponent)).ptr;
+            out += exponent < 0 ? "E-" : "E";
+            for (std::int64_t filled = last - size; filled < power; ++filled) out += '0';
+            out += std::string_view(size, static_cast<std::size_t>(last - size));
+        }
     }
-    return render_number_pattern(value, required, required + optional, grouping, percent);
+};
+
+// A number under a pattern. `message`: the pattern stands in str.format.
+template <class Text, class Output>
+void write_number(double value, const Text& pattern, bool message, Output& out) {
+    if (std::isnan(value) || (!message && std::isinf(value))) {
+        out += "NaN";
+        return;
+    }
+    const NumberPattern<Text> form(pattern);
+    if (!message) {
+        // str.tostring rounds a number to the places of its pattern before it writes it: a 5
+        // goes up by the written digits. With a percent sign or without a place it leaves
+        // that out. A zero has no sign.
+        if (form.whole + form.places > 0 && pattern.find('%') == Text::npos)
+            value = round_digits(value, form.places);
+        value += 0.0;
+    }
+    value *= form.factor;
+    const double size = std::fabs(value);
+    NumberDigits digits;
+    if (!std::isinf(size)) {
+        digits = number_digits(size);
+        const std::int64_t before = form.power > 0 ? form.whole : digits.point;
+        cut_digits(digits, before + form.places, size, true, message);
+    }
+    const bool below = std::signbit(value);
+    const bool own = below && form.own_below;
+    if (below && !own) out += '-';
+    form.write_text(own ? form.below_front() : form.front(), message, out);
+    if (std::isinf(size)) out += "∞";
+    else form.write_digits(digits, out);
+    form.write_text(own ? form.below_back() : form.back(), message, out);
 }
 
-template<class Text>
-NumberText number_style_text(double value, const Text& style) {
-    // Unlike str.tostring, numeric placeholders distinguish infinity from NaN.
-    if (is_na(value)) {
-        NumberText result;
-        if (std::isinf(value)) result.append(value < 0 ? "-∞" : "∞");
-        else result.append("NaN");
-        return result;
+// Only names ignore case. A custom pattern keeps its letters and blanks.
+template <class Text>
+bool keyword(const Text& name, std::string_view word) {
+    if (name.size() != word.size()) return false;
+    for (std::size_t i = 0; i < word.size(); ++i) {
+        char c = name[i];
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (c != word[i]) return false;
     }
-    const auto fmt = trim_blanks(style);
-    if (fmt.empty()) return script_decimal_text(value, 0, 3, true);
-    const auto code = format_code(fmt);
-    if (code == DiagnosticCode::whole) return script_decimal_text(value, 0, 0, true);
-    if (code == DiagnosticCode::percentage) {
-        auto result = script_decimal_text(value, 0, 0, true, 2);
-        result.append('%');
-        return result;
-    }
-    if (code == DiagnosticCode::denomination) {
-        auto result = script_decimal_text(value, 2, 2, true);
-        const auto at = result.data[0] == '-' ? std::size_t{1} : std::size_t{0};
-        std::memmove(result.data.data() + at + 1, result.data.data() + at, result.size - at);
-        result.data[at] = '$'; ++result.size;
-        return result;
-    }
-    return script_pattern_text(value, fmt);
+    return true;
+}
+
+// A number in str.format, with the words for a style as patterns.
+template <class Text, class Output>
+void write_number_style(double value, const Text& style, Output& out) {
+    const auto name = trim_blanks(style);
+    const std::string_view pattern = name.empty() ? "#,##0.###"
+        : keyword(name, "integer") ? "#,##0"
+        : keyword(name, "percent") ? "#,##0%"
+        : keyword(name, "currency") ? "¤#,##0.00" : "";
+    if (pattern.empty()) write_number(value, style, true, out);
+    else write_number(value, pattern, true, out);
 }
 
 template <class TextType> struct TextOnlyArg {
@@ -420,40 +442,115 @@ template <class Text = std::string_view>
         run_error_bar_prefix() + message);
 }
 
-// A missing argument keeps its placeholder. A number that cannot fit in
-// a signed integer is invalid, regardless of how many arguments were given.
+// Read a signed 32-bit index directly from either kind of text. Leading
+// zeros can be arbitrarily long, and blanks are not part of the number.
 template <class Text>
-std::uint64_t argument_position(const Text& digits) {
+std::size_t argument_position(const Text& digits) {
     const auto invalid = [&] {
         invalid_format("str.format", "unparseable", "can't parse argument number: ", digits);
     };
     if (digits.empty()) invalid();
-    std::int64_t position = 0;
-    for (typename Text::size_type i = 0; i < digits.size(); ++i) {
+    const bool negative = digits[0] == '-';
+    typename Text::size_type i = negative || digits[0] == '+' ? 1 : 0;
+    if (i == digits.size()) invalid();
+    const std::uint32_t limit = std::numeric_limits<std::int32_t>::max() + (negative ? 1u : 0u);
+    std::uint32_t position = 0;
+    for (; i < digits.size(); ++i) {
         const int digit = digits[i] - '0';
-        if (digit < 0 || digit > 9 ||
-            position > (std::numeric_limits<std::int64_t>::max() - digit) / 10)
-            invalid();
+        if (digit < 0 || digit > 9 || position > (limit - digit) / 10) invalid();
         position = position * 10 + digit;
     }
-    return static_cast<std::uint64_t>(position);
+    if (negative && position != 0)
+        invalid_format("str.format", "unparseable",
+                       "negative argument number: -" + std::to_string(position));
+    if (position >= 10000)
+        invalid_format("str.format", "unparseable",
+                       std::to_string(position) + " exceeds the ArgumentIndex implementation limit");
+    return position;
 }
 
-// One grammar for legacy and external strings. TextArgs borrows arguments;
-// formatting an accumulated text no longer constructs owning argument copies.
-template <class Text, class Args, class Output>
-void format_values(const Text& fmt, const Args& args, Output& result) {
-    if constexpr (std::is_same_v<Text, ScriptString>) {
-        result = fmt;
-        result.clear(); // Keep a compatibility Store owner with the result.
+enum class FormatType { plain, number, date, time, choice };
+
+template <class Text>
+FormatType format_type(const Text& token) {
+    const auto name = trim_blanks(token);
+    if (name.empty()) return FormatType::plain;
+    if (keyword(name, "number")) return FormatType::number;
+    if (keyword(name, "date")) return FormatType::date;
+    if (keyword(name, "time")) return FormatType::time;
+    if (keyword(name, "choice")) return FormatType::choice;
+    invalid_format("str.format", "unparseable", "unknown format type: ", token);
+}
+
+// Read the index, type and style as slices. Quotes belong to the part they
+// enclose, and hide commas and braces from the surrounding pattern.
+template <class Text>
+bool read_placeholder(const Text& fmt, typename Text::size_type& at, std::array<Text, 3>& parts) {
+    using Index = typename Text::size_type;
+    Index begin = ++at, depth = 1;
+    std::size_t part = 0;
+    bool quoted = false;
+    for (; at < fmt.size(); ++at) {
+        const char c = fmt[at];
+        if (c == '\'') quoted = !quoted;
+        if (quoted) continue;
+        if (c == '{') ++depth;
+        if (c == '}' && --depth == 0) {
+            parts[part] = fmt.substr(begin, at - begin);
+            ++at;
+            return true;
+        }
+        if (c == ',' && part < 2) {
+            parts[part++] = fmt.substr(begin, at - begin);
+            begin = at + 1;
+        } else if (c == ' ' && part == 1 && at == begin) {
+            ++begin; // Even in a diagnostic, skip initial spaces before the type.
+        }
     }
+    if (depth == 1)
+        invalid_format("str.format", "unparseable", "Unmatched braces in the pattern.");
+    return false; // An unfinished inner brace takes the rest of the pattern with it.
+}
+
+template <class Text, class Output>
+void write_calendar(double value, FormatType type, const Text& style, Output& result) {
+    if (std::isnan(value)) value = 0;
+    if (std::fabs(value) >= 9.2e18) {
+        TextPieces<Output> pieces(result);
+        write_number_style(value, std::string_view{}, pieces);
+        pieces.flush();
+        return;
+    }
+    const bool date = type == FormatType::date;
+    const auto name = trim_blanks(style);
+    std::string_view pattern;
+    std::string custom;
+    if (name.empty() || keyword(name, "medium")) pattern = date ? "MMM d, yyyy" : "h:mm:ss\u202Fa";
+    else if (keyword(name, "short")) pattern = date ? "M/d/yy" : "h:mm\u202Fa";
+    else if (keyword(name, "long")) pattern = date ? "MMMM d, yyyy" : "h:mm:ss\u202Fa z";
+    else if (keyword(name, "full")) pattern = date ? "EEEE, MMMM d, yyyy" : "h:mm:ss\u202Fa zzzz";
+    else if constexpr (std::is_same_v<Text, ScriptString>) {
+        // Only this placeholder's calendar pattern needs a contiguous view.
+        custom.resize(style.size());
+        style.read(0, custom.data(), custom.size());
+        pattern = custom;
+    } else {
+        pattern = style;
+    }
+    // The zone's spelling selects the UTC names for z and zzzz.
+    visit_str_format_time(static_cast<long long>(value), pattern, "Etc/UTC",
+                          [&](std::string_view part) { result += part; });
+}
+
+template <class Text, class Args, class Output>
+void read_format(const Text& fmt, const Args& args, Output& result, bool render) {
     bool quoted = false;
     using Index = typename Text::size_type;
     for (Index i = 0; i < fmt.size();) {
         const char c = fmt[i];
         if (c == '\'') {
             if (i + 1 < fmt.size() && fmt[i + 1] == '\'') {
-                result += '\'';
+                if (render) result += '\'';
                 i += 2;
             } else {
                 quoted = !quoted;
@@ -461,54 +558,55 @@ void format_values(const Text& fmt, const Args& args, Output& result) {
             }
             continue;
         }
-        if (quoted || (c != '{' && c != '}')) {
-            result += c;
+        if (quoted || c != '{') {
+            if (render) result += c;
             ++i;
             continue;
         }
-        const Index end = c == '{' ? fmt.find('}', i + 1) : Text::npos;
-        if (end == Text::npos)
-            invalid_format("str.format", "unparseable", "Unmatched braces in the pattern.");
-        const Text inside = fmt.substr(i + 1, end - i - 1);
-        const Index first_comma = inside.find(',');
-        const auto index = argument_position(trim_blanks(inside.substr(0, first_comma)));
-        // Leave the placeholder intact if its argument is missing.
+        const Index begin = i;
+        std::array<Text, 3> parts{};
+        if (!read_placeholder(fmt, i, parts)) break;
+        const auto index = argument_position(parts[0]);
+        const auto type = format_type(parts[1]);
+        if (!render) continue;
         if (index >= args.size()) {
-            result += fmt.substr(i, end - i + 1);
-            i = end + 1;
+            result += '{';
+            result += std::to_string(index);
+            result += '}';
             continue;
         }
         const auto& arg = args[index];
-        const bool text = arg.kind == std::decay_t<decltype(arg)>::Kind::Text;
-        Index second_comma = Text::npos;
-        if (first_comma != Text::npos) {
-            second_comma = inside.find(',', first_comma + 1);
-            const Text type = trim_blanks(inside.substr(
-                first_comma + 1, second_comma - first_comma - 1));
-            if (type.compare("date") == 0)
+        if (arg.kind == std::decay_t<decltype(arg)>::Kind::Text) {
+            if (type == FormatType::number)
+                invalid_format("str.format", "unsupported_combination",
+                               "Cannot format given Object as a Number");
+            if (type == FormatType::date || type == FormatType::time)
                 invalid_format("str.format", "unsupported_combination",
                                "Cannot format given Object as a Date");
-            if (format_code(type) == DiagnosticCode::numeric) {
-                if (text)
-                    invalid_format("str.format", "unsupported_combination",
-                                   "Cannot format given Object as a Number");
-            } else if (!text) {
-                result += fmt.substr(i, end - i + 1);
-                i = end + 1;
-                continue;
-            }
-        }
-        if (text) {
             result += arg.text;
+        } else if (type == FormatType::choice) {
+            result += fmt.substr(begin, i - begin);
+        } else if (type == FormatType::date || type == FormatType::time) {
+            write_calendar(arg.number, type, parts[2], result);
         } else {
-            const Text style = second_comma == Text::npos
-                ? Text{} : inside.substr(second_comma + 1);
-            const auto rendered = number_style_text(arg.number, style);
-            result += rendered.view();
-            rendered.append_padding(result);
+            TextPieces<Output> pieces(result);
+            if (type == FormatType::plain) parts[2] = Text{};
+            write_number_style(arg.number, parts[2], pieces);
+            pieces.flush();
         }
-        i = end + 1;
     }
+}
+
+// Validate before looking at arguments or sending a byte to a visitor.
+// Rereading the same slices keeps even a stored pattern out of working memory.
+template <class Text, class Args, class Output>
+void format_values(const Text& fmt, const Args& args, Output& result) {
+    read_format(fmt, args, result, false);
+    if constexpr (std::is_same_v<Text, ScriptString>) {
+        result = fmt;
+        result.clear(); // Keep a compatibility Store owner with the result.
+    }
+    read_format(fmt, args, result, true);
 }
 
 } // namespace
@@ -547,56 +645,115 @@ ScriptString script_str_format(const ScriptString& fmt, const std::vector<Script
     return result;
 }
 
-static std::string tick_text(double value, double mintick) {
-    // Round to the nearest tick, with ties away from zero. Keep every
-    // decimal place of the tick, even when the price ends in zeros.
-    const double rounded = std::round(value / mintick) * mintick;
-    const int decimals = std::isfinite(mintick)
-        ? order_action::SizeDecimal(mintick).decimal_places() : 0;
-    std::ostringstream oss;
-    oss.exceptions(std::ios_base::badbit); // else a failed allocation cuts the text short
-    oss << std::fixed << std::setprecision(decimals) << rounded;
-    return oss.str();
+// A price: the nearest unit of the scale, halves away from zero, then the nearest tick,
+// halves up, with as many places as the scale has.
+template <class Output>
+static void write_tick(double value, double mintick, double pricescale, Output& out) {
+    // A scale coarser than the tick says nothing about its places.
+    const double move = std::round(mintick * pricescale);
+    const auto grid = move >= 1 && std::isfinite(move)
+        ? internal::PriceGrid::Counts{pricescale, move}
+        : internal::PriceGrid{mintick}.counts();
+    // At scale one, write whole numbers as they are, even between ticks.
+    double amount = value;
+    if (grid.scale != 1 || value != std::trunc(value)) {
+        // Dividing by the unit can land on a different side of a half
+        // than multiplying by the scale. Unit ties go away from zero;
+        // tick ties go to the higher tick. The count stops at 2^63.
+        const double unit = 1.0 / grid.scale;
+        const double units = std::clamp(std::round(value / unit), -0x1p63, 0x1p63);
+        const double ticks = std::floor(units / grid.move + 0.5);
+        amount = ticks * grid.move;
+    }
+    const double price = std::fabs(amount / grid.scale);
+    if (!std::isfinite(price)) {
+        out += "NaN";
+        return;
+    }
+    const std::int64_t places = std::max<std::int64_t>(number_digits(grid.scale).point - 1, 0);
+    NumberDigits digits;
+    if (std::fabs(amount) < 0x1p53 && grid.scale >= 1 && grid.scale < 0x1p60) {
+        // Divide the whole count one decimal place at a time. The written
+        // count never exceeds the original, since the power of ten is at
+        // most the scale. The remainder decides an exact half without first
+        // turning a fraction such as 3/20 into a double.
+        const auto scale = static_cast<std::uint64_t>(grid.scale);
+        const auto count = static_cast<std::uint64_t>(std::fabs(amount));
+        auto written = count / scale;
+        auto remainder = count % scale;
+        for (std::int64_t place = 0; place < places; ++place) {
+            remainder *= 10;
+            written = written * 10 + remainder / scale;
+            remainder %= scale;
+        }
+        if (2 * remainder > scale || (2 * remainder == scale && written % 2)) ++written;
+        digits = number_digits(static_cast<double>(written));
+        if (written > 0) digits.point -= places;
+    } else {
+        // A larger count can be wider than a number is exact: the price's own digits.
+        digits = number_digits(price);
+        cut_digits(digits, digits.point + places, price, true, true);
+    }
+    // A negative tick keeps its sign even when its displayed digits are zero.
+    if (amount < 0) out += '-';
+    const std::string_view whole = "0";
+    NumberPattern<std::string_view> form(whole);
+    form.places = form.required = places;
+    form.write_digits(digits, out);
+}
+
+// str.tostring into an empty `output`.
+template <class Text, class Output>
+static Output number_text(double value, const Text& mode, double mintick, double pricescale,
+                          Output output) {
+    const auto code = format_code(mode);
+    TextPieces<Output> out(output);
+    if (code == DiagnosticCode::percentage) {
+        write_number(value, std::string_view("0.00"), false, out);
+        out += '%'; // The sign stands behind a missing number too.
+    } else if (std::isinf(value) && code == DiagnosticCode::price_grid && mintick > 0) {
+        out += value < 0 ? "-Infinity" : "Infinity";
+    } else if (is_na(value) && code != DiagnosticCode::scaled) {
+        out += "NaN";
+    } else if (code == DiagnosticCode::price_grid && mintick > 0) {
+        write_tick(value, mintick, pricescale, out);
+    } else if (code == DiagnosticCode::scaled) {
+        // An infinity gets the largest unit: NaNT.
+        const double magnitude = std::fabs(value);
+        double scale = 1;
+        std::string_view unit;
+        if (magnitude >= 1e12) { scale = 1e12; unit = "T"; }
+        else if (magnitude >= 1e9) { scale = 1e9; unit = "B"; }
+        else if (magnitude >= 1e6) { scale = 1e6; unit = "M"; }
+        else if (magnitude >= 1e3) { scale = 1e3; unit = "K"; }
+        write_number(value / scale, std::string_view(unit.empty() ? "#" : "#.###"), false, out);
+        out += unit;
+    } else if (mode.empty() || code == DiagnosticCode::price_grid) {
+        // Without a pattern, or a positive tick: up to ten places, by the exact value, and
+        // an exponent from 10^21 on and from 10^-21 down. A zero has no sign.
+        const double size = std::fabs(value);
+        const bool in_full = size == 0.0 || (size > 1e-21 && size < 1e21);
+        write_number(value, std::string_view(in_full ? "#.##########" : "0.##########E0"), true, out);
+        out.flush();
+        if (output.compare("-0") == 0) output = output.substr(1);
+        return output;
+    } else {
+        write_number(value, mode, false, out);
+    }
+    out.flush();
+    return output;
 }
 
 ScriptString str_tostring(detail::o1::Store& store, double value,
-                          const ScriptString& mode, double mintick) {
-    if (is_na(value) || mode.empty()) {
-        const auto rendered = script_decimal_text(value, 0, 10, false);
-        return ScriptString(store, rendered.view());
-    }
-    const auto code = format_code(mode);
-    if (code == DiagnosticCode::price_grid && mintick > 0) {
-        // Keep the legacy stream's locale and binary tick-rounding behavior
-        // at this explicit bounded numeric boundary.
-        return ScriptString(store, tick_text(value, mintick));
-    }
-    if (code == DiagnosticCode::price_grid) {
-        const auto rendered = script_decimal_text(value, 0, 10, false);
-        return ScriptString(store, rendered.view());
-    }
-    if (code == DiagnosticCode::percentage) {
-        auto rendered = script_decimal_text(value, 0, 2, false);
-        rendered.append('%');
-        return ScriptString(store, rendered.view());
-    }
-    if (code == DiagnosticCode::scaled) {
-        const double magnitude = std::fabs(value);
-        int shift = 0;
-        char unit = '\0';
-        if (magnitude >= 1e12) { shift = -12; unit = 'T'; }
-        else if (magnitude >= 1e9) { shift = -9; unit = 'B'; }
-        else if (magnitude >= 1e6) { shift = -6; unit = 'M'; }
-        else if (magnitude >= 1e3) { shift = -3; unit = 'K'; }
-        auto rendered = script_decimal_text(value, 0, shift ? 2 : 0, false, shift);
-        if (unit) rendered.append(unit);
-        return ScriptString(store, rendered.view());
-    }
-    const auto rendered = script_pattern_text(value, mode);
-    return rendered.to_script_string(store);
+                          const ScriptString& mode, double mintick, double pricescale) {
+    return number_text(value, mode, mintick, pricescale, ScriptString(store));
 }
 
 // ---------- str.format_time ----------
+//
+// The pattern language of java.text.SimpleDateFormat with English names. A run
+// of one letter is one field and its length the number of places. A text in
+// single quotes and every sign that is no letter stand as they are.
 
 namespace {
 
@@ -607,285 +764,159 @@ const coded<std::length_error> time_format_storage_failure{
 static_assert(std::is_nothrow_copy_constructible_v<decltype(time_format_storage_failure)>,
               "time format storage failure must not allocate when copied");
 
-// The only replacement that can feed a later token is the 'm' in
-// MM -> %m. Apply the minute pass to the first pass's byte stream.
-class TimeTokens {
-public:
-    explicit TimeTokens(std::string_view pattern) : input_(pattern) {}
-    char peek() const { auto copy = *this; return copy.take(); }
-    char take() {
-        if (minute_) { minute_ = false; return 'M'; }
-        const auto c = raw();
-        if (c == 'm') {
-            auto next = *this;
-            if (next.raw() == 'm') {
-                *this = next;
-                minute_ = true;
-                return '%';
-            }
-        }
-        return c;
-    }
-private:
-    std::string_view input_;
-    char pending_ = 0;
-    bool minute_ = false;
-    char raw() {
-        if (pending_) return std::exchange(pending_, '\0');
-        if (input_.empty()) return 0;
-        if (input_.size() >= 2) {
-            switch (detail::input_code(input_.substr(0, 2))) {
-            case DiagnosticCode::month_digits: pending_ = 'm'; break;
-            case DiagnosticCode::date_digits: pending_ = 'd'; break;
-            case DiagnosticCode::hour_digits: pending_ = 'H'; break;
-            case DiagnosticCode::second_digits: pending_ = 'S'; break;
-            default: break;
-            }
-            if (pending_) {
-                input_.remove_prefix(2);
-                return '%';
-            }
-            if (input_.size() >= 4 &&
-                detail::input_code(input_.substr(0, 4)) == DiagnosticCode::year_digits) {
-                input_.remove_prefix(4);
-                pending_ = 'Y';
-                return '%';
-            }
-        }
-        const auto c = input_.front();
-        input_.remove_prefix(1);
-        return c;
-    }
+struct TimeFields {
+    std::tm local;         // the calendar fields of the zone, with its offset
+    int millisecond;
+    const tz_util::ZoneName* zone_name = nullptr;
 };
 
-size_t time_format_directive_end(std::string_view fmt, size_t first) {
-    size_t pos = first + 1;
-    while (pos < fmt.size() && std::strchr("_-0^#", fmt[pos])) ++pos;
-    while (pos < fmt.size() && fmt[pos] >= '0' && fmt[pos] <= '9') ++pos;
-    if (pos < fmt.size() && (fmt[pos] == 'E' || fmt[pos] == 'O')) ++pos;
-    if (pos < fmt.size()) ++pos;
-    return pos;
+// Some zones mark winter as daylight time. Prefer an abbreviation that
+// identifies just one of the two names, then fall back to the daylight flag.
+const tz_util::ZoneName* zone_name_at(const tz_util::ZoneNames* names, const std::tm& local) {
+    if (!names) return nullptr;
+    if (local.tm_zone) {
+        const std::string_view abbreviation = local.tm_zone;
+        const bool matches_standard = abbreviation == names->standard.brief;
+        const bool matches_daylight = abbreviation == names->daylight.brief;
+        if (matches_standard != matches_daylight)
+            return matches_daylight ? &names->daylight : &names->standard;
+    }
+    return local.tm_isdst > 0 ? &names->daylight : &names->standard;
 }
 
-// Render one libc directive. Keep the marker separate from the caller's
-// bytes. For a wide field let libc choose the pad byte and sign placement
-// on a short field, then extend its leading padding directly at the sink.
-char time_directive(TimeTokens& tokens, const std::tm& fields, time_t seconds,
-                    const TextOutput& output) {
-    if (tokens.peek() == 's') {
-        output += std::to_string(static_cast<long long>(seconds));
-        return tokens.take();
+// Gathers the text in one window of fixed size: a short text leaves in one
+// piece, and a long one needs no further memory.
+class TimeText {
+public:
+    explicit TimeText(const TextOutput& output) : output_(output) {}
+    void operator+=(char c) {
+        if (size_ == sizeof bytes_) flush();
+        bytes_[size_++] = c;
     }
-    const auto original = tokens;
-    std::size_t length = 1;
-    char flags[64] = " %";
-    std::size_t pos = 2;
-    char pad = 0;
-    bool upper = false, invert = false;
-    while (tokens.peek() && std::strchr("_-0^#", tokens.peek())) {
-        const char c = tokens.take();
-        if (c == '^') upper = true;
-        else if (c == '#') invert = true;
-        else pad = c;
-        ++length;
+    void operator+=(std::string_view text) {
+        for (const char c : text) *this += c;
     }
-    if (pad) flags[pos++] = pad;
-    if (upper) flags[pos++] = '^';
-    if (invert) flags[pos++] = '#';
-    std::size_t width = 0;
-    constexpr auto maximum = static_cast<std::size_t>(std::numeric_limits<int>::max());
-    while (tokens.peek() >= '0' && tokens.peek() <= '9') {
-        const auto digit = static_cast<std::size_t>(tokens.take() - '0');
-        width = width > (maximum - digit) / 10 ? maximum : width * 10 + digit;
-        ++length;
+    // At least `places` digits, but by the documentation of
+    // java.text.DecimalFormat a wide field ends at 309.
+    void number(int value, std::size_t places) {
+        char digits[std::numeric_limits<int>::digits10 + 1];
+        const auto end = std::to_chars(digits, digits + sizeof digits, value).ptr;
+        const std::string_view text(digits, static_cast<std::size_t>(end - digits));
+        for (auto i = std::min<std::size_t>(places, 309); i > text.size(); --i) *this += '0';
+        *this += text;
     }
-    constexpr auto work = CacheDefaults::TextWindows::time_work_bytes;
-    constexpr auto probe = work / 2;
-    if (width)
-        pos = std::to_chars(flags + pos, flags + sizeof flags - 3, std::min(width, probe)).ptr - flags;
-    if (tokens.peek() == 'E' || tokens.peek() == 'O') {
-        flags[pos++] = tokens.take();
-        ++length;
+    void flush() {
+        output_ += std::string_view(bytes_, size_);
+        size_ = 0;
     }
-    const char spec = tokens.take();
-    if (spec) { flags[pos++] = spec; ++length; }
-    char buffer[work];
-    const auto written = std::strftime(buffer, sizeof buffer, flags, &fields);
-    if (!written) throw coded<std::length_error>(time_format_storage_failure);
-    std::string_view rendered(buffer + 1, written - 1);
-    auto repeat = [&](std::size_t count, char byte) {
-        // The unused end of the render window is also the padding buffer.
-        const auto capacity = sizeof buffer - written;
-        const auto n = std::min(capacity, count);
-        std::memset(buffer + written, byte, n);
-        while (count) {
-            const auto piece = std::min(count, n);
-            output += std::string_view(buffer + written, piece);
-            count -= piece;
-        }
+private:
+    const TextOutput& output_;
+    std::size_t size_ = 0;
+    char bytes_[CacheDefaults::TextWindows::time_work_bytes];
+};
+
+// Writes the field of `places` equal letters. False: the letter has no meaning.
+bool write_time_field(TimeText& text, const TimeFields& time, char letter, std::size_t places) {
+    static constexpr std::string_view months[] = {
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December"};
+    static constexpr std::string_view weekdays[] = {
+        "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+    const std::tm& at = time.local;
+    const int year = at.tm_year + 1900, weekday = at.tm_wday, half_day = at.tm_hour % 12;
+    const long minutes = at.tm_gmtoff / 60;
+    // Weeks begin on Sunday, and the one that holds 1 January is the first of
+    // its year, also for the days of December in it.
+    const bool next_year = at.tm_mon == 11 && at.tm_mday + 6 - weekday > 31;
+    // The week of a day that is counted from 1 in its month or year.
+    const auto week = [&](int day) { return (day - weekday + 5) / 7 + 1; };
+    const auto number = [&](int value) { text.number(value, places); };
+    const auto name = [&](std::string_view brief, std::string_view full) {
+        text += places < 4 ? brief : full;
     };
-    // libc echoes unknown directives. Preserve the original spelling even
-    // when the flag sequence was reduced or the width was rendered in parts.
-    const std::string_view spelling(flags + 1, pos - 1);
-    if (rendered.size() >= spelling.size() && rendered.substr(rendered.size() - spelling.size()) == spelling) {
-        if (width > length && rendered.size() > spelling.size()) repeat(width - length, rendered.front());
-        output += '%';
-        auto copy = original;
-        for (std::size_t i = 1; i < length; ++i) output += copy.take();
-    } else {
-        if (width > probe && rendered.size() == probe) {
-            if (rendered.front() == '-' || rendered.front() == '+') {
-                output += rendered.front();
-                rendered.remove_prefix(1);
-            }
-            repeat(width - probe, rendered.front());
-        }
-        output += rendered;
-    }
-    return spec;
-}
-
-// Render the common case in one call. Token replacement never increases
-// length, so the token buffer can be reused for the rendered bytes.
-bool time_format_batch(std::string_view pattern, const std::tm& fields,
-                       time_t seconds, const TextOutput& output, bool offsets) {
-    constexpr auto work = CacheDefaults::TextWindows::time_work_bytes;
-    if (pattern.size() >= work) return false;
-    char buffer[work], marked[work];
-    TimeTokens tokens(pattern);
-    std::size_t size = 0;
-    while (const char c = tokens.take()) buffer[size++] = c;
-    const std::string_view fmt(buffer, size);
-    marked[0] = ' ';
-    std::size_t used = 1, directives = 0, width = 0;
-    for (std::size_t pos = 0; pos < fmt.size();) {
-        if (fmt[pos] == '%') {
-            const auto start = pos;
-            pos = time_format_directive_end(fmt, start);
-            if (pos == start + 2 && fmt[start + 1] == 's') {
-                const auto end = std::to_chars(marked + used, marked + work - 1,
-                                               static_cast<long long>(seconds));
-                if (end.ec != std::errc{}) return false;
-                used = end.ptr - marked;
-            } else {
-                if (pos - start >= work - used) return false;
-                std::memcpy(marked + used, fmt.data() + start, pos - start);
-                used += pos - start;
-                ++directives;
-                std::size_t i = start + 1, digits = 0;
-                while (i < pos && std::strchr("_-0^#", fmt[i])) ++i;
-                while (i < pos && fmt[i] >= '0' && fmt[i] <= '9' && digits < work)
-                    digits = 10 * digits + static_cast<unsigned>(fmt[i++] - '0');
-                width = std::max(width, digits);
-            }
-        } else if (offsets && fmt[pos] == 'Z' && (!pos || fmt[pos - 1] != 'Z')
-                   && (pos + 1 == fmt.size() || fmt[pos + 1] != 'Z')) {
-            if (work - used <= 5) return false;
-            const auto minutes = std::abs(fields.tm_gmtoff / 60);
-            if (minutes / 60 >= 100) return false;
-            marked[used++] = fields.tm_gmtoff < 0 ? '-' : '+';
-            marked[used++] = static_cast<char>('0' + minutes / 600);
-            marked[used++] = static_cast<char>('0' + minutes / 60 % 10);
-            marked[used++] = static_cast<char>('0' + minutes % 60 / 10);
-            marked[used++] = static_cast<char>('0' + minutes % 10);
-            ++pos;
+    const auto years = [&](int value) {
+        if (value < 1) value = 1 - value; // the year before 1 is 1 BC
+        number(places == 2 ? value % 100 : value);
+    };
+    const auto offset = [&](bool with_minutes, std::string_view between) {
+        const int size = static_cast<int>(minutes < 0 ? -minutes : minutes);
+        text += minutes < 0 ? '-' : '+';
+        text.number(size / 60, 2);
+        if (!with_minutes) return;
+        text += between;
+        text.number(size % 60, 2);
+    };
+    switch (letter) {
+    case 'G': text += year < 1 ? "BC" : "AD"; break;
+    case 'y': years(year); break;
+    case 'Y': years(year + next_year); break;
+    case 'M':
+    case 'L':
+        if (places < 3) number(at.tm_mon + 1);
+        else name(months[at.tm_mon].substr(0, 3), months[at.tm_mon]);
+        break;
+    case 'w': number(next_year ? 1 : week(at.tm_yday + 1)); break;
+    case 'W': number(week(at.tm_mday)); break;
+    case 'D': number(at.tm_yday + 1); break;
+    case 'd': number(at.tm_mday); break;
+    case 'F': number((at.tm_mday - 1) / 7 + 1); break;
+    case 'E': name(weekdays[weekday].substr(0, 3), weekdays[weekday]); break;
+    case 'u': number(weekday ? weekday : 7); break;
+    case 'a': text += at.tm_hour < 12 ? "AM" : "PM"; break;
+    case 'H': number(at.tm_hour); break;
+    case 'k': number(at.tm_hour ? at.tm_hour : 24); break;
+    case 'K': number(half_day); break;
+    case 'h': number(half_day ? half_day : 12); break;
+    case 'm': number(at.tm_min); break;
+    case 's': number(at.tm_sec); break;
+    case 'S': number(time.millisecond); break;
+    case 'z':
+        if (time.zone_name) {
+            name(time.zone_name->brief, time.zone_name->full);
+        } else if (minutes == 0) {
+            name("GMT", "Greenwich Mean Time");
         } else {
-            if (used == work - 1) return false;
-            marked[used++] = fmt[pos++];
+            text += "GMT";
+            offset(true, ":");
         }
+        break;
+    case 'Z': offset(true, ""); break;
+    case 'X':
+        if (places > 3) return false;
+        if (minutes == 0) text += 'Z';
+        else offset(places > 1, places > 2 ? ":" : "");
+        break;
+    default: return false;
     }
-    marked[used] = '\0';
-    const auto ceiling = used + 1 + directives * (width + 64);
-    const auto written = std::strftime(buffer, std::min(work, ceiling), marked, &fields);
-    if (!written) {
-        if (ceiling <= work) throw coded<std::length_error>(time_format_storage_failure);
-        return false;
-    }
-    output += std::string_view(buffer + 1, written - 1);
     return true;
 }
 
-void time_format_unquoted(std::string_view pattern, const std::tm& fields,
-                          time_t unix_seconds, const TextOutput& output, bool offsets = true) {
-    if (time_format_batch(pattern, fields, unix_seconds, output, offsets)) return;
-    TimeTokens tokens(pattern);
-    char previous = 0;
-    while (char c = tokens.take()) {
-        if (c == '%') {
-            previous = time_directive(tokens, fields, unix_seconds, output);
-            continue;
-        }
-        if (offsets && c == 'Z' && previous != 'Z' && tokens.peek() != 'Z') {
-            const long minutes = fields.tm_gmtoff / 60;
-            const long magnitude = minutes < 0 ? -minutes : minutes;
-            output += fields.tm_gmtoff < 0 ? '-' : '+';
-            const std::string hours = std::to_string(magnitude / 60);
-            if (hours.size() < 2) output += '0';
-            output += hours;
-            output += static_cast<char>('0' + magnitude % 60 / 10);
-            output += static_cast<char>('0' + magnitude % 10);
-        } else {
-            output += c;
-        }
-        previous = c;
-    }
-}
-
-bool time_format_has_unmatched_quote(std::string_view pattern) {
-    // Check whether consuming raw directives leaves a partial quoted span.
-    bool quoted = false;
-    for (size_t pos = 0; pos < pattern.size(); ++pos) {
-        if (pattern[pos] == '\'') {
-            if (quoted && pos + 1 < pattern.size() && pattern[pos + 1] == '\'') {
-                ++pos;
-            } else {
-                quoted = !quoted;
-            }
-        } else if (!quoted && pattern[pos] == '%') {
-            pos = time_format_directive_end(pattern, pos) - 1;
-        }
-    }
-    return quoted;
-}
-
-void time_format_pattern(std::string_view format, const std::tm& fields,
-                         time_t unix_seconds, const TextOutput& result) try {
+void time_format_pattern(std::string_view format, const TimeFields& time,
+                         const TextOutput& result) try {
     const auto pattern = format.substr(0, format.find('\0'));
-    // Validate the supplied quotes before the raw directive scanner runs.
-    // Both a quoted span and a doubled apostrophe consume a pair.
-    if (std::count(pattern.begin(), pattern.end(), '\'') % 2 != 0)
+    TimeText text(result);
+    bool quoted = false, valid = true;
+    for (std::size_t at = 0; valid && at < pattern.size();) {
+        const char c = pattern[at];
+        if (c == '\'') {
+            // Two quotes in a row are one quote, inside a quoted text as well.
+            const bool pair = pattern.substr(at, 2) == "''";
+            if (pair) text += c;
+            else quoted = !quoted;
+            at += pair ? 2 : 1;
+        } else if (!quoted && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) {
+            const auto end = std::min(pattern.find_first_not_of(c, at), pattern.size());
+            valid = write_time_field(text, time, c, end - at);
+            at = end;
+        } else {
+            text += c;
+            ++at;
+        }
+    }
+    if (quoted || !valid)
         invalid_format("str.format_time", "unparseable",
                        "Invalid `format` value for the str.format_time() function: `" + std::string(pattern) + "`.");
-    if (time_format_has_unmatched_quote(pattern)) {
-        return time_format_unquoted(pattern, fields, unix_seconds, result, false);
-    }
-
-    size_t pos = 0;
-    while (pos < pattern.size()) {
-        size_t first_quote = pos;
-        while (first_quote < pattern.size() && pattern[first_quote] != '\'') {
-            if (pattern[first_quote] == '%') {
-                first_quote = time_format_directive_end(pattern, first_quote);
-            } else {
-                ++first_quote;
-            }
-        }
-        if (first_quote == pattern.size()) {
-            time_format_unquoted(pattern.substr(pos), fields, unix_seconds, result);
-            break;
-        }
-        time_format_unquoted(pattern.substr(pos, first_quote - pos), fields, unix_seconds, result);
-        pos = first_quote + 1;
-        // Append quoted bytes directly so even a percent stays literal.
-        while (pos < pattern.size()) {
-            const char ch = pattern[pos++];
-            if (ch == '\'') {
-                if (pos == pattern.size() || pattern[pos] != '\'') break;
-                ++pos;
-            }
-            result += ch;
-        }
-    }
+    text.flush();
 } catch (const std::bad_alloc&) {
     throw coded<std::length_error>(time_format_storage_failure);
 } catch (const std::length_error&) {
@@ -895,20 +926,21 @@ void time_format_pattern(std::string_view format, const std::tm& fields,
 void format_time_to(long long timestamp_ms, std::string_view format,
                     const std::string& timezone_in, const TextOutput& output) {
     const std::string& timezone = tz_util::resolve_script_timezone(timezone_in, "format_time");
-    const time_t secs = static_cast<time_t>(timestamp_ms / 1000 - (timestamp_ms % 1000 < 0));
-    struct tm tm_buf;
+    const bool before = timestamp_ms % 1000 < 0; // the second began before it
+    const time_t secs = static_cast<time_t>(timestamp_ms / 1000 - before);
+    TimeFields time{{}, static_cast<int>(timestamp_ms % 1000 + before * 1000)};
+    const auto* names = format.find('z') == format.npos ? nullptr : tz_util::zone_names(timezone);
     if (!timezone.empty() && timezone != "UTC" && timezone != "Etc/UTC") {
         tz_util::ScopedTimezone guard(timezone);
-        localtime_r(&secs, &tm_buf);
-        return time_format_pattern(format, tm_buf, secs, output);
+        localtime_r(&secs, &time.local);
+        // Restoring the previous zone can invalidate tm_zone. Keep the table entry.
+        time.zone_name = zone_name_at(names, time.local);
+    } else {
+        gmtime_r(&secs, &time.local);
+        time.local.tm_gmtoff = 0;
+        time.zone_name = zone_name_at(names, time.local);
     }
-    gmtime_r(&secs, &tm_buf);
-    tm_buf.tm_gmtoff = 0;
-    // strftime may read TZ (libc is allowed to call tzset), so the UTC fields
-    // are formatted under the environment lock too: no TZ switch, and no read
-    // while another thread switches or restores.
-    const tz_util::EnvironmentLock environment;
-    time_format_pattern(format, tm_buf, secs, output);
+    time_format_pattern(format, time, output);
 }
 
 } // namespace
@@ -994,66 +1026,9 @@ std::vector<std::string> str_split(const std::string& source,
 
 // ---------- str.tostring ----------
 
-std::string str_tostring(double value,
-                              const std::string& format_mode,
-                              double mintick) {
-    if (is_na(value) || format_mode.empty()) return decimal_text(value, 0, 10, false);
-    const auto code = format_code(std::string_view(format_mode));
-    if (code == DiagnosticCode::price_grid && mintick > 0.0) {
-        return tick_text(value, mintick);
-    }
-
-    if (code == DiagnosticCode::percentage) {
-        return decimal_text(value, 0, 2, false) + "%";
-    }
-
-    if (code == DiagnosticCode::scaled) {
-        // The unit only chooses the shift; the digits are the value's own.
-        const double magnitude = std::fabs(value);
-        int decimal_shift = 0;
-        const char* unit = "";
-        if (magnitude >= 1.0e12) { decimal_shift = -12; unit = "T"; }
-        else if (magnitude >= 1.0e9) { decimal_shift = -9; unit = "B"; }
-        else if (magnitude >= 1.0e6) { decimal_shift = -6; unit = "M"; }
-        else if (magnitude >= 1.0e3) { decimal_shift = -3; unit = "K"; }
-        return decimal_text(value, 0, decimal_shift ? 2 : 0, false, decimal_shift) + unit;
-    }
-
-    // A mintick request without a positive tick also uses the default.
-    if (code == DiagnosticCode::price_grid) {
-        return decimal_text(value, 0, 10, false);
-    }
-    const auto rendered = script_pattern_text(value, std::string_view(format_mode));
-    std::string result(rendered.view());
-    rendered.append_padding(result);
-    return result;
+std::string str_tostring(double value, const std::string& format_mode,
+                         double mintick, double pricescale) {
+    return number_text(value, std::string_view(format_mode), mintick, pricescale, std::string());
 }
-
-namespace {
-
-void NumberText::append(std::string_view text) {
-    std::memcpy(data.data() + size, text.data(), text.size());
-    size += text.size();
-}
-
-template<class Output> void NumberText::append_padding(Output& output) const {
-    if (zero_padding == 0) return;
-    std::array<char, ScriptString::chunk_bytes> zeroes;
-    zeroes.fill('0');
-    for (auto left = zero_padding; left != 0;) {
-        const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(left, zeroes.size()));
-        output += std::string_view(zeroes.data(), count);
-        left -= count;
-    }
-    if (deferred_percent()) output += '%';
-}
-
-ScriptString NumberText::to_script_string(detail::o1::Store& store) const {
-    ScriptString output(store, view());
-    append_padding(output);
-    return output;
-}
-
-} // namespace
 
 } // namespace pineforge

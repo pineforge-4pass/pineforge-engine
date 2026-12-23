@@ -25,7 +25,7 @@
 namespace {
 
 // Keep C++ capability/layout checks with the module that links the runtime.
-static_assert(PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V23 == 1,
+static_assert(PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V20 == 1,
               "selected example requires the v19 native host");
 static_assert(sizeof(pf_bar_t) == sizeof(pineforge::Bar),
               "C bar mirror must match the native host bar");
@@ -64,6 +64,11 @@ class NativeSelectedExample : public pineforge::NativeStrategyHost {
             return {facts.default_resolved_price, 2.0, no::OpeningShape::Transact};
         }
         return {facts.default_resolved_price, std::nullopt, no::OpeningShape::Transact};
+    }
+
+    pineforge::NativePrecommitVerdict validate_execution_precommit(
+            const pineforge::NativePrecommitView&) const override {
+        return pineforge::NativePrecommitVerdict::Proceed;
     }
 
     void on_native_run_begin() override {
@@ -114,7 +119,7 @@ class NativeSelectedExample : public pineforge::NativeStrategyHost {
             }
         }
 
-        if (bars_ == 4 && !reversal_) {
+        if (bars_ == 4 && !reversal_ && physical_position().signed_units > 0.0) {
             no::Request reverse;
             reverse.intent = no::ReverseTo{-1.0};
             reverse.label = "exact-reverse";

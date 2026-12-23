@@ -113,7 +113,6 @@ INPUT                  = groups.dox \
                          ../include/pineforge \
                          ../examples/native \
                          ../src/source \
-                         ../src/compat \
                          pages/index.md \
                          pages/getting-started.md \
                          pages/install.md \
@@ -129,6 +128,7 @@ INPUT                  = groups.dox \
                          pages/streaming.md \
                          pages/live-surface.md \
                          pages/report-schema.md \
+                         pages/result-file.md \
                          pages/report-replay-rq.md \
                          pages/sink-vectors.md \
                          pages/run-failure-codes.md \
@@ -149,8 +149,8 @@ INPUT                  = groups.dox \
                          pages/abi-stability.md \
                          pages/public-contract.md \
                          pages/coverage.md \
-                         pages/exit-leg-activation.md \
                          pages/quantity-intent.md \
+                         order-machine.md \
                          native-settlement.md \
                          ../CONTRIBUTING.md \
                          ../CODE_OF_CONDUCT.md \

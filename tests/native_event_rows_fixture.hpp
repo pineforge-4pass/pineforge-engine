@@ -102,9 +102,9 @@ inline void fold_command(Fold& f, const no::CommandEvent& event) {
             f.d(e.input.terms.resolved_price);
             f.u(e.prior_adjustment_ids.size());
         }
-        if constexpr (std::is_same_v<E, no::MarginCallReceipt>) {
+        if constexpr (std::is_same_v<E, no::MarginCallEvent>) {
             f.u(e.applied.ordinal);
-            f.d(e.call.units);
+            f.d(e.units);
         }
     }, event);
 }

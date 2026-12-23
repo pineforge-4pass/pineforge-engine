@@ -4,11 +4,11 @@
 
 namespace pineforge {
 
-// A color is 0xAARRGGBB: alpha is opacity, 0xFF opaque. The named constants
-// are TradingView's Pine v6 values; v5 spells three differently (color.red
-// #FF5252, color.teal #00897B, color.yellow #FFEB3B), which is the
-// transpiler's to lower (lab tv tapes w11-color-v6-eth15 / w11-color-v5-eth15,
-// tests/fixtures/color_tv).
+// A color is 0xAARRGGBB: alpha is opacity, 0xFF opaque. The constants
+// below use Pine v6 colors. As recorded on TradingView, three colors
+// differ in v5: color.red is #FF5252, color.teal is #00897B and
+// color.yellow is #FFEB3B. The transpiler supplies those values when
+// it translates a v5 script.
 namespace pine_color {
     constexpr int64_t red = 0xFFF23645;
     constexpr int64_t green = 0xFF4CAF50;

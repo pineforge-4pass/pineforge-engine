@@ -84,7 +84,7 @@ static const double kRangeStartMs = 24 * 3600000.0;
 
 void test_flag_on_na_warm_and_trim() {
     RangeStartWarmupHarness strat;
-    strat.set_syminfo_metadata("security_range_start_na_warmup", kRangeStartMs);
+    strat.set_syminfo_metadata("security_range_start_ms", kRangeStartMs);
     auto bars = make_feed();
     strat.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
 
@@ -120,7 +120,6 @@ void test_flag_on_na_warm_and_trim() {
 void test_flag_off_keeps_first_hour() {
     int before = failures;
     RangeStartWarmupHarness strat;  // no explicit range cut
-    strat.set_syminfo_metadata("security_chart_only_range", 0.0);
     auto bars = make_feed();
     strat.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
 

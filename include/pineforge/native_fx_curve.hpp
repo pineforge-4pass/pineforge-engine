@@ -9,12 +9,12 @@ inline namespace native_fx_curve_v1 {
 
 /// An immutable account-currency FX curve: parallel arrays of effective-from
 /// timestamps in epoch milliseconds and the account-currency units per one unit of
-/// the symbol's quote currency. The latest point whose timestamp is at or before
-/// the chart bar's open applies throughout that bar. NativeRunSpec::account_fx is the
-/// fallback before the first point. Staged with
+/// the symbol's quote currency. A price takes the latest point whose timestamp is at
+/// or before its own moment; a bar's close has the moment of the next opening. With
+/// NativeRunSpec::account_fx_at_bar_open a chart bar keeps the rate of its opening.
+/// NativeRunSpec::account_fx is the fallback before the first point. Staged with
 /// NativeStrategyHost::configure_native_fx_curve while the host is Ready, it is
 /// the run's FX epoch for a batch and a confirmed-bar stream alike.
-/// The opening rate applies to maintenance for that bar.
 struct NativeFxCurve {
     std::vector<std::int64_t> effective_from_ms;
     std::vector<double> account_per_quote;

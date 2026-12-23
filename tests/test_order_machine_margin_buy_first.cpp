@@ -20,7 +20,7 @@ using Machine = pine::orders::Desk;
 struct Desk final : Host {
     Market market{1, 1};
     Account account;
-    Machine machine{market, order_words::lot_rank, &account};
+    Machine machine{market, &account};
     Run run{machine, {false, true}, *this};
     std::vector<Fill> fills;
 
@@ -53,7 +53,7 @@ struct Desk final : Host {
         CHECK(sale.terms.highest == waiting.terms.highest);
         // Derived from the machine. Under ANY the first sale is the oldest lot's exit.
         CHECK(fifo || sale.owner == machine.lots().front().number);
-        CHECK(sale.refused == refused && !sale.opened);
+        CHECK(!sale.refused == !refused && !sale.opened);
         if (refused) {
             CHECK(!sale.steps && sale.taken.empty());
         } else {

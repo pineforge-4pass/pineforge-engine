@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_native_share_of_a_position)
+pineforge_add_unit_test(test_native_share_of_a_position)

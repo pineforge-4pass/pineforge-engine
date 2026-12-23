@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -119,6 +120,10 @@ int main(int argc, char** argv) try {
     io = {};
     int hits = 0;
     {
+        // A store without plain memory: all of the map goes through the file.
+        auto holder = std::make_shared<pineforge::detail::MapStoreHolder>(
+            pineforge::detail::make_script_scratch_backing());
+        pineforge::detail::MapStoreScope scope(holder);
         auto map = pineforge::PineMap<std::string, double>::new_();
         for (int n = 1; n <= bars; ++n) {
             map.put(std::to_string(n % keys), closes[n - 1]);

@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch.hpp"
+#include "currency_rates.hpp"
 #include "json.hpp"
+#include <pineforge/session_time.hpp>
+#include <pineforge/source/pine_ticker_id.hpp>
 #include <cerrno>
 #include <filesystem>
 #include <sstream>
 
 namespace pineforge::batch {
 namespace fs = std::filesystem;
+using runner::CurrencyPair;
+using runner::currency_pairs;
 
 string timeframe(string frame) {
     const bool suffix = !frame.empty() && string_view("DWMS").find(frame.back()) != string_view::npos;
@@ -108,15 +113,33 @@ void sessions(const Value& info, Emit emit) {
     }
 }
 
+// Every other text and number of a symbol's record, in the record's own order: the engine
+// knows which of them it works with, and a script reads all of them by name. An empty text
+// and a number that no double holds set nothing.
+template<class Emit>
+void other_fields(const Value& record, const vector<string>& checked, Emit emit) {
+    for (std::size_t i = 0; i < record.keys.size(); ++i) {
+        const auto& key = record.keys[i];
+        const auto& v = record.items[i];
+        const bool text = v.kind == Value::Kind::String;
+        if (!text && v.kind != Value::Kind::Number) continue;
+        if (key.empty() || v.value.empty() || (key + v.value).find('\0') != string::npos ||
+            std::find(checked.begin(), checked.end(), key) != checked.end()) continue;
+        if (text) emit(key, v);
+        else if (std::isfinite(std::strtod(v.value.c_str(), nullptr))) emit(key, Value(v.numeric()));
+    }
+}
+
 // Catalog field spelling for the canonical instrument identity.
 constexpr char canonical_key[] = "tick" "erid";
 Value facts(const Value& doc) {
     auto out = object();
     if (doc.null()) return out;
     const auto& info = unwrap(doc);
-    for (const string key : {canonical_key, "type", "timezone", "country", "session", "currency",
-                             "trading_hours", "regular_hours", "extended_hours", "pro_name",
-                             "mintick", "pointvalue"}) {
+    const vector<string> checked{canonical_key, "type", "timezone", "country", "session", "currency",
+                                 "regular_hours", "extended_hours", "pro_name", "mintick",
+                                 "pointvalue"};
+    for (const auto& key : checked) {
         const auto& v = info.get(key);
         if (v.null() || (v.kind == Value::Kind::String && v.value.empty())) continue;
         if (key == "mintick" || key == "pointvalue") {
@@ -125,7 +148,7 @@ Value facts(const Value& doc) {
         } else {
             check(v.kind == Value::Kind::String, "invalid text fact");
             // Hours may name many early closes.
-            validate_key(v.value, session_word_hours(key) ? 65536 : 256);
+            validate_key(v.value, (key == "session" || session_word_hours(key)) ? 65536 : 256);
             out[key == canonical_key ? "canonical" : key] = v;
         }
     }
@@ -133,6 +156,9 @@ Value facts(const Value& doc) {
         if (!out.has(key)) out[key] = array();
         out[key].items.emplace_back(std::to_string(date) + (session ? "=" + string(session) : ""));
     });
+    const auto add = [&](const string& key, const Value& v) { out[key] = v; };
+    other_fields(info, checked, add);
+    other_fields(info.get("syminfo_metadata"), checked, add);
     return out;
 }
 } // namespace
@@ -160,9 +186,9 @@ void load_info(const Options& o, Inputs& in) {
     in.info = si;
 }
 
-static void load_feed(const Options& o, const string& frame, const fs::path& file,
+static void load_feed(const Options& o, const Inputs& in, const string& frame, const fs::path& file,
                       vector<Feed>& feeds, Value& records) {
-    auto b = load_bars(file.string(), file.extension() == ".bin", o.verify, frame);
+    auto b = load_bars(file.string(), file.extension() == ".bin", o.verify, in.rows_of(file.string()), frame);
     auto record = object({{"bars",b.count},{"source_values_sha256",b.digest}});
     if (b.count) {
         record["first_ts"] = b.data()[0].timestamp;
@@ -185,7 +211,7 @@ static void load_own_feeds(const Options& o, const Value& table, Inputs& in) {
             files.emplace_back(frame, relative_to_index(o, table.at(name)));
         }
         for (const auto& [frame, file] : files)
-            load_feed(o, frame, file, in.own_feeds, records);
+            load_feed(o, in, frame, file, in.own_feeds, records);
     } catch (const FeedInputError& error) {
         throw feed_error("own_feeds: " + string(error.what()), error.reason);
     }
@@ -229,7 +255,7 @@ void load_feeds(const Options& o, Inputs& in) {
             for (const auto& name : feeds.keys) {
                 auto frame = timeframe(name);
                 check(!rows.has(frame), "duplicate timeframe");
-                load_feed(o, frame, relative_to_index(o, feeds.at(name)), instrument.feeds, rows);
+                load_feed(o, in, frame, relative_to_index(o, feeds.at(name)), instrument.feeds, rows);
             }
         } catch (const FeedInputError& error) {
             throw feed_error(key + ": " + error.what(), error.reason);
@@ -318,6 +344,18 @@ struct TickTable {
         }
     }
 };
+// The record names the numbers of a pair by their hash, like the bars of a feed.
+Value rates_record(const CurrencyPair& pair) {
+    constexpr char prefix[] = "pineforge:account-currency-fx:i64-f64-le:v1";
+    Sha256 hash;
+    hash.update({prefix, sizeof prefix});
+    for (std::size_t i = 0; i < pair.times.size(); ++i) {
+        hash.update({reinterpret_cast<const char*>(&pair.times[i]), sizeof(int64_t)});
+        hash.update({reinterpret_cast<const char*>(&pair.rates[i]), sizeof(double)});
+    }
+    return object({{"from",pair.from},{"to",pair.to},{"points",pair.times.size()},
+                   {"effective_values_sha256",hash.hex_digest()}});
+}
 
 struct OptionalSetters {
     vector<string> names, exports;
@@ -345,6 +383,49 @@ struct OptionalSetters {
     }
 };
 } // namespace
+
+// What the engine refuses in a list is left out here. The run gets it and says so.
+MarketDays market_days(const Value& si) {
+    MarketDays days;
+    try {
+        sessions(si, [&](const string&, int date, const char* hours) {
+            if (!valid_session_date(date)) return;
+            if (hours) days.corrections.push_back({date, hours});
+            else days.holidays.push_back(date);
+        });
+    } catch (const std::runtime_error& e) { bad_info(e.what()); }
+    std::map<string, double> numbers;
+    other_fields(si, {}, [&](const string& key, const Value& v) {
+        if (v.kind != Value::Kind::String) numbers[key] = v.numeric();
+        else if (key == "type") days.type = v.value;
+    });
+    const auto& runner = si.get("_pineforge_runner_syminfo");
+    if (runner.kind == Value::Kind::Object)
+        for (const auto* type : {&runner.get("type"), &runner.get("strings").get("type")})
+            if (present(*type)) days.type = as_text(*type);
+    const auto& table = si.get("syminfo_metadata");
+    for (const auto& key : table.keys) {
+        try { numbers[key] = as_number(table.at(key)); }
+        catch (const std::runtime_error&) {}
+    }
+    const auto number = [&](const string& key) {
+        const auto at = numbers.find(key);
+        return at == numbers.end() || !std::isfinite(at->second) ? std::optional<int64_t>{} : std::llround(at->second);
+    };
+    auto& stamps = days.trading_days;
+    const auto count = number("symbol_calendar_days").value_or(0);
+    for (int64_t i = 0; i < count; ++i) {
+        const auto open = number("symbol_calendar_open:" + std::to_string(i));
+        const auto close = number("symbol_calendar_close:" + std::to_string(i));
+        if (!open || !close || *open >= *close || (i && stamps.back() > *open)) {
+            stamps.clear();
+            break;
+        }
+        stamps.push_back(*open);
+        stamps.push_back(*close);
+    }
+    return days;
+}
 
 static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in) {
     const auto& si = in.info;
@@ -418,6 +499,26 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
         queue_string(key,v.value);
         applied[key] = v;
     }
+    other_fields(si, {"qty_step", "mincontract", "series_origin_ms", "variable_tick_size", "country",
+                      "session_kind", "regular_hours", "extended_hours", canonical_key, "pro_name",
+                      "mintick", "pointvalue", "timezone", "session"},
+                 [&](const string& key, const Value& v) {
+        const bool text = v.kind == Value::Kind::String;
+        if (text ? !strings : !meta) {
+            optional.note(key, text ? "strategy_set_syminfo_string" : "strategy_set_syminfo_metadata");
+        } else if (text) {
+            queue_string(key,v.value);
+            applied[key] = v;
+        } else put(key,v);
+    });
+    // A record without a ticker names it in its ID.
+    if (applied.has(canonical_key) && applied.get("ticker").kind != Value::Kind::String) {
+        const auto ticker = pineforge::source::ticker_id_ticker(applied.at(canonical_key).value);
+        if (!ticker.empty()) {
+            queue_string("ticker",ticker);
+            applied["ticker"] = ticker;
+        }
+    }
     const auto& runner = si.get("_pineforge_runner_syminfo");
     if (runner.kind == Value::Kind::Object) {
         write_all(2,"pineforge: runner syminfo protocol=1\n");
@@ -425,6 +526,7 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
             if (auto fn = PF_BATCH_OPTION(lib,strategy_set_syminfo_type)) {
                 auto type = as_text(runner.at("type"));
                 calls.emplace_back([=]{ fn(state,type.c_str()); });
+                applied["type"] = type;
             } else optional.note("type","strategy_set_syminfo_type");
         }
         const auto& extra = runner.get("strings");
@@ -436,8 +538,7 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
             if (!strings) optional.note(key,"strategy_set_syminfo_string");
             else {
                 queue_string(key,value);
-                if (key == "country" || key == "session_kind" || session_word_hours(key))
-                    applied[key] = value;
+                applied[key] = value;
             }
         }
     }
@@ -453,6 +554,18 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
         submitted.items.push_back(array({key, echo}));
     }
     if (!submitted.items.empty()) applied["syminfo_metadata"] = std::move(submitted);
+    vector<CurrencyPair> pairs;
+    if (const auto& rates = si.get("currency_rates"); !rates.null()) {
+        try { pairs = currency_pairs(rates); }
+        catch (const std::runtime_error& e) { bad_info("syminfo." + string(e.what())); }
+    }
+    const auto set_rates = PF_BATCH_OPTION(lib,strategy_set_currency_rate_series);
+    if (!pairs.empty()) {
+        if (!set_rates) missing("strategy_set_currency_rate_series","currency_rates");
+        auto records = array();
+        for (const auto& pair : pairs) records.items.push_back(rates_record(pair));
+        applied["currency_rates"] = std::move(records);
+    }
     for (const string key : {"mintick", "pointvalue"}) {
         if (!si.has(key)) continue;
         double d;
@@ -482,6 +595,11 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
     optional.validate();
     for (auto& call : calls) call();
     for (auto& call : dates) call();
+    for (const auto& pair : pairs)
+        if (set_rates(state,pair.from.c_str(),pair.to.c_str(),pair.times.data(),pair.rates.data(),
+                      static_cast<int64_t>(pair.times.size())))
+            bad_info("the engine refused syminfo.currency_rates from " + pair.from + " to " + pair.to +
+                     ": a pair has two different currency codes, rising times and positive rates");
     if (!table.ticks.empty()) {
         if (set_ticks(state,table.limits.data(),table.ticks.data(),static_cast<int>(table.limits.size())))
             throw Failure("the engine refused syminfo.variable_tick_size " + table.shown,
@@ -497,6 +615,36 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
     return applied;
 }
 
+// Without a step from the symbol file the engine counts in steps of 0.01 (SymInfo::mintick). When
+// one of the first 1,000 chart bars has a price between two of those, the screen and the report say
+// so, with the first such price. A native module sets its own step and is told nothing; only such a
+// module has the export asked for here.
+void note_price_step(const Library& lib, Inputs& in) {
+    if (lib.optional<std::int32_t (*)()>("strategy_metrics_only_capability_v1")) return;
+    if (in.info.has("mintick") || !in.info.get("variable_tick_size").null() ||
+        (in.info.has("pricescale") && in.info.has("minmove"))) return;
+    const auto* bars = in.chart.data();
+    for (int i = 0; i < std::min(in.chart.count, 1000); ++i) {
+        for (const double price : {bars[i].open, bars[i].high, bars[i].low, bars[i].close}) {
+            char spelled[400];
+            double two = 0; // the price rounded to two decimals
+            auto end = std::to_chars(spelled, spelled + sizeof spelled, price, std::chars_format::fixed, 2).ptr;
+            std::from_chars(spelled, end, two);
+            if (!std::isfinite(price) || two == price) continue;
+            end = std::to_chars(spelled, spelled + sizeof spelled, price, std::chars_format::fixed).ptr;
+            const string shown(spelled, end);
+            const auto decimals = shown.size() - shown.find('.') - 1;
+            try {
+                write_all(2, "No price step was given, so this run counts in steps of 0.01. The price " + shown +
+                             " lies between two steps, and fills are rounded. Name the step in the file for "
+                             "PINEFORGE_SYMINFO, for example {\"mintick\": 0." + string(decimals - 1, '0') + "1}.\n");
+            } catch (const std::runtime_error&) {} // a closed screen does not end the run
+            in.price_step = object({{"price_step",0.01},{"price",price},{"time_ms",bars[i].timestamp}});
+            return;
+        }
+    }
+}
+
 Value install_feeds(const Library& lib, pf_strategy_t state, const Inputs& in) {
     auto applied = metadata(lib, state, in);
     for (const auto& entry : in.instruments) {
@@ -504,7 +652,10 @@ Value install_feeds(const Library& lib, pf_strategy_t state, const Inputs& in) {
         const auto set = PF_BATCH_API(lib, strategy_set_symbol_facts);
         for (const auto& name : facts.keys) {
             auto apply = [&](const Value& v) {
-                check(!set(state, entry.key.c_str(), name.c_str(), v.value.c_str()), "refused feed fact");
+                if (!set(state, entry.key.c_str(), name.c_str(), v.value.c_str())) return;
+                const auto refused = feed_error("the engine refused the " + name + " of " + entry.key,
+                                                "engine_refused");
+                check_engine_status(lib, state, &refused);
             };
             const auto& v = facts.at(name);
             if (v.kind == Value::Kind::Array) for (const auto& row : v.items) apply(row);

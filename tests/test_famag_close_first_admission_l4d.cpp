@@ -30,11 +30,11 @@
 
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
-#include <pineforge/source/pine_policy_support.hpp>
+#include <pineforge/order_action.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 using namespace pineforge;
-using pineforge::source::tv_money_round;
+using pineforge::order_action::money_round;
 
 static int passed = 0;
 static int failed = 0;
@@ -134,7 +134,7 @@ void six_pinned_capitals() {
         CHECK(std::abs(engine.fill_position - c.expected) < 1e-6);
         CHECK(engine.margin_rows == 0);
         CHECK((engine.signal_equity + 1e-9
-               < tv_money_round(engine.frozen_qty * engine.signal_price))
+               < money_round(engine.frozen_qty * engine.signal_price))
               == (c.expected == 0.0));
     }
 }
@@ -144,10 +144,10 @@ void rule5_is_ordering_specific() {
     // admits; entry-first drops the reversal while its separate close fills.
     CloseFirstProbe close_first(998790.695916);
     execute(close_first);
-    CHECK(close_first.signal_equity + 1e-9 >= tv_money_round(
+    CHECK(close_first.signal_equity + 1e-9 >= money_round(
         close_first.frozen_qty * close_first.signal_price));
-    CHECK(tv_money_round(tv_money_round(close_first.signal_equity)
-                         / close_first.frozen_qty) < close_first.signal_price);
+    CHECK(money_round(money_round(close_first.signal_equity)
+                      / close_first.frozen_qty) < close_first.signal_price);
     CHECK(std::abs(close_first.fill_position - 881958.65) < 1e-6);
 
     CloseFirstProbe entry_first(998790.695916, Ordering::EntryFirst);
@@ -165,7 +165,7 @@ void short_direction_and_fill_gap_controls() {
     // closing equity and the new long's cost. The entry must fill and trim.
     CloseFirstProbe gap(998790.991014);
     execute(gap, 1.13394);
-    CHECK(gap.signal_equity + 1e-9 >= tv_money_round(
+    CHECK(gap.signal_equity + 1e-9 >= money_round(
         gap.frozen_qty * gap.signal_price));
     CHECK(gap.fill_position > 0.0);
     CHECK(gap.settled_position > 0.0);

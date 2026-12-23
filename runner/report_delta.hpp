@@ -20,7 +20,7 @@ inline Json changed_report_fields(const Json& previous, const Json& next) {
         else if (value.kind == Json::Kind::Object && found->second.kind == Json::Kind::Object) {
             auto nested = changed_report_fields(found->second, value);
             if (!nested.members.empty()) changes.members[name] = std::move(nested);
-        } else if (found->second.dump() != value.dump()) changes.members[name] = value;
+        } else if (!(found->second == value)) changes.members[name] = value;
     }
     return changes;
 }

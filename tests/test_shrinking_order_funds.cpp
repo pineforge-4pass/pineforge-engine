@@ -16,10 +16,11 @@ using namespace pineforge;
 namespace no = native_order;
 constexpr double missing = std::numeric_limits<double>::quiet_NaN();
 
-// An ordinary order must leave a position the equity can carry at the higher
-// of the two margin rates. Count the whole holding when the order is sent,
-// even if a margin call trades first. Reductions marked as such and closes
-// need no funds check.
+// A script's ordinary order must leave a position the equity can carry at the
+// higher of the two margin rates. Count the whole holding when the order is
+// sent, even if a margin call trades first. Reductions marked as such and
+// closes need no funds check. A program's order that only makes the position
+// smaller is never asked for money, at market or at a price.
 struct Book {
     const char* name;
     double held, long_percent, short_percent, capital, fee_per_unit, equity;
@@ -27,7 +28,7 @@ struct Book {
     double liquidation = 0;
 };
 
-enum class Kind { Ordinary, Reduce, Close };
+enum class Kind { Ordinary, Priced, Reduce, Close };
 
 struct Cut {
     double units;
@@ -80,7 +81,7 @@ struct Native final : NativeStrategyHost {
         if (book.liquidation) {
             margin.maintenance_long = margin.initial_long;
             margin.maintenance_short = margin.initial_short;
-            margin.shortfall_multiple = 4;
+            margin.margin_call_multiple = 4;
             spec.close_execution = NativeCloseExecution::AfterCalculation;
         }
         return spec;
@@ -96,6 +97,7 @@ struct Native final : NativeStrategyHost {
         seen.held = physical_position().signed_units;
         seen.equity = native_marked_equity(bar.close);
         no::Request request{no::Transact{book.held > 0 ? -cut.units : cut.units}, "cut", ""};
+        if (kind == Kind::Priced) request.trigger = no::Limit{100};
         if (kind == Kind::Reduce) request.intent = no::Reduce{no::ExplicitUnits{cut.units}};
         if (kind == Kind::Close) request.intent = no::HostSized{no::HostSizedKind::Close, std::nullopt};
         const auto result = submit(request);
@@ -146,6 +148,7 @@ struct Script final : source::PineStrategyHost {
         const int before = pending_order_count();
         switch (kind) {
         case Kind::Ordinary: strategy_order("cut", book.held < 0, cut.units); break;
+        case Kind::Priced: strategy_order("cut", book.held < 0, cut.units, 100); break;
         case Kind::Reduce:
             // A marketable exit can only take units from the named holding.
             strategy_exit("cut", "held", 100, missing, missing, missing, missing, missing, "", cut.units);
@@ -161,7 +164,8 @@ struct Script final : source::PineStrategyHost {
 };
 
 const char* name(Kind kind) {
-    return kind == Kind::Ordinary ? "ordinary" : kind == Kind::Reduce ? "reduce" : "close";
+    return kind == Kind::Ordinary ? "ordinary" : kind == Kind::Priced ? "priced"
+         : kind == Kind::Reduce ? "reduce" : "close";
 }
 
 template<class Host>
@@ -172,27 +176,35 @@ bool check(const Host& host) {
     const auto& seen = host.seen;
     const double units = host.cut.units;
     const auto* kind = name(host.kind);
+    // A program's call trades at the close, before the calculation there.
+    // Source: docs/pages/native-engine.md: "A margin call trades at once, at the
+    // price at which the account's look finds the shortage: ... a close".
+    // expectation corrected: 20 held in the calculation -> 12. The script still holds 20.
+    const double held = book.held - (native ? std::copysign(book.liquidation, book.held) : 0);
     if (host.last_run_status() || !host.last_error().empty() || host.script_bars_processed() != 3
-        || seen.held != book.held || seen.equity != book.equity || seen.fills.empty()) {
+        || seen.held != held || seen.equity != book.equity || seen.fills.empty()) {
         std::fprintf(stderr, "%s %s %s %g NOT COMPARED actual/expected: status %d/0 error '%s'/'' bars %lld/3 "
                      "held %g/%g equity %.17g/%.17g saw fill %d/1\n",
                      source, book.name, kind, units, host.last_run_status(), host.last_error().c_str(),
-                     static_cast<long long>(host.script_bars_processed()), seen.held, book.held,
+                     static_cast<long long>(host.script_bars_processed()), seen.held, held,
                      seen.equity, book.equity, int(!seen.fills.empty()));
         return false;
     }
-    const bool trade = host.kind != Kind::Ordinary || host.cut.fits;
+    // expectation corrected: a program's cut of one or seven: refused at the
+    // call -> trades, because it opens nothing (docs/pages/native-engine.md,
+    // "Opening admission", and 1.16.0). The script's row stays.
+    const bool asked = !native && (host.kind == Kind::Ordinary || host.kind == Kind::Priced);
+    const bool trade = !asked || host.cut.fits;
     const int reason = seen.reason ? int(*seen.reason) : -1;
-    const int wanted = native && !trade ? int(no::RequestRejectReason::PlacementAdmission) : -1;
     const double position = host.physical_position().signed_units;
     const double remaining = std::abs(book.held) - book.liquidation - (trade ? units : 0);
     const double expected = std::copysign(remaining, book.held);
     const std::size_t count = 1 + (book.liquidation != 0) + trade;
-    if (seen.placed != int(trade) || reason != wanted || position != expected
+    if (seen.placed != int(trade) || reason != -1 || position != expected
         || seen.fills.size() != count) {
-        std::fprintf(stderr, "%s %s %s %g FAIL actual/expected: placed %d/%d reason %d/%d "
+        std::fprintf(stderr, "%s %s %s %g FAIL actual/expected: placed %d/%d reason %d/-1 "
                      "position %g/%g fills %zu/%zu; fill details NOT COMPARED\n",
-                     source, book.name, kind, units, seen.placed, int(trade), reason, wanted,
+                     source, book.name, kind, units, seen.placed, int(trade), reason,
                      position, expected, seen.fills.size(), count);
         return false;
     }
@@ -227,8 +239,10 @@ bool run(const Book& book, std::initializer_list<Cut> cuts) {
                                 : Bar{100, 101, 89, 100, 1, 120'000};
     bool ok = true;
     for (const auto cut : cuts) {
-        for (auto kind : {Kind::Ordinary, Kind::Reduce, Kind::Close}) {
+        for (auto kind : {Kind::Ordinary, Kind::Priced, Kind::Reduce, Kind::Close}) {
             if (cut.fits && kind != Kind::Ordinary) continue;
+            // The call trades at the close. A price first works on the next bar.
+            if (book.liquidation && kind == Kind::Priced) continue;
             Native native(book, cut, kind);
             const auto status = native.configure_native(native.setup()).status;
             if (status != NativeSetupStatus::Applied) {
@@ -256,14 +270,15 @@ int main() {
     constexpr Cut tie{8, true};    // 20-8 = 12: 1200 = 1200; 600 = 600.
     constexpr Cut less{15, true};  // 20-15 = 5: 500 < 1200; 250 < 600.
     constexpr Cut flat{20, true};  // 20-20 = 0: no margin remains.
-    // A refusal leaves all 20; either exempt order takes the same 1 or 7.
+    // A refusal leaves the script all 20. An exempt order takes the same 1 or
+    // 7, and so does every order of the program.
     bool ok = run({"long 60/100", 20, 60, 100, 2000, 40, 1200}, {far, over, tie, less, flat});
     ok &= run({"short 100/60", -20, 100, 60, 2000, 40, 1200}, {far, over, less, flat});
     ok &= run({"long 25/50", 20, 25, 50, 1000, 20, 600}, {far, over, tie, less, flat});
     ok &= run({"short 50/25", -20, 50, 25, 1000, 20, 600}, {far, over, tie, less, flat});
 
-    // The call takes 8 first: 20-8 = 12, so rechecking a cut of 1 would
-    // wrongly admit it. Either exempt cut leaves 11; a funded cut of 3 leaves 9.
+    // The call takes 8 first: 20-8 = 12, so rechecking the script's cut of 1
+    // would wrongly admit it. An exempt cut leaves 11; a funded cut of 3 leaves 9.
     // Long: 1100 - 20*10 = 900. Call 4*((1000-900)/50) = 8. 19*50 > 900 > 17*50.
     ok &= run({"long call first", 20, 50, 25, 1100, 0, 900, 110, 8}, {{1, false}, {3, true}});
     // Short: 2000 - 20*10 = 1800. Call 4*((2000-1800)/100) = 8. 19*100 > 1800 > 17*100.

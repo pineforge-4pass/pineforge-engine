@@ -9,12 +9,13 @@
 
 namespace pineforge::source {
 
+struct ExitAlertTexts;
+
 void admit_comment(const std::string& text, const char* field);
 void admit_exit_leg_comments(const std::optional<std::string>& profit,
                              const std::optional<std::string>& loss,
                              const std::optional<std::string>& trailing);
-void admit_exit_alert_texts(const std::string& message, const std::string& profit,
-                            const std::string& loss, const std::string& trailing);
+void admit_exit_alert_texts(const ExitAlertTexts& alerts);
 
 void admit_strategy_entry(const std::string& id, bool is_long,
                           double limit_price, double stop_price, double qty,
@@ -25,7 +26,7 @@ void admit_strategy_close(const std::string& id, const std::string& comment,
 void admit_strategy_close_token(const std::string& id, const std::string& comment,
                                 double qty, double qty_percent, bool immediately,
                                 std::uint64_t callsite_token);
-void admit_strategy_close_all() noexcept;
+void admit_strategy_close_all(const std::string& comment);
 void admit_strategy_exit(const std::string& id, const std::string& from_entry,
                          double limit_price, double stop_price,
                          double trail_points, double trail_offset, double trail_price,
@@ -34,11 +35,10 @@ void admit_strategy_exit(const std::string& id, const std::string& from_entry,
                          const std::optional<std::string>& comment_profit = std::nullopt,
                          const std::optional<std::string>& comment_loss = std::nullopt,
                          const std::optional<std::string>& comment_trailing = std::nullopt,
-                         const std::string& alert_message = {}, const std::string& alert_profit = {},
-                         const std::string& alert_loss = {}, const std::string& alert_trailing = {});
+                         const ExitAlertTexts* alerts = nullptr);
 void admit_strategy_exit_cancel_bracket(const std::string& exit_id,
                                         const std::string& from_entry,
-                                        const std::string& comment);
+                                        const std::string& comment, double qty_percent, double qty);
 void admit_strategy_cancel(const std::string& id);
 void admit_strategy_cancel_all() noexcept;
 void admit_strategy_order(const std::string& id, bool is_long, double qty,

@@ -11,12 +11,6 @@
 
 namespace pineforge {
 
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-namespace internal {
-double fixture_execution_value(const char* site, double value);
-}
-#endif
-
 enum class EngineValueStage { sizing, margin, fee, slippage, relative_price, risk, settlement };
 enum class EngineValueReason { nonfinite, invalid_unicode, numeric_overflow };
 

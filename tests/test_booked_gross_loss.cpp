@@ -31,7 +31,7 @@ struct Host final : NativeStrategyHost {
 };
 
 bool check(const char* name, std::initializer_list<Fill> fills, double fee,
-           int wins, int losses, double want) {
+           int wins, int losses, double want, bool ten_digits = false) {
     NativeRunSpec spec;
     spec.identity = {"booked-loss", 1};
     spec.input_tf = spec.script_tf = "1";
@@ -46,6 +46,7 @@ bool check(const char* name, std::initializer_list<Fill> fills, double fee,
     spec.report_policy = NativeReportPolicy::KernelRecorded;
     spec.fee_kind = NativeFeeKind::CashPerExecution;
     spec.fee_value = fee;
+    spec.ten_digit_money = ten_digits;
     Host host;
     host.fills = fills;
     const auto setup = host.configure_native(spec);
@@ -73,10 +74,12 @@ bool check(const char* name, std::initializer_list<Fill> fills, double fee,
                   << all.num_wins << '/' << wins << " losses " << all.num_losses << '/' << losses << '\n';
         return false;
     }
+    // expectation corrected: a program's own reading is below zero again, and
+    // the report states the amount.
     const double live = host.gross_loss();
-    if (all.gross_loss != want || live != want) {
+    if (all.gross_loss != want || live != -want) {
         std::cerr << std::setprecision(17) << "FAIL " << name << ": got " << all.gross_loss
-                  << '/' << live << " want " << want << '/' << want << '\n';
+                  << '/' << live << " want " << want << '/' << -want << '\n';
         return false;
     }
     if (losses == 0 && !std::isnan(all.profit_factor)) {
@@ -93,10 +96,14 @@ int main() {
                               {1, 100}, {-1, 66.95}}, 0, 1, 2, 66.1);
     // Each rise of 2 covers the exit fee of 1 and its share of the opening fee.
     ok &= check("three-wins", {{3, 100}, {-1, 102}, {-1, 102}, {-1, 102}}, 1, 3, 0, 0);
-    // The first cut releases the fee less the last unit's share. Its row quotes
-    // 0.01333333333 instead; the later large win hides that difference in net.
-    constexpr double released = 0.02 - 0.006666666667;
+    // In ten digits a trade books its own share of the opening fee, the one that its row
+    // shows: 0.01333333333 for two of three units. The large win of the last unit would
+    // hide another share in the net profit.
+    // expectation corrected: a share of 0.02 - 0.006666666667 -> 0.01333333333, because
+    // the first cut no longer books what its lot bears less behind it
+    // (docs/pages/native-engine.md, "How the account reckons").
+    constexpr double share = 0.01333333333;
     ok &= check("mixed", {{3, 100000}, {-2, 99999}, {-1, 150000}},
-                0.02, 1, 1, 2 + released + 0.02);
+                0.02, 1, 1, 2 + share + 0.02, true);
     return ok ? 0 : 1;
 }

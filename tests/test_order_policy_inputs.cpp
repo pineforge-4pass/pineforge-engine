@@ -1,14 +1,12 @@
 #include "adapter_rule_inputs.hpp"
 
+#include <pineforge/detail/disk_id_table.hpp>
 #include <pineforge/detail/scratch_defaults.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <string>
 
 namespace adapter_inputs {
-struct Trail { friend auto member(Trail); };
-template struct Access<Trail, &Adapter::has_live_trail_policy>;
-
 struct OpeningHost final : pineforge::source::PineStrategyHost {
     explicit OpeningHost(unsigned count) : keys(count) {
         configure_pine_strategy({});
@@ -79,44 +77,6 @@ void opening_fills() {
         host.check_precommit();
     }
 }
-
-void live_orders() {
-    Adapter adapter;
-    const auto& state = adapter.*member(SweepState{});
-    const auto unpriced = [&] { return state.live_families[state.market_order_slot] != 0; };
-    const auto trail = [&] { return (adapter.*member(Trail{}))(); };
-    Row row;
-    const auto observe = [&](Family family, double limit, double stop) {
-        row.family = family;
-        row.exit_levels.limit = limit;
-        row.exit_levels.stop = stop;
-        row.opening = family == Family::Entry || family == Family::Order;
-        (adapter.*member(Count{}))(row, true);
-        const auto result = std::make_pair(unpriced(), trail());
-        (adapter.*member(Count{}))(row, false);
-        require(!unpriced() && !trail(), "removing the only live order left a policy count");
-        return result;
-    };
-    const auto na = std::numeric_limits<double>::quiet_NaN();
-    require(observe(Family::Order, na, na).first && !observe(Family::Order, 10, na).first,
-            "absent and positive levels need different input controls");
-    // expected value waits for the reading
-    constexpr std::optional<bool> zero{}, negative{}, both{};
-    compare("zero limit", observe(Family::Order, 0, na).first, zero);
-    compare("negative stop", observe(Family::Order, na, -1).first, negative);
-    compare("both nonpositive", observe(Family::Order, -1, 0).first, both);
-    // expected value waits for the reading
-    constexpr std::optional<bool> entry{}, stop{}, trailing{}, limit{}, order{}, close{};
-    compare("entry alone", observe(Family::Entry, na, na).second, entry);
-    compare("stop alone", observe(Family::ExitStop, na, 9).second, stop);
-    row.exit_levels.trail_price = 12;
-    row.exit_levels.trail_offset = 1;
-    compare("trail alone", observe(Family::ExitTrail, na, na).second, trailing);
-    row.exit_levels = {};
-    compare("limit alone", observe(Family::ExitLimit, 12, na).second, limit);
-    compare("order alone", observe(Family::Order, na, na).second, order);
-    compare("close alone", observe(Family::Close, na, na).second, close);
-}
 } // namespace adapter_inputs
 
 int main() {
@@ -126,5 +86,4 @@ int main() {
         std::cerr << "opening fills: " << error.what() << '\n';
         return 1;
     }
-    adapter_inputs::live_orders();
 }

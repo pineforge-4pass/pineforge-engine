@@ -35,7 +35,7 @@ public:
 
 using Rows = std::vector<pf_pending_order_v1_t>;
 
-// The commands of the legacy Book (tests/admission_literal_book.hpp), placed
+// The commands of the former tests' Book, placed
 // from on_source_bar: a command placed on bar n fills at the open of bar n + 1,
 // and the pending mirror is read with pending_rows right after the calls.
 class Book final : public source::L4dPineHost {

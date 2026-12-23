@@ -36,7 +36,7 @@ import check_design_inventory as guard
 KERNEL_TU = '#include <pineforge/native_host.hpp>\nint main() { return 0; }\n'
 SOURCE_TU = '#include <pineforge/source/pine_strategy_host.hpp>\nint main() { return 0; }\n'
 VIA_LOCAL = '#include "shared_fixture.hpp"\nint main() { return 0; }\n'
-LOCAL_FIXTURE = '#include <pineforge/compat/pine/order_birth.hpp>\n'
+LOCAL_FIXTURE = '#include <pineforge/compat/pine/intraday_cap.hpp>\n'
 
 CMAKE = """set(TEST_SOURCES
     test_kernel_one

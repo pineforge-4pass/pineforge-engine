@@ -66,10 +66,10 @@ bool assigned_entry() {
     settings.size_kind = orders::SizeKind::PercentOfEquity;
     settings.size = 150;
     settings.margin_long = settings.margin_short = 0;
-    orders::Desk book({lot, 1}, [](const auto&, auto, auto) { return std::size_t{0}; });
+    orders::Desk book({lot, 1});
     book.jump(price);
     book.start();
-    orders::entry(book, settings, {price, capital, 1, true}, {"buy", orders::om::Side::Buy});
+    orders::entry(book, settings, {price, capital}, {"buy", orders::om::Side::Buy});
     const auto fills = book.jump(price);
     if (fills.size() != 1) {
         std::cerr << "NOT COMPARED assigned: expected one fill, got " << fills.size() << '\n';

@@ -129,27 +129,24 @@ void replacement_preserves_independent_quantity_and_birth() {
     const auto& next = *next_row;
     // The exit keeps its lot, but the 50% call on bar 2 replaces the 25% call on bar 1.
     CHECK(first.created_bar == 1 && next.created_bar == 2);
-    // src/source/pine_adapter.cpp:1606,1669-1671 clears placement receipts.
-    // expectation corrected: distinct incarnations -> both absent.
-    // derived: no TV surface
-    CHECK(first.incarnation == 0 && next.incarnation == 0);
-    CHECK(next.replaced_order_incarnation == first.incarnation);
+    // expectation corrected: 0 -> distinct tickets, because the larger grant replaces both prices.
+    CHECK(first.incarnation != 0 && next.incarnation > first.incarnation);
+    // The book keeps the new ticket without a link to the old one.
+    CHECK(next.replaced_order_incarnation == 0 && next.replaced_exit_order_incarnation == 0);
     CHECK(next.created_seq == first.created_seq);
-    // expectation corrected: later timestamp -> both zero (src/source/pine_adapter.cpp:1606).
-    // derived: no TV surface
+    // The call records its bar, but not the time of the script evaluation.
     CHECK(first.birth_timestamp == 0 && next.birth_timestamp == 0);
-    // expectation corrected: DirectCommand -> Unattributed (src/source/pine_adapter.cpp:1606,
-    // include/pineforge/order_birth.hpp:13).
-    // derived: no TV surface
-    CHECK(static_cast<OrderBirthCause>(next.birth_cause) == OrderBirthCause::Unattributed);
+    // expectation corrected: unattributed -> chart, because the script placed both exits.
+    CHECK(first.birth_bar == 1 && next.birth_bar == 2);
+    CHECK(static_cast<OrderBirthCause>(next.birth_cause) == OrderBirthCause::ChartEvaluation);
     CHECK(next.quantity_intent_numerator == 50);
     // expectation corrected: 2 -> 0, because src/source/pine_adapter.cpp:1606
     // clears the receipt and :1634 uses the basis only to classify the request.
     // derived: no TV surface
     CHECK(next.quantity_reservation_basis_units == 0);
     // expectation corrected: mirror receipt 1 -> 0, because the placement table
-    // was removed (CHANGELOG.md:105, docs/pending-placement-receipts.md:36-41).
-    // src/source/pine_adapter.cpp:1606 leaves both receipt fields clear.
+    // was removed. docs/pages/live-surface.md, "The pending-order mirror":
+    // quantity_reservation_present stays zero.
     // derived: no TV surface
     CHECK(next.quantity_reservation_present == 0 && next.quantity_reservation_units == 0);
     // expectation corrected: 0.5 -> 1, because the new grant is 50% of two units.
@@ -160,7 +157,6 @@ void replacement_preserves_independent_quantity_and_birth() {
     // leaves the deprecated replacement flag clear.
     // derived: no TV surface
     CHECK(next.created_by_same_id_replacement == 0);
-    CHECK(next.replaced_exit_order_incarnation == first.incarnation);
     CHECK(next.created_during_coof_recalc == 0);
 }
 } // namespace
@@ -177,14 +173,17 @@ int main() {
         CHECK(entry->stop_price == 120.0 && entry->is_long == 1);
         CHECK(std::isnan(entry->limit_price));
         CHECK(book.entry_place != 0);
-        // expectation corrected: -1 -> 0, because E was sent before X on bar 0.
-        CHECK(entry->incarnation == 0 && entry->created_seq == 0 && entry->created_bar == 0);
+        // expectation corrected: 0 -> the ticket read when E was placed on bar 0.
+        CHECK(entry->incarnation == book.entry_place && entry->created_seq == 0 && entry->created_bar == 0);
     }
     const auto* exit = find(book.rows, "X");
     CHECK(exit != nullptr);
     if (!exit) return 1;
     CHECK(std::strcmp(exit->from_entry, "E") == 0 && exit->stop_price == 90.0);
     CHECK(exit->qty_percent == 50.0 && std::isnan(exit->qty));
+    // Until E fills, X has its cover number and no working price of its own.
+    CHECK(exit->incarnation != 0 && exit->incarnation == exit->legs_definition_revision);
+    CHECK(exit->birth_bar == 0 && !exit->created_while_in_position);
     CHECK(exit->quantity_reservation_present == 0U);
     return failures == 0 ? 0 : 1;
 }

@@ -73,13 +73,18 @@ public:
 
     bool start_short = true;
     double short_qty = kNaN, long_qty = kNaN, cover_limit = kNaN;
+    int signal_bar = 2, close_long_bar = -1, close_short_bar = -1;
     double signal_position = kNaN;
+    std::vector<double> positions;
 
     void on_source_bar(const Bar& bar) override {
+        positions.push_back(signed_position_size());
         if (bar.timestamp == at(0) && start_short)
             strategy_entry("Short", false, kNaN, kNaN, short_qty);
-        if (bar.timestamp != at(2)) return;
-        signal_position = signed_position_size();
+        if (bar.timestamp == at(close_long_bar) && positions.back() > 0) strategy_close("Long");
+        if (bar.timestamp == at(close_short_bar) && positions.back() < 0) strategy_close_all();
+        if (bar.timestamp != at(signal_bar)) return;
+        signal_position = positions.back();
         if (std::isfinite(cover_limit)) strategy_exit("Cover", "Short", cover_limit, kNaN);
         else strategy_entry("Long", true, kNaN, kNaN, long_qty);
     }
@@ -210,6 +215,57 @@ void declined_reversal() {
     CHECK(book.position() == -(qty - kContractStep));
 }
 
+void turns_at_99_percent() {
+    // Point value one, full margin, no fees. The short fills on bar 1:
+    // floor(100,000 * .99 / 100) = 990. At the close it has gained 990 * (100 - 99).
+    // The turn therefore asks for floor(100,990 * .99 / 99) = 1,009 new units.
+    constexpr double sold = 990, bought = 1009;
+    const struct {
+        double open, after_turn;
+    } cases[] = {
+        // T1: 1,009 * 99.58 = 100,476.22 fits 100,990. Marked equity is
+        // 100,000 + 990 * (100 - 99.58) = 100,415.80. The 60.42 deficit
+        // is less than 99.58, so one unit is called at the open, leaving 1,008.
+        {99.58, bought - kContractStep},
+        // T2: 1,009 * 100.20 = 101,101.80 exceeds 100,990. The short needs
+        // 990 * 100.20 = 99,198, below 100,000 - 990 * .20 = 99,802.
+        {100.20, -sold},
+    };
+    for (const auto& row : cases) {
+        OpeningBook book(100000, 1, .01, 99);
+        book.signal_bar = 1;
+        book.close_long_bar = 2;
+        book.close_short_bar = 3;
+        const double open = row.open;
+        const Bar bars[] = {{100, 100, 100, 100, 1, at(0)},
+                            {100, 100, 99, 99, 1, at(1)},
+                            {open, open, open, open, 1, at(2)},
+                            {open, open, open, open, 1, at(3)},
+                            {open, open, open, open, 1, at(4)},
+                            {open, open, open, open, 1, at(5)}};
+        book.run(bars, 6, "15", "15");
+        CHECK(book.last_error().empty());
+        CHECK(book.signal_position == -sold);
+        // The long closes on bar 3. A surviving short waits for bar 4.
+        const double held = row.after_turn;
+        CHECK((book.positions == std::vector<double>{0, -sold, held, held < 0 ? held : 0, 0, 0}));
+        if (held > 0) {
+            CHECK(book.trade_count() == 3);
+            book.expect_trade(0, false, sold, 1, 100, 2, open, "Long");
+            book.expect_trade(1, true, kContractStep, 2, open, 2, open, "Close position order");
+            book.expect_trade(2, true, held, 2, open, 3, open, "Close entry(s) order Long");
+            if (book.trade_count() == 3) {
+                CHECK(book.get_trade(1).exit_comment == "Margin call");
+                CHECK(book.get_trade(2).exit_comment != "Margin call");
+            }
+        } else {
+            CHECK(book.trade_count() == 1);
+            book.expect_trade(0, false, sold, 1, 100, 4, open, "Close position order");
+            if (book.trade_count() == 1) CHECK(book.get_trade(0).exit_comment != "Margin call");
+        }
+    }
+}
+
 void adverse_open_from_flat() {
     // R4: derived from the rule; the old value had no TradingView reading.
     // expectation corrected: 1024 -> 0, because the adverse open exceeds
@@ -264,6 +320,8 @@ int main() {
     rounding_only_at_fill();
     std::printf("R3: declined reversal\n");
     declined_reversal();
+    std::printf("T1 and T2: reversals sized at 99 percent of equity\n");
+    turns_at_99_percent();
     std::printf("R4: long opened from flat\n");
     adverse_open_from_flat();
 

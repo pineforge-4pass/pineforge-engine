@@ -15,10 +15,9 @@
 //      UNCONDITIONALLY at the arm. It never reads the prior value, so a
 //      placeholder and an absent arm materialize the same definition.
 //   2. An anchored request must be owned by WaitForApplied (InvalidOwner
-//      otherwise), so its authority is Wait until the arm;
-//      eligibility_facts() sets facts.waiting from that and the consumer's
-//      candidate scan skips a waiting request outright. The pre-arm arm_price
-//      is therefore unreachable by the matcher under EITHER visibility.
+//      otherwise), so its authority is Wait until the arm, and a request
+//      that waits has no order in the order machine yet. No price can meet
+//      its pre-arm arm_price, whichever of the two spellings it has.
 //
 // This unit proves both ends of that: the executed outcome of the two
 // spellings is identical, in batch AND on a stream. One thing separates them

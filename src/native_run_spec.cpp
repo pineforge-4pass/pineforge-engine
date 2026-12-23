@@ -2,9 +2,10 @@
 #include <pineforge/native_bar_views.hpp>
 #include <pineforge/market_driver.hpp>
 #include <pineforge/native_calendar.hpp>
-#include <pineforge/order_machine.hpp>
+#include <pineforge/order_rules.hpp>
 #include "native_feed_period.hpp"
 #include "native_price_grid.hpp"
+#include "native_run_spec_views.hpp"
 
 #include <cmath>
 #include <cstring>
@@ -108,13 +109,10 @@ bool valid_report_policy(NativeReportPolicy policy) noexcept {
 }
 
 bool valid_calculation_trigger(NativeCalculationTrigger trigger) noexcept {
-    switch (trigger) {
-    case NativeCalculationTrigger::BarClose:
-    case NativeCalculationTrigger::BarCloseAndFills:
-    case NativeCalculationTrigger::EveryModeledPoint:
-        return true;
-    }
-    return false;
+    constexpr std::uint32_t kKnown = native_calculation_events(NativeCalculationTrigger::EachFill
+        | NativeCalculationTrigger::EachStopWithFills | NativeCalculationTrigger::EachPoint
+        | NativeCalculationTrigger::EachPointBeforeClose);
+    return (native_calculation_events(trigger) & ~kKnown) == 0u;
 }
 
 bool valid_open_bar_view(NativeOpenBarView view) noexcept {
@@ -190,13 +188,17 @@ bool same_instrument_key(const std::string& instrument, const native_calendar::T
         && tf.count() == other_tf.count();
 }
 
+bool finite_prices(const Bar& bar) noexcept {
+    return std::isfinite(bar.open) && std::isfinite(bar.high) && std::isfinite(bar.low)
+        && std::isfinite(bar.close);
+}
+
 // An instrument bar carries finite prices and a volume that is finite and
 // nonnegative, or NaN: an instrument that publishes no volume (an index, a
 // yield) is data, not an invalid bar. Nothing requires a positive price or
 // the high/low to bracket the body: the kernel trades nothing on the feed.
 bool valid_instrument_bar(const Bar& bar) noexcept {
-    return std::isfinite(bar.open) && std::isfinite(bar.high) && std::isfinite(bar.low)
-        && std::isfinite(bar.close) && (std::isnan(bar.volume) || nonnegative(bar.volume));
+    return finite_prices(bar) && (std::isnan(bar.volume) || nonnegative(bar.volume));
 }
 
 // The installed instrument feeds, judged without a calendar: each key's
@@ -268,8 +270,8 @@ Result instrument_feed_shapes(const std::vector<NativeInstrumentFeed>& feeds,
 }
 
 // Everything a declared series can be judged on without a calendar: the
-// pairing with a detected input timeframe, the literal itself, the order of
-// the bars it supplies, and that the bars it is built from were declared.
+// pairing with a detected input timeframe, the literal itself, that its own
+// bars are finite and in order, and that the bars it is built from were declared.
 // `instrument_feeds` is null for a judgement that knows of none, which
 // refuses every InstrumentFeed series as SubscriptionWithoutInstrumentFeed.
 Result subscription_shapes(const std::vector<NativeTimeframeSubscription>& subscriptions,
@@ -283,8 +285,10 @@ Result subscription_shapes(const std::vector<NativeTimeframeSubscription>& subsc
             validate_string(subscription.tf, Field::SubscriptionTimeframe, true);
         if (!tf) return tf;
         const auto& bars = subscription.authoritative_bars;
-        for (std::size_t i = 1; i < bars.size(); ++i) {
-            if (bars[i].timestamp <= bars[i - 1].timestamp) {
+        for (std::size_t i = 0; i < bars.size(); ++i) {
+            if (!finite_prices(bars[i]))
+                return {Error::NotFinitePositive, Field::SubscriptionBars};
+            if (i > 0 && bars[i].timestamp <= bars[i - 1].timestamp) {
                 return {Error::UnorderedSubscriptionBars, Field::SubscriptionBars};
             }
         }
@@ -332,17 +336,20 @@ Result subscription_shapes(const std::vector<NativeTimeframeSubscription>& subsc
 }
 
 // The declared auxiliary feed, judged without a calendar: the detected
-// timeframe it must be finer than, its literal, and the bars themselves.
+// timeframe it must be finer than, its literal, and the bars themselves. The
+// run's tolerance can free the sign of their prices and let a volume be missing.
 Result auxiliary_feed_shapes(const std::optional<NativeAuxiliaryFeed>& feed,
-                             bool timeframe_undetected) noexcept {
+                             bool timeframe_undetected, NativeFeedTolerance tolerance) noexcept {
     if (!feed) return {};
     if (timeframe_undetected) {
         return {Error::AuxiliaryFeedWithoutTimeframe, Field::AuxiliaryFeedTimeframe};
     }
     const auto tf = validate_string(feed->tf, Field::AuxiliaryFeedTimeframe, true);
     if (!tf) return tf;
+    const auto valid = native_feed_accepts_signed_prices(tolerance)
+        ? native_signed_bar_structurally_valid : native_bar_structurally_valid;
     for (std::size_t i = 0; i < feed->bars.size(); ++i) {
-        if (!native_bar_structurally_valid(feed->bars[i])) {
+        if (!valid(feed->bars[i])) {
             return {Error::InvalidAuxiliaryFeedBar, Field::AuxiliaryFeedBars};
         }
         if (i > 0 && feed->bars[i].timestamp <= feed->bars[i - 1].timestamp) {
@@ -443,7 +450,8 @@ Result subscription_pairings(const std::vector<NativeTimeframeSubscription>& sub
                 const auto period = native_calendar::parse_timeframe(other.tf);
                 if (!period || internal::native_feed_period(*period) != key) continue;
                 for (const auto& bar : other.authoritative_bars) {
-                    if (!native_bar_structurally_valid(bar))
+                    // Nothing trades on these bars: the sign is free, and a volume can be missing.
+                    if (!native_signed_bar_structurally_valid(bar))
                         return {Error::NotFinitePositive, Field::SubscriptionBars};
                 }
                 supplied = true;
@@ -489,10 +497,13 @@ Result validate_margin(const NativeRunSpec& spec) noexcept {
     if (!nonnegative(margin.initial_long) || !nonnegative(margin.initial_short)) {
         return {Error::NotFinitePositive, Field::MarginInitial};
     }
-    if (margin.maintenance_long && !positive(*margin.maintenance_long)) {
-        return {Error::NotFinitePositive, Field::MarginMaintenance};
-    }
-    if (margin.maintenance_short && !positive(*margin.maintenance_short)) {
+    // Zero is the maintenance of a side without any margin. Beside an opening requirement
+    // a side that is never liquidated leaves it unset.
+    const auto usable = [](double initial, const std::optional<double>& maintenance) {
+        return !maintenance || positive(*maintenance) || (initial == 0.0 && *maintenance == 0.0);
+    };
+    if (!usable(margin.initial_long, margin.maintenance_long)
+        || !usable(margin.initial_short, margin.maintenance_short)) {
         return {Error::NotFinitePositive, Field::MarginMaintenance};
     }
     // A side that waives the opening requirement must state what it does
@@ -503,8 +514,8 @@ Result validate_margin(const NativeRunSpec& spec) noexcept {
         || (margin.initial_short == 0.0 && !margin.maintenance_short)) {
         return {Error::MarginSideUndeclared, Field::MarginInitial};
     }
-    if (!positive(margin.shortfall_multiple)) {
-        return {Error::NotFinitePositive, Field::MarginShortfallMultiple};
+    if (!positive(margin.margin_call_multiple)) {
+        return {Error::NotFinitePositive, Field::MarginCallMultiple};
     }
     return {};
 }
@@ -613,7 +624,7 @@ Result validate_values(const NativeRunSpec& spec, const NativeBarViews& views) n
         return {Error::UnknownPathOrder, Field::PathOrder};
     }
     if (spec.identity.run_number == 0) return {Error::ZeroRunNumber, Field::RunNumber};
-    if (!nonnegative(spec.initial_capital))
+    if (!(spec.allow_zero_capital ? nonnegative(spec.initial_capital) : positive(spec.initial_capital)))
         return {Error::NotFinitePositive, Field::InitialCapital};
     const struct { double value; Field field; } financial[] = {
         {spec.point_value, Field::PointValue},
@@ -691,8 +702,8 @@ Result validate_values(const NativeRunSpec& spec, const NativeBarViews& views) n
         return {Error::UnknownOpenBarView, Field::OpenBarView};
     if (!valid_event_retention(spec.event_retention))
         return {Error::UnknownEventRetention, Field::EventRetention};
-    if (const auto feed =
-            auxiliary_feed_shapes(spec.auxiliary_feed, spec.timeframe_undetected);
+    if (const auto feed = auxiliary_feed_shapes(spec.auxiliary_feed, spec.timeframe_undetected,
+                                                spec.legacy_tolerance);
         !feed) {
         return feed;
     }
@@ -788,7 +799,7 @@ NativeRunSpecValidation validate_run_spec_views(const NativeRunSpec& spec,
                     return {Error::InvalidIntrabarPath, active_field};
             }
             // Configure admits the complete batch contract, including monthly.
-            // The host must apply stream_compatibility separately at stream begin.
+            // A stream takes the same pairings.
             if (!fits_chart(*input))
                 return {Error::IncompatibleTimeframes, active_field};
             std::optional<native_calendar::Timeframe> auxiliary;
@@ -884,8 +895,50 @@ order_machine::Terms margin_terms(const NativeMarginModel& margin, order_machine
     // Absence here waives maintenance; an empty account term would inherit admission.
     base.maintenance_long = margin.maintenance_long.value_or(0.0);
     base.maintenance_short = margin.maintenance_short.value_or(0.0);
-    base.call_multiple = margin.shortfall_multiple;
+    base.call_multiple = margin.margin_call_multiple;
+    base.call_covers_cost = margin.margin_call_covers_cost;
     return base;
+}
+
+order_machine::Market market_rules(const NativeOrderRules& rules, order_machine::Market market,
+                                   bool smaller_bars) {
+    if (rules.zero_level_unseen) market.unseen = 0;
+    else market.unseen.reset();
+    market.limits_slip = !rules.limit_without_slippage;
+    market.limit_distance_at_opening = rules.limit_distance_at_opening;
+    market.limit_distance_behind_stop = rules.limit_distance_behind_stop;
+    if (smaller_bars && !rules.limit_distance_with_smaller_bars) market.through = 0;
+    market.limit_level_at_start = rules.limit_level_at_start;
+    market.trail_counts_call = rules.trail_counts_call;
+    market.zero_start_is_none = rules.zero_start_is_none;
+    market.trail_meets_at_best = rules.trail_meets_at_best;
+    return market;
+}
+
+order_machine::PriceSteps price_rules(const NativeOrderRules& rules, order_machine::PriceSteps prices) {
+    prices.wraps = rules.levels_wrap;
+    return prices;
+}
+
+order_machine::Terms money_rules(const NativeOrderRules& rules, order_machine::Terms terms) {
+    terms.free_side_opens = !rules.free_side_shut;
+    terms.looks_after_each_lot = rules.looks_after_each_lot;
+    terms.call_waits = rules.account_closes_wait;
+    terms.call_without_level = rules.margin_call_without_level;
+    terms.call_whole_unit = rules.margin_call_whole_unit;
+    return terms;
+}
+
+order_machine::Limits::Terms limit_rules(const NativeOrderRules& rules, order_machine::Limits::Terms terms) {
+    using Moment = order_machine::Limits::Moment;
+    if (terms.day_loss)
+        terms.day_loss->sum_above = rules.day_loss_needs_equity ? 0 : -std::numeric_limits<double>::infinity();
+    if (rules.risk_limits_stop_calls) terms.left_to_calls = 0;
+    else terms.left_to_calls.reset();
+    terms.day_loss_at = rules.day_loss_at_each_price ? Moment::Price : Moment::Point;
+    terms.drawdown_at = rules.drawdown_behind_closes ? Moment::Close : Moment::Point;
+    terms.days_end_with_open_lots = rules.loss_days_count_open;
+    return terms;
 }
 
 std::uint64_t native_margin_model_digest(const NativeMarginModel& margin) noexcept {
@@ -907,7 +960,16 @@ std::uint64_t native_margin_model_digest(const NativeMarginModel& margin) noexce
     d(margin.initial_short);
     o(margin.maintenance_long);
     o(margin.maintenance_short);
-    d(margin.shortfall_multiple);
+    d(margin.margin_call_multiple);
+    // Folded only where a host turned it off, so every other model keeps its digest.
+    if (!margin.margin_call_covers_cost) u(0);
+    // The same for the names of a call.
+    if (!margin.liquidation_label.empty() || !margin.liquidation_comment.empty()) {
+        u(margin.liquidation_label.size());
+        bytes(margin.liquidation_label.data(), margin.liquidation_label.size());
+        u(margin.liquidation_comment.size());
+        bytes(margin.liquidation_comment.data(), margin.liquidation_comment.size());
+    }
     return state;
 }
 
@@ -969,16 +1031,36 @@ NativeRunSpecValidation validate_native_instrument_feeds(
 }
 
 namespace {
+NativeRunSpecValidation judge_auxiliary_feed(
+        const std::optional<NativeAuxiliaryFeed>& auxiliary_feed,
+        const std::string& input_tf, bool timeframe_undetected,
+        NativeFeedTolerance tolerance) noexcept {
+    const auto shapes = auxiliary_feed_shapes(auxiliary_feed, timeframe_undetected, tolerance);
+    if (!shapes) return shapes;
+    if (!auxiliary_feed) return {};
+    try {
+        const auto input = native_calendar::parse_timeframe(input_tf);
+        if (!input) return {Error::InvalidTimeframe, Field::InputTimeframe};
+        std::optional<native_calendar::Timeframe> parsed;
+        return auxiliary_feed_pairing(*auxiliary_feed, *input, parsed);
+    } catch (const std::bad_alloc&) {
+        return {Error::AllocationFailure, Field::AuxiliaryFeedTimeframe};
+    } catch (...) {
+        return {Error::CalendarFailure, Field::AuxiliaryFeedTimeframe};
+    }
+}
+} // namespace
+
 NativeRunSpecValidation validate_subscription_views(
         const std::vector<NativeTimeframeSubscription>& subscriptions,
         const std::string& input_tf, bool timeframe_undetected,
         const std::optional<NativeAuxiliaryFeed>& auxiliary_feed,
         const std::vector<NativeInstrumentFeed>& instrument_feeds,
-        const NativeBarViews& views) noexcept {
+        const NativeBarViews& views, NativeFeedTolerance tolerance) noexcept {
     const auto instruments = native_bar_views_v1::validate_native_instrument_feeds(instrument_feeds, views);
     if (!instruments) return instruments;
-    const auto feed = validate_native_auxiliary_feed(auxiliary_feed, input_tf,
-                                                     timeframe_undetected);
+    const auto feed = judge_auxiliary_feed(auxiliary_feed, input_tf,
+                                           timeframe_undetected, tolerance);
     if (!feed) return feed;
     try {
         const auto shapes = subscription_shapes(subscriptions, timeframe_undetected,
@@ -1004,8 +1086,6 @@ NativeRunSpecValidation validate_subscription_views(
     }
 }
 
-} // namespace
-
 NativeRunSpecValidation validate_native_timeframe_subscriptions(
         const std::vector<NativeTimeframeSubscription>& subscriptions,
         const std::string& input_tf, bool timeframe_undetected,
@@ -1018,19 +1098,8 @@ NativeRunSpecValidation validate_native_timeframe_subscriptions(
 NativeRunSpecValidation validate_native_auxiliary_feed(
         const std::optional<NativeAuxiliaryFeed>& auxiliary_feed,
         const std::string& input_tf, bool timeframe_undetected) noexcept {
-    const auto shapes = auxiliary_feed_shapes(auxiliary_feed, timeframe_undetected);
-    if (!shapes) return shapes;
-    if (!auxiliary_feed) return {};
-    try {
-        const auto input = native_calendar::parse_timeframe(input_tf);
-        if (!input) return {Error::InvalidTimeframe, Field::InputTimeframe};
-        std::optional<native_calendar::Timeframe> parsed;
-        return auxiliary_feed_pairing(*auxiliary_feed, *input, parsed);
-    } catch (const std::bad_alloc&) {
-        return {Error::AllocationFailure, Field::AuxiliaryFeedTimeframe};
-    } catch (...) {
-        return {Error::CalendarFailure, Field::AuxiliaryFeedTimeframe};
-    }
+    return judge_auxiliary_feed(auxiliary_feed, input_tf, timeframe_undetected,
+                                NativeFeedTolerance::None);
 }
 
 std::uint64_t native_timeframe_subscriptions_digest(
@@ -1165,6 +1234,8 @@ NativeRunSpecValidation normalize_native_run_spec(
     if (!judged) return judged;
     if (spec.fee_value == 0.0) spec.fee_value = 0.0;
     if (spec.initial_capital == 0.0) spec.initial_capital = 0.0;
+    // The same events have the same number, also when their bits were joined by hand.
+    spec.calculation = spec.calculation | NativeCalculationTrigger::BarClose;
     return {};
 }
 

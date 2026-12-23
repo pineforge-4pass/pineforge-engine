@@ -2,7 +2,6 @@
 // bind_scratch member. The complete body must be compiled there on the lab;
 // no fail-before or passing execution is claimed by this edit-only lane.
 #include <pineforge/detail/disk_id_table.hpp>
-#include <pineforge/detail/disk_resident_id_table.hpp>
 #include <pineforge/detail/scratch_defaults.hpp>
 #include "standalone_tree_slab.hpp"
 
@@ -31,7 +30,7 @@ struct Record {
     std::array<std::uint64_t, 5> words{};
     bool operator==(const Record& other) const { return words == other.words; }
 };
-static_assert(sizeof(Record) == 40, "the real cohort fixed-record width");
+static_assert(sizeof(Record) == 40, "the record width the offsets below are worked out for");
 using Table = detail::DiskIdTable<Record>;
 
 Record value(std::uint64_t n) { return {{{n, n + 1, n + 2, n + 3, n + 4}}}; }
@@ -196,59 +195,6 @@ void one_excess_byte_count_tickets_binary_keys_and_rank() {
             "U=0 cannot spend a reserved null byte or publish an empty key");
 }
 
-struct Facts {
-    using Record = ::Record;
-    Record row{};
-    Record retired_record() const noexcept { return row; }
-    static Facts restore_record(const Record& record) { return {record}; }
-    bool spillable() const noexcept { return true; }
-};
-
-void resident_refusal_precedes_writeback_and_eviction() {
-    ScratchManifest manifest;
-    manifest.U = 2;
-    manifest.B_U = 2; // 1+96*2+2=195; only a and b together fit.
-    auto slab = std::make_shared<ScratchSlab>(manifest);
-    detail::DiskResidentIdTable<Facts> table;
-    table.set_directory("/dev/null/no-resident-fallback");
-    table.bind_scratch(slab, ScratchResource::cohort);
-    expose_zeroed_capacity(*slab);
-    {
-        const auto first = table.emplace("a", Facts{value(1)}).first;
-        first->second.row = value(9); // Deliberately dirty, not written back yet.
-        const auto nested = table.find("a");
-        require(&first->second == &nested->second, "nested lookup keeps shared-row pin identity");
-        table.spill();
-        require(table.resident_size() == 1, "a pinned row cannot be evicted");
-    }
-    const auto before = snapshot(*slab);
-    capacity_failure("cohort_ids_total", [&] { table.emplace("bb", Facts{value(2)}); });
-    require(snapshot(*slab) == before && table.size() == 1 && table.resident_size() == 1,
-            "emplace ticket precedes dirty writeback, eviction and all index changes");
-    require(table.find_resident("a")->second.row == value(9), "refusal retains the physical live row");
-    table.emplace("b", Facts{value(2)});
-    table.spill();
-    require(table.resident_size() == 0, "successful insertion retains ordinary spill policy");
-    require(table.find("a")->second.row == value(9), "spilled facts restore their latest record");
-    table.spill();
-    {
-        const auto a = table.find("a");
-        const auto b = table.find("b");
-        require(a != table.end() && b != table.end(), "pin both restored resident rows");
-        std::vector<std::string> newest, insertion;
-        for (const auto& row : table) newest.push_back(row.first);
-        for (const auto& id : table.resident_ids()) insertion.push_back(id);
-        require(newest == std::vector<std::string>({"b", "a"})
-                && insertion == std::vector<std::string>({"a", "b"}),
-                "resident walk is newest first, resident_ids is first insertion order");
-    }
-    table.spill();
-    std::vector<std::string> ids;
-    table.for_each_sorted_id([&](const auto& id) { ids.push_back(id); });
-    require(ids == std::vector<std::string>({"a", "b"}) && table.resident_size() == 0,
-            "every logical id, including spilled ids, walks without restoring rows");
-}
-
 void complete_borrowed_workset_is_one_read_only_ticket() {
     ScratchManifest manifest;
     manifest.U = 3;
@@ -281,162 +227,6 @@ void complete_borrowed_workset_is_one_read_only_ticket() {
             "workset deduplicates existing and repeated ids without extra rows or bytes");
 }
 
-// Red-first: the old header has neither work_counters() nor
-// resident_rows(). With only the observation seam backported, its eager
-// spill and linear resident lookup violate the operation bounds below.
-struct LiveFacts {
-    using Record = ::Record;
-    Record row{};
-    bool live = false;
-    Record retired_record() const noexcept { return row; }
-    static LiveFacts restore_record(const Record& record) { return {record, false}; }
-    bool spillable() const noexcept { return !live; }
-};
-using LiveTable = detail::DiskResidentIdTable<LiveFacts>;
-
-void resident_lookup_and_implicit_spill_work() {
-    LiveTable table;
-    constexpr std::size_t count = 2000;
-    for (std::size_t i = 0; i < count; ++i)
-        table.emplace(std::to_string(i), LiveFacts{value(i), true});
-    const auto before = table.work_counters();
-    for (std::size_t i = 0; i < count; ++i) {
-        const auto key = std::to_string(i);
-        if (i % 2 == 0) require(table.find(key) != table.end(), "find live row");
-        else require(!table.emplace(key, LiveFacts{}).second, "duplicate live row");
-        const auto probes = table.work_counters().find_resident_probes;
-        const auto row = table.find_resident(key);
-        require(row != table.end() && row->second.row == value(i), "resident identity");
-        require(table.work_counters().find_resident_probes - probes <= 32,
-                "resident lookup must not probe every row");
-    }
-    const auto after = table.work_counters();
-    require(after.rows_visited_by_spill - before.rows_visited_by_spill <= 8 * count,
-            "implicit spilling is amortised, not one resident scan per lookup");
-    require(after.find_resident_probes - before.find_resident_probes >= count,
-            "resident probe observation is active");
-    const auto visits = after.rows_visited_by_spill;
-    table.spill();
-    require(table.work_counters().rows_visited_by_spill - visits == count,
-            "explicit spill still visits every resident row");
-
-    // No disk open can succeed. Misses and hits on the resident directory
-    // must remain noexcept and must not try to read the index.
-    ScratchManifest manifest{};
-    manifest.U = 1;
-    manifest.B_U = 8;
-    auto slab = std::make_shared<ScratchSlab>(manifest);
-    LiveTable memory;
-    memory.set_directory("/dev/null/no-resident-lookup");
-    memory.bind_scratch(slab, ScratchResource::cohort);
-    memory.emplace("resident", LiveFacts{value(7), true});
-    // Corrupt the on-arena key length (Links begins at 1, key_size at +32).
-    // An index lookup now fails its extent read. Resident reads must still
-    // succeed; noexcept must not be implemented by swallowing that failure.
-    const auto invalid_length = slab->region(ScratchResource::cohort).logical_extent + 64;
-    slab->write_at(ScratchResource::cohort, 33, &invalid_length, sizeof invalid_length);
-    require(memory.find_resident("resident") != memory.end()
-            && memory.find_resident("absent") == memory.end(), "resident-only lookup");
-    LiveTable moved(std::move(memory));
-    require(moved.find_resident("resident") != moved.end()
-            && memory.find_resident("resident") == memory.end(), "moved resident directory");
-    memory = std::move(moved);
-    memory.clear();
-    require(memory.find_resident("resident") == memory.end(), "clear drops borrowed keys");
-}
-
-std::vector<std::string> live_keys(const LiveTable& table) {
-    std::vector<std::string> keys;
-    for (const auto& row : table.resident_rows())
-        if (!row.second.spillable()) keys.push_back(row.first);
-    return keys;
-}
-
-std::uint64_t resident_hash(const LiveTable& table) {
-    std::uint64_t hash = 1469598103934665603ULL;
-    const auto word = [&](std::uint64_t n) {
-        for (unsigned shift = 0; shift < 64; shift += 8)
-            hash = (hash ^ static_cast<unsigned char>(n >> shift)) * 1099511628211ULL;
-    };
-    word(table.size());
-    word(table.resident_size());
-    for (const auto& row : table.resident_rows()) {
-        word(row.first.size());
-        for (const unsigned char byte : row.first) word(byte);
-        for (const auto n : row.second.row.words) word(n);
-        word(row.second.live);
-    }
-    return hash;
-}
-
-void insertion_order_after_restore_and_spill_equivalence() {
-    LiveTable eager, deferred;
-    eager.fixture_implicit_spill_interval(1);
-    deferred.fixture_implicit_spill_interval(1000);
-    for (auto* table : {&eager, &deferred}) {
-        table->emplace("first", LiveFacts{value(1), true});
-        table->emplace("middle", LiveFacts{value(2), false});
-        table->emplace("last", LiveFacts{value(3), true});
-        table->spill();
-        table->find("middle")->second.live = true; // Restores the OLD offset.
-        std::vector<std::string> ids, rows;
-        for (const auto& id : table->resident_ids()) ids.push_back(id);
-        for (const auto& row : table->resident_rows()) rows.push_back(row.first);
-        require(ids == rows && rows == std::vector<std::string>({"first", "middle", "last"}),
-                "resident_rows preserves ascending offsets across restore");
-    }
-    for (std::size_t i = 0; i < 300; ++i) {
-        const auto key = "churn-" + std::to_string(i % 37);
-        for (auto* table : {&eager, &deferred}) {
-            auto found = table->find(key);
-            if (found == table->end())
-                found = table->emplace(key, LiveFacts{value(i), true}).first;
-            found->second.live = i % 3 != 0;
-            found->second.row = value(i + 11);
-            if (i % 5 == 0) table->find("middle")->second.live = false;
-            if (i % 7 == 0) table->find("middle")->second.live = true;
-        }
-        require(eager.size() == deferred.size() && live_keys(eager) == live_keys(deferred),
-                "deferred spill never loses or invents a live row");
-    }
-    LiveTable moved(std::move(eager));
-    for (auto& row : moved.resident_rows()) row.second.live = false;
-    moved.spill();
-    require(moved.resident_size() == 0 && eager.find_resident("first") == eager.end(),
-            "move preserves directory erase iterators and clears the source");
-    deferred = std::move(moved);
-    require(deferred.find("first")->second.row == value(1),
-            "move assignment over a nonempty table preserves retired records");
-    // Restoring an old middle offset DURING a walk must also have the same
-    // visibility as resident_ids' upper_bound re-seek, with nested spilling.
-    const auto nested_walk = [](bool direct) {
-        LiveTable table;
-        table.fixture_implicit_spill_interval(1);
-        table.emplace("first", LiveFacts{value(1), true});
-        table.emplace("middle", LiveFacts{value(2), false});
-        table.emplace("last", LiveFacts{value(3), true});
-        table.spill();
-        std::vector<std::string> keys;
-        if (direct) {
-            for (const auto& row : table.resident_rows()) {
-                keys.push_back(row.first);
-                if (row.first == "first") table.find("middle")->second.live = true;
-                table.find("absent"); // May erase other eligible rows, never the current node.
-            }
-        } else {
-            for (const auto& id : table.resident_ids()) {
-                keys.push_back(id);
-                if (id == "first") table.find("middle")->second.live = true;
-                table.find("absent");
-            }
-        }
-        return keys;
-    };
-    require(nested_walk(true) == nested_walk(false)
-            && nested_walk(true) == std::vector<std::string>({"first", "middle", "last"}),
-            "direct ascending iterator preserves nested restore/erase visiting order");
-}
-
 template<class F>
 void capacity_text(const char* resource, const std::string& expected, F&& operation) {
     bool caught = false;
@@ -450,69 +240,6 @@ void capacity_text(const char* resource, const std::string& expected, F&& operat
                 "capacity code and resource-only args stay unchanged");
     }
     require(caught, "capacity text must come from a real refusal");
-}
-
-void resident_cap_is_active_only_and_read_only() {
-    ScratchManifest manifest{};
-    manifest.U = 65536;
-    manifest.B_U = 4194304;
-    auto slab = std::make_shared<ScratchSlab>(manifest, 4096);
-    LiveTable table;
-    table.bind_scratch(slab, ScratchResource::cohort);
-    for (std::size_t i = 0; i < 5000; ++i) {
-        const auto key = "closed-" + std::to_string(i);
-        table.require_insert(key);
-        const auto placed = table.emplace(key, LiveFacts{value(i), true}).first;
-        placed->second.live = false;
-    }
-    table.spill();
-    require(table.size() == 5000 && table.resident_size() == 0,
-            "5000 promptly closed cohorts are admitted");
-    for (std::size_t i = 0; i < 4096; ++i)
-        table.emplace("live-" + std::to_string(i), LiveFacts{value(i), true});
-    // Keep a dirty, spillable row beside a full active population. A refused
-    // ticket must not first spill it and thereby change index bytes.
-    {
-        const auto closed = table.find("closed-0");
-        closed->second.row = value(9999);
-    }
-    expose_zeroed_capacity(*slab);
-    const auto before = snapshot(*slab);
-    const auto before_hash = resident_hash(table);
-    const auto keys = live_keys(table);
-    const auto logical = table.size();
-    const auto resident = table.resident_size();
-    const std::string text =
-        "more than 4,096 order ids active at once (placed and not yet closed or cancelled); "
-        "close or cancel orders sooner, or reuse ids";
-    capacity_text("cohort_orders_live", text, [&] { table.require_insert("one-too-many"); });
-    capacity_text("cohort_orders_live", text, [&] {
-        table.emplace("one-too-many", LiveFacts{value(5001), true});
-    });
-    const std::array<std::string, 3> workset{{"live-0", "closed-1", "closed-1"}};
-    capacity_text("cohort_orders_live", text, [&] {
-        table.require_inserts([&](auto&& visit) {
-            for (const auto& key : workset) visit(key);
-        });
-    });
-    require(snapshot(*slab) == before && live_keys(table) == keys
-            && resident_hash(table) == before_hash
-            && table.size() == logical && table.resident_size() == resident,
-            "resident refusal preserves dirty rows, logical state and every index byte");
-    // Loading a retired, still empty row consumes no active slot.
-    require(table.find("closed-2")->second.spillable(), "retired reads do not spend active slots");
-    const auto duplicate = table.emplace("closed-2", LiveFacts{value(123), true});
-    require(!duplicate.second && duplicate.first->second.spillable()
-            && duplicate.first->second.row == value(2), "duplicate ignores the incoming live value");
-    table.find_resident("live-0")->second.live = false;
-    table.require_insert("replacement");
-    table.emplace("replacement", LiveFacts{value(7000), true});
-    require(live_keys(table).size() == 4096, "closed row frees one active slot");
-
-    LiveTable unjailed;
-    for (std::size_t i = 0; i < 5000; ++i)
-        unjailed.emplace(std::to_string(i), LiveFacts{value(i), true});
-    require(unjailed.resident_size() == 5000, "ordinary disk profile has no resident cap");
 }
 
 void cohort_and_rank_refusal_text_uses_manifest() {
@@ -557,11 +284,7 @@ int main() {
     try {
         packed_rotations_lookup_updates_and_orders();
         one_excess_byte_count_tickets_binary_keys_and_rank();
-        resident_refusal_precedes_writeback_and_eviction();
         complete_borrowed_workset_is_one_read_only_ticket();
-        resident_lookup_and_implicit_spill_work();
-        insertion_order_after_restore_and_spill_equivalence();
-        resident_cap_is_active_only_and_read_only();
         cohort_and_rank_refusal_text_uses_manifest();
         std::puts("test_disk_id_table_ram: packed trees, orders and capacity tickets");
         return 0;

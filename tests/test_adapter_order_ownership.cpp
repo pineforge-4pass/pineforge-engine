@@ -23,7 +23,7 @@ constexpr bool ranks_ids<T, std::void_t<decltype(std::declval<const T&>().global
     std::declval<const std::vector<source::SourceId>&>()))>> = true;
 
 // Read demangled definitions from the single production object. References,
-// nested lambdas and similar names such as projected_pending_at do not count.
+// nested lambdas and longer names do not count.
 std::set<std::string> adapter_methods() {
     constexpr std::string_view prefix = " pineforge::source::PineExecutionAdapter::";
     std::set<std::string> methods;

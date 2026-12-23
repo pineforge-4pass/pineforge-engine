@@ -1,8 +1,12 @@
-// One script-bar sample: the account after the last lot, or the close if none.
+// One point per script bar. A script's is the account after the last lot, or
+// the close if none. A program's is the account at the close, where an entry's
+// charge still waits for its own close.
 #include "metrics_streaming_stop_fixture.hpp"
 #include "report_modes_fix_fixture.hpp"
 #include <pineforge/report_sink_writer.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
+#include <algorithm>
+#include <cmath>
 #include <type_traits>
 
 namespace {
@@ -114,13 +118,14 @@ void check_curve(const ReportC& report, const Curve& expected) {
     for (std::size_t i = 0; i < expected.size(); ++i) {
         const auto& got = report.equity_curve[i];
         require(got.time_ms == expected[i].time_ms, "script bar open");
-        require(got.equity == expected[i].equity, "equity after the last lot");
-        require(got.open_profit == expected[i].open_profit, "gross profit at the last price");
+        require(got.equity == expected[i].equity, "equity of the point");
+        require(got.open_profit == expected[i].open_profit, "gross profit of the point");
     }
 }
 
-void both(Orders orders, const Bars& bars, const Curve& expected, double realized,
-          double open, bool aggregate = false) {
+// `realized` is the script's balance, less the charge of an entry still open.
+void both(Orders orders, const Bars& bars, const Curve& last_lot, const Curve& closes,
+          double realized, double open, bool aggregate = false) {
     Script script(orders);
     Native native(orders, aggregate ? &bars : nullptr);
     const auto n = static_cast<int>(bars.size());
@@ -135,11 +140,16 @@ void both(Orders orders, const Bars& bars, const Curve& expected, double realize
     for (BacktestEngine* host : {static_cast<BacktestEngine*>(&script),
                                  static_cast<BacktestEngine*>(&native)}) {
         require(host->last_error().empty(), "run");
+        const bool program = host == &native;
         Report report;
         host->fill_report(&report.value);
-        check_curve(report.value, expected);
+        check_curve(report.value, program ? closes : last_lot);
         const auto& e = report.value.metrics.equity;
-        require(report.value.net_profit == realized && e.open_pl == open, "end account");
+        // expectation corrected: a program's net profit counts the end row, its
+        // open profit less the exit's charge, because that row counts like a
+        // closed trade.
+        const double net = program ? realized + open - orders.fee : realized;
+        require(report.value.net_profit == net && e.open_pl == open, "end account");
         if (orders.recalculate)
             require(script.calls > n && native.calls > n, "fill calculations");
         if (orders.slipped || orders.fee) {
@@ -148,15 +158,20 @@ void both(Orders orders, const Bars& bars, const Curve& expected, double realize
             require(row.open_at_end && row.entry_price == (orders.slipped ? 103 : 95)
                     && row.exit_price == 101 && row.pnl == open - 2 * orders.fee,
                     "terminal row uses the unslipped close and both charges");
-            const double ending = orders.slipped ? 998 : 1005;
+            // The account at the close: 1000 + 6, less the charge a script has paid.
+            const double ending = orders.slipped ? 998 : program ? 1006 : 1005;
             const double annual = (ending / 1000 - 1) * (365.25 * 1440) * 100;
             require(std::abs(e.cagr - annual) < 1e-8, "closing equity");
-            if (orders.fee)
+            // The program's closes are 1000 and 1006: nothing drops.
+            if (orders.fee && program)
+                require(e.max_equity_drawdown == 0 && std::isnan(e.calmar),
+                        "no drop at the closes");
+            else if (orders.fee)
                 require(e.max_equity_drawdown_pct > 0
                         && std::abs(e.calmar - e.cagr / e.max_equity_drawdown_pct) < 1e-8,
                         "Calmar uses the closing account");
             // Each native run needs a fresh number under the same session key.
-            if (host == &native) native.configure_run(2);
+            if (program) native.configure_run(2);
             host->run(&seed, 1, "1", "1");
             Report reused;
             host->fill_report(&reused.value);
@@ -238,7 +253,12 @@ void shapes() {
     using namespace metrics;
     constexpr auto feb = start + 31 * fixture::day, mar = start + 60 * fixture::day;
     const Bar bars[]{seed, {100, 200, 94, 195, 1, feb}, {85, 85, 85, 85, 1, mar}};
-    const Curve points{flat, {feb, 1000, 0}, {mar, 990, -10}};
+    // One unit bought at 95. The script samples the fill, the program the
+    // close at 195.
+    constexpr bool program = std::is_same_v<Host, Native>;
+    const pf_equity_point_t middle = program ? pf_equity_point_t{feb, 1100, 100}
+                                             : pf_equity_point_t{feb, 1000, 0};
+    const Curve points{flat, middle, {mar, 990, -10}};
     Host full(Orders{}), summary(Orders{}), stream(Orders{});
     require(summary.set_equity_report_mode(ReportMode::SUMMARY_ONLY) == 0, "summary mode");
     prepare_stream(stream, points);
@@ -265,12 +285,16 @@ void shapes() {
     require(stream.metrics_extent_receipt_v1(&receipt) == MetricsStreamingStatusV1::Ok
             && receipt.route == MetricsRatioRouteV1::Streaming, "streamed ratios");
     const auto& e = reference.value.metrics.equity;
-    // Returns 0 and -1%; sample deviation sqrt(2)*0.005. Both are below rf.
-    const auto check = [](double sharpe, double sortino, double frequency) {
+    // The script's returns are 0 and -1%, the program's 10% and -10%.
+    const double first_return = program ? .1 : 0, second_return = program ? -.1 : -.01;
+    const auto check = [&](double sharpe, double sortino, double frequency) {
         const double rf = .02 / frequency;
-        const double excess = (-.005 - rf) * std::sqrt(frequency);
-        const double down = std::sqrt((rf * rf + (.01 + rf) * (.01 + rf)) / 2);
-        require(std::abs(sharpe - excess / std::sqrt(.00005)) < 1e-10, "Sharpe");
+        const double excess = ((first_return + second_return) / 2 - rf) * std::sqrt(frequency);
+        const double spread = std::abs(first_return - second_return) / std::sqrt(2.0);
+        const double one = std::min(first_return - rf, 0.0);
+        const double two = std::min(second_return - rf, 0.0);
+        const double down = std::sqrt((one * one + two * two) / 2);
+        require(std::abs(sharpe - excess / spread) < 1e-10, "Sharpe");
         require(std::abs(sortino - excess / down) < 1e-10, "Sortino");
     };
     check(e.sharpe_monthly, e.sortino_monthly, 12);
@@ -285,26 +309,33 @@ void shapes() {
 int main() {
     const auto t = start + minute;
     const Bars bars{seed, crossing};
+    // In each row the first curve is the script's and the second the program's.
+    // expectation corrected: the program's points move from the last lot to
+    // the bar's close, because that is where a program's account is measured.
     // Flat after the sale: both valuations give 1000 + (105 - 95).
-    both({1, 1}, bars, {flat, {t, 1010, 0}}, 10, 0);
-    // Entry, then no fill: 1006/6 becomes 1000/0; 1008/8 stays at the close.
+    both({1, 1}, bars, {flat, {t, 1010, 0}}, {flat, {t, 1010, 0}}, 10, 0);
+    // Entry at 95, then no fill: 1000/0 at the fill and 1006/6 at the close,
+    // 1008/8 at the next close on both hosts.
     both({}, {seed, crossing, {101, 104, 100, 103, 1, t + minute}},
-         {flat, {t, 1000, 0}, {t + minute, 1008, 8}}, 0, 8);
-    // One sold and one left: 1016/6 becomes 1020/10.
-    both({2, 1}, bars, {flat, {t, 1020, 10}}, 10, 6);
-    // Turn short at 105: 1014/4 becomes 1010/0.
-    both({1, 2}, bars, {flat, {t, 1010, 0}}, 10, 4);
-    // Slipped last-bar entry at 103: 998/-2 becomes 1000/0.
-    both({1, 0, true}, bars, {flat, {t, 1000, 0}}, 0, -2);
-    // Fill recalculation still gives just the entry sample: 1006/6 becomes 1000/0.
-    both({1, 0, false, true}, bars, {flat, {t, 1000, 0}}, 0, 6);
-    // Buy on piece one, sell on piece two, no fill on three: 1021/11 becomes 1020/10.
+         {flat, {t, 1000, 0}, {t + minute, 1008, 8}},
+         {flat, {t, 1006, 6}, {t + minute, 1008, 8}}, 0, 8);
+    // One sold and one left: 1020/10 at the fill and 1016/6 at the close.
+    both({2, 1}, bars, {flat, {t, 1020, 10}}, {flat, {t, 1016, 6}}, 10, 6);
+    // Turn short at 105: 1010/0 at the fill and 1014/4 at the close.
+    both({1, 2}, bars, {flat, {t, 1010, 0}}, {flat, {t, 1014, 4}}, 10, 4);
+    // Slipped last-bar entry at 103: 1000/0 at the fill and 998/-2 at the close.
+    both({1, 0, true}, bars, {flat, {t, 1000, 0}}, {flat, {t, 998, -2}}, 0, -2);
+    // A fill recalculation adds no point.
+    both({1, 0, false, true}, bars, {flat, {t, 1000, 0}}, {flat, {t, 1006, 6}}, 0, 6);
+    // Buy on piece one, sell on piece two, no fill on three: 1020/10 at the
+    // sale and 1021/11 at the close.
     both({2, 1}, {seed, {100, 100, 100, 100, 1, t}, {100, 100, 100, 100, 1, t + minute},
                   {100, 101, 85, 99, 1, t + 2 * minute}, {99, 110, 99, 108, 1, t + 3 * minute},
                   {108, 109, 104, 106, 1, t + 4 * minute}},
-         {flat, {t + 2 * minute, 1020, 10}}, 10, 11, true);
+         {flat, {t + 2 * minute, 1020, 10}}, {flat, {t + 2 * minute, 1021, 11}}, 10, 11, true);
     shapes<Script>();
     shapes<Native>();
-    // Final entry with a fee: 1005/6 becomes 999/0; the quoted row still earns 4.
-    both({1, 0, false, false, 1}, bars, {flat, {t, 999, 0}}, -1, 6);
+    // Final entry with a fee: the script has paid it, the program books it with
+    // the close. The quoted row earns 4 on both hosts.
+    both({1, 0, false, false, 1}, bars, {flat, {t, 999, 0}}, {flat, {t, 1006, 6}}, -1, 6);
 }

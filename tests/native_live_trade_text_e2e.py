@@ -159,7 +159,8 @@ def main():
 
     # A module without the engine layout export (an older build) runs without the option and is
     # refused at load with it. The old module is a copy of the real one in which the export's name
-    # is changed by one letter (same length, so the dynamic symbol table stays valid).
+    # is changed by one letter (same length, so the dynamic symbol table stays valid). It cannot
+    # report how far a price has to go past a limit, so the command names that number.
     export = b"strategy_stream_engine_layout_version"
     module = Path(library).read_bytes()
     assert module.count(export) >= 1
@@ -171,7 +172,7 @@ def main():
         old[old.index("--strategy") + 1] = str(old_module)
         return old
 
-    checked(old_command("old-plain.sqlite3"))
+    checked(old_command("old-plain.sqlite3", "--override", "backtest_fill_limits_assumption=0"))
     rejected(old_command("old-text.sqlite3", "--trade-text", str(root / "old-texts.jsonl")),
              b"trade-text requires the current engine layout; rebuild strategy")
     assert not (root / "old-texts.jsonl").exists()

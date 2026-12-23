@@ -62,7 +62,7 @@ int main() {
     if (!allocation_failure(live, NativeFailureOperation::Begin, start)
         || live.last_error() != batch.last_error()) return 3;
 
-    // A failed first lookup leaves the clock key uninitialized for the next caller.
+    // On a cold host the first request for memory is the text of the call's refusal.
     const TradeTick tick{60001, 1, 100, 1};
     const auto input = NativeFailureOperation::Input;
     const auto stream = NativeFailureOperation::Stream;

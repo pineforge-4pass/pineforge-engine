@@ -1,7 +1,7 @@
 # Tail and curve read windows
 
 The internal C++ constructors accept per-instance payload capacities. Ordinary
-callers keep the existing payload defaults: 64 KiB for position-tail pages,
+callers keep the existing payload defaults:
 64 successor-root rows, 64 group-effect receipt rows, 16 long-chain index
 rows, and 2,730 complete 24-byte curve points. These read caches use
 `detail::ReadThroughCache`, with direct mapping and a read-only backing port.
@@ -15,16 +15,10 @@ counts, curve points, or report mode. `strategy_set_cache_policy_v1` and
 admitted run. The payload/row constructor overloads remain available for
 standalone C++ owners.
 
-`PositionTailSpill` streams both its 30-byte backwards footers and
-arbitrary-length entry identifiers across pages of at most 4,096 bytes.
-Allowances below one page select that smaller geometry; larger allowances
-keep complete 4,096-byte pages. Its fixed transfer buffer is 4,096 bytes.
-The final page reads only its existing prefix. Zero and optional-allocation
-failure read backing through the shared cache's bypass path. Append and
-clear invalidate tags before I/O. The footer codec and newest-first
-traversal order are unchanged. The typed `CacheCapacity` overload uses fixed
-4,096-byte pages; its default is 16 complete shared lines, preserving the
-64 KiB payload. The host never converts that allowance using 64 KiB geometry.
+The adapter used to write the closed rows of an open position to a second
+file. Version 2.0.0 removed it. The cache policy still reserves
+`position_tail_pages` with its 64 KiB payload default; the adapter allocates
+no pages for it.
 
 `WorkingRequestCore` accepts `TailWindowConfig` at construction. The existing
 one-argument constructor keeps the original policy. Move and reset preserve
@@ -71,12 +65,11 @@ The curve writer's 2,730-point pending batch remains mandatory authoritative
 write workspace. Its failed-flush retry and suffix-replacement contracts
 remain independent of the read-cache allowance.
 
-For position, curve and native read caches with page size P and payload
+For curve and native read caches with page size P and payload
 allowance C, optional shared-cache storage is
 `floor(C/P) * ReadThroughCache::line_bytes(P)`. The line charge includes all
 payload, keys, pins and replacement metadata. Fixed owner control and
-transfer/commit workspace are additional. The position reader defaults to
-16 lines of 4,096 bytes; the curve reader defaults to 2,730 lines of 24
+commit workspace are additional. The curve reader defaults to 2,730 lines of 24
 bytes, with one metadata charge per point. `cache_control_bytes()` reports
 `sizeof(ScratchCurveWindow) + sizeof(State)`, including the fixed 65,520-byte
 block workspace. Shared-cache statistics charge the optional line tags and
@@ -92,12 +85,12 @@ charge; the fixed pending batches are separate transaction workspace. They
 must be added when accounting for the complete store.
 
 Physical read observations are taken at `ExtFile::read`, successor-root
-file/slab reads, the position-tail file facade, and `read_scratch_points`.
+file/slab reads, and `read_scratch_points`.
 Raw-descriptor curve reads count actual `pread` attempts.
 Cache hit/miss counts and logical charged-I/O counts cannot establish that a
 cold read reached backing.
 Separate read-only cache statistics expose allocated payload and metadata;
-focused position/curve tests compare these bytes with global allocation
+focused curve tests compare these bytes with global allocation
 hooks. These observations do not establish whole-engine memory flatness.
 File/arena provider allocations and explicit output projections remain part
 of the supervisor's complete allocation census.

@@ -177,7 +177,7 @@ public:
     }
 
 private:
-    void close_all(const char* comment) { strategy_close("", comment, kNaN, kNaN, false); }
+    void close_all(const char* comment) { strategy_close_all(comment); }
     // qOf(money): math.floor(money / close * 10000) / 10000
     double q_of(double money) const {
         return std::floor(money / current_bar_.close * 10000.0) / 10000.0;

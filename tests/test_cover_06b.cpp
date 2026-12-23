@@ -354,7 +354,7 @@ NativeRunSpec settings(double maintenance, bool fourfold = false) {
     NativeMarginModel model;
     model.initial_long = model.initial_short = .5;
     model.maintenance_long = model.maintenance_short = maintenance;
-    if (fourfold) model.shortfall_multiple = 4;
+    if (fourfold) model.margin_call_multiple = 4;
     spec.margin = model;
     return spec;
 }
@@ -370,7 +370,7 @@ struct Observer final : Host {
     void on_native_bar_open(const Bar&, const NativeDecisionContext&) override {
         levels.push_back(native_liquidation_price());
     }
-    void on_margin_call(const orders::MarginCallEvent& event) override {
+    void on_native_margin_call(const orders::MarginCallEvent& event) override {
         notices.push_back(event);
     }
     orders::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
@@ -429,9 +429,9 @@ void fees() {
     require_equal("sales", rows.size(), 1U);
     near(rows.front().resolved_price, 95);
     require_equal("notices", host.notices.size(), 1U);
-    // expectation corrected: 890 - .5 * sold -> 890, because the notice holds the equity at the
-    // look that found the call, before the sale and its fee.
-    near(host.notices.front().equity, 890);
+    // expectation corrected: 890 -> 890 - .5 * sold, because the notice holds the equity behind
+    // the sale, its fee taken off (native_order.hpp, MarginCallEvent).
+    near(host.notices.front().equity, 890 - .5 * rows.front().closed_units);
 }
 
 void quiet_level() {
@@ -459,16 +459,23 @@ void repriced_sale() {
     drive(changed, spec);
     const auto repriced = liquidations(changed);
     require_equal("repriced sales", repriced.size(), 1U);
-    // expectation corrected: 94.95 -> 95, because the host's execution terms are no longer asked for a
-    // margin call: the call's fill keeps the control's price (the run's own slippage still applies).
-    near(repriced.front().resolved_price, 95);
-    near(repriced.front().closed_units, sales.front().closed_units);
+    // The host is asked for the terms of a call like for every order, as in 1.16.0.
+    // Source: include/pineforge/native_host.hpp: "consulted at every matching candidate".
+    // expectation corrected: 95 -> 94.95, because the host moves the call's price by five ticks.
+    near(repriced.front().resolved_price, 94.95);
+    // expectation corrected: 4 * 50 / 47.5, the control's -> 4 * 50 / (47.5 - .05), because a call
+    // also sells for what the host's own price loses.
+    // Source: docs/pages/native-engine.md: "A call also covers what it costs itself".
+    near(sales.front().closed_units, 4.21052631);
+    near(repriced.front().closed_units, 4.21496311);
 }
 
 void full_requirement() {
     Observer host;
     drive(host, settings(1));
-    require_equal("sale before level observation", !liquidations(host).empty(), true);
+    // Source: docs/pages/native-engine.md: "A long with a maintenance of 1 is never called."
+    // expectation corrected: a sale -> none, because no price restores such a position.
+    require_equal("no sale without a level", liquidations(host).empty(), true);
     CHECK(!host.native_liquidation_price());
 }
 }  // namespace margin_cases
@@ -715,7 +722,7 @@ int main() {
     test("passive margin report", margin_cases::passive_report);
     test("marked equity after opening fees", margin_cases::fees);
     test("level from marked equity", margin_cases::quiet_level);
-    test("price changes after sizing", margin_cases::repriced_sale);
+    test("price of the host counts in the size", margin_cases::repriced_sale);
     test("full maintenance at the low", margin_cases::full_requirement);
     const Reversal rows[] = {
         {"held sell", Path::Held, false, 100, 18, 16, 20, 0},

@@ -135,7 +135,7 @@ def run(case, runner, module, work):
         return
 
     options += ["--overrides", HUGE_FEE]
-    options += {"report": [], "replay": ["--report-replay"], "metrics": ["--metrics-only=legacy"]}[case]
+    options += {"report": [], "replay": ["--report-replay"], "metrics": ["--metrics-only"]}[case]
     program, script = (invoke([*host, *options], 0)
                        for host in ([runner], [sys.executable, "-B", RUN_JSON]))
     for key in ("summary", "trades", "metrics", "equity_curve", "replay"):

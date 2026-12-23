@@ -19,7 +19,7 @@ namespace pineforge {
 
 double BacktestEngine::calculation_mark(double chart_price) const {
     // A fill reply publishes its own point while the chart retains its close.
-    const double price = NativeExecutionConsumer::bound(*this).calculation_price(chart_price);
+    const double price = NativeExecutionConsumer::Unmoved(*this).calculation_price(chart_price);
     return position_mark(price);
 }
 
@@ -123,18 +123,22 @@ ClosedLotExcursion open_percentages(const PyramidEntry* lot) {
 } // namespace
 
 double BacktestEngine::open_trade_max_drawdown(int idx) const {
+    NativeExecutionConsumer::note_question(*this);
     return open_amounts(open_trade_lot(idx), syminfo_.pointvalue, active_account_currency_fx()).adverse;
 }
 
 double BacktestEngine::open_trade_max_drawdown_percent(int idx) const {
+    NativeExecutionConsumer::note_question(*this);
     return open_percentages(open_trade_lot(idx)).adverse;
 }
 
 double BacktestEngine::open_trade_max_runup(int idx) const {
+    NativeExecutionConsumer::note_question(*this);
     return open_amounts(open_trade_lot(idx), syminfo_.pointvalue, active_account_currency_fx()).favorable;
 }
 
 double BacktestEngine::open_trade_max_runup_percent(int idx) const {
+    NativeExecutionConsumer::note_question(*this);
     return open_percentages(open_trade_lot(idx)).favorable;
 }
 

@@ -76,7 +76,7 @@ bool entry_one_tick_over_budget() {
     constexpr double tick = 0x1p-25;
     const Market market{1, tick, tick};
     Account account(market, {100});
-    pine::orders::Desk book(market, [](const auto&, auto, auto) { return std::size_t{0}; }, &account);
+    pine::orders::Desk book(market, &account);
     book.jump(100);
     book.start();
     const auto result = book.entry({"buy", "buy"}, Side::Buy, 1, 1).at(0);
@@ -131,26 +131,25 @@ bool fractional_shortfall() {
 }
 
 double size(const Settings& settings, double price, double equity) {
-    return pine::orders::own_units(settings, {price, equity, 1, true}, Side::Buy, {},
-                                   pine::orders::none);
+    return pine::orders::order_size(settings, {price, equity}, Side::Buy, {},
+                                    pine::orders::none, "strategy.entry").units;
 }
 
-// Derived, not measured: take the percentage of equity before dividing by 100.
+// Recorded on TradingView: divide the percent by 100 first, then take that share of the equity.
 bool percent_budget() {
     Settings settings{1, 1, 1};
     settings.declare_size(SizeKind::PercentOfEquity, 29);
-    // Multiplying first puts the budget exactly on the half.
-    bool ok = check("percent budget", size(settings, 1, 7'000'000'050), 2'030'000'015);
+    // expectation corrected: 2'030'000'015 -> 2'030'000'014, because 29 / 100 lies just below
+    // 0.29 in doubles and the budget just below the half. Multiplying first puts it on the half.
+    bool ok = check("percent budget", size(settings, 1, 7'000'000'050), 2'030'000'014);
 
     // A percentage of nonpositive equity buys zero units before any fee.
     const auto quote = [&] {
         return pine::orders::money_quotient(settings, 4, -4, 1,
             [](double money, pineforge::order_action::UnitCost cost) { return cost.units(money); });
     };
-    settings.declare_size(SizeKind::PercentOfEquity, 150, Terms::PerOrder, 2, 100);
-    ok &= check("limited share of negative equity", quote(), 0);
     settings.declare_size(SizeKind::PercentOfEquity, 150, Terms::PerOrder, 2);
-    ok &= check("full share of negative equity", quote(), 0);
+    ok &= check("share of negative equity", quote(), 0);
     ok &= check("less than one step", pine::orders::cut_units(quote(), 4), 0);
     return ok;
 }
@@ -189,9 +188,8 @@ bool negative_price_error(const std::runtime_error& error) {
 bool straight_line_price() {
     Settings settings{1, 1, 1};
     settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerUnit, 1e307);
-    const pine::orders::Moment moment{1, 1e307, 1, true};
     const auto sell = [&](double qty) {
-        return pine::orders::own_units(settings, moment, Side::Sell, {}, qty);
+        return pine::orders::order_size(settings, {1, 1e307}, Side::Sell, {}, qty, "strategy.entry").units;
     };
     settings.slippage = 1;
     bool ok = check("zero price before fee", sell(pine::orders::none), 0);
@@ -226,12 +224,12 @@ namespace orders = pine::orders;
 
 // The template needs one signature before it can share a table with entry.
 Outcome::Why plain_order(orders::Desk& book, const Settings& settings, const orders::Moment& at,
-                         const orders::OrderCall& call, double margin) {
-    return orders::order(book, settings, at, call, margin);
+                         const orders::OrderCall& call) {
+    return orders::order(book, settings, at, call);
 }
 
 orders::Desk desk(double step, Money* money = nullptr) {
-    return orders::Desk({step, 1}, [](const auto&, auto, auto) { return std::size_t{0}; }, money);
+    return orders::Desk({step, 1}, money);
 }
 
 // Derived from rule 18c; no TradingView reading of these numbers
@@ -280,8 +278,8 @@ bool percent_at_deficit(Submit submit, const Settings& settings, const Terms& te
     book.start();
     const char* name = submit == orders::entry ? "strategy.entry" : "strategy.order";
     try {
-        const auto why = submit(book, settings, {price, account.equity(price), 1, true},
-                                {"percent", Side::Buy}, terms.long_margin);
+        const auto why = submit(book, settings, {price, account.equity(price)},
+                                {"percent", Side::Buy});
         if (!stops)
             return check(name, why == Outcome::Why::NoUnits && book.orders().empty(), true);
     } catch (const std::runtime_error& error) {
@@ -318,14 +316,12 @@ bool quantity_at_call() {
         const char* name = submit == orders::entry ? "strategy.entry" : "strategy.order";
         const auto submit_size = [&](const Settings& settings, double price, double equity,
                                      double qty, double expected_steps) {
-            const Terms terms{equity, 1, 0, 0};
-            Account account({settings.step, 1}, terms);
+            Account account({settings.step, 1}, {equity, 1, 0, 0});
             auto book = desk(settings.step, &account);
             book.jump(price);
             book.start();
             try {
-                submit(book, settings, {price, equity, 1, true},
-                       {"in", Side::Buy, qty}, terms.long_margin);
+                submit(book, settings, {price, equity}, {"in", Side::Buy, qty});
             } catch (const std::runtime_error& error) {
                 if (price < 0)
                     return check(name, negative_price_error(error) && book.orders().empty(), true);
@@ -368,18 +364,48 @@ bool quantity_at_call() {
         ok &= compare(1, 1'000'000'000'001.4, 1, orders::none, orders::none);
         ok &= compare(1, 10, 1, 1'000'000'000'000.4, 1'000'000'000'000);
         ok &= compare(1, 10, 1, 1'000'000'000'001.4, orders::none);
-        // Recorded on TradingView: 1e20 units stop the script. An order of 1e100 to
-        // 1e307 units is dropped and the script runs on. Where between 1e20 and 1e100
-        // the answer changes isn't recorded, so every size below 1e100 stops.
-        ok &= compare(1, 10, 1, 1e20, orders::none);
-        ok &= compare(1, 10, 1, 9e99, orders::none);
-        ok &= compare(1, 10, 1, 1e100, 0);
-        ok &= compare(1, 10, 1, 1e307, 0);
-        ok &= compare(1, 1e20, 1, orders::none, orders::none);
-        ok &= compare(1, 1e100, 1, orders::none, 0);
+        // Recorded on TradingView: 2^64 whole units stop the script. A whole size is its own
+        // count, so nothing comes back. Derived: every larger one stops the script too.
+        // expectation corrected: nothing placed -> a stop for 9e99, 1e100 and 1e307 units and
+        // for 1e100 in cash, because the recorded sizes of nothing stand on steps finer than 1.
+        for (const double units : {1e20, 0x1p64, 1e63, 1e64, 9e99, 1e100, 1e307})
+            ok &= compare(1, 10, 1, units, orders::none);
+        for (const double cash : {1e20, 1e100})
+            ok &= compare(1, cash, 1, orders::none, orders::none);
+        // Recorded on TradingView: on steps of 0.0001 every power of ten from 1e60 to 1e100
+        // is a size of nothing. The count of 1e59 comes back as -2^63 and stops the script.
+        ok &= compare(0.0001, 10, 1, 1e59, orders::none);
+        for (int power = 60; power <= 100; ++power)
+            ok &= compare(0.0001, 10, 1, std::stod("1e" + std::to_string(power)), 0);
+        // Recorded on TradingView: on steps of 0.00001 1e100 to 1e307 units are nothing too.
+        for (const double units : {1e100, 1e307}) ok &= compare(0.00001, 10, 1, units, 0);
+        // Derived: so is a size that cash comes to.
+        ok &= compare(0.0001, 1e100, 1, orders::none, 0);
+        // Recorded on TradingView: what comes back is the order. These counts are 1, 2 and 3
+        // times 2^64 and a rest, and the rest is placed.
+        ok &= compare(0.0001, 10, 1, 1'844'674'407'370'956.75, 16'384);
+        ok &= compare(0.0001, 10, 1, 1'844'674'407'370'957.5, 23'384);
+        ok &= compare(0.0001, 10, 1, 1'844'674'407'370'958.25, 30'384);
+        ok &= compare(0.0001, 10, 1, 3'689'348'814'741'915.5, 51'768);
+        ok &= compare(0.0001, 10, 1, 5'534'023'222'112'870., 45'152);
+        // Recorded on TradingView: a count that comes back below zero stops the script.
+        ok &= compare(0.0001, 10, 1, 1'844'674'407'370'950., orders::none);
+        // Recorded on TradingView: a size is held against the limit as its count times the
+        // step, in doubles. The limit itself is placed on steps of 1, 0.001 and 0.0001. On
+        // 0.00001 it comes to a hair more and stops the script.
+        ok &= compare(1, 10, 1, 1e12, 1e12);
+        ok &= compare(0.001, 10, 1, 1e12, 1e15);
+        ok &= compare(0.0001, 10, 1, 1e12, 1e16);
+        ok &= compare(0.00001, 10, 1, 1e12, orders::none);
+        // Recorded on TradingView: on 0.0001 one step above the limit comes to the limit and
+        // is placed, two steps above stop the script. A count next to 1e16 reads 1e16 here.
+        ok &= compare(0.0001, 10, 1, 999'999'999'999.9998, 9'999'999'999'999'998.);
+        ok &= compare(0.0001, 10, 1, 999'999'999'999.9999, 1e16);
+        ok &= compare(0.0001, 10, 1, 1'000'000'000'000.0001, 1e16);
+        ok &= compare(0.0001, 10, 1, 1'000'000'000'000.0002, orders::none);
 
         Settings settings{1, 1, 1};
-        settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerOrder, 2, 100);
+        settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerOrder, 2);
         ok &= submit_size(settings, 1, -1, -1, orders::none);
         ok &= submit_size(settings, 1, 1, orders::none, orders::none);
         ok &= submit_size(settings, -1, 4, orders::none, orders::none);
@@ -389,13 +415,11 @@ bool quantity_at_call() {
         settings.declare_size(SizeKind::Cash, 100);
         ok &= submit_size(settings, 100, -10, orders::none, 1);
 
-        for (double limit : {100.0, orders::infinity}) {
-            settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerOrder, 2, limit);
-            // Without margin, -1 less the order fee of 2 is three units below zero, so it stops
-            // (docs/order-machine.md :626).
-            ok &= percent_at_deficit(submit, settings, {-1, 1, 0, 0}, 1);
-            ok &= submit_size(settings, 1, 0, orders::none, 0);
-        }
+        settings.declare_size(SizeKind::PercentOfEquity, 100, Terms::PerOrder, 2);
+        // Without margin, -1 less the order fee of 2 is three units below zero, so it stops
+        // (docs/order-machine.md :626).
+        ok &= percent_at_deficit(submit, settings, {-1, 1, 0, 0}, 1);
+        ok &= submit_size(settings, 1, 0, orders::none, 0);
     }
     return ok;
 }
@@ -405,7 +429,7 @@ bool free_side_sizes() {
     auto book = desk(1, &account);
     book.jump(4);
     book.start();
-    const orders::Moment at{4, account.equity(4), 1, true};
+    const orders::Moment at{4, account.equity(4)};
     Settings settings{1, 1, 1};
     settings.declare_size(SizeKind::Units, 2);
     orders::entry(book, settings, at, {"fixed", Side::Buy});
@@ -418,12 +442,12 @@ bool free_side_sizes() {
         && check("cash remainder", book.held(), -1);
 }
 
-bool negative_percent(double short_margin, double limit, double equity, double percent,
+bool negative_percent(double short_margin, double equity, double percent,
                       double price = 4, bool whole_step = true) {
     bool ok = true;
     Settings settings{1, 1, 1};
     settings.margin_short = short_margin * 100;
-    settings.declare_size(SizeKind::PercentOfEquity, percent, Terms::Percent, 0, limit);
+    settings.declare_size(SizeKind::PercentOfEquity, percent);
     for (const auto submit : {orders::entry, plain_order})
         ok &= percent_at_deficit(submit, settings, {equity, 1, 0, short_margin}, price,
                                  short_margin == 0 && whole_step);
@@ -438,16 +462,14 @@ bool mixed_rates() {
         auto book = desk(1, &account);
         book.jump(4);
         book.start();
-        const orders::Moment at{4, account.equity(4), 1, true};
+        const orders::Moment at{4, account.equity(4)};
         Settings settings{1, 1, 1};
         settings.margin_long = terms.long_margin * 100;
         settings.declare_size(kind, 50);
-        const auto sell = [&] {
-            return submit(book, settings, at, {"sell", Side::Sell, 2}, terms.short_margin);
-        };
+        const auto sell = [&] { return submit(book, settings, at, {"sell", Side::Sell, 2}); };
         bool placed = true;
         if (first == Side::Sell) placed &= check("sell first", sell() == Why::None, true);
-        const auto buy = submit(book, settings, at, {"buy", Side::Buy}, terms.long_margin);
+        const auto buy = submit(book, settings, at, {"buy", Side::Buy});
         placed &= check("paid buy", buy == expected, true);
         if (first == Side::Buy) placed &= check("sell second", sell() == Why::None, true);
         placed &= check("only sell placed", book.orders().size(), 1);
@@ -479,7 +501,7 @@ bool funded_size() {
     auto book = desk(1, &account);
     book.jump(4);
     book.start();
-    const orders::Moment at{4, account.equity(4), 1, true};
+    const orders::Moment at{4, account.equity(4)};
     Settings settings{1, 1, 1};
     settings.declare_size(SizeKind::PercentOfEquity, 100);
     const auto large = orders::order(book, settings, at, {"large", Side::Buy, 3});
@@ -491,7 +513,7 @@ bool funded_size() {
 }
 
 bool projected_entry_limit() {
-    const orders::Moment at{40, 100, 1, true};
+    const orders::Moment at{40, 100};
     const auto add = [&](double step, double request, Steps expected) {
         Settings settings{step, 1, 1, 2};
         auto book = desk(step);
@@ -513,7 +535,7 @@ bool projected_entry_limit() {
 bool room_at_placement() {
     Settings settings{0.01, 1, 1, 3};
     settings.most_units = 0.02;
-    const orders::Moment moment{100, 10, 1, true};
+    const orders::Moment moment{100, 10};
     auto book = desk(settings.step);
     book.jump(moment.price);
     book.start();
@@ -542,31 +564,43 @@ bool room_at_placement() {
 bool zero_own_size() {
     Settings settings{1, 1, 1};
     settings.declare_size(SizeKind::Cash, 10);
-    auto flat = desk(1);
-    flat.jump(2);
-    flat.start();
-    flat.entry({"in", "in", orders::Entry}, Side::Buy, 1, 1, {Price::Limit, 1});
-    if (!check("standing entry", flat.orders().size(), 1)) return false;
+    const auto removes_older = [&](double price, double qty, double step = 1) {
+        settings.step = step;
+        auto flat = desk(step);
+        flat.jump(2);
+        flat.start();
+        flat.entry({"in", "in", orders::Entry}, Side::Buy, 1, 1, {Price::Limit, 1});
+        if (!check("standing entry", flat.orders().size(), 1)) return false;
+        orders::entry(flat, settings, {price, 10}, {"in", Side::Buy, qty});
+        return check("no replacement", flat.orders().empty() && flat.jump(2).empty(), true);
+    };
     // Derived from rule 5a and rule 18c; no TradingView reading of these numbers
-    orders::entry(flat, settings, {0, 10, 1, true}, {"in", Side::Buy});
-    bool ok = check("no replacement", flat.orders().empty() && flat.jump(2).empty(), true);
-    const auto closes_three = [&](double price, double qty) {
-        auto book = desk(1);
+    bool ok = removes_older(0, orders::none);
+    // docs/order-machine.md: "No units: place nothing and remove the older order."
+    // Recorded on TradingView: on steps of 0.0001 1e100 units are a size of nothing.
+    ok &= removes_older(2, 1e100, 0.0001);
+    // Three units, which the book counts in steps.
+    const auto closes_three = [&](double price, double qty, double step = 1, Steps three = 3) {
+        settings.step = step;
+        auto book = desk(step);
         book.jump(2);
         book.start();
         book.order({"short", "short"}, Side::Sell, 3);
         book.jump(2);
-        if (!check("short before entry", book.held(), -3)) return false;
+        if (!check("short before entry", book.held(), -three)) return false;
         book.start();
-        orders::entry(book, settings, {price, 10, 1, true}, {"in", Side::Buy, qty});
+        orders::entry(book, settings, {price, 10}, {"in", Side::Buy, qty});
         const auto fills = book.jump(2);
-        return check("one close", fills.size(), 1) && check("closed", fills[0].steps, 3)
+        return check("one close", fills.size(), 1) && check("closed", fills[0].steps, three)
             && check("opened", fills[0].opened, 0) && check("flat after entry", book.held(), 0);
     };
     // Derived from the general path (no special case); no TradingView reading
     ok &= closes_three(0, orders::none);
     // Recorded on TradingView (2026-12-15): a negative half cut to zero closes the opposite three.
     ok &= closes_three(2, -0.5);
+    // So does every other size of nothing, however large it is as written.
+    // expectation corrected: 3 -> 30'000 steps, because three units are 30'000 steps of 0.0001.
+    ok &= closes_three(2, 1e100, 0.0001, 30'000);
     return ok;
 }
 
@@ -591,14 +625,14 @@ int main() {
     ok &= signed_cash_size();
     ok &= quantity_at_call();
     ok &= free_side_sizes();
-    ok &= negative_percent(0, 100, -8, 50);
+    ok &= negative_percent(0, -8, 50);
     // Rule 18b (5): a margin is declared, so a share of negative equity buys nothing.
-    ok &= negative_percent(1, orders::infinity, -8, 50);
+    ok &= negative_percent(1, -8, 50);
     // Derived from rule 18 (docs/order-machine.md :626): -0.25, 0 and -0.5 units are below
     // the step of 1, so these calls have no units.
-    ok &= negative_percent(0, 100, -10, 10, 4, false);
-    ok &= negative_percent(0, 100, -10, 0, 4, false);
-    ok &= negative_percent(0, orders::infinity, -1, 100, 2, false);
+    ok &= negative_percent(0, -10, 10, 4, false);
+    ok &= negative_percent(0, -10, 0, 4, false);
+    ok &= negative_percent(0, -1, 100, 2, false);
     ok &= mixed_rates();
     ok &= funded_size();
     ok &= projected_entry_limit();

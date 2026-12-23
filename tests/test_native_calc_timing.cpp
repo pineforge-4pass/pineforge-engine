@@ -11,9 +11,9 @@
 //      cascade entry -> applied -> recalculate -> execute -> applied ... in
 //      that order, and max_recalculations_per_point = 2 stops it after two
 //      recalculations while the third fill is still applied and delivered;
-//   3. EveryModeledPoint: one Tick per nonclosing halt in batch and one
-//      per observed print in a stream, with one closing call per chart bar
-//      and current_partial_bar() tracking the
+//   3. EveryModeledPoint: one Tick recalculation per modeled point in batch
+//      (each confirmed waypoint, each intrabar sample) and one per observed
+//      print in a stream, in order, with current_partial_bar() folding the
 //      bar so far up to that cursor;
 //   4. on_native_sub_bar fires once per retained lower-timeframe sub-bar and
 //      never for a plain confirmed or synthesized path;
@@ -23,6 +23,9 @@
 //   6. recalculations record no report point: under KernelRecorded the curve
 //      still has one point per script bar;
 //   7. a default spec hashes to the pre-L5 continuation constant;
+//   8. at a fill between two modeled points current_partial_bar() ends where
+//      that way began, in the notice and in the calculation;
+//   9. a price mark of a stream does what the host's native_stream_marks says.
 //
 // This TU is source-free and runs in the kernel-only profile.
 
@@ -31,6 +34,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -127,6 +132,10 @@ void test_bar_close_default() {
     stated.max_recalculations_per_point = 8;
     stated.open_bar_view = NativeOpenBarView::Complete;
     stated.exact_waypoint_execution = false;
+    stated.walk_still_sub_bars = false;
+    stated.series_on_chart_grid = false;
+    stated.series_wait_for_close = false;
+    stated.closing_prints = false;
     CHECK(native_run_spec_digest(stated) == kDefaultSpecDigest);
     auto bound_only = base;
     bound_only.max_recalculations_per_point = 3;
@@ -176,6 +185,63 @@ void test_bar_close_default() {
                   MagnifierDistribution::ENDPOINTS);
     CHECK(waypoints.last_error().empty());
     CHECK(waypoints.native_continuation_hash() != host.native_continuation_hash());
+
+    // "Only true affects run identity." (native_run_spec.hpp, walk_still_sub_bars)
+    auto still = base;
+    still.walk_still_sub_bars = true;
+    CHECK(native_run_spec_digest(still) != kDefaultSpecDigest);
+    CHECK(native_run_spec_digest(still) != native_run_spec_digest(exact));
+    DefaultHost walks_still;
+    CHECK(walks_still.configure_native(still).status == NativeSetupStatus::Applied);
+    CHECK(walks_still.native_continuation_hash() != ready_identity);
+
+    // "Run identity takes in a word that is given." (native_run_spec.hpp, session_kind) The
+    // three words differ.
+    for (const bool ten_digits : {false, true}) {
+        auto none = base;
+        none.ten_digit_money = ten_digits;
+        auto regular = none;
+        regular.session_kind = "regular";
+        auto extended = none;
+        extended.session_kind = "extended";
+        CHECK(native_run_spec_digest(none) != native_run_spec_digest(regular));
+        CHECK(native_run_spec_digest(none) != native_run_spec_digest(extended));
+        CHECK(native_run_spec_digest(regular) != native_run_spec_digest(extended));
+        DefaultHost every_bar, in_hours;
+        CHECK(every_bar.configure_native(none).status == NativeSetupStatus::Applied);
+        CHECK(in_hours.configure_native(regular).status == NativeSetupStatus::Applied);
+        CHECK(every_bar.native_continuation_hash() != in_hours.native_continuation_hash());
+    }
+
+    // "Only true affects run identity" (native_run_spec.hpp, series_on_chart_grid).
+    auto grid = base;
+    grid.series_on_chart_grid = true;
+    CHECK(native_run_spec_digest(grid) != kDefaultSpecDigest);
+    CHECK(native_run_spec_digest(grid) != native_run_spec_digest(still));
+
+    // "Only true affects run identity." (native_run_spec.hpp, series_wait_for_close)
+    auto waits = base;
+    waits.series_wait_for_close = true;
+    CHECK(native_run_spec_digest(waits) != kDefaultSpecDigest);
+    CHECK(native_run_spec_digest(waits) != native_run_spec_digest(grid));
+    DefaultHost waits_for_close;
+    CHECK(waits_for_close.configure_native(waits).status == NativeSetupStatus::Applied);
+    CHECK(waits_for_close.native_continuation_hash() != ready_identity);
+
+    // "Only true affects run identity." (native_run_spec.hpp, closing_prints)
+    auto prints = base;
+    prints.closing_prints = true;
+    CHECK(native_run_spec_digest(prints) != kDefaultSpecDigest);
+    CHECK(native_run_spec_digest(prints) != native_run_spec_digest(waits));
+    DefaultHost takes_prints;
+    CHECK(takes_prints.configure_native(prints).status == NativeSetupStatus::Applied);
+    CHECK(takes_prints.native_continuation_hash() != ready_identity);
+
+    // "Part of run identity only in a batch that ends so"
+    // (native_run_spec.hpp, calculate_unfinished_period).
+    auto unfinished = base;
+    unfinished.calculate_unfinished_period = true;
+    CHECK(native_run_spec_digest(unfinished) == kDefaultSpecDigest);
 }
 
 // The BarClose calculation reaches on_native_recalculate too, and its default
@@ -350,23 +416,28 @@ void test_every_modeled_point_confirmed() {
              MagnifierDistribution::ENDPOINTS);
     CHECK(host.last_error().empty());
 
-    // Source: derived from rule 24: 2 bars × (3 ticks + 1 closing call) = 8 calls.
+    // Four modeled points per confirmed bar (opening, low leg, high leg,
+    // close leg) and then the bar's own calculation, whose partial is gone
+    // because the host already holds the complete bar.
+    // expectation corrected: 6 ticks -> 8, because the point where the bar ends
+    // is a modeled point like the others; both lines and both numbers are this
+    // test's own in version 1.16.0.
     const std::vector<std::string> want = {
         "tick t=0 bar.c=101.0000 partial=100.0000/100.0000/100.0000/100.0000 v=0.0000",
         "tick t=0 bar.c=101.0000 partial=100.0000/100.0000/99.0000/99.0000 v=0.0000",
         "tick t=0 bar.c=101.0000 partial=100.0000/102.0000/99.0000/102.0000 v=0.0000",
+        "tick t=60000 bar.c=101.0000 partial=100.0000/102.0000/99.0000/101.0000 v=0.0000",
         "close t=60000 bar.c=101.0000 partial=none",
         "tick t=60000 bar.c=102.0000 partial=101.0000/101.0000/101.0000/101.0000 v=0.0000",
         "tick t=60000 bar.c=102.0000 partial=101.0000/101.0000/100.0000/100.0000 v=0.0000",
         "tick t=60000 bar.c=102.0000 partial=101.0000/103.0000/100.0000/103.0000 v=0.0000",
+        "tick t=120000 bar.c=102.0000 partial=101.0000/103.0000/100.0000/102.0000 v=0.0000",
         "close t=120000 bar.c=102.0000 partial=none",
     };
     report_log(host.log, want);
     CHECK(host.log == want);
-    // Source: derived from rule 24: 2 bars × (1 open + 2 extremes) = 6 ticks.
-    CHECK(host.ticks == 6);
-    // Source: derived from rule 24: 6 ticks + 0 counted closing calls = 6 recalculations.
-    CHECK(host.native_recalculation_count() == 6);
+    CHECK(host.ticks == 8);
+    CHECK(host.native_recalculation_count() == 8);
     // 4. no retained lower feed, so the sub-bar hook never fires.
     CHECK(host.sub_bars == 0);
 }
@@ -387,10 +458,12 @@ void test_every_modeled_point_intrabar() {
              MagnifierDistribution::ENDPOINTS);
     CHECK(host.last_error().empty());
 
-    // Source: derived: rules :49,54-57,249, six smaller bars give 6 * 4 - 2 final returns = 22 ticks.
-    CHECK(host.ticks == 22);
-    // Source: derived: rules :54-57,74,249, 22 ticks plus zero counted closes = 22 recalculations.
-    CHECK(host.native_recalculation_count() == 22);
+    // Two three-minute script bars, three retained sub-bars each, four
+    // sampled points per sub-bar: 24 Tick recalculations and 6 sub-bar hooks.
+    // expectation corrected: 22 -> 24, because the last sub-bar's own end is a
+    // sampled point too; version 1.16.0's text of this test.
+    CHECK(host.ticks == 24);
+    CHECK(host.native_recalculation_count() == 24);
     CHECK(host.sub_bars == 6);
 
     // The first sub-bar's own walk, in order, with the bar so far following
@@ -403,19 +476,51 @@ void test_every_modeled_point_intrabar() {
         "sub t=0 idx=0 partial=100.0000/102.0000/99.0000/101.0000 v=10.0000",
         "tick t=60000 bar.c=103.0000 partial=100.0000/102.0000/99.0000/101.0000 v=10.0000",
     };
-    // Source: derived: rules :49,54-57,249, 22 ticks + 6 smaller bars + 2 closes = 30 calls.
-    CHECK(host.log.size() == 30);
-    if (host.log.size() != 30) return;
+    // expectation corrected: 30 -> 32 calls and the places 13, 14 and 29 -> 14, 15
+    // and 31, because each script bar has one Tick more: 24 ticks + 6 sub-bars
+    // + 2 closes, version 1.16.0's text of this test.
+    CHECK(host.log.size() == 32);
+    if (host.log.size() != 32) return;
     std::vector<std::string> got(host.log.begin(),
                                  host.log.begin() + static_cast<long>(head.size()));
     report_log(got, head);
     CHECK(got == head);
-    // Source: derived: rules :54-57,249, 11 ticks + 3 smaller bars end at index 14 - 1.
-    CHECK(host.log[13] == "sub t=120000 idx=2 partial=100.0000/104.0000/99.0000/103.0000 v=33.0000");
-    // Source: derived: rules :54-57,249, the first closing call follows 11 + 3 calls.
-    CHECK(host.log[14] == "close t=180000 bar.c=103.0000 partial=none");
-    // Source: derived: rules :54-57,249, the second closing call ends at index 2 * 15 - 1.
-    CHECK(host.log[29] == "close t=360000 bar.c=106.0000 partial=none");
+    // Each script bar's calculation still happens exactly once, after its
+    // last sub-bar, with no partial of its own.
+    CHECK(host.log[14] == "sub t=120000 idx=2 partial=100.0000/104.0000/99.0000/103.0000 v=33.0000");
+    CHECK(host.log[15] == "close t=180000 bar.c=103.0000 partial=none");
+    CHECK(host.log[31] == "close t=360000 bar.c=106.0000 partial=none");
+}
+
+// The bar in progress has no volume from the first finer bar without one, as
+// the finished bar has none.
+void test_intrabar_without_volume() {
+    scenario = "a finer bar without volume";
+    struct Host final : NativeStrategyHost {
+        std::vector<double> so_far;
+        double finished = 0;
+        void on_native_bar(const Bar& bar, const NativeDecisionContext&) override { finished = bar.volume; }
+        void on_native_sub_bar(const Bar&, const NativeDecisionContext&) override {
+            const auto partial = current_partial_bar();
+            so_far.push_back(partial ? partial->volume : 0);
+        }
+    } host;
+    auto lower = minute_bars(3);  // The first minute has volume 10.
+    lower[1].volume = std::numeric_limits<double>::quiet_NaN();
+    auto spec = base_spec("native-calc-no-volume", "3");
+    spec.legacy_tolerance = NativeFeedTolerance::BatchStructuralBars;
+    IntrabarPath::lower_tf path;
+    path.bars = lower;
+    path.tf = "1";
+    path.samples = 4;
+    spec.intrabar.value = path;
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+    host.run(lower.data(), static_cast<int>(lower.size()), "1", "3", false, 4,
+             MagnifierDistribution::ENDPOINTS);
+    CHECK(host.last_error().empty());
+    CHECK(std::isnan(host.finished));
+    CHECK(host.so_far.size() == 3 && host.so_far[0] == 10 && std::isnan(host.so_far[1])
+          && std::isnan(host.so_far[2]));
 }
 
 void test_distribution_point_across_sub_bars() {
@@ -455,12 +560,12 @@ void test_distribution_point_across_sub_bars() {
     CHECK(host.first_close == 2 && points[3] == 2 && points[4] == -2);
 }
 
-// Each list of requests is placed in one post-match decision, in order. Observe
+// Each list of requests is placed in one post-match Tick, in order. Observe
 // the book both on entry to the body and immediately after submission.
 class WaypointHost : public NativeStrategyHost {
 public:
     std::vector<std::vector<native_order::Request>> placements;
-    std::vector<NativeCoordinate> decisions;
+    std::vector<NativeCoordinate> ticks;
     std::vector<double> positions;
     std::vector<std::size_t> visible_fills;
     std::vector<native_order::ExecutionAppliedEvent> fills;
@@ -474,11 +579,8 @@ public:
                                NativeCalculationReason reason,
                                const native_order::ExecutionAppliedEvent*) override {
         if (reason != NativeCalculationReason::Tick) return;
-        place_orders(ctx.coordinate);
-    }
-    void place_orders(const NativeCoordinate& at) {
-        const auto i = decisions.size();
-        decisions.push_back(at);
+        const auto i = ticks.size();
+        ticks.push_back(ctx.coordinate);
         positions.push_back(physical_position().signed_units);
         visible_fills.push_back(fills.size());
         if (i >= placements.size()) return;
@@ -499,14 +601,6 @@ public:
 
 class DestinationHost final : public WaypointHost {
 public:
-    void on_native_recalculate(const Bar&, const NativeDecisionContext& ctx,
-                               NativeCalculationReason reason,
-                               const native_order::ExecutionAppliedEvent*) override {
-        // Source: derived: rules :57,74,249, each chart close replaces one tick for order placement.
-        CHECK(reason == NativeCalculationReason::Tick || reason == NativeCalculationReason::BarClose);
-        place_orders(ctx.coordinate);
-    }
-
     void on_native_applied(const native_order::ExecutionAppliedEvent& event,
                            const NativeDecisionContext& ctx) override {
         WaypointHost::on_native_applied(event, ctx);
@@ -544,27 +638,32 @@ void test_later_market_destination() {
             DestinationHost host;
             host.placements.resize(8);
             for (std::size_t i = 0; i < host.placements.size(); ++i) {
-                if (i == 5) continue;
-                native_order::Request request{order_action::Transact{1}, std::to_string(i), ""};
-                const auto next = static_cast<int>(i + 1);
-                request.destination = native_order::PathPoint{
-                    next / (lower ? 8 : 4), lower ? next / 4 % 2 : 0, next % 4};
-                host.placements[i].push_back(request);
+                if (i != 5)
+                    host.placements[i].push_back({order_action::Transact{1}, std::to_string(i), ""});
             }
             host.walk(spec, bars);
             std::vector<NativeDriverPoint> drivers;
             for (const auto& row : host.native_events(0))
                 if (row.driver) drivers.push_back(*row.driver);
-            // Four driver points per bar, including the final return.
-            const std::size_t count = 16;
-            // Source: derived: rules :47,54-57,249, subtract four plain closes or two chart closes from 16.
-            const std::size_t tick_count = lower ? 14 : 12;
+            // Four driver points per bar, including the final return, and one
+            // Tick at each of them. The smaller bar that traded nothing at one
+            // price has just its open.
+            // expectation corrected: the closing calculations no longer stand in
+            // for the last Tick of a bar (12 or 14 ticks -> 16), because version
+            // 1.16.0's text of this test has one Tick for every driver point.
+            // expectation corrected: 16 -> 13 with smaller bars, because one that
+            // traded nothing at one price "is one point, walked once, also with
+            // exact_waypoint_execution" (native-engine.md, "The intrabar path");
+            // version 1.16.0's text of this test has 13 as well.
+            const std::size_t count = lower ? 13 : 16;
             CHECK(drivers.size() == count);
-            CHECK(host.native_recalculation_count() == tick_count);
-            CHECK(host.decisions.size() == count);
+            CHECK(host.ticks.size() == count);
             CHECK(host.fills.size() == 8);
-            if (drivers.size() != count || host.native_recalculation_count() != tick_count
-                || host.decisions.size() != count || host.fills.size() != 8)
+            // native_run_spec.hpp: EveryModeledPoint also calculates once behind
+            // each fill, so the eight fills add eight: 12 or 14 -> 24, and 21
+            // with smaller bars.
+            CHECK(host.native_recalculation_count() == count + 8);
+            if (drivers.size() != count || host.ticks.size() != count || host.fills.size() != 8)
                 continue;
             const Phase phases[]{Phase::Open, high_first ? Phase::High : Phase::Low,
                                  high_first ? Phase::Low : Phase::High, Phase::Close};
@@ -580,28 +679,21 @@ void test_later_market_destination() {
                 CHECK(driver.matching);
                 CHECK(driver.excursion == !open);
                 CHECK(driver.raw_price == quotes[i]);
-                const auto& decision = host.decisions[i];
-                // Source: derived: rules :47,54-57,249, every fourth or eighth point has one separate closing call.
-                if ((i + 1) % (lower ? 8 : 4) == 0) {
-                    CHECK(decision.provenance == Origin::Calculation);
-                    CHECK(decision.ordinal > driver.coordinate.ordinal);
-                } else {
-                    CHECK(driver.coordinate.ordinal == decision.ordinal);
-                }
+                CHECK(driver.coordinate.ordinal == host.ticks[i].ordinal);
                 CHECK(host.positions[i] == static_cast<double>(i));
                 CHECK(host.visible_fills[i] == i);
                 if (i == 0) continue;
                 const auto& fill = host.fills[i - 1];
                 CHECK(fill.request().label == std::to_string(i - 1));
                 CHECK(fill.cursor.point.ordinal == driver.coordinate.ordinal);
-                CHECK(fill.birth().acceptance_ordinal > host.decisions[i - 1].ordinal);
+                CHECK(fill.birth().acceptance_ordinal > host.ticks[i - 1].ordinal);
                 CHECK(fill.birth().acceptance_ordinal < driver.coordinate.ordinal);
                 CHECK(fill.cursor.t == (open ? 0.0 : 1.0));
                 CHECK(fill.raw_price == quotes[i]);
                 CHECK(fill.resolved_price == std::round(quotes[i]) + 1);
             }
-            CHECK(host.decisions[1].effective_time_ms == host.decisions[2].effective_time_ms);
-            CHECK(host.decisions[7].interval_index + 1 == host.decisions[8].interval_index);
+            CHECK(host.ticks[1].effective_time_ms == host.ticks[2].effective_time_ms);
+            CHECK(host.ticks[7].interval_index + 1 == host.ticks[8].interval_index);
         }
     }
 }
@@ -626,7 +718,6 @@ void test_crossings_start_at_the_cursor() {
     WaypointHost host;
     host.placements = {{{order_action::Transact{1}, "limit", "", native_order::Limit{98}},
                         {order_action::Transact{1}, "stop", "", native_order::Stop{102}}}};
-    for (auto& order : host.placements.front()) order.destination = native_order::PathPoint{0, 0, 2};
     host.walk(spec, {{100, 108, 96, 100, 10, 0}});
     CHECK(host.fills.size() == 2);
     if (host.fills.size() != 2) return;
@@ -655,28 +746,24 @@ void test_priced_crossing_before_endpoint_market() {
         host.placements = {{}, {{native_order::Reduce{ScopeFraction{0.5}}, "half", ""},
                                 {order_action::Transact{4}, "cross", "", crossing}},
                                {{order_action::Transact{1}, "gap", "", missed}}};
-        host.placements[1][0].destination = PathPoint{0, 0, 2};
         host.walk(spec, bars);
         CHECK(host.endpoint_admissions == 1);
-        // Source: derived: rules :47,62,68,249, four less half leaves two at the turn and the next open adds one.
-        CHECK((host.positions == std::vector<double>{0, 0, 2, 3, 3, 3}));
-        // Source: derived: rules :47,62,68,249, two fills at the turn plus one at the next open give three.
-        CHECK((host.visible_fills == std::vector<std::size_t>{0, 0, 2, 3, 3, 3}));
+        // expectation corrected: six ticks -> eight, because each bar's last point
+        // has its own; both lists are version 1.16.0's text of this test.
+        CHECK((host.positions == std::vector<double>{0, 0, 2, 2, 3, 3, 3, 3}));
+        CHECK((host.visible_fills == std::vector<std::size_t>{0, 0, 2, 2, 3, 3, 3, 3}));
         CHECK(host.fills.size() == 3);
-        // Source: derived: rules :47,74,249, 2 * 3 = 6 ticks.
-        CHECK(host.decisions.size() == 6);
-        if (host.fills.size() != 3 || host.decisions.size() != 6) continue;
+        if (host.fills.size() != 3 || host.ticks.size() != 8) continue;
         const auto& priced = host.fills[0];
         const auto& market = host.fills[1];
         const auto& gap = host.fills[2];
         CHECK(priced.request().label == "cross" && priced.resolved_price == 102 && priced.opened_units == 4);
-        CHECK(priced.cursor.point.ordinal == host.decisions[2].ordinal && priced.cursor.t == 0.5);
+        CHECK(priced.cursor.point.ordinal == host.ticks[2].ordinal && priced.cursor.t == 0.5);
         CHECK(market.request().label == "half" && market.closed_units == 2);
         CHECK(market.resolved_price == (high_first ? 96 : 108));
-        CHECK(market.cursor.point.ordinal == host.decisions[2].ordinal && market.cursor.t == 1);
+        CHECK(market.cursor.point.ordinal == host.ticks[2].ordinal && market.cursor.t == 1);
         CHECK(gap.request().label == "gap" && gap.resolved_price == next_open);
-        // Source: derived: rules :47,74,249, the next open follows 1 + 2 ticks.
-        CHECK(gap.cursor.point.ordinal == host.decisions[3].ordinal && gap.cursor.t == 0);
+        CHECK(gap.cursor.point.ordinal == host.ticks[4].ordinal && gap.cursor.t == 0);
     }
 }
 
@@ -694,24 +781,21 @@ void test_marketable_at_birth_fills_at_placement_quote() {
         WaypointHost host;
         host.placements = {{}, {{order_action::Transact{1}, "priced", "", trigger},
                                 {order_action::Transact{1}, "market", ""}}};
-        host.placements[1][1].destination = native_order::PathPoint{0, 0, 2};
         host.walk(spec, bars);
-        // Source: derived: rules :47,62,68,74,249, 1 + 1 units at the second turn stay open for three more ticks.
-        CHECK((host.positions == std::vector<double>{0, 0, 2, 2, 2, 2}));
-        // Source: derived: rules :47,62,68,74,249, both fills precede the last four of six ticks.
-        CHECK((host.visible_fills == std::vector<std::size_t>{0, 0, 2, 2, 2, 2}));
+        // expectation corrected: six ticks -> eight, because each bar's last point
+        // has its own; both lists are version 1.16.0's text of this test.
+        CHECK((host.positions == std::vector<double>{0, 0, 2, 2, 2, 2, 2, 2}));
+        CHECK((host.visible_fills == std::vector<std::size_t>{0, 0, 2, 2, 2, 2, 2, 2}));
         CHECK(host.fills.size() == 2);
-        // Source: derived: rules :47,74,249, 2 * 3 = 6 ticks.
-        CHECK(host.decisions.size() == 6);
-        if (host.fills.size() != 2 || host.decisions.size() != 6) continue;
+        if (host.fills.size() != 2 || host.ticks.size() != 8) continue;
         const auto& priced = host.fills[0];
         const auto& market = host.fills[1];
         CHECK(priced.request().label == "priced" && priced.resolved_price == 102);
-        CHECK(priced.cursor.point.ordinal == host.decisions[2].ordinal && priced.cursor.t == 0);
-        CHECK(priced.birth().acceptance_ordinal > host.decisions[1].ordinal);
+        CHECK(priced.cursor.point.ordinal == host.ticks[2].ordinal && priced.cursor.t == 0);
+        CHECK(priced.birth().acceptance_ordinal > host.ticks[1].ordinal);
         CHECK(priced.birth().acceptance_ordinal < priced.cursor.point.ordinal);
         CHECK(market.request().label == "market" && market.resolved_price == 96);
-        CHECK(market.cursor.point.ordinal == host.decisions[2].ordinal && market.cursor.t == 1);
+        CHECK(market.cursor.point.ordinal == host.ticks[2].ordinal && market.cursor.t == 1);
     }
 }
 
@@ -809,31 +893,57 @@ void test_every_modeled_point_stream() {
     CHECK(got == want);
 }
 
+// A mark on the running bar, by the program's answer (NativeStreamMarks, native_host.hpp).
+// "Ignored: nothing, the default of a program." "Price: on_native_recalculate comes with the
+// reason Tick ... and it doesn't count as a calculation." "Calculation: the same call, and it
+// counts as one." finish_stream_prices has "the bar that a stream leaves open, once in
+// stream_end. Only a host that takes marks gets it".
 void test_running_bar_with_matching_timeframes() {
-    scenario = "running bar with matching timeframes";
-    struct Host final : NativeStrategyHost, StreamCalculationSchedule {
-        Bar last{};
-        bool accepts_running_calculation() override { return true; }
-        void finish_stream_prices(const Bar&) override {}
+    struct Answer {
+        const char* name;
+        std::optional<NativeStreamMarks> marks; // nothing: the program doesn't say
+        std::uint64_t counted;
+    };
+    const Answer answers[] = {
+        {"running bar, a mark for a program that says nothing", {}, 0},
+        {"running bar, a mark as a price", NativeStreamMarks::Price, 0},
+        {"running bar, a mark as a calculation", NativeStreamMarks::Calculation, 1},
+    };
+    struct Host final : NativeStrategyHost {
+        std::optional<NativeStreamMarks> marks;
+        std::vector<Bar> at_mark, left_open;
+        NativeStreamMarks native_stream_marks() override {
+            return marks ? *marks : NativeStrategyHost::native_stream_marks();
+        }
+        void finish_stream_prices(const Bar& bar) override { left_open.push_back(bar); }
         void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
         void on_native_recalculate(const Bar& bar, const NativeDecisionContext&,
-                                   NativeCalculationReason,
+                                   NativeCalculationReason reason,
                                    const native_order::ExecutionAppliedEvent*) override {
-            last = bar;
+            if (reason == NativeCalculationReason::Tick) at_mark.push_back(bar);
         }
-    } host;
-    auto spec = base_spec("running-bar");
-    spec.slot_label_policy = NativeSlotLabelPolicy::FeedTolerant;
-    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
-    const Bar warmup{40, 40, 40, 40, 1, 0};
-    CHECK(host.stream_begin(&warmup, 1, "1", "1"));
-    const TradeTick trades[] = {{61000, 1, 41, 2}, {63000, 2, 56, 3}, {66000, 3, 47, 4}};
-    CHECK(host.stream_push_ticks(trades, 3));
-    CHECK(host.stream_push_calculation(47, 66000));
-    const auto& bar = host.last;
-    CHECK(bar.timestamp == 60000 && bar.open == 41 && bar.high == 56
-          && bar.low == 41 && bar.close == 47 && bar.volume == 9);
-    CHECK(host.stream_end(false));
+    };
+    for (const auto& answer : answers) {
+        scenario = answer.name;
+        Host host;
+        host.marks = answer.marks;
+        auto spec = base_spec("running-bar");
+        spec.slot_label_policy = NativeSlotLabelPolicy::FeedTolerant;
+        CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+        const Bar warmup{40, 40, 40, 40, 1, 0};
+        CHECK(host.stream_begin(&warmup, 1, "1", "1"));
+        const TradeTick trades[] = {{61000, 1, 41, 2}, {63000, 2, 56, 3}, {66000, 3, 47, 4}};
+        CHECK(host.stream_push_ticks(trades, 3));
+        CHECK(host.stream_push_calculation(47, 66000));
+        CHECK(host.native_recalculation_count() == answer.counted);
+        CHECK(host.stream_end(false));
+        for (const auto* bars : {&host.at_mark, &host.left_open}) {
+            CHECK(bars->size() == (answer.marks ? 1u : 0u));
+            for (const auto& bar : *bars)
+                CHECK(bar.timestamp == 60000 && bar.open == 41 && bar.high == 56
+                      && bar.low == 41 && bar.close == 47 && bar.volume == 9);
+        }
+    }
 }
 
 // ---- 5. the open-bar view --------------------------------------------------
@@ -969,6 +1079,87 @@ void test_recalculations_add_no_report_points() {
     CHECK(report.c.equity_curve_len == report.c.script_bars_processed);
 }
 
+// ---- 8. the bar so far at a fill between two points --------------------------
+
+// One stop on each way of the bar 100, 108, 92, 102, or of its mirror image at
+// 100. The second and the third are sent where the one before has filled.
+class WaysHost final : public NativeStrategyHost {
+public:
+    explicit WaysHost(double side) : side_(side) {}
+    std::vector<std::string> log;
+
+    void on_native_applied(const native_order::ExecutionAppliedEvent& applied,
+                           const NativeDecisionContext&) override {
+        note("applied ", applied);
+        if (++fills_ == 1) send(-2, 96);
+        if (fills_ == 2) send(2, 98);
+    }
+    void on_native_recalculate(const Bar&, const NativeDecisionContext&,
+                               NativeCalculationReason reason,
+                               const native_order::ExecutionAppliedEvent* cause) override {
+        if (reason == NativeCalculationReason::BarClose) {
+            if (++bars_ == 1) send(1, 104);
+            return;
+        }
+        CHECK(reason == NativeCalculationReason::OrderFill && cause != nullptr);
+        if (cause) note("recalc ", *cause);
+    }
+    void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
+
+private:
+    void note(const char* hook, const native_order::ExecutionAppliedEvent& fill) {
+        log.push_back(hook + fmt(fill.resolved_price) + " partial=" + partial_of(*this));
+    }
+    void send(double units, double level) {
+        const auto sent = submit({order_action::Transact{side_ * units}, "", "",
+                                  native_order::Stop{100 + side_ * (level - 100)}});
+        CHECK(sent.handle.has_value());
+    }
+
+    double side_;
+    int fills_ = 0;
+    int bars_ = 0;
+};
+
+// native_host.hpp: a fill inside a segment reads "a bar that still ends at the
+// segment's origin, without the fill price. It never runs ahead of the cursor."
+void test_bar_so_far_at_a_fill() {
+    scenario = "bar so far at a fill";
+    struct Side {
+        double side;
+        Bar bar;
+        NativePathOrder order;
+        std::vector<std::string> rows;
+    };
+    const Side sides[] = {
+        {1, {100, 108, 92, 102, 1, 60000}, NativePathOrder::HighFirst,
+         {"104.0000 partial=100.0000/100.0000/100.0000/100.0000 v=0.0000",
+          "96.0000 partial=100.0000/108.0000/100.0000/108.0000 v=0.0000",
+          "98.0000 partial=100.0000/108.0000/92.0000/92.0000 v=0.0000"}},
+        {-1, {100, 108, 92, 98, 1, 60000}, NativePathOrder::LowFirst,
+         {"96.0000 partial=100.0000/100.0000/100.0000/100.0000 v=0.0000",
+          "104.0000 partial=100.0000/100.0000/92.0000/92.0000 v=0.0000",
+          "102.0000 partial=100.0000/108.0000/92.0000/108.0000 v=0.0000"}},
+    };
+    for (const auto& side : sides) {
+        auto spec = base_spec("bar-so-far");
+        spec.calculation = NativeCalculationTrigger::BarCloseAndFills;
+        spec.path_order = side.order;
+        WaysHost host(side.side);
+        CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+        const Bar bars[] = {{100, 100, 100, 100, 1, 0}, side.bar};
+        host.run(bars, 2, "1", "1", false, 4, MagnifierDistribution::ENDPOINTS);
+        CHECK(host.last_error().empty());
+        std::vector<std::string> want;
+        for (const auto& row : side.rows) {
+            want.push_back("applied " + row);
+            want.push_back("recalc " + row);
+        }
+        report_log(host.log, want);
+        CHECK(host.log == want);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -977,6 +1168,7 @@ int main() {
     test_fill_cascade();
     test_every_modeled_point_confirmed();
     test_every_modeled_point_intrabar();
+    test_intrabar_without_volume();
     test_distribution_point_across_sub_bars();
     test_later_market_destination();
     test_crossings_start_at_the_cursor();
@@ -987,6 +1179,7 @@ int main() {
     test_running_bar_with_matching_timeframes();
     test_open_bar_view();
     test_recalculations_add_no_report_points();
+    test_bar_so_far_at_a_fill();
     std::printf("native calculation timing: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

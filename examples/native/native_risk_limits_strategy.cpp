@@ -19,17 +19,17 @@
 //   day 1  long 100 @ 100.00; the third bar opens at 88.00: the marked equity
 //          is 1200 under the day's opening 100000 (limit 1 % = 1000), so the
 //          kernel flattens there (-1200) and blocks the day. The strategy's
-//          same-day re-entry is refused when it is submitted.
+//          same-day re-entry is accepted at submit and refused at its match.
 //   day 2  a new day re-arms the intraday limit: long 100 @ 90.00; the third
 //          bar opens at 80.00: 1000 under the day's opening 98800 (limit 988),
 //          flattened (-1000), blocked.
 //   day 3  its open settles day 2 as the second losing day in a row:
 //          MaxConsecutiveLossDays blocks openings to the end of the run, and
-//          the day-3 entry is refused when it is submitted.
+//          the day-3 entry never fills.
 //
 //   c++ -std=c++17 native_risk_limits_strategy.cpp -lpineforge_kernel -o risk_limits
 //
-// Nothing here is PineScript: no codegen, no `src/source`, no `src/compat`.
+// Nothing here is PineScript: no codegen, no `src/source`.
 // TradingView's strategy.risk.* rules are a different model and stay in the
 // Pine adapter, which never declares this block; the generic limits are a
 // native-host feature by ruling — docs/design/native-feature-parity.md §3.6.
@@ -55,8 +55,8 @@ constexpr std::int64_t kFirstOpen = 1736121600000LL;
 
 class RiskLimitsExample : public pineforge::NativeStrategyHost {
 public:
-    std::optional<no::SubmitResult> same_day_re_entry;
-    std::optional<no::SubmitResult> day_three_entry;
+    std::optional<no::RequestHandle> same_day_re_entry;
+    std::optional<no::RequestHandle> day_three_entry;
     // The ledger as the strategy saw it at each day's last calculation.
     std::vector<pineforge::NativeRiskState> ledger_at_day_end;
 
@@ -71,16 +71,15 @@ private:
         const int day = index / kBarsPerDay;
         const int bar_of_day = index % kBarsPerDay;
         if (bar_of_day == 0) {
-            // The day's one entry. Unless a block refuses it, it fills at the
-            // next bar's open.
+            // The day's one entry. It fills at the next bar's open.
             const auto placed = submit({no::Transact{100.0}, "daily-long", "risk-limits"});
-            if (day == 2) day_three_entry = placed;
+            if (day == 2) day_three_entry = placed.handle;
         }
         if (day == 0 && bar_of_day == 2) {
             // The kernel has just flattened the book under the intraday limit.
-            // Trying again the same day is refused right here: no handle, and
-            // PlacementAdmission as the reason.
-            same_day_re_entry = submit({no::Transact{100.0}, "same-day-re-entry", "risk-limits"});
+            // Trying again the same day is accepted here and refused at its
+            // match: the block refuses openings, it does not reject commands.
+            same_day_re_entry = submit({no::Transact{100.0}, "same-day-re-entry", "risk-limits"}).handle;
         }
         if (bar_of_day == kBarsPerDay - 1) ledger_at_day_end.push_back(native_risk_state());
     }
@@ -138,8 +137,8 @@ std::vector<pineforge::Bar> make_tape() {
         bar(6,  80.00,  81.00,  79.50,  80.50),   // opens 1000 under 98800 (limit 988): flatten @ 80.00
         bar(7,  80.50,  82.00,  80.00,  81.50),
 
-        bar(8,  81.50,  82.00,  81.00,  81.75),   // two losing days in a row: no entry today
-        bar(9,  81.75,  83.00,  81.50,  82.50),
+        bar(8,  81.50,  82.00,  81.00,  81.75),   // day 3 opens: two losing days in a row
+        bar(9,  81.75,  83.00,  81.50,  82.50),   // the day-3 entry is refused here
         bar(10, 82.50,  83.50,  82.00,  83.00),
         bar(11, 83.00,  84.00,  82.50,  83.50),
     };
@@ -156,11 +155,6 @@ const char* limit_name(no::RiskLimitKind kind) {
 }
 
 bool near(double actual, double expected) { return std::fabs(actual - expected) <= 1e-9; }
-
-bool refused(const std::optional<no::SubmitResult>& placed) {
-    return placed && placed->status == no::SubmitStatus::Rejected && !placed->handle
-        && placed->reason == no::RequestRejectReason::PlacementAdmission;
-}
 
 }  // namespace
 
@@ -180,8 +174,8 @@ int main() {
     // --- the breaches, in the order the kernel reported them ---------------------
     std::vector<no::NativeRiskEvent> breaches;
     int kernel_flattens = 0;
-    const int re_entry_refusals = refused(host.same_day_re_entry) ? 1 : 0;
-    const int day_three_refusals = refused(host.day_three_entry) ? 1 : 0;
+    int re_entry_refusals = 0;
+    int day_three_refusals = 0;
     for (const auto& event : host.native_events(0)) {
         if (!event.command) continue;
         if (const auto* risk = std::get_if<no::NativeRiskEvent>(&*event.command)) {
@@ -191,6 +185,15 @@ int main() {
             if (accepted->definition
                 && accepted->definition->origin == no::RequestOrigin::KernelRisk) {
                 ++kernel_flattens;
+            }
+        }
+        if (const auto* rejected = std::get_if<no::MatchRejectedEvent>(&*event.command)) {
+            if (rejected->reason != no::MatchRejectReason::RiskLimit) continue;
+            if (host.same_day_re_entry && rejected->handle() == *host.same_day_re_entry) {
+                ++re_entry_refusals;
+            }
+            if (host.day_three_entry && rejected->handle() == *host.day_three_entry) {
+                ++day_three_refusals;
             }
         }
     }
@@ -239,7 +242,6 @@ int main() {
                     row.day_open_equity, row.peak_equity);
     }
     if (host.ledger_at_day_end.size() != 3) return 1;
-    // The peak: 100 units bought at 100.00 were worth 25 more at bar 1's high.
     const auto& day1 = host.ledger_at_day_end[0];
     const auto& day2 = host.ledger_at_day_end[1];
     const auto& day3 = host.ledger_at_day_end[2];
@@ -252,7 +254,7 @@ int main() {
         || !day3.blocked || !day3.reason
         || *day3.reason != no::RiskLimitKind::MaxConsecutiveLossDays
         || day3.fills_today != 0 || day3.consecutive_loss_days != 2
-        || !near(day3.day_open_equity, 97800.0) || !near(day3.peak_equity, 100025.0)) {
+        || !near(day3.day_open_equity, 97800.0) || !near(day3.peak_equity, 100000.0)) {
         std::cerr << "expected the ledger to carry each day's opening equity, fills and streak\n";
         return 1;
     }

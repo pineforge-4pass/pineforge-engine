@@ -167,12 +167,8 @@ void configure_phase_refusal_is_wrong_phase() {
         // Ready: the second call is refused, the host latches Contract (the
         // documented rule is unchanged), and the answer names the phase.
         Idle host;
-        auto zero = base_spec("f3-phase-ready");
-        zero.initial_capital = 0.0;
-        const auto first = host.configure_native(zero);
-        CHECK(first.status == NativeSetupStatus::Applied);
-        CHECK(first.validation.ok());
-        CHECK(host.native_state().kind == NativeLifecycleKind::Ready);
+        CHECK(host.configure_native(base_spec("f3-phase-ready")).status
+              == NativeSetupStatus::Applied);
         const auto second = host.configure_native(base_spec("f3-phase-ready"));
         CHECK(typed(second, NativeRunSpecError::WrongPhase, NativeRunSpecField::None));
         const auto state = host.native_state();
@@ -184,7 +180,7 @@ void configure_phase_refusal_is_wrong_phase() {
         // refused for the phase, not for a calendar.
         Idle host;
         NativeRunSpec bad = base_spec("f3-phase-failed");
-        bad.initial_capital = -1.0;  // Zero is valid; this host must fail validation.
+        bad.initial_capital = 0.0;  // As in 1.16.0: a run without capital fails validation.
         const auto first = host.configure_native(bad);
         CHECK(typed(first, NativeRunSpecError::NotFinitePositive,
                     NativeRunSpecField::InitialCapital));
@@ -750,7 +746,8 @@ void last_row_is_the_final_scalar() {
 // (the bar's close), so the command moved the host's clock by a bar, and with
 // an FX step in between it moved the account rate and marked_equity the host
 // reads inside the same callback (AUDIT3 probe_e21_preopen: +2 -> +3 min,
-// marked_equity(110) 1150 -> 1375). The fee uses the bar's opening rate.
+// marked_equity(110) 1150 -> 1375). The execution itself still converts at its
+// cursor: the new lot's fee is taken at the stepped rate.
 struct PreOpenCommand final : NativeStrategyHost {
     int bars = 0;
     int opens = 0;
@@ -817,14 +814,19 @@ void host_command_keeps_the_presented_clock() {
     CHECK(std::abs(host.equity_before - 1148.5) < 1e-9);
     CHECK(host.clock_after == host.clock_before);
     CHECK(host.fx_after == host.fx_before);
-    // "A commission turns once, at the rate of the bar it is paid in."
+    // The 1-unit lot's 0.1 % fee on 110 is taken at the rate of the execution's
+    // own moment, 0.11 x 2.5. Marked at the presented clock, the equity moved by
+    // exactly that fee (the new unit is flat at 110).
     bool found = false;
     for (const NativeOpenLot& lot : host.native_open_lots(110.0)) {
         if (lot.entry_label != "mkt") continue;
         found = true;
-        // expectation corrected: minute 3 -> 2, because history dates the lot at the bar open.
-        CHECK(lot.entry_time_ms == kT0 + 2 * kMinute);
-        CHECK(std::abs(lot.entry_commission - 0.11) < 1e-12);
+        // expectation corrected: minute 2 -> 3, because the lot carries the time of its own fill.
+        CHECK(lot.entry_time_ms == kT0 + 3 * kMinute);
+        // expectation corrected: 0.11 -> 0.275, 1.16.0's number, because "a current execution
+        // ... take the rate at the callback's moment, or at the decision floor if that is
+        // later" (docs/pages/native-engine.md).
+        CHECK(std::abs(lot.entry_commission - 0.275) < 1e-12);
         CHECK(std::abs(host.equity_after - (host.equity_before - lot.entry_commission)) < 1e-9);
     }
     CHECK(found);

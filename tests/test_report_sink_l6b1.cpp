@@ -337,12 +337,13 @@ void equal_run(const Api& api, const std::string& path, bool selected, bool obse
     std::size_t cursor = 0;
     for (int64_t i = 0; i < before.equity_curve_len; ++i) assert(rows[cursor++] == equity(before.equity_curve[i]));
     bool has_closed = false, has_open = false, has_short = false;
-    double realized = 0.0;
+    double won = 0.0, lost = 0.0;
     double entry_fee = 0.0;
     for (int i = 0; i < before.trades_len; ++i) {
         assert(rows[cursor++] == trade(api, baseline, i, before.trades[i]));
-        if (!before.trades[i].open_at_end) realized += before.trades[i].pnl;
-        else entry_fee = before.trades[i].entry_price * before.trades[i].qty * (0.125 / 100.0);
+        const double pnl = before.trades[i].pnl;
+        if (!before.trades[i].open_at_end) (pnl > 0 ? won : lost) += pnl;
+        else entry_fee = before.trades[i].entry_commission;
         has_closed |= !before.trades[i].open_at_end;
         has_open |= before.trades[i].open_at_end != 0;
         has_short |= !before.trades[i].is_long;
@@ -358,8 +359,11 @@ void equal_run(const Api& api, const std::string& path, bool selected, bool obse
     for (int i = 0; i < expected; ++i)
         assert(before.trades[i].entry_time == bars[2 * (skipped + i) + 1].timestamp);
     // Derived from the basis of the recorded reading of an open position at the end of the list; synthetic values.
-    // The sole remaining unit paid 0.125% on entry. The empty run paid nothing.
-    assert(after.net_profit == realized - entry_fee);
+    // The sole remaining unit paid 0.125% of 101.25 on entry. The empty run paid nothing.
+    assert(entry_fee == (has_open ? 0.1265625 : 0.0));
+    // expectation corrected: the closed trades less that fee -> what is won less what is lost
+    // and paid, because the fee stands among the losses (docs/order-machine.md, Equity).
+    assert(after.net_profit == won - (entry_fee - lost));
     const auto got = receipt(api, streamed);
     assert(got.complete == 1 && got.trades_retained == 1);
     assert(got.count_e == before.equity_curve_len && got.count_t == before.trades_len);

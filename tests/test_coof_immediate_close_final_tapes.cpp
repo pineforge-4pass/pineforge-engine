@@ -154,13 +154,13 @@ public:
         const std::string tag = std::to_string(pine_bar_index());
         if (is_last_tick_ && k == 5) {
             if (signed_position_size() > 0.0)
-                strategy_close("", "X" + tag, kNaN, kNaN, true);
+                strategy_close_all("X" + tag, true);
             strategy_entry("A" + tag, true, kNaN, kNaN, kNaN, "A" + tag);
         }
         if (is_last_tick_ && k == 1) {
             strategy_entry("B" + tag, true, kNaN, kNaN, kNaN, "B" + tag);
             if (signed_position_size() > 0.0)
-                strategy_close("", "Y" + tag, kNaN, kNaN, true);
+                strategy_close_all("Y" + tag, true);
         }
         if (k == 3 && signed_position_size() == 0.0)
             strategy_entry("C" + tag, true, kNaN, kNaN, kNaN, "C" + tag);

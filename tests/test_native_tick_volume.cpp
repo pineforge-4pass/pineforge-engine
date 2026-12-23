@@ -53,8 +53,10 @@ struct Host final : NativeStrategyHost {
     }
 };
 
-void begin(Host& host, std::optional<double> step, const std::string& script_tf = "1") {
+void begin(Host& host, std::optional<double> step, const std::string& script_tf = "1",
+           NativeFeedTolerance tolerance = NativeFeedTolerance::None) {
     NativeRunSpec spec;
+    spec.legacy_tolerance = tolerance;
     spec.identity = {"tick-volume", 1};
     spec.input_tf = "1";
     spec.script_tf = script_tf;
@@ -151,9 +153,12 @@ void integer_overflow_and_quiet_slot() {
     begin(quiet, 0.1);
     push(quiet, {0.1, 0.2});
     CHECK(quiet.stream_advance_time(180000));
-    // Source: derived: rules :224, 2 - 1 empty slot = one bar with the two prints.
-    CHECK(quiet.bars.size() == 1);
+    // Source: this row as version 1.16.0 has it. expectation corrected: 1 -> 2
+    // bars, because the clock makes the bars. The quiet one has no volume.
+    CHECK(quiet.bars.size() == 2);
     CHECK(quiet.bars[0].volume == 0.3);
+    CHECK(quiet.bars[1].volume == 0.0);
+    CHECK(quiet.bars[1].open == 100 && quiet.bars[1].close == 100);
 }
 
 void correctly_rounded_large_units() {
@@ -201,6 +206,20 @@ void preflight_is_atomic() {
     const TradeTick invalid_partial[] = {{60001, 1, 100, maximum}, {120001, 2, 100, maximum}};
     CHECK(!across_inputs.stream_push_ticks(invalid_partial, 2));
     CHECK(across_inputs.current_partial_bar() == std::nullopt);
+}
+
+// A trade without a quantity leaves its own bar without a volume and no other.
+void missing_quantity() {
+    Host host;
+    begin(host, 0.1, "1", NativeFeedTolerance::BatchStructuralBars);
+    push(host, {0.1, std::numeric_limits<double>::quiet_NaN(), 0.2});
+    CHECK(std::isnan(host.partial_volume));
+    seal(host);
+    CHECK(std::isnan(host.bars.back().volume));
+    CHECK(host.stream_push_tick({120001, 4, 100, 0.1}));
+    CHECK(host.partial_volume == 0.1);
+    CHECK(host.stream_end(true));
+    CHECK(host.bars.back().volume == 0.1);
 }
 
 bool same_bar(const Bar& actual, const Bar& expected) {
@@ -275,6 +294,7 @@ int main() {
     run_case("int64 overflow and quiet slot", integer_overflow_and_quiet_slot);
     run_case("correct rounding through 22 decimal places", correctly_rounded_large_units);
     run_case("atomic forming and partial overflow preflight", preflight_is_atomic);
+    run_case("a trade without a quantity", missing_quantity);
     run_case("tick bars equal decimal oracle and chunk/replay hashes", tick_bars_equal_decimal_oracle_and_replay);
     std::printf("test_native_tick_volume: %s (%d checks)\n", failures ? "FAIL" : "PASS", checks);
     return failures ? 1 : 0;

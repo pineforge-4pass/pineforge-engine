@@ -6,7 +6,8 @@
 // chart timeframe and on an aggregated chart (1m input, 5m script).
 //
 // With an off-grid warm-up label, a clock advance must not revisit the
-// enclosing slot or add empty rows. Publishing every calculation is safe;
+// enclosing slot. Each quiet slot behind it adds one flat row, as a batch over
+// the same flat bars does. Publishing every calculation is safe;
 // substituting a count for an opening time still breaks equality.
 //
 // Source-free: this TU runs in the kernel-only profile.
@@ -206,32 +207,39 @@ NativeRunSpec tolerant_spec(const char* key) {
 struct StaleCase {
     std::vector<Bar> warmup;
     std::vector<std::int64_t> advances;
+    std::vector<Bar> batch;   // the warm-up bars and the three carried flat bars
 };
 
 StaleCase stale_case() {
     StaleCase c;
     c.warmup = make_bars(4, kStep);
     c.warmup[3].timestamp = kT0 + 3 * kStep + kMinute;
+    const double last = c.warmup[3].close;
     c.advances = {kT0 + 5 * kStep, kT0 + 6 * kStep, kT0 + 7 * kStep};
+    c.batch = c.warmup;
+    for (int k = 4; k <= 6; ++k) c.batch.push_back({last, last, last, last, 0.0, kT0 + k * kStep});
     return c;
 }
 
 void stale_carried() {
     const StaleCase c = stale_case();
     auto reference = make_host();
-    const Run batch = batch_run(*reference, tolerant_spec("outputs-d1-stale"), c.warmup);
+    const Run batch = batch_run(*reference, tolerant_spec("outputs-d1-stale"), c.batch);
     CHECK(batch.error.empty());
-    // Source: derived: rules :224, four warm-up bars plus zero empty bars.
-    CHECK(batch.rows.bars == 4);
+    // Source: this test in 1.16.0, four warm-up bars plus three flat ones.
+    // expectation corrected: 4 -> 7, because the clock makes the bars by default.
+    CHECK(batch.rows.bars == 7);
     CHECK(reference->stale == 0);
 
     auto host = make_host();
     const Run stream = stream_run(*host, tolerant_spec("outputs-d1-stale"), c.warmup, 4, c.advances);
     CHECK(stream.error.empty());
-    // Source: derived: rules :224, no stale re-open and no three quiet closes: 8 - 1 - 3 = 4.
+    // The slot of the off-grid label has its bar and is not opened again.
+    // Source: docs/pages/native-engine.md, "Batch OHLCV vs ticks vs quiet", for the
+    // three quiet slots. expectation corrected: 4 -> 7, because each is a bar.
     CHECK(host->stale == 0);
-    CHECK(stream.processed == 4);
-    CHECK(stream.rows.bars == 4);
+    CHECK(stream.processed == 7);
+    CHECK(stream.rows.bars == 7);
     CHECK(stream.processed == stream.rows.bars);
     const std::string why = stream_mismatch(batch, stream);
     if (!why.empty()) std::fprintf(stderr, "  stale carried: %s\n", why.c_str());
@@ -258,10 +266,10 @@ void stale_carried() {
     const Run control_a = stream_run(counted, tolerant_spec("outputs-d1-stale"), c.warmup, 4, c.advances);
     const std::string why_a = stream_mismatch(batch, control_a);
     std::fprintf(stderr, "  control, rows keyed to the count: %s\n", why_a.c_str());
-    // Source: derived: rules :224, both have four rows; their opening times differ.
+    // Both have seven rows; their opening times differ.
     CHECK(why_a == "bar open times");
 
-    // Source: derived: rules :224, no stale calculation to publish out of order.
+    // No stale calculation to publish out of order.
     auto every = make_host();
     every->skip_stale = false;
     const Run control_open = stream_run(*every, tolerant_spec("outputs-d1-stale"), c.warmup, 4, c.advances);

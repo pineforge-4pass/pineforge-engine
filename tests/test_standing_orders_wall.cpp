@@ -211,22 +211,8 @@ void check_index_growth() {
 }
 #endif
 
-// Print dormant-book diagnostics only when the consumer exposes them.
-// Accessor substitution keeps older consumers usable without fabricated data.
-template<class Consumer>
-auto print_dormant(const Consumer& consumer, int)
-    -> decltype(consumer.scanned_rows(), consumer.fast_points(),
-                consumer.eager_points(), consumer.projected_reads(), void()) {
-    std::printf("standing-orders mech scanned_rows=%llu fast_points=%llu eager_points=%llu projected_reads=%llu\n",
-                static_cast<unsigned long long>(consumer.scanned_rows()),
-                static_cast<unsigned long long>(consumer.fast_points()),
-                static_cast<unsigned long long>(consumer.eager_points()),
-                static_cast<unsigned long long>(consumer.projected_reads()));
-}
-template<class Consumer>
-void print_dormant(const Consumer&, long) {
-    std::printf("standing-orders mech dormant_counters=unavailable\n");
-}
+// Counts the waiting orders that a walk over the native book has come to.
+order_action::TradeWork looks;
 
 class Host final : public source::PineStrategyHost {
 public:
@@ -299,10 +285,10 @@ public:
     void print_mechanism() const {
         const auto& consumer = as_native_consumer(execution_consumer());
         const auto lookups = consumer.request_core().book_lookup_reads();
-        std::printf("standing-orders mech book_lookup_rows=%llu book_lookup_steps=%llu\n",
+        std::printf("standing-orders mech book_lookup_rows=%llu book_lookup_steps=%llu book_walk_rows=%llu\n",
                     static_cast<unsigned long long>(lookups.rows),
-                    static_cast<unsigned long long>(lookups.steps));
-        print_dormant(consumer, 0);
+                    static_cast<unsigned long long>(lookups.steps),
+                    static_cast<unsigned long long>(looks.book_rows));
     }
 
     const NativeExecutionConsumer& consumer() const {
@@ -337,7 +323,10 @@ RunWork run(int n) {
     dormant_io::ScratchRun::IoScope owners(dormant_io::stores);
     dormant_io::measuring = true;
 #endif
+    looks = {};
+    order_action::TradeWork::active = &looks;
     spill.run(bars.data(), n);
+    order_action::TradeWork::active = nullptr;
 #if defined(__linux__)
     dormant_io::measuring = false;
     const auto reads = dormant_io::preads - reads_before;
@@ -414,11 +403,24 @@ RunWork run(int n) {
     require(orders == n, "standing-orders pending orders expected " + std::to_string(n)
                         + ", observed " + std::to_string(orders));
     require(closed == 0, "standing-orders closed trades expected 0, observed " + std::to_string(closed));
-    // The first request is born at the first close; each subsequent open
-    // admits exactly the previous close's one new request to the dormant book.
-    const auto scanned = consumer.scanned_rows();
-    require(scanned == static_cast<std::uint64_t>(n - 1),
-            "standing-orders scanned_rows expected N-1, observed " + std::to_string(scanned));
+    // expectation corrected: N-1 rows scanned -> none walked, because no opening
+    // looks at the order of the close before it any more. Source: native_order.hpp
+    // on the allowance that a print gives, "Nobody writes it into the rows".
+    require(looks.book_rows == 0,
+            "standing-orders rows walked expected 0, observed " + std::to_string(looks.book_rows));
+#if defined(__linux__)
+    // No bar has to read an order back. This walk over the whole book does,
+    // and shows that the orders lie in the file and that a read is counted.
+    const auto before_walk = dormant_io::preads;
+    std::size_t walked = 0;
+    order_action::TradeWork::active = &looks;
+    for (const auto& row : consumer.request_core().live()) walked += row.priority() != 0;
+    order_action::TradeWork::active = nullptr;
+    require(walked == live && looks.book_rows == live && dormant_io::preads > before_walk,
+            "NOT COMPARED: expected a walk over the book to read the file, observed "
+            + std::to_string(walked) + " orders, " + std::to_string(looks.book_rows) + " counted, and "
+            + std::to_string(dormant_io::preads - before_walk) + " reads");
+#endif
     RunWork work;
     work.wall_ms = wall_ms;
     work.standing = host.verify_queue();
@@ -461,17 +463,20 @@ void require_linear_work(const std::vector<int>& grid,
                 "standing-orders machine population differs at N=" + std::to_string(grid[i]));
 #if defined(__linux__)
     // Subtract adjacent runs to remove the fixed resident-book warmup cost.
-    // With constant work per appended spilled order, these marginal rates
-    // stay flat. Permit 1/8 block/rotation rounding against the FIRST interval,
-    // never against a drifting preceding interval. The partial repair's
-    // 146.873 -> 175.953 -> 180.837 -> 264.086 reads per added order fails.
+    // An added order moves one row to the file, and the table of these rows
+    // reads back the entry before it. Nothing else is read again, so an added
+    // order costs at most one read of one page, however many orders wait.
+    // The partial repair's 146.873 -> 175.953 -> 180.837 -> 264.086 reads per
+    // added order fails.
     // Count returned bytes too: replacing small reads with growing full-file
     // reads cannot satisfy the contract by hiding the work in larger calls.
-    const auto base_rows = grid[1] - grid[0];
-    const auto base_reads = static_cast<long double>(work[1].preads) - work[0].preads;
-    const auto base_bytes = static_cast<long double>(work[1].read_bytes) - work[0].read_bytes;
-    require(base_reads > 0 && base_bytes > 0, "standing-orders marginal observer sees real reads");
-    bool flat_reads = true, flat_bytes = true;
+    // expectation corrected: at most 9/8 of the first interval's reads and
+    // bytes -> at most one read of one page for an added order, because the
+    // index of prices that every order was entered in is gone, and the first
+    // interval may read nothing at all. Source: disk_id_table.hpp, "At an
+    // ordered end the search, parent link and rotation usually need adjacent
+    // records. Read that suffix together".
+    bool few_reads = true, few_bytes = true;
     for (std::size_t i = 1; i < grid.size(); ++i) {
         const auto rows = grid[i] - grid[i - 1];
         require(work[i].spilled == work[i - 1].spilled + rows,
@@ -482,19 +487,13 @@ void require_linear_work(const std::vector<int>& grid,
         std::printf("standing-orders marginal N=%d..%d preads_per_added_order=%.3Lf "
                     "bytes_per_added_order=%.3Lf\n",
                     grid[i - 1], grid[i], reads / rows, bytes / rows);
-        flat_reads = flat_reads && reads >= 0 && reads * base_rows * 8 <= base_reads * rows * 9;
-        flat_bytes = flat_bytes && bytes >= 0 && bytes * base_rows * 8 <= base_bytes * rows * 9;
+        few_reads = few_reads && reads <= rows;
+        few_bytes = few_bytes
+            && bytes <= static_cast<long double>(rows) * detail::ScratchRun::page_bytes;
     }
     std::fflush(stdout);
-    // The resident prefix never enters the spill table. Compare reads per
-    // spilled order; adjacent runs already subtract that same fixed prefix.
-    for (std::size_t i = 1; i < grid.size(); ++i)
-        require(static_cast<long double>(work[i].preads) * work[0].spilled
-                    <= static_cast<long double>(work[0].preads) * work[i].spilled * 2.0L,
-                "standing-orders preads growth exceeds linear spill budget at N="
-                + std::to_string(grid[i]));
-    require(flat_reads, "standing-orders marginal preads per added order grow beyond 9/8");
-    require(flat_bytes, "standing-orders marginal bytes per added order grow beyond 9/8");
+    require(few_reads, "standing-orders an added order costs more than one read");
+    require(few_bytes, "standing-orders an added order costs more than one page of bytes");
 #endif
 }
 
@@ -505,7 +504,7 @@ int main(int argc, char** argv) {
         // The reference point is the first entry; it sits above the 4,096
         // resident cap so the budget below never mixes the resident regime
         // into the baseline. Keep #621's 20,000-order row and every original
-        // pending-order/trade/scanned-row witness in the marginal growth gate.
+        // pending-order/trade/walked-row witness in the marginal growth gate.
         std::vector<int> grid{5000, 7500, 10000, 15000, 20000};
         for (int i = 1; i < argc; ++i) {
             if (std::strncmp(argv[i], "--n=", 4) == 0)

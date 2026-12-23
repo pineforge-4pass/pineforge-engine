@@ -263,7 +263,7 @@ void allowed_curve_writers() {
     if (!row("allowed-curve-writers-source-gate")) return;
     const fs::path root = fs::path(mt::tests_directory()).parent_path();
     const std::string pattern =
-        R"(equity_curve_\.(push_back|emplace_back|clear|resize|erase|insert|assign|swap)|equity_curve_\.(back|front)\(\)(\.(equity|open_profit|time_ms))?\s*([-+*/]?=|\+\+|--)|equity_curve_\s*\[[^\]\r\n]+\](\.(equity|open_profit|time_ms))?\s*([-+*/]?=|\+\+|--)|equity_curve_\s*=\s*|swap\([^;\n]*equity_curve_|last\.(equity|open_profit|time_ms)\s*([-+*/]?=|\+\+|--)|last_equity_point\(\)->(equity|open_profit|time_ms)\s*([-+*/]?=|\+\+|--))";
+        R"(equity_curve_(\.points_)?\.(push_back|emplace_back|clear|resize|erase|insert|assign|swap)|equity_curve_(\.points_)?\.(back|front)\(\)(\.(equity|open_profit|time_ms))?\s*([-+*/]?=|\+\+|--)|equity_curve_(\.points_)?\s*\[[^\]\r\n]+\](\.(equity|open_profit|time_ms))?\s*([-+*/]?=|\+\+|--)|equity_curve_(\.points_)?\s*=\s*|swap\([^;\n]*equity_curve_|last\.(equity|open_profit|time_ms)\s*([-+*/]?=|\+\+|--)|last_equity_point\(\)->(equity|open_profit|time_ms)\s*([-+*/]?=|\+\+|--))";
     // python3 is already required by this tool's sink reader, the exact
     // reference and the CTest row wrapper; rg is absent on the release host.
     // Keep the same file:line:source records and the full writer pattern.
@@ -294,27 +294,31 @@ void allowed_curve_writers() {
     }
     STREAM_CHECK(pclose(pipe) == 0);
     // Source-derived inventory: begin_report_sink (engine_report.cpp:1200,
-    // :1240), reset_run_state (engine_run.cpp:119), restore/store_equity_point
-    // (native_execution_consumer.cpp:13611-13623), record_equity_point
+    // :1240), reset_run_state (engine_run.cpp:119), record_equity_point
     // (engine.hpp:1630-1631), and Pine's presenter/range-end amendments
     // (pine_strategy_host.cpp:2216-2275). Line numbers are not key identities.
     const std::map<std::string, int> allowed{
-        {"src/engine_report.cpp:equity_curve_.swap(held);", 1}, // M15
-        {"src/engine_report.cpp:std::vector<pf_equity_point_t>().swap(equity_curve_);", 1},
-        {"src/engine_run.cpp:equity_curve_.clear();           // retain capacity (handle-reuse sweep pattern)", 1},
-        {"src/native_execution_consumer.cpp:engine.equity_curve_.swap(restored);", 1}, // M16
+        // Source: engine.hpp at EquityCurve, only the engine writes the list, and it says points_.
+        {"src/engine_report.cpp:equity_curve_.points_.swap(held);", 1}, // M15
+        {"src/engine_report.cpp:std::vector<pf_equity_point_t>().swap(equity_curve_.points_);", 1},
+        {"src/engine_run.cpp:equity_curve_.points_.clear();   // retain capacity (handle-reuse sweep pattern)", 1},
         // Source: derived: rules :256, the curve retains a sampled point. NO RULE specifies the storage writer's file.
-        {"src/native_c_host.cpp:equity_curve_.back() = point;", 1},
-        {"src/native_c_host.cpp:equity_curve_.push_back(point);", 1},
-        {"include/pineforge/engine.hpp:if (equity_curve_.empty()) equity_curve_.push_back(p);", 1},
-        {"include/pineforge/engine.hpp:else equity_curve_.back() = p;", 1},
+        {"src/native_c_host.cpp:equity_curve_.points_.back() = point;", 1},
+        {"src/native_c_host.cpp:equity_curve_.points_.push_back(point);", 1},
+        {"include/pineforge/engine.hpp:if (equity_curve_.empty()) equity_curve_.points_.push_back(p);", 1},
+        {"include/pineforge/engine.hpp:else equity_curve_.points_.back() = p;", 1},
+        // Source: engine.hpp at point_is_a_row, a point that needs nothing else is written into its row,
+        // or into the row that went out to a report file.
+        {"include/pineforge/engine.hpp:: equity_curve_.points_.emplace_back();", 1},
         // Use the bar's time and closing equity unless a lot supplies the mark.
-        {"src/engine_report.cpp:last.open_profit = open_profit_at(chart_close_mark(), active_account_currency_fx());", 1},
+        // Source: engine.hpp at fold_closing_equity, the point takes the value
+        // the extremes were folded on. The caller hands it over.
+        {"src/engine_report.cpp:last.open_profit = close.open;", 1},
         {"src/engine_report.cpp:last.time_ms = script_bar_ts;", 1},
         {"src/engine_report.cpp:last.equity = marks.closing_equity;", 1},
         {"src/source/pine_strategy_host.cpp:last.open_profit = 0.0;", 1},
         {"src/source/pine_strategy_host.cpp:last.time_ms = report_quote_time_ms_;", 1},
-        {"src/source/pine_strategy_host.cpp:last.equity = initial_capital_ + result;", 1},
+        {"src/source/pine_strategy_host.cpp:last.equity = closed_equity() + open;", 1},
     };
     STREAM_CHECK(observed == allowed);
     // Mutation of the inventory, without editing a working-tree source.

@@ -28,14 +28,22 @@ class ServiceExample final : public pineforge::source::PineStrategyHost {
         }
     }
 
+    // How far a price has to go past a limit. No receipt of this module names it.
+    static const char* limit_ticks() { return std::getenv("PINEFORGE_TEST_LIMIT_TICKS"); }
+
 public:
     ServiceExample() {
         pineforge::source::PineStrategyConfig config;
         config.initial_capital = 100000;
         config.default_qty_value = 1;
+        if (limit_ticks()) config.backtest_fill_limits_assumption = std::atoi(limit_ticks());
         configure_pine_strategy(config);
     }
     void on_source_bar(const pineforge::Bar&) override {
+        if (limit_ticks()) {
+            if (bar_index_ == 0) strategy_entry("Long", true, 100);
+            return;
+        }
         if (bar_index_ % 4 == 1) strategy_entry("Long", true);
         if (bar_index_ % 4 == 3) strategy_close_all();
         if (const auto* kind = std::getenv("PINEFORGE_TEST_LIST"); kind && bar_index_ == 1)

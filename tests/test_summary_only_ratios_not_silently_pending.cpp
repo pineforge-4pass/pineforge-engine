@@ -215,9 +215,10 @@ void test_summary_only_ratios_not_silently_pending() {
     }
     // Source: derived: rules :196, expectation corrected: 1 -> 5, because there is one opening and four month-end adds.
     CHECK(reference.value.total_trades == 5 && reference.value.trades_len == 5);
-    // Derived from rule 25 (machine play); no TradingView reading
-    // expectation corrected: -3 -> 0, because only the open mark declined.
-    CHECK(reference.value.net_profit == 0.0 && reference.value.metrics.all.net_profit == 0.0);
+    // expectation corrected: 0 -> -18, because the run asked for the rows of its
+    // open position, and a program's rows count. At the last close of 101 the
+    // lots from 104, 110, 96, 112 and 101 are at -3 - 9 + 5 - 11 + 0.
+    CHECK(reference.value.net_profit == -18.0 && reference.value.metrics.all.net_profit == -18.0);
     require_finite_ratios(reference.value.metrics.equity);
     require_pending_ratios(result.value.metrics.equity);
     CHECK(!candidate.equity_summary_ratios_ready());

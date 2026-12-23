@@ -32,9 +32,11 @@ struct RecordSet {
 /// Only types present in the header are emitted as counts, in header order.
 /// sha256_hex is 64 lowercase hex digits followed by NUL. Completion and
 /// trades_retained belong to the runtime receipt, not to this wire trailer.
+/// tables holds PF_REPORT_SINK_HAS_* of a result file, and 0 for the lines.
 struct Trailer {
     std::int64_t count_e, count_t, count_o, count_v, count_k, count_x, count_h;
     char sha256_hex[65];
+    std::uint8_t tables;
 };
 
 /// One complete JSON f64 token, exactly Python 3 repr(double), or "null"
@@ -56,7 +58,12 @@ void visit_escaped_string(std::string_view utf8, std::size_t window_bytes,
 using TradeFieldReader = std::function<void(report::TradeTextV1,
     const std::function<void(std::string_view)>&)>;
 
+struct Blocks;
+
 /// Checked 64 KiB buffered path/borrowed-fd writer, with opaque state.
+/// A version-2 descriptor (pf_report_sink_blocks_v1, pf_report_sink_fd_blocks_v1)
+/// selects the blocks of a result file (docs/pages/result-file.md): the same
+/// calls, rows, order, counts and errors. All else below describes version 1.
 /// Every line is one compact JSON value plus LF, UTF-8 without BOM, at most
 /// 1 MiB including LF. No whitespace outside strings, blank lines or CR.
 /// Integers are base 10 without leading zeros/+ or exponents, within
@@ -137,24 +144,23 @@ public:
     /// Does not close a borrowed fd; its owner closes it after native cleanup.
     void abandon();
 
-    // L6b-3 additions implementing the existing v1 descriptors. INT64_MIN
-    // represents a null output time. Spans are consumed during the call.
-    void write_o(std::int64_t row, std::int64_t open_ms, std::int64_t close_ms,
-                 const double* values, std::int64_t count);
-    // event.message selects null versus present; message supplies the exact
-    // bytes of a present message, including embedded NULs.
-    void write_v(const pf_output_event_v1_t& event, std::string_view message);
-    void write_k(const double* values, std::int64_t count);
+    // Additions implementing the existing v1 descriptors. INT64_MIN
+    // represents a null output time. Values are read during the call.
     using ValueAt = std::function<double(std::size_t)>;
     void write_o_from(std::int64_t row, std::int64_t open_ms, std::int64_t close_ms,
                       const ValueAt& values, std::int64_t count);
+    // event.message selects null versus present; message supplies the exact
+    // bytes of a present message, including embedded NULs.
+    void write_v(const pf_output_event_v1_t& event, std::string_view message);
     void write_k_from(const ValueAt& values, std::int64_t count);
     void write_x(const pf_trace_entry_t& entry, std::string_view name);
     void write_h(std::uint64_t hash);
 
 private:
     struct State;
-    std::unique_ptr<State> state_;
+    State& companion_state();
+    std::unique_ptr<State> state_;   // the lines of version 1
+    std::unique_ptr<Blocks> blocks_; // or the blocks of a result file
 };
 
 } // namespace report_sink

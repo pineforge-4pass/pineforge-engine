@@ -147,12 +147,9 @@ returns `ScratchStatus::corrupt` without adding the event or advancing the
 last ordinal. An event may still name a foreign handle as its target or in a
 definition's `predecessor` or `root` link.
 
-For the short waiting-child parent-terminal fixture (short ids), the book's 4,096-row
-cap and the journal's 2,048-event cap give a per-engine definition plateau of
-1,890,980 bytes (about 1.9 MB) on GNU 13.4 x86-64; it moves with definition size and is
-not a bound on total engine memory. The derivation and exclusions are in
-[the scratch-store contract](../scratch-store.md#resident-bound-of-the-parent-terminal-drain-native-order).
-This budget is separate from the historical-table slab arithmetic above.
+[The scratch-store contract](../scratch-store.md#resident-journal-of-the-native-order-core)
+names the test that measures the cap. The journal is separate from the
+historical-table slab arithmetic above.
 
 ## Python host and HPO
 
@@ -339,7 +336,7 @@ APP-visible integration items (external production paths are not asserted):
    exit normally rather than by SIGXFSZ. These proofs are **planned**.
 
 This work covers historical scratch tables with the sink OFF. The sink-ON
-report chain, position-tail spill (L18), and the durable runner are outside
+report chain and the durable runner are outside
 this coverage; it does not certify their jailed execution or storage bounds.
 
 Release wording for implemented bounded-memory tables; remote disk/RAM identity and jailed proof remain pending:

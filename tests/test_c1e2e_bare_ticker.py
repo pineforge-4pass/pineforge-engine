@@ -1,5 +1,6 @@
 """A bare ticker written in its listing's own letter case, requested the way
-generated code requests it, in runs of docker/run_json.py as a process.
+generated code requests it, in runs of docker/run_json.py as a process, or of
+the native program that PINEFORGE_BARE_TICKER_RUNNER names.
 
 The strategy library places its request of the bare ticker as generated code
 places it: it asks whether the symbol string is the chart's (the engine's
@@ -10,9 +11,8 @@ not at all. On every chart bar it records the close the request reads;
 --outputs writes those values into the report.
 
 Every run installs two listings of one made-up ticker from --symbol-feeds,
-each naming the first as the ticker's pro_name listing, and gives the chart
-that ticker through the runner's syminfo strings (the harness has no other key
-for the chart's ticker):
+each naming the first as the ticker's pro_name listing. All but the last give
+the chart that ticker through the runner's syminfo strings:
 
   * the chart is the second listing, and its pro_name, from --syminfo, names
     the first: the request reads the first listing's closes, not the second
@@ -28,12 +28,15 @@ for the chart's ticker):
   * as the second run, but the first listing carries no tickerid fact: the
     chart test asks the engine, the engine says yes (the chart's pro_name is
     its own tickerid) and the request reads the chart's own closes, not either
-    listing's feed.
+    listing's feed;
+  * as the fourth run, but nothing names the chart's ticker: it is what stands
+    behind the colon of the chart's tickerid, and the request reads the chart's
+    own closes.
 
 Without the pro_name fact the bare ticker names no installed listing, and the
 chart test's comparison it was finds the chart's own ticker: the first and the
-third run read the chart's closes, so their value checks fail. The second and
-the fourth read the chart's closes there too, through that same comparison.
+third run read the chart's closes, so their value checks fail. The others read
+the chart's closes there too, through that same comparison.
 
 Made-up data only, written into the test's temporary folder.
 """
@@ -49,6 +52,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = os.environ["PINEFORGE_BARE_TICKER_STRATEGY_SO"]
+RUNNER = os.environ.get("PINEFORGE_BARE_TICKER_RUNNER")
+PROGRAM = [RUNNER] if RUNNER else [sys.executable, "-B", str(ROOT / "docker" / "run_json.py")]
 
 # The two listings of the made-up ticker: the first is its pro_name listing,
 # the second is the chart's own unless a run sets another. The library writes
@@ -131,13 +136,14 @@ def write_inputs(tmp_path, chart_syminfo, pro_name_listing_facts=PRO_NAME_LISTIN
 
 def run_harness(chart, index, syminfo):
     return subprocess.run(
-        [sys.executable, "-B", str(ROOT / "docker" / "run_json.py"),
+        [*PROGRAM,
          "--so", MODULE,
          "--ohlcv", str(chart),
          "--input-tf", "D",
          "--script-tf", "D",
          "--syminfo", str(syminfo),
          "--symbol-feeds", str(index),
+         "--spill-dir", str(chart.parent),
          "--outputs"],
         capture_output=True, text=True, check=False)
 
@@ -200,3 +206,12 @@ def test_harness_run_on_the_pro_name_listing_without_its_tickerid_asks_and_reads
     for day, value in enumerate(values):
         assert value != PRO_NAME_LISTING_BARS[day][3]
         assert value != OTHER_LISTING_BARS[day][3]
+
+
+def test_harness_run_on_a_chart_that_names_only_its_tickerid_reads_the_chart(tmp_path):
+    # As the fourth run without CHART_TICKER. A chart without a ticker is not
+    # the requested symbol, and the request then reads the first listing.
+    chart_syminfo = {"tickerid": PRO_NAME_LISTING, "pro_name": PRO_NAME_LISTING}
+    values = requested_closes(run_harness(*write_inputs(
+        tmp_path, chart_syminfo, PRO_NAME_LISTING_FACTS_WITHOUT_TICKERID)))
+    assert values == EXPECTED_CHART_CLOSES

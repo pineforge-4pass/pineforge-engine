@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 #include <pineforge/engine.hpp>
+#include <pineforge/runtime_context.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/series.hpp>
 #include <pineforge/ta.hpp>
@@ -61,25 +62,43 @@ public:
 
 class LowerTimeframeSecurityHarness : public pineforge::source::PineStrategyHost {
 public:
+    int evaluations = 0;
+    std::vector<double> read;
+
     LowerTimeframeSecurityHarness() {
         register_security_eval(0, "7", "", false, false);
     }
 
+    void evaluate_security(int, const Bar& bar, bool) override {
+        ++evaluations;
+        value = bar.close;
+    }
+
     void on_source_bar(const Bar& bar) override {
         (void)bar;
+        read.push_back(value);
     }
+
+private:
+    double value = na<double>();
 };
 
-class LowerTimeframeEmulationHarness : public pineforge::source::PineStrategyHost {
+// Finer bars to hand in beside the chart's own, on the path of its prices.
+static std::vector<Bar> finer_bars(const std::vector<Bar>& chart, int count, int seconds) {
+    std::vector<Bar> out;
+    for (const Bar& bar : chart) {
+        for (const Bar& finer : runtime_subdivide(bar, {count, seconds})) out.push_back(finer);
+    }
+    return out;
+}
+
+class LowerTimeframeArrayHarness : public pineforge::source::PineStrategyHost {
 public:
     double _req_sec_0 = na<double>();
     std::vector<int> completed_counts_per_input_bar;
     std::vector<double> completed_closes;
 
-    LowerTimeframeEmulationHarness() {
-        // Use the lower-TF API: regular request.security with a
-        // finer-than-input TF is now rejected by the validator;
-        // callers must opt in via register_security_lower_tf_eval.
+    LowerTimeframeArrayHarness() {
         register_security_lower_tf_eval(0, "5", "");
     }
 
@@ -94,25 +113,6 @@ public:
         completed_counts_per_input_bar[static_cast<std::size_t>(bar_index_)]++;
         completed_closes.push_back(bar.close);
         _req_sec_0 = bar.close;
-    }
-
-    void on_source_bar(const Bar& bar) override {
-        (void)bar;
-    }
-};
-
-class LowerTimeframeUnsupportedFlagHarness : public pineforge::source::PineStrategyHost {
-public:
-    explicit LowerTimeframeUnsupportedFlagHarness(bool lookahead_on, bool gaps_on) {
-        // Register the LTF-array path then override the flags so we
-        // can prove LTF emulation rejects non-default lookahead/gaps.
-        register_security_lower_tf_eval(0, "5", "");
-        // The lower-TF-array helper pins flags off; flip them back on
-        // here to drive the unsupported-flag rejection path.
-        if (!security_eval_states_.empty()) {
-            pine_security_states_[0].lookahead_on = lookahead_on;
-            pine_security_states_[0].gaps_on = gaps_on;
-        }
     }
 
     void on_source_bar(const Bar& bar) override {
@@ -182,7 +182,10 @@ void test_request_security_hook_dispatches_completed_values() {
     std::cout << "test_request_security_hook_dispatches_completed_values passed.\n";
 }
 
-void test_request_security_lower_tf_requires_finer_input_bars() {
+// expectation corrected: a refusal -> na on every chart bar, because the run has
+// no bar of that timeframe. Recorded on TradingView: where it has no finer bars
+// request.security reads na, and the script runs on.
+void test_request_security_without_finer_bars_reads_na() {
     LowerTimeframeSecurityHarness strat;
 
     std::vector<Bar> input_bars = {
@@ -200,23 +203,25 @@ void test_request_security_lower_tf_requires_finer_input_bars() {
         4,
         MagnifierDistribution::ENDPOINTS
     );
-    require(!strat.last_error().empty(),
-            "Lower-TF request.security should fail without finer input bars");
-    require(
-        strat.last_error().find("Use request.security_lower_tf for sub-input timeframes")
-            != std::string::npos,
-        std::string("Unexpected lower-TF error: ") + strat.last_error()
-    );
-    std::cout << "test_request_security_lower_tf_requires_finer_input_bars passed.\n";
+    require(strat.last_error().empty(),
+            std::string("Unexpected lower-TF error: ") + strat.last_error());
+    require(strat.evaluations == 0 && strat.read.size() == input_bars.size(),
+            "A request without a loaded bar must not be evaluated, and every chart bar must run");
+    for (const double value : strat.read)
+        require(is_na(value), "A request without a loaded bar must read na");
+    std::cout << "test_request_security_without_finer_bars_reads_na passed.\n";
 }
 
-void test_request_security_emulates_ratio_divisible_lower_tf() {
-    LowerTimeframeEmulationHarness strat;
+void test_request_security_lower_tf_reads_the_finer_bars() {
+    LowerTimeframeArrayHarness strat;
 
     std::vector<Bar> input_bars = {
         {100.0, 110.0, 90.0, 105.0, 90.0, 0},
         {105.0, 120.0, 100.0, 115.0, 120.0, 900000},
     };
+    const auto finer = finer_bars(input_bars, 3, 300);
+    require(strat.set_aux_security_feed(finer.data(), static_cast<int>(finer.size()), "5"),
+            std::string("Finer bars refused: ") + strat.last_error());
 
     strat.run(
         input_bars.data(),
@@ -228,82 +233,36 @@ void test_request_security_emulates_ratio_divisible_lower_tf() {
         MagnifierDistribution::ENDPOINTS
     );
 
+    require(strat.last_error().empty(),
+            std::string("Unexpected lower-TF error: ") + strat.last_error());
     require(strat.completed_counts_per_input_bar.size() == input_bars.size(),
-            "Lower-TF emulation should record one completed-count bucket per input bar");
+            "The lower-TF request should count its evaluations per chart bar");
     require(strat.completed_counts_per_input_bar[0] == 3,
-            "5-from-15 lower-TF emulation should produce 3 completed evaluations on the first input bar");
+            "Three 5-minute bars should be evaluated on the first 15-minute bar");
     require(strat.completed_counts_per_input_bar[1] == 3,
-            "5-from-15 lower-TF emulation should produce 3 completed evaluations on the second input bar");
+            "Three 5-minute bars should be evaluated on the second 15-minute bar");
     require(strat.completed_closes.size() == 6,
-            "5-from-15 lower-TF emulation should emit one completed close per synthetic sub-bar");
-    require(std::abs(strat.completed_closes.front() - 90.0) < 1e-9,
-            "Lower-TF emulation should follow the sampled path ordering for the first synthetic close");
+            "Every finer bar should give one completed close");
+    require(std::abs(strat.completed_closes.front() - finer.front().close) < 1e-9,
+            "The first element should be the first finer bar's close");
     require(std::abs(strat.completed_closes.back() - 115.0) < 1e-9,
-            "Lower-TF emulation should end on the parent input bar close");
+            "The last element should be the close of the last finer bar");
     require(std::abs(strat._req_sec_0 - 115.0) < 1e-9,
-            "Lower-TF request.security value should reflect the last completed synthetic sub-bar");
+            "The request should hold the last finer bar's close");
 
     ReportC report{};
     strat.fill_report(&report);
     require(report.security_diag_len == 1,
-            "Lower-TF emulation should expose diagnostics for the security evaluator");
+            "The report should have a diagnostic row for the request");
     require(report.security_diag[0].feed_count == 6,
-            "Lower-TF emulation should feed one synthetic bar per 5-minute slice");
+            "The request should be fed one bar per 5 minutes");
     require(report.security_diag[0].eval_complete_count == 6,
-            "Lower-TF emulation should evaluate every synthetic bar as complete");
+            "Every finer bar should be evaluated as complete");
     require(report.security_diag[0].eval_partial_count == 0,
-            "Lower-TF emulation should not emit partial lower-TF evaluations");
+            "A lower-TF request should have no partial evaluation");
     BacktestEngine::free_report(&report);
 
-    std::cout << "test_request_security_emulates_ratio_divisible_lower_tf passed.\n";
-}
-
-void test_request_security_lower_tf_emulation_rejects_unsupported_flags() {
-    struct TestCase {
-        bool lookahead_on;
-        bool gaps_on;
-        const char* label;
-    };
-    std::vector<TestCase> cases = {
-        {true, false, "lookahead_on"},
-        {false, true, "gaps_on"},
-    };
-
-    std::vector<Bar> input_bars = {
-        {100.0, 110.0, 90.0, 105.0, 90.0, 0},
-        {105.0, 120.0, 100.0, 115.0, 120.0, 900000},
-    };
-
-    for (const auto& test_case : cases) {
-        LowerTimeframeUnsupportedFlagHarness strat(
-            test_case.lookahead_on,
-            test_case.gaps_on
-        );
-
-        strat.run(
-            input_bars.data(),
-            static_cast<int>(input_bars.size()),
-            "15",
-            "15",
-            false,
-            4,
-            MagnifierDistribution::ENDPOINTS
-        );
-        require(
-            !strat.last_error().empty(),
-            std::string("Lower-TF request.security should reject unsupported emulation flags for ")
-                + test_case.label
-        );
-        require(
-            strat.last_error().find(
-                "request.security lower TF emulation only supports lookahead=barmerge.lookahead_off and gaps=barmerge.gaps_off"
-            ) != std::string::npos,
-            std::string("Unexpected lower-TF unsupported-flag error for ")
-                + test_case.label + ": " + strat.last_error()
-        );
-    }
-
-    std::cout << "test_request_security_lower_tf_emulation_rejects_unsupported_flags passed.\n";
+    std::cout << "test_request_security_lower_tf_reads_the_finer_bars passed.\n";
 }
 
 void test_request_security_higher_tf_requires_inferable_input_tf() {
@@ -339,7 +298,7 @@ void test_request_security_higher_tf_requires_inferable_input_tf() {
 // These exercise the runtime contract used by the codegen lowering of
 // ``request.security_lower_tf``: the engine resets
 // ``lower_tf_sub_bar_index`` at the start of each chart bar's
-// synthesis loop and increments it after every per-sub-bar dispatch
+// elements and increments it after every per-sub-bar dispatch
 // so the codegen can detect index 0 and clear its accumulator vector.
 class LowerTfArraySecurityHarness : public pineforge::source::PineStrategyHost {
 public:
@@ -379,7 +338,7 @@ public:
     }
 };
 
-void test_request_security_lower_tf_array_5m_chart_with_1m_emulation() {
+void test_request_security_lower_tf_array_5m_chart_with_1m_bars() {
     LowerTfArraySecurityHarness strat("1");
 
     std::vector<Bar> input_bars = {
@@ -387,6 +346,9 @@ void test_request_security_lower_tf_array_5m_chart_with_1m_emulation() {
         {105.0, 120.0, 100.0, 115.0, 100.0, 300000},
         {115.0, 130.0, 110.0, 125.0, 100.0, 600000},
     };
+    const auto finer = finer_bars(input_bars, 5, 60);
+    require(strat.set_aux_security_feed(finer.data(), static_cast<int>(finer.size()), "1"),
+            std::string("Finer bars refused: ") + strat.last_error());
 
     strat.run(
         input_bars.data(),
@@ -415,10 +377,9 @@ void test_request_security_lower_tf_array_5m_chart_with_1m_emulation() {
         }
     }
 
-    // Bar 0: synthetic close path ends on the parent close (105) per
-    // ``synthesize_lower_tf_bars`` semantics. Verifying the last element
-    // matches the parent close gives a cheap chronological-ordering
-    // sanity check (earliest -> latest within the chart bar).
+    // The last finer bar closes like its chart bar. Verifying the last
+    // element gives a cheap chronological-ordering sanity check
+    // (earliest -> latest within the chart bar).
     require(std::abs(strat.per_bar_arrays[0].back() - 105.0) < 1e-9,
             "Last lower-TF close of chart bar 0 must equal parent close");
     require(std::abs(strat.per_bar_arrays[1].back() - 115.0) < 1e-9,
@@ -426,10 +387,10 @@ void test_request_security_lower_tf_array_5m_chart_with_1m_emulation() {
     require(std::abs(strat.per_bar_arrays[2].back() - 125.0) < 1e-9,
             "Last lower-TF close of chart bar 2 must equal parent close");
 
-    std::cout << "test_request_security_lower_tf_array_5m_chart_with_1m_emulation passed.\n";
+    std::cout << "test_request_security_lower_tf_array_5m_chart_with_1m_bars passed.\n";
 }
 
-void test_request_security_lower_tf_array_60m_chart_with_1m_emulation() {
+void test_request_security_lower_tf_array_60m_chart_with_1m_bars() {
     LowerTfArraySecurityHarness strat("1");
 
     std::vector<Bar> input_bars;
@@ -443,6 +404,9 @@ void test_request_security_lower_tf_array_60m_chart_with_1m_emulation() {
             static_cast<int64_t>(i) * 3600000
         });
     }
+    const auto finer = finer_bars(input_bars, 60, 60);
+    require(strat.set_aux_security_feed(finer.data(), static_cast<int>(finer.size()), "1"),
+            std::string("Finer bars refused: ") + strat.last_error());
 
     strat.run(
         input_bars.data(),
@@ -461,7 +425,7 @@ void test_request_security_lower_tf_array_60m_chart_with_1m_emulation() {
                 "60m chart with 1m lower-TF must produce 60 elements per chart bar");
     }
 
-    std::cout << "test_request_security_lower_tf_array_60m_chart_with_1m_emulation passed.\n";
+    std::cout << "test_request_security_lower_tf_array_60m_chart_with_1m_bars passed.\n";
 }
 
 void test_request_security_lower_tf_array_rejects_higher_timeframe() {
@@ -487,15 +451,18 @@ void test_request_security_lower_tf_array_rejects_higher_timeframe() {
     );
     require(
         strat.last_error().find(
-            "Lower-TF API requires a strictly finer timeframe"
+            "The timeframe must not be longer than the chart's"
         ) != std::string::npos,
         std::string("Unexpected higher-TF lower-TF-array error: ") + strat.last_error()
     );
     std::cout << "test_request_security_lower_tf_array_rejects_higher_timeframe passed.\n";
 }
 
-void test_request_security_lower_tf_array_rejects_non_divisible_timeframe() {
-    LowerTfArrayUnsupportedTfHarness strat("7");
+// expectation corrected: a refusal -> an empty array on every chart bar, because
+// the run has no finer bar. Seven minutes need not divide fifteen. Recorded on
+// TradingView: where it has no finer bars the array is there and has size 0.
+void test_request_security_lower_tf_array_without_finer_bars_is_empty() {
+    LowerTfArraySecurityHarness strat("7");
 
     std::vector<Bar> input_bars = {
         {100.0, 110.0, 90.0, 105.0, 100.0, 0},
@@ -511,25 +478,18 @@ void test_request_security_lower_tf_array_rejects_non_divisible_timeframe() {
         4,
         MagnifierDistribution::ENDPOINTS
     );
-    require(
-        !strat.last_error().empty(),
-        "request.security_lower_tf with a non-divisor timeframe should raise"
-    );
-    require(
-        strat.last_error().find(
-            "is not an integer divisor of input"
-        ) != std::string::npos,
-        std::string("Unexpected non-divisible lower-TF-array error: ")
-            + strat.last_error()
-    );
-    std::cout << "test_request_security_lower_tf_array_rejects_non_divisible_timeframe passed.\n";
+    require(strat.last_error().empty(),
+            std::string("Unexpected lower-TF-array error: ") + strat.last_error());
+    require(strat.per_bar_arrays.size() == input_bars.size() && strat.per_dispatch_indices.empty(),
+            "Every chart bar must run, and none may be given an element");
+    for (const auto& array : strat.per_bar_arrays)
+        require(array.empty(), "An array request without a loaded bar must be empty");
+    std::cout << "test_request_security_lower_tf_array_without_finer_bars_is_empty passed.\n";
 }
 
 void test_request_security_helper_ta_uses_security_local_state() {
     HelperSecurityTaHarness strat;
     // The fixed hourly request and the chart each count their own closes.
-    strat.set_syminfo_metadata("security_chart_only_range", 0.0);
-
     std::vector<Bar> input_bars = {
         {10.0, 10.0, 10.0, 10.0, 100.0, 0},
         {20.0, 20.0, 20.0, 20.0, 100.0, 900000},
@@ -557,7 +517,6 @@ void test_request_security_helper_ta_uses_security_local_state() {
 
     require(strat.hourly_emas.size() == 3, "expected three completed hourly evaluations");
     // expectation corrected: 40,60 -> na,na, because #1380: the requested ta.ema warm-up measured on TradingView with owned scripts (2026-12-07, 15-minute and 5-minute charts).
-    // The range key set above is an engine key with no TradingView side; it does not move these values.
     require(is_na(strat.hourly_emas[0]) && is_na(strat.hourly_emas[1]),
             "two hourly closes cannot seed EMA(3)");
     // The same measurement: the first value is the mean of the first three requested closes.
@@ -571,17 +530,16 @@ void test_request_security_helper_ta_uses_security_local_state() {
 
 // Plain request.security with a target TF strictly finer than script_tf
 // (e.g. "5" on a 15m chart, fed from 1m input bars) completes its own
-// aggregation R = script/requested times per calling bar. The publish gate
-// (SecurityEvalState::publish_gate_tf_seconds) must latch the is_complete
-// flag to calling-bar boundaries ONLY under lookahead_on (TV merges the
-// FIRST intrabar of each calling bar there); under lookahead_off TV merges
-// the LAST intrabar, so every finer-period completion must publish
-// unchanged. Regression coverage for both sides:
-//   - gated lookahead_off broke the multi-timeframe scoring probe
-//     (ta.highest(high,20)[1], lookahead_off, "5" on 15m): 100.0% -> 93.7%
-//   - ungated lookahead_on broke the triple-RSI DCA probe
-//     (ta.rsi(close,7)[1], lookahead_on, "5" on 15m): 100.0% -> 50.5%
-class FinerTfPublishGateHarness : public pineforge::source::PineStrategyHost {
+// aggregation R = script/requested times per calling bar, and each completed
+// period enters the requested history. The script reads the FIRST intrabar of
+// its calling bar under lookahead_on and the LAST one under lookahead_off, as
+// it does on a second feed (test_ltf_lookahead_first_bucket.cpp). Two recorded
+// scripts rest on that:
+//   - ta.highest(high,20)[1], lookahead_off, "5" on 15m: 100.0%, and 93.7%
+//     when the history advanced once per calling bar
+//   - ta.rsi(close,7)[1], lookahead_on, "5" on 15m: 100.0%, and 50.5% when the
+//     script read the calling bar's last period
+class FinerTfHarness : public pineforge::source::PineStrategyHost {
 public:
     std::vector<int64_t> published_ts;  // bucket-start ts of is_complete evals
     std::vector<int64_t> evaluated_ts;  // every requested-context evaluation
@@ -589,9 +547,8 @@ public:
     int requested_new_slot_count = 0;
     int64_t last_evaluated_ts = -1;
 
-    explicit FinerTfPublishGateHarness(bool lookahead_on,
-                                       const char* requested_tf = "5",
-                                       const char* input_tf = "1") {
+    explicit FinerTfHarness(bool lookahead_on, const char* requested_tf = "5",
+                            const char* input_tf = "1") {
         register_security_eval(0, requested_tf, input_tf, lookahead_on, false);
     }
 
@@ -616,11 +573,10 @@ public:
 
 };
 
-void test_request_security_finer_tf_publish_gate_is_lookahead_only() {
+void test_request_security_finer_tf_reads_first_or_last_period() {
     // 30 one-minute bars = two 15m calling bars = six 5m security buckets
-    // starting at 0, 300k, 600k, 900k, 1.2M, 1.5M ms. Bucket ends aligned
-    // to the 15m (900s) script boundary: 600k (ends 900s) and 1.5M
-    // (ends 1800s).
+    // starting at 0, 300k, 600k, 900k, 1.2M, 1.5M ms. The calling bars start
+    // at 0 and 900k.
     std::vector<Bar> input_bars;
     for (int i = 0; i < 30; ++i) {
         double px = 100.0 + i;
@@ -629,37 +585,43 @@ void test_request_security_finer_tf_publish_gate_is_lookahead_only() {
              static_cast<int64_t>(i) * 60000});
     }
 
-    FinerTfPublishGateHarness off(false);
+    const std::vector<int64_t> every_period = {0, 300000, 600000, 900000, 1200000, 1500000};
+
+    FinerTfHarness off(false);
     off.run(input_bars.data(), static_cast<int>(input_bars.size()),
             "1", "15", false, 4, MagnifierDistribution::ENDPOINTS);
     require(off.last_error().empty(),
             "lookahead_off finer-TF security run should succeed: " + off.last_error());
-    std::vector<int64_t> expected_off = {0, 300000, 600000, 900000, 1200000, 1500000};
-    require(off.published_ts == expected_off,
+    require(off.published_ts == every_period,
             "lookahead_off finer-TF security must publish EVERY completed security "
-            "period (TV merges the LAST intrabar of the calling bar): expected one "
-            "publish per 5m bucket, got " + std::to_string(off.published_ts.size()));
+            "period: expected one publish per 5m bucket, got "
+            + std::to_string(off.published_ts.size()));
+    require(off.chart_last_eval_ts == std::vector<int64_t>{600000, 1500000},
+            "lookahead_off must read the LAST intrabar of the calling bar");
 
-    FinerTfPublishGateHarness on(true);
+    FinerTfHarness on(true);
     on.run(input_bars.data(), static_cast<int>(input_bars.size()),
            "1", "15", false, 4, MagnifierDistribution::ENDPOINTS);
     require(on.last_error().empty(),
             "lookahead_on finer-TF security run should succeed: " + on.last_error());
-    std::vector<int64_t> expected_on = {600000, 1500000};
-    require(on.published_ts == expected_on,
-            "lookahead_on finer-TF security must latch publishes to calling-bar "
-            "boundaries (TV merges the FIRST intrabar of the calling bar): expected "
-            "only script-TF-aligned bucket completions, got "
+    // expectation corrected: {600000, 1500000} -> every period, because the one
+    // publication per calling bar held for a single feed only. The recorded
+    // script with [1] reads the same period either way.
+    require(on.published_ts == every_period,
+            "lookahead_on finer-TF security must publish EVERY completed security "
+            "period: expected one publish per 5m bucket, got "
             + std::to_string(on.published_ts.size()));
+    require(on.chart_last_eval_ts == std::vector<int64_t>{0, 900000},
+            "lookahead_on must read the FIRST intrabar of the calling bar");
 
-    std::cout << "test_request_security_finer_tf_publish_gate_is_lookahead_only passed.\n";
+    std::cout << "test_request_security_finer_tf_reads_first_or_last_period passed.\n";
 }
 
 void test_request_security_finer_tf_publishes_on_shortened_calling_bar() {
     // A UTC RTH session has 26 x 15m input bars. On a 60m chart the last
     // calling bar is session-clipped to 15:30-16:00 and completes on the
-    // 15:45 input bar. Its close is not on the fixed 60m modulus from the
-    // 09:30 session anchor, which is the distinction this factor measures.
+    // 15:45 input bar. Its script reads the 15:30 bar, and the 15:45 one still
+    // enters the requested history.
     constexpr int64_t session_open = 9 * 3'600'000 + 30 * 60'000;
     std::vector<Bar> input_bars;
     input_bars.reserve(26);
@@ -670,7 +632,7 @@ void test_request_security_finer_tf_publishes_on_shortened_calling_bar() {
              session_open + static_cast<int64_t>(i) * 900'000});
     }
 
-    FinerTfPublishGateHarness on(
+    FinerTfHarness on(
         /*lookahead_on=*/true, /*requested_tf=*/"15", /*input_tf=*/"15");
     on.set_syminfo_timezone("UTC");
     on.set_syminfo_session("0930-1600:23456");
@@ -683,21 +645,18 @@ void test_request_security_finer_tf_publishes_on_shortened_calling_bar() {
             "factor A must preserve one requested-context evaluation per "
             "15m input bar");
 
-    const std::vector<int64_t> regular_calling_closes = {
-        session_open + 3 * 900'000,
-        session_open + 7 * 900'000,
-        session_open + 11 * 900'000,
-        session_open + 15 * 900'000,
-        session_open + 19 * 900'000,
-        session_open + 23 * 900'000,
-    };
-    std::vector<int64_t> expected_on = regular_calling_closes;
-    expected_on.push_back(session_open + 25 * 900'000);
-    require(on.published_ts == expected_on,
-            "lookahead_on history must publish on every real 60m calling-bar "
-            "completion, including the 15:30-16:00 clipped bar");
+    // expectation corrected: the last 15m bar of each calling bar -> all 26, and
+    // each script reads the calling bar's first one, because a single feed goes
+    // the way of a second feed (test_ltf_lookahead_first_bucket.cpp).
+    require(on.published_ts == on.evaluated_ts,
+            "lookahead_on must publish every completed finer period");
+    std::vector<int64_t> first_periods;
+    for (int i = 0; i < 26; i += 4) first_periods.push_back(session_open + i * int64_t{900'000});
+    require(on.chart_last_eval_ts == first_periods,
+            "lookahead_on must read the first 15m bar of every real 60m calling "
+            "bar, including the 15:30-16:00 clipped bar");
 
-    FinerTfPublishGateHarness off(
+    FinerTfHarness off(
         /*lookahead_on=*/false, /*requested_tf=*/"15", /*input_tf=*/"15");
     off.set_syminfo_timezone("UTC");
     off.set_syminfo_session("0930-1600:23456");
@@ -715,11 +674,12 @@ void test_request_security_finer_tf_publishes_on_shortened_calling_bar() {
     std::cout << "test_request_security_finer_tf_publishes_on_shortened_calling_bar passed.\n";
 }
 
-void test_request_security_finer_tf_sparse_boundary_uses_final_caller_child() {
+void test_request_security_finer_tf_sparse_boundary_keeps_the_callers_apart() {
     // Day 0 deliberately omits hour 23. The first day-1 input therefore makes
     // the 1D chart aggregator complete day 0 through its boundary fallback
-    // while retaining day1 00:00 as the first child of the next caller. The
-    // merged history publication must use day0 22:00, never the retained bar.
+    // while retaining day1 00:00 as the first child of the next caller. Day 0
+    // must read its own first hour, never the retained bar, and every hour
+    // enters the requested history once.
     constexpr int64_t day0 = 1'704'067'200'000;  // 2024-01-01 00:00 UTC
     constexpr int64_t hour = 3'600'000;
     std::vector<Bar> input_bars;
@@ -731,50 +691,48 @@ void test_request_security_finer_tf_sparse_boundary_uses_final_caller_child() {
     }
     input_bars.push_back(
         {200.0, 200.0, 200.0, 200.0, 1.0, day0 + 24 * hour});
-    const int64_t final_day0_child = day0 + 22 * hour;
+    std::vector<int64_t> every_hour;
+    for (const Bar& bar : input_bars) every_hour.push_back(bar.timestamp);
 
-    auto check = [&](FinerTfPublishGateHarness& harness,
-                     const std::string& path, bool expects_replay) {
+    auto check = [&](FinerTfHarness& harness, const std::string& path) {
         require(harness.last_error().empty(),
                 path + " sparse-boundary run should succeed: "
                     + harness.last_error());
         require(harness.requested_new_slot_count
                     == static_cast<int>(input_bars.size()),
                 path + " must advance requested-context TA slots exactly once "
-                    "per real input despite boundary publication");
-        require(harness.published_ts
-                    == std::vector<int64_t>{final_day0_child},
-                path + " must publish day0's actual final child, not day1 00:00");
-        // expectation corrected: one -> two callbacks, per the historical
-        // calendar chart-tail contract in docs/pages/lifecycle.md:69.
-        // The prior chart callback must still see only its own final child;
-        // the available final tail then sees its own confirmed input.
-        require(harness.chart_last_eval_ts
-                    == std::vector<int64_t>{final_day0_child,
-                                            input_bars.back().timestamp},
-                path + " first chart dispatch must precede retained day1 "
-                    "input visibility, then the final tail sees that input");
-        const std::size_t expected_evals = input_bars.size()
-            + (expects_replay ? 1U : 0U);
-        require(harness.evaluated_ts.size() == expected_evals,
-                path + " boundary replay count must match its execution path");
+                    "per real input");
+        // expectation corrected: day0 22:00 alone, delivered twice -> every hour
+        // once, and day 0 reads 00:00, because a single feed goes the way of a
+        // second feed (test_ltf_lookahead_first_bucket.cpp).
+        require(harness.published_ts == every_hour,
+                path + " must publish every hour once and in order");
+        // expectation corrected: two -> one callbacks, because day 1 has one
+        // of its hours and an unfinished bar is not calculated, on every
+        // timeframe (docs/pages/lifecycle.md). Day 0 still sees only its own
+        // first child.
+        require(harness.chart_last_eval_ts == std::vector<int64_t>{day0},
+                path + " the chart dispatch must precede retained day1 "
+                    "input visibility");
+        require(harness.evaluated_ts == every_hour,
+                path + " must evaluate every input once");
     };
 
-    FinerTfPublishGateHarness batch(
+    FinerTfHarness batch(
         /*lookahead_on=*/true, /*requested_tf=*/"60", /*input_tf=*/"60");
     batch.run(input_bars.data(), static_cast<int>(input_bars.size()),
               "60", "1D", false, 4, MagnifierDistribution::ENDPOINTS);
-    check(batch, "batch", /*expects_replay=*/true);
+    check(batch, "batch");
 
-    FinerTfPublishGateHarness magnified(
+    FinerTfHarness magnified(
         /*lookahead_on=*/true, /*requested_tf=*/"60", /*input_tf=*/"60");
     magnified.run(input_bars.data(), static_cast<int>(input_bars.size()),
                   "60", "1D", true, 4,
                   MagnifierDistribution::ENDPOINTS);
     // Derived from the rule; the old value had no TradingView reading.
-    check(magnified, "magnified batch", /*expects_replay=*/true);
+    check(magnified, "magnified batch");
 
-    FinerTfPublishGateHarness stream(
+    FinerTfHarness stream(
         /*lookahead_on=*/true, /*requested_tf=*/"60", /*input_tf=*/"60");
     require(stream.stream_begin(input_bars.data(), 23, "60", "1D"),
             "stream sparse-boundary warmup should succeed: "
@@ -784,7 +742,7 @@ void test_request_security_finer_tf_sparse_boundary_uses_final_caller_child() {
     require(stream.last_error().find("in-session gap") != std::string::npos,
             "stream must name the missing confirmed input: " + stream.last_error());
 
-    std::cout << "test_request_security_finer_tf_sparse_boundary_uses_final_caller_child passed.\n";
+    std::cout << "test_request_security_finer_tf_sparse_boundary_keeps_the_callers_apart passed.\n";
 }
 
 // Cadence guard: on the 1m-magnifier path (input_tf="1",
@@ -972,18 +930,17 @@ void test_request_security_magnifier_coarser_tf_cadence() {
 int main() {
     test_request_security_hook_dispatches_completed_values();
     test_request_security_magnifier_coarser_tf_cadence();
-    test_request_security_finer_tf_publish_gate_is_lookahead_only();
+    test_request_security_finer_tf_reads_first_or_last_period();
     test_request_security_finer_tf_publishes_on_shortened_calling_bar();
-    test_request_security_finer_tf_sparse_boundary_uses_final_caller_child();
-    test_request_security_lower_tf_requires_finer_input_bars();
-    test_request_security_emulates_ratio_divisible_lower_tf();
-    test_request_security_lower_tf_emulation_rejects_unsupported_flags();
+    test_request_security_finer_tf_sparse_boundary_keeps_the_callers_apart();
+    test_request_security_without_finer_bars_reads_na();
+    test_request_security_lower_tf_reads_the_finer_bars();
     test_request_security_higher_tf_requires_inferable_input_tf();
     test_request_security_helper_ta_uses_security_local_state();
-    test_request_security_lower_tf_array_5m_chart_with_1m_emulation();
-    test_request_security_lower_tf_array_60m_chart_with_1m_emulation();
+    test_request_security_lower_tf_array_5m_chart_with_1m_bars();
+    test_request_security_lower_tf_array_60m_chart_with_1m_bars();
     test_request_security_lower_tf_array_rejects_higher_timeframe();
-    test_request_security_lower_tf_array_rejects_non_divisible_timeframe();
+    test_request_security_lower_tf_array_without_finer_bars_is_empty();
     return 0;
 }
 

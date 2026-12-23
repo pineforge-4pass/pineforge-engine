@@ -70,22 +70,18 @@ struct ReportSinkEquityTestAccess {
         Script host;
         host.set_syminfo_timezone("UTC");
         host.set_syminfo_session("24x7");
-        std::vector<std::int64_t> opens;
-        std::vector<double> values(n, 100);
-        std::vector<Bar> inputs;
+        std::vector<Bar> chart, inputs;
         // Alternate the minute offset to break stretches. A chart without
         // a minute starts a separate tail. End both lengths on full windows.
         const int missing = n / 2 - window + 1;
         for (int i = 0; i < n; ++i) {
-            opens.push_back(start + i * day);
+            chart.push_back({100, 100, 100, 100, 100, start + i * day});
             if (i != missing)
-                inputs.push_back({100, 100, 100, 100, 100, opens.back() + (i % 2) * 60'000});
+                inputs.push_back({100, 100, 100, 100, 100, chart.back().timestamp + (i % 2) * 60'000});
         }
-        for (const auto* key : {"chart.open", "chart.high", "chart.low", "chart.close", "chart.volume"}) {
-            if (!host.set_recorded_series(key, opens.data(), values.data(), n)) {
-                std::cerr << "NOT COMPARED " << key << " installed 0/1\n";
-                return false;
-            }
+        if (!host.set_chart_bars(chart.data(), n)) {
+            std::cerr << "NOT COMPARED chart bars installed 0/1\n";
+            return false;
         }
         host.run(inputs.data(), static_cast<int>(inputs.size()), "1", "1D", true);
         bytes = host.peak;

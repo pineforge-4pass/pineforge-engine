@@ -2,6 +2,7 @@
 #include "live_memory.hpp"
 #include "out_of_memory.hpp"
 
+#include <pineforge/detail/live_memory.hpp>
 #include <pineforge/pineforge.h>
 
 #include <curl/curl.h>
@@ -28,7 +29,8 @@ constexpr std::uint64_t thread_stack = 512 * kib, thread_blocks = 256 * kib;
 // The report: two documents, the one that goes on and the one that a
 // checkpoint reads back from the ledger. Each has seven lists with two files,
 // and a file a buffer of 64 KiB, which can have twice the room. The rest is
-// for the rows on their way there.
+// for the rows on their way there, and for the saved state, which goes to its
+// file in blocks of 64 KiB.
 constexpr std::uint64_t report_room = 2 * 7 * 2 * 128 * kib + 2 * mib;
 
 // SQLite: two connections with 2 MB of pages each and their statements. Then
@@ -160,9 +162,9 @@ std::string LiveMemory::document() const {
     return text + "}";
 }
 
-std::string LiveMemory::ending() const {
-    return exhausted() + "; start again with a larger --process-memory-limit: the run goes on from its ledger" +
-        not_counted();
+std::string LiveMemory::ending(const std::string& told) const {
+    return pineforge::detail::LiveMemory::names_sentence(told) + exhausted() +
+        "; start again with a larger --process-memory-limit: the run goes on from its ledger" + not_counted();
 }
 
 void LiveMemory::hold() {
@@ -170,9 +172,9 @@ void LiveMemory::hold() {
     memory_limited = true;
 }
 
-std::string LiveMemory::failure() const {
+std::string LiveMemory::failure(const std::string& told) const {
     give_back();
-    return ending();
+    return ending(told);
 }
 
 void steady_threads() {

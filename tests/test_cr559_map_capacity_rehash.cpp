@@ -3,7 +3,8 @@
 // assertions after growth is implemented; a put-only size row is insufficient.
 #include "cr559_map_capacity_fixture.hpp"
 
-int main() {
+int main(int argc, char** argv) {
+    if (!plain_row::read(argc, argv)) return 2;
     try {
         cr559::Session session;
         auto map = cr559::Map::new_();

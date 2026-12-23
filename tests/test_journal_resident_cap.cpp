@@ -259,9 +259,9 @@ void same_bar_trades() {
     CHECK(host.physical_position().signed_units == 0.0);
     std::size_t index = 0;
     for (const auto& trade : host.rows()) {
-        // expectation corrected: kStart + 60000 -> kStart, because every
-        // historical fill takes the opening time of its chart bar.
-        CHECK(trade.entry_time == kStart && trade.exit_time == kStart);
+        // expectation corrected: kStart -> kStart + 60000, because a trade carries
+        // the times of its fills, and these trade at the bar's close.
+        CHECK(trade.entry_time == kStart + 60000 && trade.exit_time == kStart + 60000);
         CHECK(trade.entry_bar_index == 0 && trade.exit_bar_index == 0);
         CHECK(trade.entry_price == 100.0 && trade.exit_price == 100.0);
         CHECK(trade.qty == 1.0 && trade.pnl == 0.0 && trade.pnl_pct == 0.0);

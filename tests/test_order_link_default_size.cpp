@@ -136,22 +136,24 @@ public:
     double before = omitted, equity = omitted;
 };
 
-// "x to ten significant digits, half up, but never coarser than one whole unit of money"
-// "r(money) divided by price × point value, then cut down to whole steps by its decimal digits"
-bool rounded_cash_order() {
-    const Case r{"rounded cash",
-        {QtyType::CASH, 1.99999999996e-300, 1, 100, 100, 0, CommissionType::PERCENT, 0, 1, 1, 1e-300},
-        1, {{1,1,1,1}, {1,1,1,1}}, "A", true, 1, 2, 1};
+// A share of the equity: "x to ten significant digits, half up, but never coarser than one whole unit of money".
+// An amount of cash counts as it is written, with all of its digits.
+// Both: divided by "price × point value, then cut down to whole steps by its decimal digits".
+bool tiny_budget(const char* name, QtyType type, double size, double units) {
+    const Case r{name,
+        {type, size, 1, 100, 100, 0, CommissionType::PERCENT, 0, 1, 1, 1e-300},
+        1, {{1,1,1,1}, {1,1,1,1}}, "A", true, 1, units, 1};
     const auto p = program_for(r);
     Host host(p, r);
     host.play();
     const auto fills = host.fills();
     if (fills.size() != 1) {
-        std::cerr << "NOT COMPARED rounded cash: expected 1 fill, got " << fills.size() << '\n';
+        std::cerr << "NOT COMPARED " << name << ": expected 1 fill, got " << fills.size() << '\n';
         return false;
     }
     if (fills.front().units == r.units && fills.front().ticks == r.fill_ticks) return true;
-    std::cerr << "FAIL rounded cash: expected 2 units at 1, got " << describe(fills.front()) << '\n';
+    std::cerr << "FAIL " << name << ": expected " << units << " units at 1, got "
+              << describe(fills.front()) << '\n';
     return false;
 }
 
@@ -286,7 +288,11 @@ bool converted_size(const char* name, double money, double price, double point,
 
 int main() {
     std::cerr << std::setprecision(17);
-    bool ok = rounded_cash_order();
+    // expectation corrected: 2 -> 1 for cash, because an amount of cash isn't rounded
+    // (recorded on TradingView on 22 December 2026). The same money as a share of an
+    // equity of 1 is rounded to 2e-300 and buys two.
+    bool ok = tiny_budget("cash as it is written", QtyType::CASH, 1.99999999996e-300, 1);
+    ok &= tiny_budget("rounded share of the equity", QtyType::PERCENT_OF_EQUITY, 1.99999999996e-298, 2);
     for (bool buy : {true, false}) ok &= live_size(buy);
     for (const auto& r : cases) ok &= check(r);
     // 60.00000004 / r(10.000000006 * 5 * 1.2) = 60.00000004 / 60.00000004 = 1.

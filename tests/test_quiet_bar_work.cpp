@@ -74,7 +74,9 @@ bool count(Kind kind, const char* name) {
         } borrowed{std::exchange(TradeWork::active, &host.work)};
         host.run(feed.data(), static_cast<int>(feed.size()));
     }
-    if (!host.last_error().empty() || host.bars != measured || !host.marks) {
+    // Where nothing is held the bar needs no price on a tick at all; a lot has at least its close.
+    const bool holds = kind == Kind::Held || kind == Kind::FarExit;
+    if (!host.last_error().empty() || host.bars != measured || (holds && !host.marks)) {
         std::fprintf(stderr, "NOT COMPARED %s: bars %d/%d, marks %llu, error [%s]\n", name, host.bars,
                      measured, static_cast<unsigned long long>(host.marks), host.last_error().c_str());
         return false;

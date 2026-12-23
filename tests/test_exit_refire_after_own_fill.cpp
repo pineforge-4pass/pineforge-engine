@@ -10,11 +10,8 @@
 // in particular, the per-origin consumed-leg guard may keep R-one-exit green.
 
 #include <pineforge/bar.hpp>
-#include <pineforge/source/exit_payload_readback.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
-#include "../src/source/exit_scratch_versions_production.hpp"
-#include "../src/source/pine_command_scratch_production.hpp"
 #include "../src/source/order_link_run.hpp"
 
 #include <algorithm>
@@ -1555,152 +1552,8 @@ private:
     std::int64_t cycle_ = 0;
 };
 
-struct AdmissionShadows {
-    friend auto admission_shadows(AdmissionShadows);
-};
-template<auto Member> struct AdmissionShadowAccess {
-    friend auto admission_shadows(AdmissionShadows) { return Member; }
-};
-template struct AdmissionShadowAccess<&source::PineExecutionAdapter::source_shadow_pending_>;
-
-void check_admission_fact_roundtrip(CoverTimedAddProbe& probe) {
-    namespace sd = source::detail;
-    namespace scratch = pineforge::detail;
-    using Status = scratch::ScratchStatus;
-    try {
-        auto require = [&](const char* field, Status status) {
-            probe.expect(field, status == Status::ok, true);
-            if (status != Status::ok) throw std::runtime_error(field);
-        };
-        auto version_backing = sd::make_command_scratch_backing(512);
-        sd::ExitScratchOrderStats order;
-        scratch::CommandScratchStore version_store{
-            {2, 512, 1, 1, sd::exit_scratch_key_order(&order),
-             scratch::ScratchOpenMode::create_empty}, version_backing.get()};
-        require("roundtrip production store", version_store.status());
-        sd::ExitScratchVersionsProduction versions(version_store);
-        auto payload_backing = sd::make_command_scratch_backing(512);
-        scratch::CommandScratchStore payload_store{
-            {2, 512, 1, 1, sd::exit_payload_key_order(),
-             scratch::ScratchOpenMode::create_empty}, payload_backing.get()};
-        require("roundtrip logical store", payload_store.status());
-        sd::ExitScratchContext context{payload_store, {"admission-roundtrip", 1}};
-
-        source::PineExecutionAdapter adapter;
-        auto& shadows = adapter.*admission_shadows(AdmissionShadows{});
-        auto& live = shadows.emplace_back().snapshot;
-        live.family = source::PineOrderFamily::ExitLimit;
-        live.source_id = "exit";
-        live.from_entry = "entry";
-        live.requested_qty = 1.0;
-        live.command_sequence = 17;
-        const auto hash = [&] {
-            BrokerStateHashSink sink;
-            adapter.hash_state(sink);
-            return sink.h;
-        };
-
-        // Freeze both values, mutate the caller, then restore through each
-        // production readback. Hash equality must follow the restored fact.
-        for (const bool expected : {true, false}) {
-            const std::uint64_t scope = expected ? 1 : 2;
-            live.fresh_origin_bypass = expected;
-            const auto frozen_hash = hash();
-            native_order::Request request;
-            request.intent = native_order::HostSized{native_order::HostSizedKind::Close,
-                                                     std::nullopt};
-            request.label = "exit";
-            request.trigger = native_order::Limit{108.0};
-            std::string key = "exit-key";
-            const auto version = versions.placement(scope, live);
-            const auto pending_version = versions.pending(scope, request, live, key);
-            scratch::ScratchHandle logical_version = 0, logical_pending = 0;
-            require("roundtrip freeze placement",
-                    sd::freeze_placement(context, scope, live, logical_version));
-            require("roundtrip freeze pending",
-                    sd::freeze_pending(context, scope, request, live,
-                                       sd::exit_scratch_text(key), logical_pending));
-            live.fresh_origin_bypass = !expected;
-            request = {};
-            key.clear();
-            probe.expect("admission fact changes actual adapter hash",
-                         hash() != frozen_hash, true);
-            const auto restored = versions.placement(version);
-            probe.expect("production placement restores admission fact",
-                         restored.fresh_origin_bypass, expected);
-            live = restored;
-            probe.expect("placement restore reproduces actual adapter hash",
-                         hash() == frozen_hash, true);
-
-            source::PlacementSnapshot pending;
-            pending.fresh_origin_bypass = !expected;
-            static_cast<const sd::ExitScratchVersionsProduction&>(versions)
-                .pending(pending_version, request, pending, key);
-            probe.expect("production pending restores admission fact",
-                         pending.fresh_origin_bypass, expected);
-            probe.expect("production pending restores request", request.label == "exit", true);
-            probe.expect("production pending restores key", key == "exit-key", true);
-            live.fresh_origin_bypass = !expected;
-            live = pending;
-            probe.expect("pending restore reproduces actual adapter hash",
-                         hash() == frozen_hash, true);
-
-            source::PlacementReadback pending_view;
-            require("roundtrip logical pending placement",
-                    source::PendingReadback(payload_store, logical_pending).placement(pending_view));
-            for (const auto& view : {
-                    source::PlacementReadback(payload_store, logical_version), pending_view}) {
-                scratch::PayloadField field;
-                require("roundtrip admission field exists",
-                        view.find("fresh_origin_bypass", field));
-                bool actual = !expected;
-                require("roundtrip admission field is boolean", field.boolean_value(actual));
-                probe.expect("logical readback restores admission fact", actual, expected);
-            }
-            // An otherwise complete payload with an old header isolates
-            // version rejection from missing/truncated-field failures.
-            scratch::ScratchRecordInfo info{};
-            require("roundtrip record info", version_store.point(version, info));
-            std::vector<std::byte> saved_key(static_cast<std::size_t>(info.key_bytes));
-            std::vector<std::byte> old_header(static_cast<std::size_t>(info.value_bytes));
-            require("roundtrip record key", version_store.read(
-                version, scratch::ScratchField::key, 0, {saved_key.data(), saved_key.size()}));
-            require("roundtrip record value", version_store.read(
-                version, scratch::ScratchField::value, 0, {old_header.data(), old_header.size()}));
-            if (old_header.size() < sizeof(std::uint64_t))
-                throw std::runtime_error("missing positional schema header");
-            old_header[0] = std::byte{1};
-            for (std::size_t i = 1; i < sizeof(std::uint64_t); ++i)
-                old_header[i] = std::byte{0};
-            require("roundtrip old-header transaction", version_store.begin());
-            scratch::ScratchHandle incompatible = 0;
-            require("roundtrip old-header record", version_store.put(
-                scratch::ScratchSpanSource({saved_key.data(), saved_key.size()}),
-                scratch::ScratchSpanSource({old_header.data(), old_header.size()}), incompatible));
-            require("roundtrip old-header commit",
-                    version_store.commit(scratch::ScratchDurability::buffered));
-            bool rejected = false;
-            try {
-                (void)versions.placement(incompatible);
-            } catch (const sd::ExitScratchError& error) {
-                rejected = error.status() == Status::corrupt;
-            }
-            probe.expect("old positional schema is rejected", rejected, true);
-            versions.release_scope(scope);
-            versions.check_teardown_failure();
-            require("roundtrip release logical payload", sd::release_payload_scope(context, scope));
-        }
-        probe.expect("roundtrip version scopes released", version_store.record_count(), 0);
-        probe.expect("roundtrip logical scopes released", payload_store.record_count(), 0);
-    } catch (const std::exception& error) {
-        std::printf("FAIL %s: admission roundtrip: %s\n", kCoverTimedRow.name, error.what());
-        probe.expect("admission roundtrip completed", false, true);
-    }
-}
-
 bool run_cover_timed_add() {
     CoverTimedAddProbe probe;
-    check_admission_fact_roundtrip(probe);
     const std::array<std::array<double, 4>, 12> prices{{
         {3650, 3651, 3649, 3650},          // 0: synthetic seed call, 12:45
         {3650, 3651, 3649, 3650},          // 1: seed opens, limit call

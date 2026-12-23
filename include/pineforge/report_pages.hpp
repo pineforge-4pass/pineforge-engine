@@ -1,8 +1,8 @@
 #pragma once
 
-// O1 report contract v1: C++ reader declarations, not a support probe.
+// Report contract v1: C++ reader declarations, not a support probe.
 // Modes/metadata remain in report_mode.h; see docs/design/o1-report-contract.md.
-// Ledger and metrics lanes supply the providers, with no storage defined here.
+// The providers stand elsewhere; no storage is defined here.
 #include <pineforge/report_mode.h>
 
 #include <cstddef>
@@ -102,7 +102,7 @@ public:
 // are final presented values in report order, including a selected anchor.
 // A source supports repeated ordered passes through bounded buffers, never an
 // execution restart per at(). SUMMARY_ONLY has no captured point source:
-// the metrics lane instead feeds final values to EquityVisitorV1 during its
+// the metrics code instead feeds final values to EquityVisitorV1 during its
 // fixed ordered passes and keeps only the held point/folds/replay witnesses.
 class EquityPointSourceV1 {
 public:

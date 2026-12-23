@@ -45,8 +45,8 @@
 // The value half pins what the selection feeds -- the driver points, the
 // fills and every hash over them -- for three feeds: a lower feed that tiles
 // its script bars, a ragged one (bars before the first window and after the
-// last, windows holding none, one or several bars, a one-bar window sampled by
-// the distribution sampler), and the tiling feed under raw labels, where every
+// last, windows holding none, one or several bars, every turning point a price
+// of its own), and the tiling feed under raw labels, where every
 // window is empty. The spec's zone is a fixed offset, so the continuation
 // folds no tzdata file and the pins hold on every host; every price is an
 // exact binary fraction on a 0.25 tick.
@@ -434,11 +434,14 @@ struct Pinned {
 // expectation corrected (own record): the ragged lower feed has 2120 points instead of 2520, its trades are unchanged
 // the state hashes follow version 11 of the native state hash
 // expectation corrected: continuation and broker hashes only; trades, digests and points hold.
+// expectation corrected: the ragged lower feed has 2720 points instead of 2120, because its 600 smaller
+// bars give four turning points each, not the three samples asked for (docs/pages/native-engine.md, "The
+// intrabar path"); the 40 chart bars without one keep four, and 160 close beside their last smaller one.
 const Pinned kPinned[] = {
     {Feed::Tiling, false, "k24-lower-tiling",
      {39, 0xd2ac6e3a775d5206ull, 4800ull, 8146376384815556971ull, 948645056609026923ull}},
     {Feed::Ragged, false, "k24-lower-ragged",
-     {39, 0xd1675820a42f7e8cull, 2120ull, 7512013840222221214ull, 14218084662685603760ull}},
+     {39, 0xd1675820a42f7e8cull, 2720ull, 7512013840222221214ull, 14218084662685603760ull}},
     {Feed::Tiling, true, "k24-lower-raw",
      {39, 0xd1675820a42f7e8cull, 960ull, 8054054362527971734ull, 11144257611366502960ull}},
 };

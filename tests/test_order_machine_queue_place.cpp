@@ -4,6 +4,7 @@
 #include <exception>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace {
@@ -22,7 +23,7 @@ const Group pair{Group::Reduce, "pair"};
 const Call rest{"rest", "rest", 0, 0, From::NextPoint, pair};
 
 Machine started() {
-    Machine m({1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; });
+    Machine m({1, 1});
     m.start();
     return m;
 }
@@ -160,7 +161,7 @@ void same_calculation() {
     }
 }
 
-void first_waiting_ticket() {
+void first_waiting_ticket_behind(std::size_t others) {
     auto m = started();
     const auto compare = [&] {
         for (const auto* name : {"L", "peer", "other", "missing"}) {
@@ -181,15 +182,19 @@ void first_waiting_ticket() {
         m.place(m.quote(call.terms(), Side::Buy, 1, price));
         compare();
     };
+    for (std::size_t i = 0; i < others; ++i) {
+        const auto name = std::to_string(i);
+        append({name, name}, {Price::Limit, level - 10});
+    }
     append(leader, bid);
     append({"other", "other"}, bid);
     append(leader, {});
     append(grouped, bid);
     append({"peer", "peer", 0, 0, From::NextPoint, group}, bid);
-    auto saved = m.snapshot();
-    const auto second = m.orders()[2].place;
-    const auto third = m.orders()[3].place;
-    m.refuse("L");
+    auto saved = m.state();
+    const auto second = m.orders()[others + 2].place;
+    const auto third = m.orders()[others + 3].place;
+    m.order(leader, Side::Buy, 0, bid); // without units a call takes the first under its name away
     compare();
     require(m.waiting_place("L") == second, "removal did not expose the next ticket");
     const auto revision = m.order_revision();
@@ -198,7 +203,7 @@ void first_waiting_ticket() {
     // Rule 5d: the first price is a new turn, so the order goes behind its namesake.
     require(m.waiting_place("L") == third && m.order_revision() != revision,
             "pricing a market order kept its place");
-    auto priced = m.snapshot();
+    auto priced = m.state();
     const auto last = m.orders().back().place;
     // The call finds the grouped order, now the first under its name. Its new
     // price is a new turn too, so the order priced above comes first.
@@ -212,7 +217,7 @@ void first_waiting_ticket() {
     require(m.waiting_place("L") == third, "restore lost the first place");
     m.cancel("peer");
     compare();
-    require(m.orders().size() == 2 && m.waiting_place("L") == last,
+    require(m.orders().size() == others + 2 && m.waiting_place("L") == last,
             "group cancellation did not expose the priced order");
     const auto after_cancel = m.order_revision();
     m.cancel("missing");
@@ -220,6 +225,16 @@ void first_waiting_ticket() {
     require(m.order_revision() == after_cancel, "empty cancellation invalidated the queue");
     m.restore(std::move(saved));
     compare();
+    // The first of them is called again in its own group. Its row goes behind the others.
+    m.order(leader, Side::Buy, 1, {Price::Limit, level - 1});
+    compare();
+    require(m.waiting_place("L") == second, "a move did not expose the next ticket");
+}
+
+// The desk asks a few orders for their names one by one, and more of them through a table.
+void first_waiting_ticket() {
+    first_waiting_ticket_behind(0);
+    first_waiting_ticket_behind(8);
 }
 
 void first_price(Side opening, Price price, bool at_market) {

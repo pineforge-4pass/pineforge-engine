@@ -48,7 +48,8 @@ refusal. At `used+R` it is admitted, and database/WAL/SHM growth is bounded by
 A required-write refusal cancels delivery and stops the advanced strategy
 instance. It is latched under the mutex so another writer cannot add rows
 during shutdown.
-Restart replays the committed prefix. Finite budgets disable the implicit
+Restart loads the [saved state](../runner/README.md#the-saved-state) and replays
+the committed inputs after it. Finite budgets disable the implicit
 checkpoint on close, retaining the durable WAL for recovery. SQLite WAL
 checkpoint copies during admitted commits are included in admission.
 Initialization can fail before status publication starts. A running service's

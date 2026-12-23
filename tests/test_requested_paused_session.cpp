@@ -63,7 +63,7 @@ bool undated_offsets() {
         || !host.set_symbol_calendar({{at(0, 0), at(0, 0) + day},
                                       {at(0, 0) + day, at(0, 0) + 2 * day}})
         || !host.set_symbol_facts(symbol, "timezone", "UTC")
-        || !host.set_symbol_facts(symbol, "trading_hours", "0900-1115")
+        || !host.set_symbol_facts(symbol, "session", "0900-1115")
         || !host.set_symbol_feed(symbol, "45", feed, ends, 5)) {
         std::cerr << "NOT COMPARED: expected chart calendar and undated feed, got " << host.last_error() << '\n';
         return false;

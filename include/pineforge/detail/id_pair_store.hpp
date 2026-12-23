@@ -1,7 +1,7 @@
 #pragma once
 
 // Exact string / string-pair tables with no per-key RAM
-// directory. Like L19a's successor-root file, scratch files are private,
+// directory. Like the file of successor roots, scratch files are private,
 // unlinked at creation, close-on-exec, and accessed with pread/pwrite.
 #include <pineforge/detail/id_pair_ordered_fold.hpp>
 #include <pineforge/detail/id_pair_slab_fold.hpp>

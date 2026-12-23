@@ -7,16 +7,14 @@
 // effects, brackets whose legs wait for their entry under
 // either arm scope and first-match rule, cohort rosters, replaces and
 // cancels, and requests born inside the fill callback. The tape gaps through
-// resting levels, so fills land at t=0 in the same points where the other
-// requests' allowances are being refreshed.
+// resting levels, so fills land at t=0, among requests that wait on.
 //
 // Every price is a whole number of quarter ticks (an exact binary fraction)
 // and every choice comes from one xorshift stream, so a configuration replays
 // bit for bit wherever it runs. What a run produced is summarized as values:
 // the continuation hash read at every bar and at every applied fill, the
-// broker hash, every trade, the event census. test_native_match_row_reuse
-// compares two runs of one configuration through it (the matcher's row reuse
-// on and off).
+// broker hash, every trade, the event census, and the bars where the working
+// orders were not those that the events tell (test_native_match_row_reuse).
 //
 // Source-free: kernel-only builds register the rows that use it.
 #pragma once
@@ -193,6 +191,9 @@ inline std::uint64_t fnv_f64(std::uint64_t h, double v) {
 }
 
 // Replay the events independently of the book used to choose the next commands.
+// expectation corrected: a stop-limit that meets its stop goes to the back -> it keeps its
+// place, because an order stands by "the number its command took"
+// (RequestDefinition::priority in include/pineforge/native_order.hpp).
 class ExpectedQueue {
 public:
     bool matches(const NativeStrategyHost& host, const std::vector<NativeWorkingRequest>& working) {
@@ -243,10 +244,6 @@ private:
             // A hidden leg becomes visible in the place it took at acceptance.
             const auto it = find(armed->definition->handle);
             if (it != queue_.end()) it->hidden = false;
-        } else if (const auto* activated = std::get_if<no::ActivatedEvent>(&event)) {
-            if (activated->kind != no::ActivationKind::StopLimit) return;
-            const auto it = find(activated->definition->handle);
-            if (it != queue_.end()) std::rotate(it, it + 1, queue_.end());
         } else if (const auto* applied = std::get_if<no::ExecutionAppliedEvent>(&event)) {
             if (applied->terminal) erase(applied->handle());
         } else if (const auto* cancelled = std::get_if<no::CancelledEvent>(&event)) {
@@ -343,8 +340,7 @@ public:
 protected:
     // Called after every command this host issues (submit, replace, cancel and
     // the roster commands), inside the callback that issued it. A no-op here;
-    // test_native_direct_mutation reads the core and the hashes there, so its
-    // two runs are compared command by command (R5 lane L3).
+    // a row that compares two runs command by command reads its state there.
     virtual void after_command() {}
 
 private:
@@ -446,8 +442,7 @@ private:
     }
 
     void extras(long ref) {
-        // A market transaction: it fills at the next point's t=0, among that
-        // point's allowance refreshes.
+        // A market transaction: it fills at the next point's t=0.
         if (rng_.percent(10)) {
             no::Request market{no::Transact{rng_.percent(50) ? 1.0 : -1.0}, "k3-m", ""};
             place(market);

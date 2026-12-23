@@ -6,7 +6,6 @@
 #include <pineforge/pending_order_mirror.hpp>
 
 #include <cstdio>
-#include <functional>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -18,79 +17,6 @@ namespace {
 int failed = 0;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); ++failed; } } while (0)
 const double nan = std::numeric_limits<double>::quiet_NaN();
-
-void rejects(const std::function<void()>& f) {
-    bool rejected = false;
-    try { f(); } catch (const std::invalid_argument&) { rejected = true; }
-    CHECK(rejected);
-}
-
-void value_contract() {
-    const auto open = BirthCursor::point(BirthCursorDomain::HistoricalPath, 0, 4);
-    const auto close = BirthCursor::point(BirthCursorDomain::HistoricalPath, 3, 4);
-    const auto segment = BirthCursor::segment(BirthCursorDomain::HistoricalPath, 1, 4);
-    const auto first = OrderBirth::fill_evaluation(2, 120000, open, 100, 7, 7, 1);
-    const auto terminal = OrderBirth::fill_evaluation(2, 120000, close, 100, 9, 9, 3);
-    CHECK(first.from_fill());
-    CHECK(!first.at_terminal_fill());
-    CHECK(terminal.at_terminal_fill());
-    CHECK(!terminal.cursor().first_point());
-    CHECK(terminal.cursor().following_segment() == -1);
-    CHECK(first.cursor_price() == terminal.cursor_price());
-    CHECK(first.cursor().index() != terminal.cursor().index());
-    CHECK(first.cause() == OrderBirthCause::FillEvaluation);
-    CHECK(first.bar() == 2);
-    CHECK(first.timestamp() == 120000);
-    CHECK(first.cursor().domain() == BirthCursorDomain::HistoricalPath);
-    CHECK(first.cursor().position() == BirthCursorPosition::Point);
-    CHECK(first.cursor().index() == 0);
-    CHECK(first.cursor().count() == 4);
-    CHECK(first.first_fill() == 7);
-    CHECK(first.last_fill() == 7);
-    CHECK(first.evaluation_ordinal() == 1);
-    CHECK(first.cursor().first_point());
-    CHECK(!first.cursor().terminal_point());
-    CHECK(segment.domain() == BirthCursorDomain::HistoricalPath);
-    CHECK(segment.position() == BirthCursorPosition::Segment);
-    CHECK(segment.index() == 1);
-    CHECK(segment.count() == 4);
-    CHECK(segment.following_segment() == 1);
-    CHECK(!segment.first_point());
-    CHECK(!segment.terminal_point());
-    const auto batch = OrderBirth::fill_evaluation(2, 120000, open, 100, 10, 12, 1);
-    CHECK(batch.first_fill() == 10);
-    CHECK(batch.last_fill() == 12);
-    CHECK(batch.evaluation_ordinal() == 1);
-    const auto copied = batch;
-    CHECK(copied.first_fill() == batch.first_fill());
-    CHECK(copied.last_fill() == batch.last_fill());
-    CHECK(copied.cursor().index() == batch.cursor().index());
-    CHECK(copied.timestamp() == batch.timestamp());
-    CHECK(copied.cause() == OrderBirthCause::FillEvaluation);
-    CHECK(copied.bar() == 2);
-    CHECK(copied.cursor_price() == 100);
-    const auto chart = OrderBirth::chart_evaluation(4, 240000);
-    CHECK(!chart.from_fill());
-    CHECK(chart.cause() == OrderBirthCause::ChartEvaluation);
-    CHECK(chart.bar() == 4);
-    CHECK(chart.timestamp() == 240000);
-    const auto direct = OrderBirth::direct_command(-1, 7);
-    CHECK(!direct.from_fill());
-    CHECK(direct.cause() == OrderBirthCause::DirectCommand);
-    CHECK(direct.bar() == -1);
-    CHECK(direct.timestamp() == 7);
-    CHECK(!direct.at_terminal_fill());
-    CHECK(direct.first_fill() == 0);
-    rejects([&] { OrderBirth::fill_evaluation(2, 0, open, 100, 0, 1, 1); });
-    rejects([&] { OrderBirth::fill_evaluation(2, 0, open, 100, 3, 2, 1); });
-    rejects([&] { OrderBirth::fill_evaluation(2, 0, open, 100, 1, 1, 0); });
-    rejects([&] { OrderBirth::fill_evaluation(2, 0, open, nan, 1, 1, 1); });
-    rejects([&] { OrderBirth::fill_evaluation(2, 0, BirthCursor{}, 100, 1, 1, 1); });
-    rejects([&] { BirthCursor::point(BirthCursorDomain::HistoricalPath, 4, 4); });
-    rejects([&] { BirthCursor::point(BirthCursorDomain::HistoricalPath, 0, 3); });
-    rejects([&] { BirthCursor::segment(BirthCursorDomain::HistoricalPath, 3, 4); });
-    rejects([&] { BirthCursor::point(BirthCursorDomain::None, 0, 4); });
-}
 
 class BirthRoute final : public pineforge::source::PineStrategyHost {
 public:
@@ -324,7 +250,6 @@ void reply_scope() {
 } // namespace
 
 int main() {
-    value_contract();
     public_projection_contract();
     fill_and_chart_births(false);
     fill_and_chart_births(true);

@@ -40,14 +40,23 @@ void check(double units, NativeFeeKind kind, double rate, double paid, double es
     require(row.open_at_end, "NOT COMPARED: expected an open row, got a filled exit");
     const double move = (125 - 100) * units;
     const double profit = move - paid - estimate;
-    require(row.commission == paid && row.entry_commission == paid,
-            "expected paid fee " + std::to_string(paid) + ", got " + std::to_string(row.commission));
+    // expectation corrected: the entry's fee alone -> both fees, because the row
+    // carries what a full close would.
+    require(row.commission == paid + estimate && row.entry_commission == paid,
+            "expected both fees " + std::to_string(paid + estimate) + ", got "
+            + std::to_string(row.commission));
     require(row.pnl == profit && row.pnl_pct == profit / (400 + paid) * 100,
             "profit and return must allow for the exit at the mark");
-    require(r.metrics.all.commission_paid == paid && r.net_profit == -paid
-                && r.metrics.all.net_profit == -paid && r.metrics.equity.open_pl == move
-                && r.equity_curve[2].equity == config.initial_capital + move - paid,
-            "the account must charge the entry once and no exit");
+    // expectation corrected: minus the entry's fee -> the row's profit, because
+    // a program's end rows count like closed trades.
+    require(r.metrics.all.commission_paid == paid + estimate && r.net_profit == profit
+                && r.metrics.all.net_profit == profit && r.metrics.all.num_trades == 1,
+            "the totals must count the row");
+    // The curve holds the open profit before any fee: an entry's fee is
+    // booked with its close.
+    require(r.metrics.equity.open_pl == move && r.equity_curve[1].equity == config.initial_capital
+                && r.equity_curve[2].equity == config.initial_capital + move,
+            "the curve must leave out the fee of an open entry");
 }
 } // namespace
 

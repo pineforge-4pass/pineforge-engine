@@ -1,0 +1,3 @@
+list(APPEND TEST_SOURCES test_native_report_at_close test_native_report_totals)
+pineforge_add_unit_test(test_native_report_at_close)
+pineforge_add_unit_test(test_native_report_totals)

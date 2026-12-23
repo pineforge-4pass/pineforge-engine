@@ -1,5 +1,5 @@
 # O1 report contract, revision 1
-
+A working record for the project's maintainers; the pages for users are in `docs/pages`.
 Status: native C++ runtime and consumer contract for 1.7.0. Mode selection
 and envelope reads are implemented in `src/engine_report.cpp`. Exact bounded
 SUMMARY_ONLY still requires an eligible host and a provider for any required
@@ -47,14 +47,14 @@ sink-v1 support or the presence of this header is insufficient. A provider
 bridge for that loader must be landed with its implementation and inventory
 updates, not advertised by an unimplemented runtime symbol.
 
-Transport spelling is `--report-mode FULL|SUMMARY_ONLY|STREAMED`. No option keeps
-the legacy route, and so does an explicit `FULL` on the `run_json.py` transport. An
-explicit `SUMMARY_ONLY` or `STREAMED` request must either return the requested
-versioned envelope or fail. Missing provider support, including an old module, is
-the structured failure `report_mode_unsupported` with
+`run_json.py` and `pineforge-run` have no option for a report mode: each run takes
+the legacy route and returns the full report. A host that takes a mode from its
+caller must either return the requested versioned envelope or fail. Missing
+provider support, including an old module, is the structured failure
+`report_mode_unsupported` with
 `{"mode":"SUMMARY_ONLY","contract":"pineforge-report/v1"}` for that request. The
 diagnostic must contain `unsupported report mode: SUMMARY_ONLY`. Refuse before
-execution; never retry with FULL, drop the option or infer support from an empty
+execution; never retry with FULL, drop the request or infer support from an empty
 legacy array. This is a transport negotiation error, not a new broker failure code.
 
 For the HPO host, after negotiating an implemented provider, the first
@@ -592,14 +592,14 @@ See the [JSON field types and presence table](../pages/report-schema.md#report_s
 Native C++ mode selection and envelope reads implement the runtime admission,
 capture metadata and completion checks described above. The envelope adds
 **zero** new `PF_API` declarations/definitions.
-`include/pineforge/pineforge.h` has 129 public declarations.
-`scripts/check_c_abi_runtime.py` pins 141 declarations across its five
-`RUNTIME_HEADERS` and 121 runtime implementations; `scripts/test_ci_verify.py`
-and `scripts/test_emit_abi_export_list.py` pin the same 141/121.
+`include/pineforge/pineforge.h` has 131 public declarations.
+`scripts/check_c_abi_runtime.py` pins 145 declarations across its six
+`RUNTIME_HEADERS` and 125 runtime implementations; `scripts/test_ci_verify.py`
+and `scripts/test_emit_abi_export_list.py` pin the same 145/125.
 The additive `pf_report_cache_stats` query reads command-cache and ledger
 resident bytes and optional-allocation bypasses without changing any envelope
 or existing C struct.
-The separate native-C inventory is now 44 declarations / 44 implementations.
+The separate native-C inventory is now 46 declarations / 46 implementations.
 The envelope changes no existing C struct and no legacy
 ctypes report stride.
 
@@ -611,8 +611,8 @@ documentation together. Do not add a declaration-only PF_API probe or treat
 the C-compatible envelope as an already exported function.
 
 Batch-B already supplies sink-v1 logical trade totals/NULL arrays,
-scratch-backed ordinary/selected curve access, ordered streaming pieces,
-sealed trade folds and position-tail spill. These address parts of inventory
+scratch-backed ordinary/selected curve access, ordered streaming pieces
+and sealed trade folds. These address parts of inventory
 R01/R03/R04/R06/R07/R09/R11/R13/R14/R15/R17/R20/R21/R22; they do not establish
 summary replay or a general resident bound. R05 and R10's exact fixed-state
 folds are reused. This B3 slice changes the contract for R02/R04/R13/R14/R15/

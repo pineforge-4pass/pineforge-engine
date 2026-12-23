@@ -32,10 +32,10 @@ struct StringRoot {
     throw coded<std::runtime_error>(RunFailureCode::engine_invariant, {}, message);
 }
 void exact_read(const Store& store, Id id, Size off, void* dst, std::size_t n) {
-    if (store.read(id, off, dst, n) != n) string_invariant("short script-string store read");
+    if (store.load(id, off, dst, n) != n) string_invariant("short script-string store read");
 }
 void exact_write(Store& store, Id id, Size off, const void* src, std::size_t n) {
-    if (store.write(id, off, src, n) != n) string_invariant("short script-string store write");
+    if (store.save(id, off, src, n) != n) string_invariant("short script-string store write");
 }
 StringRoot root_read(const Store& store, Id root) {
     StringRoot result{};
@@ -44,6 +44,9 @@ StringRoot root_read(const Store& store, Id root) {
 }
 void root_write(Store& store, Id root, const StringRoot& value) {
     exact_write(store, root, 0, &value, sizeof value);
+}
+void set_used(Store& store, Id root, Size used) {
+    exact_write(store, root, offsetof(StringRoot, used), &used, sizeof used);
 }
 void abandon_object(Store& store, Id id) noexcept {
     try {
@@ -76,7 +79,7 @@ public:
     }
 private:
     const ScriptString& text_;
-    std::array<char, ScriptString::chunk_bytes> buffer_{};
+    std::array<char, ScriptString::chunk_bytes> buffer_; // filled up to used_
     Size first_ = ScriptString::npos;
     std::size_t used_ = 0;
 };
@@ -221,13 +224,13 @@ void ScriptString::reserve(Size bound) {
     if (bound <= size()) return;
     prepare_append(bound - size());
 }
-void ScriptString::prepare_append(Size extra) {
+Id ScriptString::prepare_append(Size extra) {
     const Size required = sum(size(), extra);
     if (handle_.root == detail::o1::kNullId) {
         ScriptString replacement(required_store(), {}, required);
         replacement.owner_ = owner_;
         swap(replacement);
-        return;
+        return root_read(*store_, handle_.root).payload;
     }
     auto root = root_read(*store_, handle_.root);
     if (sum(handle_.offset, size()) != root.used) {
@@ -235,14 +238,9 @@ void ScriptString::prepare_append(Size extra) {
         // Copy to the external backing with a single fixed scratch page.
         ScriptString replacement(*store_, {}, required);
         replacement.owner_ = owner_;
-        std::array<char, chunk_bytes> buffer{};
-        for (Size offset = 0; offset < size();) {
-            const auto count = read(offset, buffer.data(), buffer.size());
-            replacement.append(std::string_view(buffer.data(), count));
-            offset += count;
-        }
+        replacement.append(*this);
         swap(replacement);
-        return;
+        return root_read(*store_, handle_.root).payload;
     }
     const Size end = sum(root.used, extra);
     if (end > root.capacity) {
@@ -251,32 +249,35 @@ void ScriptString::prepare_append(Size extra) {
             string_invariant("script string backing resize failed");
         root_write(*store_, handle_.root, root);
     }
+    return root.payload;
 }
 ScriptString& ScriptString::append(std::string_view bytes) {
     if (bytes.empty()) return *this;
-    prepare_append(bytes.size());
-    auto root = root_read(*store_, handle_.root);
-    exact_write(*store_, root.payload, root.used, bytes.data(), bytes.size());
-    root.used += bytes.size();
-    root_write(*store_, handle_.root, root);
+    const Id payload = prepare_append(bytes.size());
+    const Size end = handle_.offset + size();
+    exact_write(*store_, payload, end, bytes.data(), bytes.size());
+    set_used(*store_, handle_.root, end + bytes.size());
     handle_.length += bytes.size();
     return *this;
 }
 ScriptString& ScriptString::append(const ScriptString& value) {
-    if (value.empty()) return *this;
-    ScriptString source(value); // also makes self-append safe across a fork
-    if (!store_) { store_ = source.store_; owner_ = source.owner_; }
-    prepare_append(source.size());
-    auto root = root_read(*store_, handle_.root);
-    std::array<char, chunk_bytes> buffer{};
-    for (Size offset = 0; offset < source.size();) {
-        const auto count = source.read(offset, buffer.data(), buffer.size());
-        exact_write(*store_, root.payload, root.used + offset, buffer.data(), count);
-        offset += count;
+    const Size count = value.size();
+    if (count == 0) return *this;
+    if (!store_) { store_ = value.store_; owner_ = value.owner_; }
+    const Id payload = prepare_append(count);
+    const Size end = handle_.offset + size();
+    // Asked for only now: a text that is joined to itself may have moved, and
+    // then its old bytes are the first ones of the new payload.
+    const Id source = root_read(*value.store_, value.handle_.root).payload;
+    std::array<char, chunk_bytes> buffer;
+    for (Size offset = 0; offset < count;) {
+        const auto n = static_cast<std::size_t>(std::min<Size>(buffer.size(), count - offset));
+        exact_read(*value.store_, source, value.handle_.offset + offset, buffer.data(), n);
+        exact_write(*store_, payload, end + offset, buffer.data(), n);
+        offset += n;
     }
-    root.used += source.size();
-    root_write(*store_, handle_.root, root);
-    handle_.length += source.size();
+    set_used(*store_, handle_.root, end + count);
+    handle_.length += count;
     return *this;
 }
 
@@ -434,7 +435,7 @@ std::pair<std::uint64_t, std::uint64_t> weak32(Reader& bytes, Size off,
 
 std::size_t ScriptString::hash() const {
     if (size() <= chunk_bytes) {
-        std::array<char, chunk_bytes> bytes{};
+        std::array<char, chunk_bytes> bytes;
         read(0, bytes.data(), static_cast<std::size_t>(size()));
         return std::hash<std::string_view>{}(std::string_view(bytes.data(), static_cast<std::size_t>(size())));
     }

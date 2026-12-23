@@ -35,10 +35,10 @@ public:
         set_broker_state_hash_recording(true);
     }
     pf_strategy_t handle() { return static_cast<BacktestEngine*>(this); }
-    int set(std::uint64_t bytes, std::uint64_t trade = 0) {
+    int set(std::uint64_t bytes, std::uint64_t receipts = 0) {
         const pf_cache_policy_entry_v1 entries[] = {
-            {total_kind, 0, bytes}, {PF_CACHE_KIND_TRADE_PAGES, 0, trade}};
-        const pf_cache_policy_v1 policy{sizeof(policy), 1, trade ? 2u : 1u, entries, {}};
+            {total_kind, 0, bytes}, {PF_CACHE_KIND_RECEIPT_TAIL_PAGES, 0, receipts}};
+        const pf_cache_policy_v1 policy{sizeof(policy), 1, receipts ? 2u : 1u, entries, {}};
         return strategy_set_cache_policy_v1(handle(), &policy);
     }
     void on_source_bar(const Bar& bar) override {
@@ -88,11 +88,6 @@ std::vector<Share> shares() {
     const CacheDefaults::LinkWindows l{};
     return {
         {S::ledger, c.ledger_cache_max_bytes},
-        {S::trade, c.trade_pages.capacity_bytes},
-        {S::dependency, c.dependency_pages.capacity_bytes},
-        {S::exit, c.exit_pages.capacity_bytes},
-        {S::book, c.book_pages.capacity_bytes},
-        {S::position, c.position_tail_pages.capacity_bytes},
         {S::roots, c.successor_root_pages.capacity_bytes},
         {S::receipts, c.receipt_tail_pages.capacity_bytes},
         {S::segments, c.chain_segment_pages.capacity_bytes},
@@ -100,7 +95,6 @@ std::vector<Share> shares() {
         {S::history, CacheDefaults::default_history_owner_bytes},
         {S::calendar, c.feed_calendar_pages.capacity_bytes},
         {S::recorded, c.recorded_series_pages.capacity_bytes},
-        {S::projection, c.projection_exit_pages.capacity_bytes},
         {S::orders, c.order_cache_bytes},
         {S::names, c.name_cache_bytes},
         {S::matches, c.match_cache_bytes},
@@ -110,11 +104,9 @@ std::vector<Share> shares() {
         {S::fill, t.fill_bar_pages.capacity_bytes},
         {S::opening, t.opening_pages.capacity_bytes},
         {S::report, t.report_trade_pages.capacity_bytes},
-        {S::desk, CacheDefaults::DeskWindows{}.desk_owned_bytes},
         {S::events, n.event_cache_bytes, Memory::journal_minimum},
         {S::match, n.match_cache_bytes},
         {S::order, n.order_cache_bytes},
-        {S::lot, n.lot_cache_bytes},
         {S::subscriptions, n.subscription_cache_bytes},
         {S::spans, n.calendar_cache_bytes},
         {S::diagnostics, n.diagnostic_cache_bytes},
@@ -130,15 +122,11 @@ std::vector<Share> shares() {
         {S::days, n.calendar_window_bytes},
         {S::notes, l.note_window_bytes},
         {S::definitions, l.order_window_bytes},
-        {S::tickets, l.lot_window_bytes},
         {S::settlement, l.settlement_window_bytes},
         {S::inputs, l.input_window_bytes},
         {S::rates, l.fx_window_bytes},
-        {S::pending, l.snapshot_window_bytes},
-        {S::roster, l.roster_window_bytes},
         {S::intent, l.intent_window_bytes},
         {S::partitions, l.partition_cache_bytes},
-        {S::owners, l.owner_window_bytes},
         {S::script, ScriptCachePolicy{}.resident_bytes, detail::script_store_minimum},
         {S::pages, CacheDefaults::default_spill_bytes, detail::ScratchRun::page_bytes + 32},
         {S::rows, Memory::row_shares * 64 * 1024},
@@ -271,11 +259,11 @@ int main() try {
     require(small.set(floor) == 0, "advertised minimum rejected");
     require(small.set(floor, 8192) == -1 && minimum() == floor + 8192, "override not deducted");
     require(small.set(floor + 8192, 8192) == 0 &&
-            small.cache_policy_config().trade_pages.capacity_bytes == 8192, "override resized");
+            small.cache_policy_config().receipt_tail_pages.capacity_bytes == 8192, "override resized");
     // A store with an entry of its own can be larger than its default.
-    const auto larger = 2 * CacheDefaults{}.trade_pages.capacity_bytes;
+    const auto larger = 2 * CacheDefaults{}.receipt_tail_pages.capacity_bytes;
     require(small.set(64 * 1024 * 1024, larger) == 0 &&
-            small.cache_policy_config().trade_pages.capacity_bytes == larger, "larger override resized");
+            small.cache_policy_config().receipt_tail_pages.capacity_bytes == larger, "larger override resized");
     check_split(floor);
     // expectation corrected: more than the default -> the default, because of the decision
     // for the release after 2.0.0: "A total limit never gives a store more than its default
@@ -285,8 +273,9 @@ int main() try {
             "large total expanded order storage");
     const auto total = 2 * floor;
     require(small.set(total) == 0, "small total rejected");
+    // Enough that the rows of a small total can't hold a point for every bar.
     std::vector<Bar> bars;
-    for (int i = 0; i < 384; ++i) {
+    for (int i = 0; i < 768; ++i) {
         const auto p = 80.0 + (i % 17) * 0.25;
         bars.push_back({p, p + 1, p - 1, p + 0.125, 10, 1704067200000LL + i * 60000LL});
     }

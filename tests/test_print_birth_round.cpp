@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "native_current_fixture.hpp"
 
-#include <iostream>
-
 using namespace r4_test;
 
 int main() {
-    test("buy limit in the second round at the close", [] {
+    test("no limit trades in the round behind the closing calculation", [] {
         Host host;
         auto setup = spec("print-birth-round");
         setup.close_execution = NativeCloseExecution::AfterCalculation;
@@ -15,20 +13,15 @@ int main() {
             if (h.calculations == 1)
                 put(h, {no::Transact{1}, "bid", "", no::Limit{101}});
         };
-        // The next bar stays above the bid, so it cannot mask a missed turn.
+        // The close at 100 is below the bid; the next bar stays above it.
         run(host, setup, {100, 105});
         completed(host);
-        const auto fills = events<no::ExecutionAppliedEvent>(host);
-        CHECK(fills.size() == 1);
-        if (fills.size() != 1) {
-            std::cerr << "NOT COMPARED: expected 1 closing fill, got " << fills.size() << '\n';
-            return;
-        }
-        const auto& fill = fills.front();
-        CHECK(fill.interval_index() == 0);
-        CHECK(fill.cursor.point.provenance == NativePriceProvenance::AfterCalculationClose);
-        CHECK(fill.opened_units == 1);
-        CHECK(fill.resolved_price == 100);
+        // expectation corrected: one fill at 100 behind the calculation -> none, because
+        // "Behind a bar's closing calculation only market orders trade: an order at a price
+        // has its first turn at the next opening" (docs/pages/native-engine.md), as in
+        // version 1.16.0. That opening, at 105, does not reach the bid.
+        CHECK(events<no::ExecutionAppliedEvent>(host).empty());
+        CHECK(host.native_working_requests().size() == 1);
     });
     return failures == 0 ? 0 : 1;
 }

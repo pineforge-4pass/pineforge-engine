@@ -65,14 +65,13 @@ public:
           account_(market_, {terms.capital, 1, terms.margin / 100, terms.margin / 100,
                              terms.fee_per_unit ? om::Terms::PerUnit : om::Terms::Percent,
                              terms.fee_per_unit ? terms.fee_per_unit : terms.percent_fee}),
-          machine_(market_, order_words::lot_rank, this),
+          machine_(market_, this),
           walk_(machine_, {false, false, terms.on_close}, *this),
           watch_(watch), script_(script) {
         settings_.slippage = terms.slip;
         settings_.declare_size(orders::SizeKind::PercentOfEquity, 100,
             terms.fee_per_unit ? om::Terms::PerUnit : om::Terms::Percent,
-            terms.fee_per_unit ? terms.fee_per_unit : terms.percent_fee,
-            terms.margin == 0 ? 100.0 : orders::infinity);
+            terms.fee_per_unit ? terms.fee_per_unit : terms.percent_fee);
     }
 
     void play(const Bar& bar) {
@@ -90,8 +89,8 @@ public:
 
     void entry(const orders::OrderCall& call) { orders::entry(machine_, settings_, at_, call); }
     void order(const orders::OrderCall& call) { orders::order(machine_, settings_, at_, call); }
-    void close(const orders::CloseCall& call) { orders::close(machine_, settings_, at_, call); }
-    void close_all() { orders::close_all(machine_, settings_, at_, {}); }
+    void close(const orders::CloseCall& call) { orders::close(machine_, settings_, call); }
+    void close_all() { orders::close_all(machine_, settings_, {}); }
     void cancel_all() { orders::cancel_all(machine_); }
     double live_position_size() const { return double(machine_.held()); }
 
@@ -128,10 +127,7 @@ private:
     // Replies still belong to the point until the walk starts the stretch.
     void leaving(Phase phase) override { phase_ = phase; }
 
-    std::string margin_call_id(om::Ticket number) const override {
-        return "Margin call " + std::to_string(number);
-    }
-    om::Allowed asked(const om::Asked& call) override { return account_.asked(call); }
+    const om::Account* payer() const override { return &account_; }
     om::Due booked(const om::Booked& lot, om::Steps waiting) override {
         return account_.booked(lot, waiting);
     }
@@ -147,10 +143,10 @@ private:
         return due;
     }
     bool passed(double) override { return false; }
-    void calculate(double price, bool closing) override {
+    void calculate(double price, bool) override {
         ++calculations;
         calculated_ = true;
-        at_ = {price, account_.equity(price), 1, closing};
+        at_ = {price, account_.equity(price)};
         if (bar_ == watch_) {
             position = live_position_size();
             equity = at_.equity;

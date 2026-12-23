@@ -8,7 +8,6 @@
 # They remain because the public record keeps its layout. A row is deleted in
 # the same change that makes its field report a live fact again.
 affordability_signal_price
-birth_cause
 birth_cursor_count
 birth_cursor_domain
 birth_cursor_index
@@ -17,6 +16,16 @@ birth_evaluation_ordinal
 birth_first_fill
 birth_last_fill
 birth_timestamp
+cancellation_cause
+cancellation_close_claim_consumed
+cancellation_close_claim_release
+cancellation_close_claim_retired
+cancellation_source_incarnation
+cancellation_source_sequence
+cancellation_state
+cancellation_target_incarnation
+cancellation_target_owner
+cancellation_target_revision
 coof_born_at_close_recalc
 coof_born_mid_bar
 coof_cascade_inflight_fires
@@ -26,7 +35,6 @@ created_after_position_close_in_bar
 created_by_same_id_replacement
 created_during_coof_recalc
 created_seq
-created_while_in_position
 declined_by_replaced_short_market
 default_flat_market_gross_candidate
 dormant_bracket
@@ -36,7 +44,6 @@ dormant_trail_best_start
 dormant_trail_leg_dead
 explicit_flat_admission_candidate
 explicit_slipped_signal_close
-incarnation
 leg_activation_limit_first_bar
 leg_activation_owner_cycle
 leg_activation_present
@@ -272,7 +279,6 @@ pine_exit_activation_limit_level_at_birth
 pine_exit_activation_owner_cycle_at_birth
 pine_exit_activation_present
 pine_exit_activation_stop_level_at_birth
-pine_frozen_market_instruction_own_units
 pooc_global_full_exit_bound_add
 pooc_global_full_exit_dynamic_qty
 pooc_global_full_exit_tracks_bound_adds

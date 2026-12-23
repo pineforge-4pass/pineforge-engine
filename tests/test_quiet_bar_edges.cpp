@@ -113,13 +113,13 @@ public:
         }
         for (const auto& lot : pyramid_entries_)
             numbers(row, {lot.price, lot.qty, lot.max_runup, lot.max_drawdown,
-                          lot.sampled_max_runup, lot.sampled_max_drawdown});
+                          lot.sampled_max_runup_pct, lot.sampled_max_drawdown_pct});
         for (const auto& trade : trades_) {
             row.push_back(trade.exit_time);
             row.push_back(trade.exit_bar_index);
             numbers(row, {trade.entry_price, trade.exit_price, trade.qty, trade.pnl, trade.pnl_pct,
-                          trade.max_runup, trade.max_drawdown, trade.sampled_max_runup,
-                          trade.sampled_max_drawdown, trade.cumulative_pnl});
+                          trade.max_runup, trade.max_drawdown, trade.sampled_max_runup_pct,
+                          trade.sampled_max_drawdown_pct, trade.cumulative_pnl});
             names.push_back(trade.exit_id + '\n' + trade.exit_comment);
         }
         if (!equity_curve_.empty())

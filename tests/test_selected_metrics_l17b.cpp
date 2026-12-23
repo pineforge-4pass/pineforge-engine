@@ -384,7 +384,6 @@ struct Host final : NativeStrategyHost {
     std::vector<pf_equity_point_t> held_curve() const { return equity_curve_; }
     std::size_t recorded_capacity() const { return equity_curve_.capacity(); }
     std::int64_t held_bars_in_market() const { return bars_in_market_; }
-    metrics::EquityExtremes path() const { return equity_extremes(); }
     void change_metric_inputs_after_capture() {
         // A sealed report owns its values. A report read must not consult the
         // mutable execution fields again, even when the arrays are unchanged.
@@ -1124,20 +1123,15 @@ void legacy_sink_off_hooks_stay_full() {
         if (actual.value.equity_curve)
             CHECK(std::memcmp(actual.value.equity_curve, expected.data(),
                               expected.size() * sizeof(pf_equity_point_t)) == 0);
+        // expectation corrected: the equity block follows the edited points
+        // alone again (this row in version 1.16.0): their walk gives the
+        // extremes and the last one gives open_pl, 4.5 -> -0.0. Buy and hold
+        // is the capital times the move of the price from the first open.
         pf_metrics_t expected_metrics{};
-        const auto path = plain.path();
         internal::compute_report_metrics(
             expected_metrics, original.value.trades, original.value.trades_len,
             expected.data(), logical_len, original.value.net_profit, kCapital, "UTC",
-            100.0, 104.5, plain.held_bars_in_market(), logical_len - 1, &path);
-        // The curve fold sees the edited tail. The finished account marks
-        // the one unit bought at the next open (rules :202, :253).
-        CHECK(std::signbit(expected_metrics.equity.open_pl));
-        // expectation corrected: -0.0 -> 4.5, because the hook did not sell the lot.
-        expected_metrics.equity.open_pl = (104.5 - 100.0) * 1.0;
-        // expectation corrected: price ratio -> 45 / 4.5%, because ten units gain 4.5 each.
-        expected_metrics.equity.buy_hold_return = 45.0;
-        expected_metrics.equity.buy_hold_return_pct = 4.5;
+            100.0, 104.5, plain.held_bars_in_market(), logical_len - 1);
         CHECK(same_metrics(actual.value.metrics, expected_metrics));
         compare_trades(original.value, actual.value);
         CHECK(legacy.presentations == 1);
@@ -1186,8 +1180,8 @@ void compare_pine_selected(Directory& directory, const char* name, bool open,
     for (int i = 0; i < extra_bars; ++i)
         bars.push_back({104.5, 104.5, 104.5, 104.5, 1.0, kT + (5LL + i) * kMinute});
     if (quote) {
-        // Match the real terminal-quote eligibility: a magnified 15-minute
-        // script over 61 one-minute inputs, as test_report_terminal_quote.
+        // The run of test_report_terminal_quote: a magnified 15-minute script
+        // over 61 one-minute inputs.
         bars.clear();
         for (int i = 0; i <= 60; ++i) {
             const double price = 100.0 + i * 0.125;
@@ -1651,7 +1645,7 @@ struct TradeStorageHost final : NativeStrategyHost {
         if (host_recorded) {
             // This host deliberately owns/pushes its curve. Preserve that
             // policy's existing memory and presentation semantics.
-            equity_curve_.push_back({bar.timestamp, kCapital + bar.close - 100.0, 0.0});
+            store_equity_point({bar.timestamp, kCapital + bar.close - 100.0, 0.0});
         } else if (!keep_open) {
             CHECK(mark_native_report_point(context.script_bar_open_ms));
         }
@@ -1681,13 +1675,16 @@ struct TradeStorageHost final : NativeStrategyHost {
         if (edit_open) {
             // Like Pine's terminal-quote hook, continue the closed-row seed
             // one edited open row at a time. Never add a pre-summed suffix.
+            // Gains and losses are summed apart, as in the account.
             auto sums = report_closed_profit_sums();
+            CHECK(report_closed_net_profit() == sums.net());
             for (int i = 0; i < report->trades_len; ++i) {
                 if (report->trades[i].open_at_end) sums.add(report->trades[i].pnl);
             }
+            report->net_profit = sums.net();
             if (report->equity_curve_len > 0) {
                 auto& last = report->equity_curve[report->equity_curve_len - 1];
-                last.equity = kCapital + sums.net();
+                last.equity = kCapital + report->net_profit;
                 last.open_profit = 0.0;
             }
         }
@@ -2048,7 +2045,7 @@ struct RandomCaptureHost final : NativeStrategyHost {
     int cut = 0;
     mutable int presentations = 0;
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
-        if (points && next < points->size()) equity_curve_.push_back((*points)[next++]);
+        if (points && next < points->size()) store_equity_point((*points)[next++]);
     }
     void present_report(ReportC* report) const override {
         ++presentations;
@@ -2102,22 +2099,13 @@ void random_captures_match_frozen_array(Directory& directory) {
             nullptr, 0, metrics::TradeFilter::LONG, kCapital);
         reference.shorts = trade_stats_reference::compute_trade_stats(
             nullptr, 0, metrics::TradeFilter::SHORT, kCapital);
+        // expectation corrected: the extremes, both drawdown ratios and open_pl
+        // follow the points the host supplies again, although it never trades
+        // (this row in version 1.16.0).
         reference.equity = equity_stats_reference::compute_equity_stats(
             expected.data(), metric_count, kCapital, zone,
-            m > 0 ? 100.0 : kNaN, m > 0 ? 104.5 : kNaN, 0, 0.0, metrics::EquityExtremes{});
+            m > 0 ? 100.0 : kNaN, m > 0 ? 104.5 : kNaN, 0, 0.0);
         reference.equity.time_in_market_pct = m > 0 ? 0.0 : kNaN;
-        // The host supplies arbitrary presentation points but never trades.
-        // expectation corrected: curve extrema -> zero, because the account
-        // stays flat at every look (rules :253-256). With no drawdown both
-        // drawdown ratios are undefined. The other returns use the edits.
-        reference.equity.max_equity_runup = 0.0;
-        reference.equity.max_equity_runup_pct = 0.0;
-        reference.equity.max_equity_drawdown = 0.0;
-        reference.equity.max_equity_drawdown_pct = 0.0;
-        reference.equity.calmar = kNaN;
-        reference.equity.recovery_factor = kNaN;
-        // expectation corrected: -0.0 -> +0.0, because no lot is open (rules :202).
-        reference.equity.open_pl = 0.0;
         const pf_selected_window_config_v1 window{
             sizeof window, 1, kT, kT + std::max(1, m) * step};
         for (const bool sink_on : {false, true}) {

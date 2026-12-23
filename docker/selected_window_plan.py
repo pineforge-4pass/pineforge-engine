@@ -2,10 +2,10 @@
 
 The bridge is the shared library built from the pinned tree (target
 pineforge_window_plan, installed as lib/libpineforge_window_plan.so), which
-links only the kernel and never strategy code. This module mirrors its two
-structs and the engine's bar (RequestC, ResultC, BarC), loads the one library
-the caller names by absolute path, calls pf_plan_selected_primary_v1 once per
-plan() and returns the planner's own values as a dictionary of the C++
+links only the kernel and never strategy code. This module mirrors its
+structs and the engine's bar (RequestC, DaysC, ResultC, BarC), loads the one
+library the caller names by absolute path, calls it once per plan() or
+plan_with_days() and returns the planner's own values as a dictionary of the C++
 SelectedPrimaryPlan's field names. It carries no calendar, count, hash or phase
 logic of its own, searches no path and never falls back to a strategy library.
 
@@ -20,9 +20,11 @@ message and code_args.
 
 import ctypes
 import os
+import typing
 
 __all__ = [
     "BarC", "RequestC", "ResultC", "PlanBridgeError", "SelectedPrimaryPlanner",
+    "CorrectionC", "DaysC", "MarketDays",
     "PLAN_ABI_VERSION", "CAPABILITY", "PLAN_FIELDS", "STATUS_NAMES",
     "CODE_WINDOW_MODE_UNSUPPORTED", "CODE_OUT_OF_MEMORY", "CODE_HARNESS_INTERNAL_ERROR",
 ]
@@ -60,6 +62,7 @@ _OPTIONAL_FIELDS = (
 _FLAG_FIELDS = ("shortfall", "complete_pending_preroll_at_horizon")
 _STRING_FIELDS = ("input_tf", "script_tf", "chart_timezone", "engine_timezone", "session")
 _EXPORTS = ("pf_selected_plan_version", "pf_plan_selected_primary_v1")
+_EXPORT_WITH_DAYS = "pf_plan_selected_primary_with_days_v1"  # older libraries lack it
 
 # The keys of the dictionary plan() returns, in the C++ plan's field order.
 PLAN_FIELDS = (("status", "option", "bound", "value_ms", "previous_boundary_ms",
@@ -67,6 +70,7 @@ PLAN_FIELDS = (("status", "option", "bound", "value_ms", "previous_boundary_ms",
                + _OPTIONAL_FIELDS + _FLAG_FIELDS)
 
 _INT64_MIN, _INT64_MAX = -(1 << 63), (1 << 63) - 1
+_INT32_MIN, _INT32_MAX = -(1 << 31), (1 << 31) - 1
 _UINT32_MAX = (1 << 32) - 1
 # The count crosses as uint64_t and must also fit this platform's size_t.
 _COUNT_MAX = min((1 << 64) - 1, (1 << (8 * ctypes.sizeof(ctypes.c_size_t))) - 1)
@@ -103,6 +107,32 @@ class RequestC(ctypes.Structure):
         ("chart_timezone",  ctypes.c_char_p),
         ("engine_timezone", ctypes.c_char_p),
         ("session",         ctypes.c_char_p),
+    ]
+
+
+class CorrectionC(ctypes.Structure):
+    """pf_session_correction_v1: the hours of one date (LP64: 16 bytes)."""
+    _fields_ = [
+        ("yyyymmdd", ctypes.c_int32),
+        ("session",  ctypes.c_char_p),
+    ]
+
+
+class DaysC(ctypes.Structure):
+    """pf_selected_plan_days_v1, natural alignment, no packing (LP64: 80 bytes).
+    The caller presets struct_size to sizeof and version to 1."""
+    _fields_ = [
+        ("struct_size",        ctypes.c_uint32),
+        ("version",            ctypes.c_uint32),
+        ("symbol_type",        ctypes.c_char_p),
+        ("holidays",           ctypes.POINTER(ctypes.c_int32)),
+        ("holiday_count",      ctypes.c_uint64),
+        ("corrections",        ctypes.POINTER(CorrectionC)),
+        ("correction_count",   ctypes.c_uint64),
+        ("trading_days",       ctypes.POINTER(ctypes.c_int64)),
+        ("trading_day_count",  ctypes.c_uint64),
+        ("security_rows",      ctypes.POINTER(BarC)),
+        ("security_row_count", ctypes.c_uint64),
     ]
 
 
@@ -157,7 +187,20 @@ _LAYOUTS = (
     (ResultC, 248, 8, (0, 4, 8, 12, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104,
                        112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 200,
                        204, 208, 212, 216)),
+    (CorrectionC, 16, 8, (0, 8)),
+    (DaysC, 80, 8, (0, 4, 8, 16, 24, 32, 40, 48, 56, 64, 72)),
 )
+
+
+class MarketDays(typing.NamedTuple):
+    """What the run's symbol says about its days: the lists that a strategy gets before its
+    run."""
+    symbol_type: str = ""        # "" is the type of a run without one
+    holidays: tuple = ()         # yyyymmdd
+    corrections: tuple = ()      # (yyyymmdd, the hours of that date)
+    trading_days: tuple = ()     # (opening, exclusive close) in ms, every one in order
+    security_rows: object = None  # the bars of strategy_set_aux_security_feed, as BarC rows
+    security_row_count: int = 0
 
 
 class PlanBridgeError(Exception):
@@ -289,6 +332,28 @@ def _request_struct(start_ms, end_ms, fed_start_ms, preroll_bars, input_tf, scri
     return request, strings
 
 
+def _days_struct(days):
+    """(the DaysC, what it points into). Both must stay referenced until the call
+    has returned."""
+    kind = _utf8("symbol_type", days.symbol_type)
+    dates = [_integer("holidays", date, _INT32_MIN, _INT32_MAX) for date in days.holidays]
+    hours = [_utf8("corrections", text) for _, text in days.corrections]
+    corrected = [CorrectionC(_integer("corrections", date, _INT32_MIN, _INT32_MAX), text)
+                 for (date, _), text in zip(days.corrections, hours)]
+    stamps = [_integer("trading_days", ms, _INT64_MIN, _INT64_MAX)
+              for day in days.trading_days for ms in day]
+    rows, row_count = _rows_argument(days.security_rows, days.security_row_count)
+    holidays = (ctypes.c_int32 * len(dates))(*dates)
+    corrections = (CorrectionC * len(corrected))(*corrected)
+    trading_days = (ctypes.c_int64 * len(stamps))(*stamps)
+    market = DaysC(struct_size=ctypes.sizeof(DaysC), version=PLAN_ABI_VERSION, symbol_type=kind,
+                   holidays=holidays, holiday_count=len(dates),
+                   corrections=corrections, correction_count=len(corrected),
+                   trading_days=trading_days, trading_day_count=len(stamps) // 2,
+                   security_rows=rows, security_row_count=row_count)
+    return market, (kind, hours, holidays, corrections, trading_days, days.security_rows, rows)
+
+
 def _option_text(raw):
     """The result's option: ASCII, NUL-terminated and zero-padded in its 32 bytes."""
     end = raw.find(b"\0")
@@ -337,29 +402,31 @@ def _plan_from(result):
     return plan
 
 
-def _bridge_failure(code, output_changed):
-    """The PlanBridgeError for a nonzero return of pf_plan_selected_primary_v1."""
+def _bridge_failure(name, code, output_changed):
+    """The PlanBridgeError for a nonzero return of the planning function called name."""
     if code < 0 and output_changed:
-        return _internal(f"pf_plan_selected_primary_v1 returned {code} and still changed "
+        return _internal(f"{name} returned {code} and still changed "
                          "the caller's result")
     if code == -2:
         return PlanBridgeError(CODE_OUT_OF_MEMORY,
                                "the selected primary planner failed: std::bad_alloc")
     if code == -1:
-        return _internal("pf_plan_selected_primary_v1 refused the call (return -1: a null "
-                         "descriptor, a wrong size or version, a null string, a bad "
+        lists = (", a date that is none, trading days out of order"
+                 if name == _EXPORT_WITH_DAYS else "")
+        return _internal(f"{name} refused the call (return -1: a null "
+                         f"descriptor, a wrong size or version, a null string{lists}, a bad "
                          "feed_tolerant or an unrepresentable count)")
     if code == -3:
-        return _internal("pf_plan_selected_primary_v1 failed on an exception or invariant "
+        return _internal(f"{name} failed on an exception or invariant "
                          "(return -3)")
-    return _internal(f"pf_plan_selected_primary_v1 returned {code}, which is not 0, -1, -2 "
+    return _internal(f"{name} returned {code}, which is not 0, -1, -2 "
                      "or -3")
 
 
 class SelectedPrimaryPlanner:
     """The trusted standalone planner library, loaded once from the explicit
     absolute path of the helper built with the pinned tree (never a strategy
-    library). The constructor probes the version and binds both functions; the
+    library). The constructor probes the version and binds the functions; the
     object keeps the library loaded for every later call."""
 
     def __init__(self, library_path):
@@ -381,6 +448,11 @@ class SelectedPrimaryPlanner:
         plan_function.argtypes = [ctypes.POINTER(RequestC), ctypes.POINTER(BarC),
                                   ctypes.c_uint64, ctypes.POINTER(ResultC)]
         plan_function.restype = ctypes.c_int
+        days_function = getattr(library, _EXPORT_WITH_DAYS, None)
+        if days_function is not None:
+            days_function.argtypes = [plan_function.argtypes[0], ctypes.POINTER(DaysC),
+                                      *plan_function.argtypes[1:]]
+            days_function.restype = ctypes.c_int
         version = version_function()
         if version != PLAN_ABI_VERSION:
             raise _unsupported(f"the selected primary planner library {path} reports "
@@ -388,6 +460,7 @@ class SelectedPrimaryPlanner:
         self._path = path
         self._library = library
         self._plan = plan_function
+        self._plan_with_days = days_function
 
     @property
     def library_path(self):
@@ -405,26 +478,48 @@ class SelectedPrimaryPlanner:
         ctypes array or pointer of BarC-layout rows (None with count 0), read in
         place. Raises PlanBridgeError when the bridge, not the planner, fails (a
         return 0 that wrote no result is such a failure)."""
-        rows, row_count = _rows_argument(bars, count)
-        request, strings = _request_struct(
+        return self._planned(None, bars, count, (
             start_ms, end_ms, fed_start_ms, preroll_bars, input_tf, script_tf,
-            chart_timezone, engine_timezone, session, feed_tolerant)
+            chart_timezone, engine_timezone, session, feed_tolerant))
+
+    def plan_with_days(self, bars, count, days, *, start_ms, end_ms, fed_start_ms,
+                       preroll_bars, input_tf, script_tf, chart_timezone="",
+                       engine_timezone="", session="", feed_tolerant=True):
+        """plan() for a market that says more about its days: days is a MarketDays. The run
+        that gets the same lists ends a day early, and begins a bar of several days, where
+        this plan does. A library without the function is window_mode_unsupported."""
+        if self._plan_with_days is None:
+            raise _unsupported(f"the selected primary planner library {self._path} has no "
+                               f"{_EXPORT_WITH_DAYS}, which the market's days need")
+        return self._planned(days, bars, count, (
+            start_ms, end_ms, fed_start_ms, preroll_bars, input_tf, script_tf,
+            chart_timezone, engine_timezone, session, feed_tolerant))
+
+    def _planned(self, days, bars, count, fields):
+        rows, row_count = _rows_argument(bars, count)
+        request, strings = _request_struct(*fields)
         result = ResultC(struct_size=ctypes.sizeof(ResultC), version=PLAN_ABI_VERSION)
         result.status = _UNWRITTEN_STATUS
         before = _raw(result)  # the baseline a negative return must leave unchanged
+        name, function, market, lists = _EXPORTS[1], self._plan, (), ()
+        if days is not None:
+            name, function = _EXPORT_WITH_DAYS, self._plan_with_days
+            struct, lists = _days_struct(days)
+            market = (ctypes.pointer(struct),)
         # Everything the native call reads or writes stays referenced until it has
-        # returned: the library, the caller's row object, the encoded strings and
-        # both structs.
-        held = (self._library, bars, rows, strings, request, result)
+        # returned: the library, the caller's row object, the encoded strings, the
+        # market's lists and the structs.
+        held = (self._library, bars, rows, strings, request, result, market, lists)
         try:
-            code = self._plan(ctypes.pointer(request), rows, row_count, ctypes.pointer(result))
+            code = function(ctypes.pointer(request), *market, rows, row_count,
+                            ctypes.pointer(result))
         except ctypes.ArgumentError as error:
-            raise _internal("pf_plan_selected_primary_v1 refused its arguments: "
+            raise _internal(f"{name} refused its arguments: "
                             f"{error}") from None
         finally:
             del held
         if isinstance(code, bool) or not isinstance(code, int):
-            raise _internal(f"pf_plan_selected_primary_v1 returned {code!r}, not an int")
+            raise _internal(f"{name} returned {code!r}, not an int")
         if code != 0:
-            raise _bridge_failure(code, _raw(result) != before)
+            raise _bridge_failure(name, code, _raw(result) != before)
         return _plan_from(result)

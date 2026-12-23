@@ -79,8 +79,9 @@ int main() {
     test("one tick above", [] { opening(no::Transact{1}, 1, 33, 1.1, 31); });
     test("restored stop", [] { opening(no::Transact{1}, 1, 33, 1.1, 30, Path::Restore); });
     test("replacement stop", [] { opening(no::Transact{1}, 1, 33, 1.1, 30, Path::Replace); });
-    // Both budgets buy 33 / (30 * 1.1) = 1 unit at the stop.
-    test("cash at acceptance", [] { opening(no::Sized{no::Side::Long, no::CashValue{33}}, 1); });
-    test("equity at acceptance", [] { opening(no::Sized{no::Side::Long, no::EquityFraction{1}}, 1); });
+    // Both budgets buy 33 / (29 * 1.1) = 1.03 units at the call, cut to one.
+    constexpr auto call = no::SizeTime::AtAcceptance;
+    test("cash at acceptance", [] { opening(no::Sized{no::Side::Long, no::CashValue{33}, call}, 1); });
+    test("equity at acceptance", [] { opening(no::Sized{no::Side::Long, no::EquityFraction{1}, call}, 1); });
     return failures == 0 ? 0 : 1;
 }

@@ -18,6 +18,11 @@
 // refused before it resets anything; and the next begin of a reused host.
 // Each scenario runs twice, and both runs read the pins.
 //
+// The report points the kernel records itself keep their words again: a run
+// makes one a bar and mostly nobody reads it. late_readers() asks for the
+// first time at each moment a program or a caller can, and both_folds() holds
+// the words kept against the fold taken at once.
+//
 // Portability. The spec's zone is the fixed offset "UTC+0", which the
 // resolver answers from its definition alone, so no tzdata file enters the
 // digest (E23) and the pins hold on every host.
@@ -32,12 +37,25 @@
 // switch, kept as the row's history:
 //   tests/test_native_continuation_view.cpp:102:20: error: no member named
 //   'defer_continuation_views' in 'pineforge::NativeExecutionConsumer'
+#include "../src/native_execution_consumer.hpp"
 #include <pineforge/native_host.hpp>
+#include <pineforge/pineforge.h>
 
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
 #include <vector>
+
+namespace pineforge {
+inline namespace engine_script_run_v23 {
+struct NativeExecutionConsumerProbe {
+    static void report_point(NativeExecutionConsumer& consumer, NativeStrategyHost& host,
+                             std::int64_t open_ms) {
+        consumer.record_script_report_point(host, open_ms);
+    }
+};
+}
+}
 
 namespace {
 using namespace pineforge;
@@ -281,6 +299,108 @@ std::vector<std::uint64_t> refused() {
     CHECK(host.last_error().empty());
     host.read_now();
     return host.reads;
+}
+
+// The moments at which somebody can ask for a report point's digest first.
+enum Moment { kAtInput, kInCalculation, kAfterCall, kAfterFill, kBetweenPushes, kAtTheEnd };
+
+struct AskingHost final : NativeStrategyHost {
+    int first = kAtTheEnd;      // ask at this moment of every bar
+    bool everywhere = false;    // ask at all of them
+    int waiting = 0;            // orders that wait through the whole run
+    bool compare_folds = false;
+    std::vector<std::uint64_t> reads[kAtTheEnd];
+    int bar = 0;
+
+    pf_strategy_t handle() { return static_cast<BacktestEngine*>(this); }
+    bool asks(int moment) const { return everywhere || moment == first; }
+    void ask(int moment) {
+        if (asks(moment)) reads[moment].push_back(broker_state_hash());
+    }
+
+    void on_native_input(const Bar&, const NativeInputContext&) override { ask(kAtInput); }
+    void on_native_applied(const no::ExecutionAppliedEvent&,
+                           const NativeDecisionContext&) override { ask(kAfterFill); }
+    void on_native_bar(const Bar& now, const NativeDecisionContext&) override {
+        ask(kInCalculation);
+        for (int i = 0; bar == 0 && i < waiting; ++i) {
+            auto rest = no::Request{no::Transact{1.0}, "rest", ""};
+            rest.trigger = no::Limit{1.0};
+            submit(rest);
+        }
+        // Each fill comes at the next opening, behind this bar's point: two
+        // openings, a close that takes the first lot, a close of the rest.
+        const int step = bar % 10;
+        if (step == 1) submit(no::Request{no::Transact{1.0}, "first", ""});
+        if (step == 3) submit(no::Request{no::Transact{2.0}, "second", ""});
+        if (step == 6) submit(no::Request{no::Transact{-1.0}, "cut", ""});
+        if (step == 8) submit(no::Request{no::Flatten{}, "flat", ""});
+        ask(kAfterCall);
+        if (compare_folds) {
+            auto& consumer = as_native_consumer(execution_consumer());
+            NativeExecutionConsumerProbe::report_point(consumer, *this, now.timestamp);
+            CHECK(broker_state_hash()
+                  == broker_state_hash_from_execution_hash(consumer.continuation_hash()));
+        }
+        ++bar;
+    }
+};
+
+void drive(AskingHost& host, bool live) {
+    auto spec = view_spec(1, NativeReportPolicy::KernelRecorded);
+    spec.close_execution = NativeCloseExecution::NextEligiblePoint;
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+    const auto bars = tape(kBars);
+    if (live) {
+        CHECK(host.stream_begin(bars.data(), 20, "1"));
+        for (std::size_t i = 20; i < bars.size(); ++i) {
+            CHECK(host.stream_push_bar(bars[i]));
+            if (host.asks(kBetweenPushes))
+                host.reads[kBetweenPushes].push_back(strategy_stream_state_hash(host.handle()));
+        }
+        CHECK(host.stream_end());
+    } else {
+        host.run(bars.data(), kBars);
+    }
+    CHECK(host.last_error().empty());
+}
+
+// The reference records a row a bar, so each of its values is taken at the
+// point itself. Every other run asks first at one moment, the last only when
+// it has ended.
+void late_readers() {
+    for (const bool live : {false, true}) {
+        AskingHost reference;
+        reference.everywhere = true;
+        reference.set_broker_state_hash_recording(true);
+        drive(reference, live);
+        for (int first = 0; first <= kAtTheEnd; ++first) {
+            if (first == kBetweenPushes && !live) continue;
+            AskingHost late;
+            late.first = first;
+            drive(late, live);
+            if (first < kAtTheEnd) {
+                CHECK(!late.reads[first].empty());
+                CHECK(late.reads[first] == reference.reads[first]);
+            }
+            CHECK(late.broker_state_hash() == reference.broker_state_hash());
+            CHECK(strategy_broker_state_hash(late.handle()) == reference.broker_state_hash());
+            CHECK(strategy_stream_state_hash(late.handle())
+                  == strategy_stream_state_hash(reference.handle()));
+        }
+    }
+}
+
+// The words kept and the fold taken at once read one state. The orders that
+// wait in the second run have more words than a page has room for.
+void both_folds() {
+    for (const int waiting : {0, 40}) {
+        AskingHost host;
+        host.waiting = waiting;
+        host.compare_folds = true;
+        drive(host, false);
+        CHECK(host.bar == kBars);
+    }
 }
 
 struct Scenario {
@@ -611,6 +731,8 @@ int main() {
     }
     // The pins are non-trivial: each scenario reads at least three values.
     for (const auto& pinned : kPinned) CHECK(distinct(pinned) >= 3);
+    late_readers();
+    both_folds();
     if (failures == 0)
         std::printf("test_native_continuation_view: %d checks, 0 failures\n", checks);
     return failures == 0 ? 0 : 1;

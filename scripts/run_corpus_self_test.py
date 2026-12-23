@@ -34,6 +34,7 @@ def fixture(*, generated: bool, library: bool) -> tuple[Path, Path]:
         "if len(sys.argv) > 1 and sys.argv[1].endswith('run_strategy.py') "
         "and os.environ.get('PF_FAKE_RUN_FAIL') == '1':\n"
         "    print('synthetic runner failure', file=sys.stderr)\n"
+        "    print('finer bars:', os.environ.get('PINEFORGE_RUN_MAGNIFIER_FEED'))\n"
         "    raise SystemExit(42)\n"
     )
     fake_python.chmod(0o755)
@@ -95,11 +96,22 @@ def main() -> int:
         assert result.returncode == 0, result.stdout
         assert "ran 1 strategies" in result.stdout, result.stdout
         assert "done." in result.stdout, result.stdout
+
+        # The driver names the finer bars of each case.
+        root, py = fixture(generated=True, library=True)
+        roots.append(root)
+        minutes = root / "corpus" / "data" / "ohlcv_ETH-USDT-USDT_1m.csv"
+        for notes, named in (
+                ('{"runtime_overrides": {"bar_magnifier": true}}', str(minutes)),
+                ('{"runtime_overrides": {"magnifier_samples": 8}}', "")):
+            (root / "corpus" / "validation" / "probe" / "inputs.json").write_text(notes)
+            result = run_case(root, py, PF_FAKE_RUN_FAIL="1")
+            assert f"finer bars: {named}\n" in result.stdout, result.stdout
     finally:
         for root in roots:
             shutil.rmtree(root, ignore_errors=True)
 
-    print("run_corpus_self_test: 5 passed, 0 failed")
+    print("run_corpus_self_test: 6 passed, 0 failed")
     return 0
 
 

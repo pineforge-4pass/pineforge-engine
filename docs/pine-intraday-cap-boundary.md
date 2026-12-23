@@ -2,9 +2,16 @@
 
 > **Historical record.** This note describes the checkpoint that extracted the
 > cap inside `BacktestEngine`. R4-C (#253) removed `max_intraday_filled_orders_`
-> and moved the cap into the Pine adapter (`PineExecutionAdapter::cap`,
-> `include/pineforge/source/pine_adapter.hpp`); generated risk statements now call
-> `PineStrategyHost::set_pine_risk_max_intraday_filled_orders`.
+> and moved the cap into the Pine adapter; generated risk statements now call
+> `PineStrategyHost::set_pine_risk_max_intraday_filled_orders`. The adapter
+> keeps the limit alone, beside the host's five others (`PineRiskState`,
+> `include/pineforge/source/pine_adapter.hpp`). The three settings A, B and C,
+> `CapAttachment` and `enable_pine_intraday_cap()` are gone since. Every fill
+> counts and nothing else does, and a run that gives one of the three settings
+> is refused (`setting_rejected`, `removed`). The order machine counts the fills
+> of a day and sends the close, so `broker::PositionCloseObligation` and the
+> cap's own ledger are gone. `IntradayCap` names the risk day
+> (`IntradayCap::session_day_key`).
 
 `compat::pine::IntradayCap` owns the active cap configuration, clock choice,
 quota/latch, close/reversal beneficiary, and close timing/price decisions.
@@ -71,8 +78,8 @@ script's own `strategy.risk.max_intraday_filled_orders` statement
 (`PineStrategyHost::set_pine_risk_max_intraday_filled_orders`, which generated
 code calls) turns on each of the three its host did not declare through
 metadata, because together they are TradingView's count: TradingView's own
-tapes of synthetic probes (the private fixture set `intraday_cap_tv`, lane
-W10-DIAG-UNKNOWN rule CAP-ON) charge neither a held-direction no-op entry nor
+lists of trades for small test scripts (the private fixture set
+`intraday_cap_tv`) charge neither a held-direction no-op entry nor
 anything but the fills, take the cap's process-on-close close at the next
 open, and charge a filled `strategy.close`. Outside `process_orders_on_close`,
 a Pine script's committed full direct close also counts toward the quota, so
@@ -148,7 +155,7 @@ TradingView parity evidence; parity is measured separately
 ## Internal pairing and observable-state version 4
 
 Relative to base `38dc73e`, the new policy/obligation members change the
-`BacktestEngine` layout, and this lane moved its inline namespace to <!-- verified HEAD -->
+`BacktestEngine` layout, and this change moved its inline namespace to <!-- verified HEAD -->
 `engine_script_run_v4` (since advanced to `engine_script_run_v21`); base-header <!-- verified HEAD -->
 v2 native/generated objects had to fail to link against that runtime.
 The exact source-pairing test compiles frozen base headers and checks explicit
@@ -157,7 +164,7 @@ symbol stub is a reverse-link control, not a build of the entire old runtime.
 No mismatch test program is executed.
 
 Broker hashes moved to `pineforge-broker-state/v4` here (since advanced to <!-- verified HEAD -->
-`pineforge-broker-state/v21`), and stream fingerprints began with version 4 then.
+`pineforge-broker-state/v22`), and stream fingerprints began with version 4 then.
 Each Pine component's own schema remained 1. Public C ABI version 4, stream API
 version 1, POD layouts, exports and `PINEFORGE_HAS_SCRIPT_RUN_PREPARE_V1` were
 unchanged by that historical version correction, which changed linking and serialized hash bytes,

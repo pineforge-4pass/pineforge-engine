@@ -9,7 +9,7 @@
 
 namespace pineforge::detail {
 
-// Notes and texts only grow by appending. Cache the effect of each
+// The names of the entries only grow by appending. Cache the effect of each
 // prefix on the broker hash, since its incoming seed changes every bar.
 struct HashPrefix {
     std::size_t folded = 0;

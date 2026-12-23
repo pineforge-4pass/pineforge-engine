@@ -158,6 +158,8 @@ void session_in_new_york() {
                  {at(13, 23), 2.5}});   // Tuesday 18:00
 }
 
+const char* declared_account = "currency.EUR";
+
 }  // namespace
 
 // The account's currency, as a compiled script declares it.
@@ -168,7 +170,8 @@ extern "C" int strategy_capabilities_receipt(pf_strategy_t, char* json, std::siz
                                              std::size_t length) {
     return pineforge::checked_settings::boundary(error, length, [&] {
         pineforge::checked_settings::receipt(
-            R"({"declarations":{"currency":"currency.EUR"},"unresolved":[],"version":1})",
+            std::string(R"({"declarations":{"currency":")") + declared_account
+                + R"("},"unresolved":[],"version":1})",
             json, capacity, required);
     });
 }
@@ -179,5 +182,7 @@ int main() {
     sessions_in_asia();
     session_in_new_york();
     around_the_clock("the account in the chart's currency reads no rate", {{at(6, 0), 10.0}}, "EUR");
+    declared_account = "EUR";  // strategy(currency = "EUR") names the same currency.
+    around_the_clock("nor does one that is named as a plain text", {{at(6, 0), 10.0}}, "EUR");
     return finish("sizes around the first account rate");
 }

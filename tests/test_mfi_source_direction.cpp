@@ -155,11 +155,13 @@ void test_existing_zero_flow_nan_and_warmup_contracts() {
     ta::MFI missing_source(2);
     missing_source.compute(10.0, 1.0);
     missing_source.compute(12.0, 1.0);
-    check_value(missing_source.compute(na<double>(), 1.0), 100.0,
-                "NaN source supplies no directional flow");
-    check_value(missing_source.compute(10.0, 1.0), 100.0,
-                "first source after NaN remains neutral");
-    check_value(missing_source.compute(9.0, 1.0), 0.0,
+    // expectation corrected: 100, 100, 0 -> 22/32, 22/32, 10/29 as percentages,
+    // because the gap leaves the flows in place and the next flow counts twice.
+    check_value(missing_source.compute(na<double>(), 1.0), percent(10 + 12, 10),
+                "a missing source keeps the first two flows");
+    check_value(missing_source.compute(10.0, 1.0), percent(12 + 10, 10),
+                "the first source after a gap counts on both sides");
+    check_value(missing_source.compute(9.0, 1.0), percent(10, 10 + 9),
                 "direction resumes after a finite previous source");
 
     ta::MFI missing_volume(2);

@@ -173,7 +173,7 @@ public:
                                kNaN, 2.0);
             }
             if (i == 30)
-                strategy_close("", "", kNaN, kNaN, false);
+                strategy_close_all();
         } else if (!submitted && i == 21 && signed_position_size() == -2.0) {
             submitted = true;
             submission_bar = i;

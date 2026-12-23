@@ -96,32 +96,6 @@ public:
     std::size_t size() const noexcept { return count_; }
     std::size_t resident_size() const noexcept { return window_ ? capacity_ : 0; }
 
-    // A completed-bar snapshot must survive the host and later writes to
-    // its index. Copy the occupied prefix in bounded transfers, including
-    // absent cells. Preserve the unflushed interval so a late fill still
-    // updates the right side of the boundary after restore.
-    FillIndex snapshot(const std::string& directory, ScratchIoPolicy policy) const {
-        FillIndex saved(CacheCapacity{capacity_ * sizeof(Cell)}, directory, policy, id_);
-        Cell block[256];
-        for (Key first = 0; first < extent_;) {
-            const auto n = static_cast<std::size_t>(std::min<Key>(256, extent_ - first));
-            file_.read(offset(first), block, n * sizeof(Cell));
-            saved.write(first, block, n);
-            first += n;
-        }
-        if (used_ && !saved.lease_.resize(id_, capacity_ * sizeof(Cell), false)) {
-            saved.capacity_ = 0;
-            saved.write(first_, window_.get(), used_);
-        } else if (used_) {
-            saved.window_.reset(new Cell[capacity_]);
-            std::copy_n(window_.get(), used_, saved.window_.get());
-            saved.first_ = first_;
-            saved.used_ = used_;
-        }
-        saved.count_ = count_;
-        return saved;
-    }
-
     std::optional<Value> find(Key key) const {
         Cell cell{};
         if (key >= first_ && key - first_ < used_)

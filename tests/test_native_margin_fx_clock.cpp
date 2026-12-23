@@ -1,17 +1,19 @@
 /*
- * A margin check converts at the open of its cursor's chart bar on
- * either a declared curve or a staged series.
+ * A margin check converts at its own cursor's instant, on either a
+ * declared curve or a staged series.
  *
  * Every term of the maintenance test is FX-bearing — the requirement
  * Q * P * pv * fx * m, the marked equity it is compared with, and the level
- * solved from the two — so they use the same opening rate.
+ * solved from the two — so they use the rate in force at the price looked at.
  * A callback may present a later instant:
  * a fill at the open can be delivered at the next boundary. That does
- * not change the rate used to value the open position.
+ * not change the rate at which the look values the position.
  *
- * Acceptance and execution each use their own chart bar's opening rate.
+ * Acceptance and execution each take the rate of their own moment too. A few
+ * rows set NativeRunSpec::account_fx_at_bar_open, with which a chart bar
+ * keeps the rate of its opening to its end.
  *
- * The opening gate uses the same rate as the inspection. Its
+ * The opening gate follows the same rule. Its
  * placement site, run when a Sized{SizeTime::AtAcceptance} is accepted, read
  * the presented clock while its freeze converted at the acceptance point. It
  * also folds the rate-explicit equity into the engine's own accessor, and
@@ -26,19 +28,15 @@
  *   required(P, fx) = Q * P * fx * 0.5
  */
 #include "native_current_fixture.hpp"
-#include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/pineforge.h>
 
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <fstream>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
-#include <sys/stat.h>
-#include <unistd.h>
 
 using namespace r4_test;
 
@@ -104,7 +102,7 @@ struct ClockHost final : Host {
     int bars = 0;
     double mark = 100.0;
     // Each applied callback reads BacktestEngine::marked_equity() at `mark`,
-    // using the active bar's opening rate.
+    // which converts at the presented clock.
     std::vector<Seen> seen;
     std::vector<no::MarginCallEvent> margin_calls;
 
@@ -119,13 +117,14 @@ struct ClockHost final : Host {
                             event.resolved_price, physical_position().signed_units,
                             marked_equity(mark)});
     }
-    void on_margin_call(const no::MarginCallEvent& event) override {
+    void on_native_margin_call(const no::MarginCallEvent& event) override {
         margin_calls.push_back(event);
     }
 
     // The curve's own lookup, so a row states the rate it expects instead of
     // restating the curve by hand.
     double rate_at(std::int64_t at_ms) const { return account_currency_fx_at(at_ms); }
+    std::int64_t rate_until(std::int64_t at_ms) const { return account_currency_fx_until(at_ms); }
 };
 
 void begin(Host& host, const NativeRunSpec& spec, const std::optional<NativeFxCurve>& curve) {
@@ -162,8 +161,8 @@ void stream_bars(Host& host, const NativeRunSpec& spec, const NativeFxCurve& cur
 // clock the engine is presenting when that fill's applied callback is drained.
 //   at the cursor T+1m : required = 15 * 100 * 1.0 * 0.5 =  750 <= 1000, quiet
 //   at the clock T+2m  : required = 15 * 100 * 2.5 * 0.5 = 1875 >  1000, a call
-// The rate in force at T+1m is 1.0. The open of the T+2m bar measures the
-// breach and trades the call there. (Use 15 because a
+// The rate in force at T+1m is 1.0. Bar 1's close has the moment of the step:
+// the account finds the breach there and is called there. (Use 15 because a
 // book exactly at the money solves level 0, which withdraws before the model
 // measures anything at all — see tests/test_native_margin_fx_roll.cpp §1.)
 void applied_check_converts_at_its_own_fill() {
@@ -183,33 +182,37 @@ void applied_check_converts_at_its_own_fill() {
     CHECK(host.seen[0].presented_ms == T + 2 * kMinute);
     CHECK(host.seen[0].units == 15.0);
     CHECK(host.seen[0].price == 100.0);
-    // ... and the rate it converts at is the cursor's, not the clock's.
+    // The two stand on different rates.
     near(host.rate_at(host.seen[0].at_ms), 1.0);
     near(host.rate_at(host.seen[0].presented_ms), 2.5);
     near(host.seen[0].equity, 1000.0);
 
-    // Nothing was called at the entry: the step is still ahead of it.
-    for (const auto& call : host.margin_calls) CHECK(call.bar_time_ms >= T + 2 * kMinute);
-
-    // The step is measured at its bar's open, with the new rate.
-    const auto receipts = events<no::MarginCallReceipt>(host);
+    // The one call comes with the step, not at the entry: the step is still
+    // ahead of that.
+    const auto receipts = events<no::MarginCallEvent>(host);
     REQUIRE(receipts.size() == 1);
     CHECK(receipts[0].cursor.point.effective_time_ms == T + 2 * kMinute);
-    // expectation corrected: Close -> Open, because rule 17 turns money at the rate of the bar's open.
-    CHECK(receipts[0].cursor.point.path_phase == NativePathPhase::Open);
+    // expectation corrected: Open -> Close, where 1.16.0 measured the step too, because
+    // "The close and the closing calculation have the time of the next open, so a step at
+    // that time already counts at the close" (docs/pages/native-engine.md).
+    CHECK(receipts[0].cursor.point.path_phase == NativePathPhase::Close);
 
     // One call, at the step's own instant, restoring the minimum:
     // (1875 - 1000) / (100 * 2.5 * 0.5) = 7 units.
     REQUIRE(host.margin_calls.size() == 1);
     const auto& call = host.margin_calls[0];
-    CHECK(call.bar_time_ms == T + 2 * kMinute);
+    // expectation corrected: bar 2 -> bar 1, because the call stands at bar 1's close.
+    CHECK(call.bar_time_ms == T + kMinute);
+    CHECK(call.side == no::Side::Long);
     near(call.units, 7.0);
+    near(call.mark, 100.0);
     near(call.fill_price, 100.0);
     near(call.equity, 1000.0);
-    // The notice keeps the requirement that issued the call: the book of 15 at
-    // the decision, 15 * 100 * 2.5 * 0.5.
-    near(call.required, 1875.0);
-    near(call.units + host.physical_position().signed_units, 15.0);
+    // expectation corrected: 1875 -> 1000 as in 1.16.0, because the event tells what the
+    // sale leaves (native_order.hpp, MarginCallEvent).
+    near(call.required, 1000.0);                     // 8 * 100 * 2.5 * 0.5
+    near(call.position_before, 15.0);
+    near(call.position_after, 8.0);
     near(host.physical_position().signed_units, 8.0);
     REQUIRE(host.rows().size() == 1);
     near(host.rows()[0].qty, 7.0);
@@ -223,7 +226,8 @@ void applied_check_converts_at_its_own_fill() {
 // so the adverse price still ahead at the entry is 90:
 //   at the cursor T+1m (1.0): equity = 1000 - 150 =  850, required =  675, quiet
 //   at the clock  T+2m (2.5): equity = 1000 - 375 =  625, required = 1687.5, call
-// Reading the clock would call a margin the account never owed.
+// Reading the clock at the entry would call the account before the step. Bar
+// 1's close, at 90 as well, has the clock's own instant and is called.
 void both_terms_convert_at_the_cursor() {
     const std::vector<Bar> bars = {calm(0), ohlc(1, 100.0, 100.0, 90.0, 90.0),
                                    calm(2, 90.0), calm(3, 90.0)};
@@ -240,19 +244,26 @@ void both_terms_convert_at_the_cursor() {
     REQUIRE(!host.seen.empty());
     CHECK(host.seen[0].at_ms == T + kMinute);
     CHECK(host.seen[0].presented_ms == T + 2 * kMinute);
-    // expectation corrected: 625 -> 850, because rule 17 turns money at the rate of the bar's open.
-    CHECK(host.seen[0].equity == 850.0);   // 1000 + (90 - 100) * 15 * 1
-    // No call was made at the entry's own bar.
-    for (const auto& call : host.margin_calls) CHECK(call.bar_time_ms >= T + 2 * kMinute);
+    // expectation corrected: 850 -> 625, because the program's own question has no
+    // price's moment and answers "at the rate of the instant the run presents"
+    // (docs/pages/native-engine.md): 1000 + (90 - 100) * 15 * 2.5.
+    CHECK(host.seen[0].equity == 625.0);
+    // The account's own look keeps the cursor's rate: at the low of 90 it still
+    // has 850 against 675. It is called only at the close, behind the step.
+    const auto receipts = events<no::MarginCallEvent>(host);
+    REQUIRE(!receipts.empty());
+    for (const auto& call : receipts) CHECK(call.cursor.point.effective_time_ms >= T + 2 * kMinute);
 }
 
-// The second two-minute bar opens at 100. A quote arriving in its
-// second minute must not change the loss on its close at 90.
+// The second two-minute bar opens at 100 and keeps the rate of its opening.
+// A quote arriving in its second minute must not change the loss on its
+// close at 90.
 void the_close_uses_one_rate_for_the_account() {
     ClockHost host;
     host.open_units = 15.0;
     const std::vector<Bar> bars = {calm(0), calm(1), calm(2), ohlc(3, 100, 100, 90, 90)};
     auto spec = clock_spec("fx-clock-account", "2");
+    spec.account_fx_at_bar_open = true;
     spec.margin = model();
     spec.risk.emplace().max_drawdown = NativeLossLimit{200.0, false};
     spec.report_policy = NativeReportPolicy::KernelRecorded;
@@ -279,9 +290,10 @@ void the_close_uses_one_rate_for_the_account() {
     REQUIRE(!host.equity_curve_.empty());
     const auto& point = host.equity_curve_.back();
     CHECK(point.time_ms == T + 2 * kMinute);
-    // expectation corrected: 850/-150 -> 1000/0, because all 15 units fill at 100.
-    CHECK(point.open_profit == 0.0);
-    CHECK(point.equity == 1000.0);
+    // expectation corrected: 0 and 1000 -> -150 and 850, because the point is
+    // the account at the bar's close: 1000 + (90 - 100) * 15 * 1.
+    CHECK(point.open_profit == -150.0);
+    CHECK(point.equity == 850.0);
     REQUIRE(host.report_trade_count() == 1);
     const auto row = host.get_report_trade(0);
     CHECK(row.open_at_end && row.exit_time == point.time_ms);
@@ -292,8 +304,8 @@ void the_close_uses_one_rate_for_the_account() {
 
 void the_terminal_quote_belongs_to_the_price_bar() {
     // The row takes its time from the last equity point at +2.
-    // The quote doubles at +3, so the unfinished bar supplies
-    // the closing price of 120 and the opening rate of 2.
+    // The quote doubles at +3, inside that point's bar. The unfinished bar
+    // supplies the closing price of 120 and its opening's rate of 2.
     const std::vector<Bar> bars = {calm(0), calm(1), calm(2),
                                    ohlc(3, 100, 110, 100, 110), calm(4, 120)};
     auto spec = clock_spec("fx-terminal-quote", "2");
@@ -308,8 +320,10 @@ void the_terminal_quote_belongs_to_the_price_bar() {
     REQUIRE(!host.equity_curve_.empty());
     const auto& point = host.equity_curve_.back();
     CHECK(point.time_ms == T + 2 * kMinute);
-    // expectation corrected: 100 -> 0, because the ten units are marked at their entry of 100.
-    CHECK(point.open_profit == 0.0);
+    // expectation corrected: 100 -> 200, because the point is the account at the bar's
+    // close, which has "the time of the next open" (docs/pages/native-engine.md), +4:
+    // (110 - 100) * 10 * 2.
+    CHECK(point.open_profit == 200.0);
     REQUIRE(host.report_trade_count() == 1);
     const auto row = host.get_report_trade(0);
     CHECK(row.open_at_end && row.exit_time == point.time_ms);
@@ -323,9 +337,9 @@ void the_terminal_quote_belongs_to_the_price_bar() {
 }
 
 // ── 4. The receipt is the check's own money ─────────────────────────────
-// A margin call's receipt states the requirement that issued the call, on the
-// book at the decision; that number is measured at the call's own cursor too,
-// not at whatever bar the engine went on to present.
+// A margin call's receipt states the requirement of the book it left behind;
+// that number is measured at the fill's cursor too, not at whatever bar the
+// engine went on to present.
 void the_receipt_converts_at_the_fill_it_booked() {
     const std::vector<Bar> bars = {calm(0), calm(1), calm(2), calm(3)};
     const NativeFxCurve curve{{T + 2 * kMinute}, {2.5}};
@@ -337,11 +351,12 @@ void the_receipt_converts_at_the_fill_it_booked() {
     run_bars(host, spec, curve, bars);
     REQUIRE(host.margin_calls.size() == 1);
     const auto& call = host.margin_calls[0];
-    const double fx = host.rate_at(call.bar_time_ms);
+    // The call's bar opened before the step; its cursor stands at the close.
+    const double fx = host.rate_at(call.cursor.point.effective_time_ms);
     near(fx, 2.5);
-    // The requirement that issued the call, on the book of 10 at the decision:
-    // 10 * 100 * 2.5 * 0.5.
-    near(call.required, 1250.0);
+    // expectation corrected: 1250 -> 1000 as in 1.16.0, because the event tells what the
+    // sale leaves (native_order.hpp, MarginCallEvent): 8 * 100 * 2.5 * 0.5.
+    near(call.required, 1000.0);
     near(call.equity, 1000.0);
 }
 
@@ -372,10 +387,9 @@ void stream_twin() {
         auto spec = clock_spec(row.key);
         spec.path_order = row.order;
         spec.margin = model();
-        // Exercise a funded call on both clocks (rules :220, :223). At 90
-        // a single truncated shortfall leaves 6.66666667 units, too many
-        // for 750 at 112.5 per unit under the FIFO price check.
-        spec.margin->shortfall_multiple = 4;
+        // Exercise a call on both clocks. Four times the shortage leaves
+        // more money than the units still held require.
+        spec.margin->margin_call_multiple = 4;
         ClockHost batch;
         batch.open_units = row.units;
         run_bars(batch, spec, row.curve, row.bars);
@@ -412,8 +426,8 @@ void stream_twin() {
 }
 
 // ── 7. The tick route keeps its refusal ─────────────────────────────────
-// A declared curve is admitted for confirmed bars only. The opening
-// quote rule does not change which stream inputs are supported.
+// A declared curve is admitted for confirmed bars only. Which moment's
+// rate counts does not change which stream inputs are supported.
 void the_tick_route_keeps_its_refusal() {
     auto spec = clock_spec("fx-clock-tick-refusal");
     spec.margin = model();
@@ -429,8 +443,10 @@ void the_tick_route_keeps_its_refusal() {
     tick.quantity = 1.0;
     CHECK(!host.stream_push_tick(tick));
     CHECK(host.last_error() == "a declared native FX curve requires confirmed-bar stream input");
-    CHECK(!host.stream_advance_time(T + 2 * kMinute));
-    CHECK(host.last_error() == "a declared native FX curve requires confirmed-bar stream input");
+    // Expectation corrected: refused -> taken, because a time without trades converts
+    // nothing (docs/pages/native-engine.md, "Stream limitations").
+    CHECK(host.stream_advance_time(T + 2 * kMinute));
+    CHECK(host.last_error().empty());
 }
 
 // ── 8. The opening gate converts at its own point too (R5 lane E21) ─────
@@ -509,7 +525,7 @@ no::Sized at_acceptance(no::SizeBasis basis) {
     return sized;
 }
 
-void staged_series_prices_each_calculation_at_its_open() {
+void staged_series_prices_each_calculation_at_its_moment() {
     ClockHost host;
     host.calculation = [](Host& h) {
         if (h.calculations != 1) return;
@@ -525,9 +541,10 @@ void staged_series_prices_each_calculation_at_its_open() {
     REQUIRE(host.set_account_currency_fx_series(times, rates, 2));
     run_bars(host, spec, std::nullopt, {calm(0), calm(1), calm(2)});
 
-    // Cash at bar 0's open buys 400 / (100 * 1) = 4 units.
-    // expectation corrected: 2 -> 4, because rule 17 turns money at the rate of the bar's open.
-    CHECK(host.physical_position().signed_units == 4.0);
+    // The calculation at bar 0's close stands at +1, where the series says 2.
+    // expectation corrected: 4 -> 2, because "The close and the closing calculation have
+    // the time of the next open" (docs/pages/native-engine.md): 400 / (100 * 2).
+    CHECK(host.physical_position().signed_units == 2.0);
 }
 
 // A model whose per-side initial is positive, so it gates openings itself;
@@ -541,9 +558,11 @@ NativeMarginModel gated_model(double initial) {
     return m;
 }
 
-// expectation corrected: 15 -> 20, because the test keeps the call rate.
-// At 1, 20 * 100 * 1 * 0.4 = 800 fits 1000. At the booking rate
-// of 2.5 the same test would require 2000. The fill books at 2.5.
+// The call's question uses the call's rate: 20 * 100 * 1 * 0.4 = 800 fits 1000.
+// The fill's question uses the fill's: 20 * 100 * 2.5 * 0.4 = 2000 does not.
+// expectation corrected: 20 -> 15, because the money is asked at the price and
+// the rate of the fill (docs/pages/native-engine.md, "Opening admission", and
+// 1.16.0).
 void placement_gate_step_up(const char* key, bool model_spelling) {
     const std::vector<Bar> bars = {calm(0), calm(1), calm(2), calm(3)};
     const NativeFxCurve curve{{T + 2 * kMinute}, {2.5}};
@@ -573,12 +592,13 @@ void placement_gate_step_up(const char* key, bool model_spelling) {
     // returns.
     CHECK(host.presented_after_ms == host.presented_ms);
 
-    CHECK(host.sized_rejections().empty());
-    const auto fill = host.sized_fill();
-    REQUIRE(fill.has_value());
-    CHECK(fill->cursor.point.effective_time_ms == T + 2 * kMinute);
-    near(host.physical_position().signed_units, 20.0);
-    CHECK(events<no::MarginCallReceipt>(host).empty());
+    const auto refused = host.sized_rejections();
+    REQUIRE(refused.size() == 1);
+    CHECK(refused.front().reason == no::MatchRejectReason::InitialMargin);
+    CHECK(refused.front().cursor.point.effective_time_ms == T + 2 * kMinute);
+    CHECK(!host.sized_fill().has_value());
+    near(host.physical_position().signed_units, 15.0);
+    CHECK(events<no::MarginCallEvent>(host).empty());
 }
 
 void placement_gate_converts_at_its_acceptance_point() {
@@ -652,9 +672,12 @@ void placement_gate_takes_its_equity_at_its_point() {
     near(host.physical_position().signed_units, 11.5);
 }
 
-// expectation corrected: 5 -> 19.5, because the test keeps the call rate.
-// At 1, 19.5 * 100 * 1 * 0.5 = 975 fits 995. At the booking rate
-// of 3 the same test would require 2925. The fill books at 3.
+// The call's question uses the call's rate, for the ticket as well:
+// 19.5 * 100 * 1 * 0.5 = 975 fits 995 - 14.5. At the fill's rate of 3 it is
+// 2925 against 995 - 43.5.
+// expectation corrected: 19.5 -> 5, because the money is asked at the price
+// and the rate of the fill (docs/pages/native-engine.md, "Opening admission",
+// and 1.16.0).
 void placement_gate_nets_its_ticket_at_its_point() {
     const std::vector<Bar> bars = {calm(0), calm(1), calm(2), calm(3)};
     const NativeFxCurve curve{{T + 2 * kMinute}, {3.0}};
@@ -672,9 +695,11 @@ void placement_gate_nets_its_ticket_at_its_point() {
     near(host.rate_at(host.acceptance_ms), 1.0);
     near(host.rate_at(host.presented_ms), 3.0);
     CHECK(host.placed->status == no::SubmitStatus::Accepted);
-    CHECK(host.sized_rejections().empty());
-    REQUIRE(host.sized_fill().has_value());
-    near(host.physical_position().signed_units, 19.5);
+    const auto refused = host.sized_rejections();
+    REQUIRE(refused.size() == 1);
+    CHECK(refused.front().reason == no::MatchRejectReason::InitialMargin);
+    CHECK(!host.sized_fill().has_value());
+    near(host.physical_position().signed_units, 5.0);
 }
 
 void crossed_limits_use_the_execution_price() {
@@ -688,23 +713,25 @@ void crossed_limits_use_the_execution_price() {
             auto buy = tx(2);
             if (activate) buy.trigger = no::StopLimit{101, 40};
             else buy.trigger = no::Limit{40};
-            const auto placed = book.submit(buy);
-            // Two at the current price of 100 cost more than the available 100.
-            CHECK(placed.status == no::SubmitStatus::Rejected);
-            CHECK(placed.reason == no::RequestRejectReason::PlacementAdmission);
-            CHECK(!placed.handle);
-            CHECK(book.native_working_requests().empty());
+            // expectation corrected: refused at the call -> accepted, because
+            // a stated size is asked for its money at its fill
+            // (docs/pages/native-engine.md, "Opening admission", and 1.16.0).
+            expect_acceptance(book, buy);
         };
         run_bars(host, s, std::nullopt, {calm(0), ohlc(1, 100, 102, 39, 40)});
-        // expectation corrected: 2 -> 0, because a cheaper limit cannot undo the refusal.
-        CHECK(host.physical_position().signed_units == 0);
-        CHECK(events<no::ExecutionAppliedEvent>(host).empty());
+        // expectation corrected: 0 -> 2, because two at 40 cost 80 of the 100.
+        CHECK(host.physical_position().signed_units == 2);
+        const auto fills = events<no::ExecutionAppliedEvent>(host);
+        REQUIRE(fills.size() == 1);
+        CHECK(fills.front().resolved_price == 40);
         CHECK(events<no::MatchRejectedEvent>(host).empty());
     }
 }
 
 void market_buy_across_a_rate_change(double fill_rate) {
     auto setup = clock_spec("market buy across a rate change");
+    // The bar of the call keeps its rate, so the fill's differs from it.
+    setup.account_fx_at_bar_open = true;
     setup.initial_capital = 100;
     setup.initial_margin_fraction = 1;
     setup.fee_kind = NativeFeeKind::Percent;
@@ -715,8 +742,20 @@ void market_buy_across_a_rate_change(double fill_rate) {
     };
     run_bars(host, setup, NativeFxCurve{{T + kMinute}, {fill_rate}}, {calm(0), calm(1)});
 
-    CHECK(events<no::MatchRejectedEvent>(host).empty());
     const auto fills = events<no::ExecutionAppliedEvent>(host);
+    const auto refused = events<no::MatchRejectedEvent>(host);
+    if (fill_rate > 1) {
+        // expectation corrected: filled -> refused, because the money is asked
+        // at the rate of the fill (docs/pages/native-engine.md, "Opening
+        // admission", and 1.16.0): 100 * 2.5 = 250 against 100 - 2.5.
+        REQUIRE(refused.size() == 1);
+        CHECK(refused.front().reason == no::MatchRejectReason::InitialMargin);
+        CHECK(refused.front().cursor.point.path_phase == NativePathPhase::Open);
+        CHECK(fills.empty() && accounts(host) == 0);
+        CHECK(host.physical_position().signed_units == 0);
+        return;
+    }
+    CHECK(refused.empty());
     REQUIRE(fills.size() == 1);
     const auto& fill = fills.front();
     CHECK(fill.cursor.point.path_phase == NativePathPhase::Open);
@@ -734,8 +773,10 @@ void market_buy_across_a_rate_change(double fill_rate) {
     }
 }
 
-void resumed_buy_keeps_the_call_rate() {
+void resumed_buy_is_asked_at_the_rate_of_its_fill() {
     auto setup = clock_spec("resumed market buy");
+    // The bar of the call keeps its rate, so the fill's differs from it.
+    setup.account_fx_at_bar_open = true;
     setup.initial_capital = 50;
     setup.initial_margin_fraction = 1;
     setup.fee_kind = NativeFeeKind::Percent;
@@ -758,117 +799,18 @@ void resumed_buy_keeps_the_call_rate() {
     };
     const NativeFxCurve curve{{T, T + kMinute}, {0.5, 2.5}};
     stream_bars(host, setup, curve, {calm(0), calm(1)}, 1);
-    // At the call 100 costs 50. Booking the fill converts its ticket at 2.5.
-    CHECK(events<no::MatchRejectedEvent>(host).empty());
-    const auto fills = events<no::ExecutionAppliedEvent>(host);
-    REQUIRE(fills.size() == 1);
-    CHECK(fills.front().handle() == buy);
-    CHECK(fills.front().cursor.point.path_phase == NativePathPhase::Open);
-    CHECK(fills.front().interval_open_ms() == T + kMinute);
-    CHECK(fills.front().resolved_price == 100);
-    near(fills.front().current_ticket, 2.5);
-    CHECK(host.physical_position().signed_units == 1);
-}
-
-// An old order ends just before the version, presence byte and rate.
-// Keep the original bytes, including the session key from this run.
-struct OldOrder {
-    static constexpr std::size_t tail = 2 + sizeof(double);
-    static constexpr off_t slot = 1 + 7 * sizeof(std::uint64_t);
-    int table = -1;
-    int data = -1;
-    std::uint64_t length = 0;
-
-    static std::vector<int> files() {
-        std::vector<int> found;
-        for (int fd = 3; fd < 4096; ++fd) {
-            struct stat info{};
-            if (::fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_nlink == 0)
-                found.push_back(fd);
-        }
-        return found;
-    }
-
-    void prepare(const std::vector<int>& before, const no::RequestHandle& handle) {
-        for (int fd : files()) {
-            if (std::find(before.begin(), before.end(), fd) != before.end()) continue;
-            struct stat info{};
-            REQUIRE(::fstat(fd, &info) == 0);
-            std::uint64_t fields[3]{};
-            if (info.st_size == slot + 7 * 8
-                && ::pread(fd, fields, sizeof fields, slot) == sizeof fields
-                && fields[0] == 0 && fields[2] == handle.incarnation) {
-                table = fd;
-                length = fields[1];
-            }
-            unsigned char stored[sizeof handle]{};
-            if (::pread(fd, stored, sizeof stored, 1) == sizeof stored
-                && std::memcmp(stored, &handle, sizeof handle) == 0)
-                data = fd;
-        }
-        REQUIRE(table >= 0 && data >= 0 && table != data && length > tail);
-        struct stat info{};
-        REQUIRE(::fstat(data, &info) == 0 && std::uint64_t(info.st_size) == length);
-        const std::uint64_t old_length = length - tail;
-        REQUIRE(::pwrite(table, &old_length, sizeof old_length, slot + 8) == sizeof old_length);
-    }
-
-    std::uint64_t check_rate(double expected) const {
-        std::uint64_t fields[2]{};
-        REQUIRE(::pread(table, fields, sizeof fields, slot) == sizeof fields);
-        REQUIRE(fields[1] == length);
-        unsigned char bytes[tail]{};
-        REQUIRE(::pread(data, bytes, tail, fields[0] + length - tail) == tail);
-        CHECK(bytes[0] == no::LiveRequest::format_version && bytes[1] == 1);
-        double rate;
-        std::memcpy(&rate, bytes + 2, sizeof rate);
-        CHECK(rate == expected);
-        return fields[0];
-    }
-};
-
-void resume_old_buy(const std::optional<NativeFxCurve>& curve, double expected_rate,
-                    double price, double fill_rate) {
-    auto setup = clock_spec("old pending buy");
-    setup.initial_capital = 101;
-    setup.initial_margin_fraction = 1;
-    setup.fee_kind = NativeFeeKind::Percent;
-    setup.fee_value = 1;
-    Host host;
-    no::RequestHandle buy;
-    host.calculation = [&](Host& h) {
-        if (h.calculations != 1) return;
-        auto waiting = tx(1, "waiting");
-        waiting.trigger = no::Limit{50};
-        for (std::size_t i = 1; i < 4096; ++i) put(h, waiting);
-        auto order = tx(1, "buy");
-        order.trigger = no::Stop{101};
-        buy = put(h, order);
-        const auto before = OldOrder::files();
-        {
-            // Give the legacy index and record their own files so shortening
-            // the record cannot touch another part of the run's storage.
-            detail::ScratchRun::Scope standalone(nullptr);
-            put(h, waiting);
-        }
-        OldOrder old;
-        old.prepare(before, buy);
-        const auto first = h.native_working_request(buy);
-        REQUIRE(first && first->definition);
-        CHECK(first->definition->birth.decision_time_lower_bound == h.native_decision_floor());
-        CHECK(h.native_decision_floor() == T + kMinute);
-        const auto completed_at = old.check_rate(expected_rate);
-        REQUIRE(h.native_working_request(buy));
-        CHECK(old.check_rate(expected_rate) == completed_at);
-    };
-    run_bars(host, setup, curve, {calm(0), calm(1), calm(2, price)});
-    const auto fills = events<no::ExecutionAppliedEvent>(host);
-    REQUIRE(fills.size() == 1);
-    CHECK(fills.front().handle() == buy);
-    CHECK(fills.front().interval_open_ms() == T + 2 * kMinute);
-    CHECK(fills.front().resolved_price == price);
-    near(fills.front().current_ticket, price * fill_rate * 0.01);
-    CHECK(host.physical_position().signed_units == 1);
+    // At the call 100 would cost 50, all there is.
+    // expectation corrected: filled -> refused, because the money is asked at
+    // the rate of the fill (docs/pages/native-engine.md, "Opening admission",
+    // and 1.16.0): 100 * 2.5 = 250 against 50 - 2.5.
+    CHECK(events<no::ExecutionAppliedEvent>(host).empty());
+    const auto refused = events<no::MatchRejectedEvent>(host);
+    REQUIRE(refused.size() == 1);
+    CHECK(refused.front().handle() == buy);
+    CHECK(refused.front().reason == no::MatchRejectReason::InitialMargin);
+    CHECK(refused.front().cursor.point.path_phase == NativePathPhase::Open);
+    CHECK(refused.front().cursor.point.effective_time_ms == T + kMinute);
+    CHECK(host.physical_position().signed_units == 0);
 }
 
 void frozen_units_are_checked_at_acceptance() {
@@ -920,36 +862,42 @@ void an_activated_limit_already_inside_its_price() {
     };
     run_bars(host, s, NativeFxCurve{{T + kMinute}, {1.10}},
              {calm(0), ohlc(1, 100, 111, 100, 110)});
-    // expectation corrected: 1 unit -> 2, because the call leaves 106 - 50
-    // for a limit up to 112. Reaching it inside the bar needs no new funds.
-    CHECK(host.physical_position().signed_units == 2);
-    CHECK(events<no::MatchRejectedEvent>(host).empty());
-    const auto fills = events<no::ExecutionAppliedEvent>(host);
-    REQUIRE(fills.size() == 2);
-    CHECK(fills.back().opened_units == 1 && fills.back().resolved_price == 110);
+    // expectation corrected: 2 units -> 1, because a limit reached inside the
+    // bar is asked for its money like any fill (docs/pages/native-engine.md,
+    // "Opening admission", and 1.16.0): 2 * 110 * 1.1 / 2 = 121 does not fit
+    // 106 + 10 * 1.1 = 117.
+    CHECK(host.physical_position().signed_units == 1);
+    const auto refused = events<no::MatchRejectedEvent>(host);
+    REQUIRE(refused.size() == 1);
+    CHECK(refused.front().reason == no::MatchRejectReason::InitialMargin);
+    CHECK(events<no::ExecutionAppliedEvent>(host).size() == 1);
 }
 
-void a_payment_uses_the_opening_rate() {
-    Host host;
-    auto s = clock_spec("payment-clock", "3");
-    s.input_tf = "3";
-    s.fee_kind = NativeFeeKind::Percent;
-    s.fee_value = 1;
-    IntrabarPath::lower_tf path;
-    path.tf = "1";
-    path.bars = {calm(0), calm(1), calm(2), calm(3), calm(4), ohlc(5, 99, 101, 99, 100)};
-    s.intrabar.value = path;
-    host.calculation = [](Host& book) {
-        if (book.calculations != 1) return;
-        auto order = tx(1);
-        order.trigger = no::Stop{101};
-        put(book, order);
-    };
-    run_bars(host, s, NativeFxCurve{{T + 4 * kMinute}, {1.05}},
-             {calm(0), ohlc(3, 100, 101, 99, 100)});
-    REQUIRE(host.lots().size() == 1);
-    // A rate change inside the interval takes effect at the next open.
-    near(host.lots().front().entry_commission_account, 101 * 0.01);
+void a_payment_uses_the_rate_of_its_fill() {
+    for (const bool at_bar_open : {true, false}) {
+        Host host;
+        auto s = clock_spec("payment-clock", "3");
+        s.account_fx_at_bar_open = at_bar_open;
+        s.input_tf = "3";
+        s.fee_kind = NativeFeeKind::Percent;
+        s.fee_value = 1;
+        IntrabarPath::lower_tf path;
+        path.tf = "1";
+        path.bars = {calm(0), calm(1), calm(2), calm(3), calm(4), ohlc(5, 99, 101, 99, 100)};
+        s.intrabar.value = path;
+        host.calculation = [](Host& book) {
+            if (book.calculations != 1) return;
+            auto order = tx(1);
+            order.trigger = no::Stop{101};
+            put(book, order);
+        };
+        run_bars(host, s, NativeFxCurve{{T + 4 * kMinute}, {1.05}},
+                 {calm(0), ohlc(3, 100, 101, 99, 100)});
+        REQUIRE(host.lots().size() == 1);
+        // The stop trades in the smaller bar at +5, behind the step. A chart
+        // bar that keeps the rate of its opening pays at 1.
+        near(host.lots().front().entry_commission_account, 101 * 0.01 * (at_bar_open ? 1 : 1.05));
+    }
 }
 
 void a_small_remainder_uses_the_book_quantity() {
@@ -1003,17 +951,18 @@ void resolved_terms_set_the_whole_opening() {
 void each_partial_fill_uses_the_bound_total() {
     Host host;
     auto s = clock_spec("partial-size");
-    // Bind one unit at each order's price. At the second fill 325 carries both at 150.
+    // The call's 100 sizes both orders, whatever they wait for: one unit each. At the second fill 325
+    // carries both at 150.
     s.initial_capital = 275;
     s.initial_margin_fraction = 1;
     host.calculation = [](Host& book) {
         if (book.calculations != 1) return;
         no::Sized buy;
+        buy.time = no::SizeTime::AtAcceptance;
         buy.price = no::SizePrice::Signal;
         buy.basis = no::CashValue{100};
         no::Request request{buy, "two", ""};
         put(book, request);
-        std::get<no::Sized>(request.intent).basis = no::CashValue{150};
         request.trigger = no::Stop{150};
         put(book, request);
     };
@@ -1028,6 +977,9 @@ void placement_uses_executable_levels() {
     s.initial_capital = 100.005;
     s.initial_margin_fraction = 1;
     s.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
+    // "a stop and a market fill to the adverse side" (docs/pages/native-engine.md,
+    // "Price grid"). The nearest tick of the stop's 100.001 is 100, which fits.
+    s.grid_rounding = NativeGridRounding::Directional;
     host.calculation = [](Host& book) {
         if (book.calculations != 1) return;
         auto sell = tx(-1);
@@ -1036,53 +988,69 @@ void placement_uses_executable_levels() {
         pair.trigger = no::StopLimit{99, 100.001};
         auto buy = tx(1);
         buy.trigger = no::Stop{100.001};
-        // expectation corrected: 3 working -> 0, because the two sell limits
-        // and the buy stop all quote 100.01 against 100.005 at the call.
-        for (const auto& request : {sell, pair, buy})
-            expect_placement_refusal(book, request);
-        CHECK(book.native_working_requests().empty());
+        // expectation corrected: 0 working -> 3, because stated sizes are
+        // asked for their money at the fill (docs/pages/native-engine.md,
+        // "Opening admission", and 1.16.0).
+        for (const auto& request : {sell, pair, buy}) expect_acceptance(book, request);
+        CHECK(book.native_working_requests().size() == 3);
     };
-    run_bars(host, s, std::nullopt, {calm(0)});
+    // The next bar goes from 100 to 101 and back. The sell limit and the buy
+    // stop both work at 100.01, which the 100.005 can't pay. A fill at 100.001
+    // would fit. The sale at 99 never arms.
+    run_bars(host, s, std::nullopt, {calm(0), ohlc(1, 100, 101, 100, 100)});
+    CHECK(events<no::ExecutionAppliedEvent>(host).empty());
+    const auto refused = events<no::MatchRejectedEvent>(host);
+    REQUIRE(refused.size() == 2);
+    for (const auto& event : refused) CHECK(event.reason == no::MatchRejectReason::InitialMargin);
 }
 
 void admission_prices_each_side_on_the_declared_tick() {
     auto s = clock_spec("first-price");
     s.initial_capital = 100.005;
     s.initial_margin_fraction = 1;
-    for (auto mode : {NativePriceGrid::None, NativePriceGrid::QuantizeFillsAndTriggers}) {
-        s.price_grid = mode;
-        Host host;
-        host.set_syminfo_metadata("pricescale", 100);
-        host.calculation = [](Host& book) {
-            if (book.calculations != 1) return;
-            auto buy = tx(1);
-            buy.trigger = no::Stop{100.001};
-            // expectation corrected: accepted -> refused, because 100.01
-            // exceeds the budget. The nearby sell limit stays at 100.
-            expect_placement_refusal(book, buy);
-            auto sell = tx(-1);
-            sell.trigger = no::Limit{100.0000005};
-            CHECK(book.submit(sell).status == no::SubmitStatus::Accepted);
-        };
-        run_bars(host, s, std::nullopt, {calm(0)});
-    }
-
-    // expectation corrected: both accepted -> only the coarser scale, because
-    // the finer scale puts the stop at 100.125 instead of 100.
-    s.price_tick = .125;
-    for (const auto& [scale, expected] : {std::pair{1000, no::SubmitStatus::Rejected},
-                                          std::pair{8, no::SubmitStatus::Accepted}}) {
+    // expectation corrected: refused at the call -> accepted, and refused at
+    // the fill, because a stated size is asked for its money there
+    // (docs/pages/native-engine.md, "Opening admission", and 1.16.0).
+    const auto fills_at = [&s](int scale, const no::Request& request, bool paid) {
         Host host;
         host.set_syminfo_metadata("pricescale", scale);
-        host.calculation = [status = expected](Host& book) {
-            if (book.calculations != 1) return;
-            auto buy = tx(1);
-            buy.trigger = no::Stop{100.00001};
-            const auto placed = book.submit(buy);
-            CHECK(placed.status == status);
+        host.calculation = [&request](Host& book) {
+            if (book.calculations == 1) expect_acceptance(book, request);
         };
-        run_bars(host, s, std::nullopt, {calm(0)});
+        run_bars(host, s, std::nullopt, {calm(0), ohlc(1, 100, 101, 100, 100)});
+        CHECK(events<no::ExecutionAppliedEvent>(host).size() == std::size_t(paid));
+        const auto refused = events<no::MatchRejectedEvent>(host);
+        REQUIRE(refused.size() == std::size_t(!paid));
+        if (!paid) CHECK(refused.front().reason == no::MatchRejectReason::InitialMargin);
+    };
+    auto buy = tx(1);
+    auto sell = tx(-1);
+    s.grid_rounding = NativeGridRounding::Directional;
+    for (auto mode : {NativePriceGrid::None, NativePriceGrid::QuantizeFillsAndTriggers}) {
+        s.price_grid = mode;
+        // On the grid the stop books 100.01, which exceeds the budget.
+        // expectation corrected: refused -> filled for the stop without a grid,
+        // because it books its own 100.001 ("`None` (0) rounds nothing",
+        // docs/pages/native-engine.md, "Price grid"), as in 1.16.0.
+        buy.trigger = no::Stop{100.001};
+        fills_at(100, buy, mode == NativePriceGrid::None);
+        // The sell limit books 100.01 too, but for one that is 100 to within a
+        // billionth of a tick.
+        // expectation corrected: filled -> refused on the grid at 100.0000005,
+        // because 0.00005 of a tick is more than that ("Levels on the tick" on the
+        // same page), as in 1.16.0.
+        sell.trigger = no::Limit{100.0000005};
+        fills_at(100, sell, mode == NativePriceGrid::None);
+        sell.trigger = no::Limit{100 + 5e-12};
+        fills_at(100, sell, true);
     }
+
+    // The stop lies 0.00008 of a tick past 100 and books the next tick, 100.125.
+    // expectation corrected: filled -> refused with a declared scale of 8, because
+    // "`price_tick` alone is the tick of a native program" (the same page), as in 1.16.0.
+    s.price_tick = .125;
+    buy.trigger = no::Stop{100.00001};
+    for (const int scale : {1000, 8}) fills_at(scale, buy, false);
 }
 
 void unfunded_cash_is_refused_at_the_match() {
@@ -1098,7 +1066,7 @@ void unfunded_cash_is_refused_at_the_match() {
                                  no::SizePrice::Signal};
             expect_acceptance(book, no::Request{size, "cash", ""});
         };
-        // The match sizes 200 / 100 = 2 units. The saved 100 covers only 50 per unit.
+        // The match sizes 200 / 100 = 2 units. The account can pay for one.
         run_bars(host, s, std::nullopt, {calm(0), calm(1)});
         const auto terms = events<no::TermsResolvedEvent>(host);
         REQUIRE(terms.size() == 1);
@@ -1111,7 +1079,7 @@ void unfunded_cash_is_refused_at_the_match() {
     }
 }
 
-void signal_quantity_uses_the_call_funds(no::SizeTime time) {
+void signal_quantity_uses_the_funds_of_its_fill(no::SizeTime time) {
     Host host;
     auto s = clock_spec("deferred-funds");
     s.initial_capital = 100;
@@ -1126,9 +1094,11 @@ void signal_quantity_uses_the_call_funds(no::SizeTime time) {
         put(book, no::Request{add, "add", ""});
     };
     run_bars(host, s, std::nullopt, {calm(0), calm(1, 110)});
-    // expectation corrected: 2 held, none refused -> 1 held, 1 refused, because 50 at half margin buys one up to 100.
-    CHECK(host.physical_position().signed_units == 1);
-    REQUIRE(events<no::MatchRejectedEvent>(host).size() == 1);
+    // expectation corrected: 1 held, 1 refused -> 2 held, none refused, because
+    // the fill is asked with the gain up to there (docs/pages/native-engine.md,
+    // "Opening admission", and 1.16.0): 2 * 110 / 2 = 110 fits 100 + 10.
+    CHECK(host.physical_position().signed_units == 2);
+    CHECK(events<no::MatchRejectedEvent>(host).empty());
 }
 
 void opening_depends_on_the_position_at_execution() {
@@ -1141,19 +1111,24 @@ void opening_depends_on_the_position_at_execution() {
         apply(book, put(book, tx(1)));
         no::Sized sell;
         sell.side = no::Side::Short;
+        sell.time = no::SizeTime::AtAcceptance;
         sell.price = no::SizePrice::Signal;
         sell.basis = no::CashValue{200};
         put(book, no::Request{sell, "turn", ""});
         apply(book, put(book, flat()));
     };
     run_bars(turn, s, std::nullopt, {calm(0), calm(1, 80)});
-    // Rule 20: the test at the fill keeps the money and units of the call. One unit opened there, so the ceiling is 150.
-    CHECK(turn.physical_position().signed_units == -2);
+    // At the call one short unit would be left, and its 100 fits 150.
+    // expectation corrected: -2 -> 0 and a refusal, because the fill is asked
+    // for the position it leaves (docs/pages/native-engine.md, "Opening
+    // admission", and 1.16.0): from flat both units open, 2 * 80 = 160.
+    CHECK(turn.physical_position().signed_units == 0);
     const auto refused = events<no::MatchRejectedEvent>(turn);
-    CHECK(refused.empty());
+    REQUIRE(refused.size() == 1);
+    CHECK(refused.front().reason == no::MatchRejectReason::InitialMargin);
 }
 
-void reductions_keep_the_call_ceiling() {
+void a_reduction_has_no_ceiling() {
     auto s = clock_spec("cut-funds");
     s.initial_capital = 150;
     s.initial_margin_fraction = 1;
@@ -1165,14 +1140,13 @@ void reductions_keep_the_call_ceiling() {
         apply(book, put(book, flat()));
     };
     run_bars(cut, s, std::nullopt, {calm(0, 50), calm(1, 149)});
-    // expectation corrected: -1 -> 0, because the sale keeps its ceiling
-    // of 150 / 2 = 75 even after the intervening flatten.
-    CHECK(cut.physical_position().signed_units == 0);
-    const auto refused = events<no::MatchRejectedEvent>(cut);
-    REQUIRE(refused.size() == 1);
-    CHECK(refused.front().reason == no::MatchRejectReason::InitialMargin);
+    // expectation corrected: 0 -> -1, because the sale is asked at its fill for
+    // the one unit it opens after the intervening flatten
+    // (docs/pages/native-engine.md, "Opening admission", and 1.16.0): 149 fits 150.
+    CHECK(cut.physical_position().signed_units == -1);
+    CHECK(events<no::MatchRejectedEvent>(cut).empty());
 
-    // The price ceiling uses the rate of the side left holding units.
+    // A sale that only makes the position smaller is not asked.
     auto side = clock_spec("held-side");
     side.initial_capital = 100;
     side.margin = gated_model(0.5);
@@ -1184,14 +1158,12 @@ void reductions_keep_the_call_ceiling() {
         put(book, tx(-1));
     };
     run_bars(held, side, std::nullopt, {calm(0, 50), calm(1, 101)});
-    // expectation corrected: 2 -> 3, because 101 exceeds 100 / 0.5 / 2.
-    CHECK(held.physical_position().signed_units == 3);
-    const auto rejected = events<no::MatchRejectedEvent>(held);
-    REQUIRE(rejected.size() == 1);
-    CHECK(rejected.front().reason == no::MatchRejectReason::InitialMargin);
+    // expectation corrected: 3 -> 2, because no price is too high for it.
+    CHECK(held.physical_position().signed_units == 2);
+    CHECK(events<no::MatchRejectedEvent>(held).empty());
 }
 
-void addition_within_the_call_ceiling_fills_at_the_open() {
+void addition_within_the_funds_fills_at_the_open() {
     Host host;
     auto s = clock_spec("addition-at-open");
     s.initial_capital = 120;
@@ -1201,13 +1173,13 @@ void addition_within_the_call_ceiling_fills_at_the_open() {
         apply(book, put(book, tx(1)));
         put(book, tx(1, "add"));
     };
-    // The first unit ties up 50 at the call. The remaining 70 buys one up to 140.
+    // The first unit has gained 30 at the open: 2 * 130 / 2 = 130 fits 150.
     run_bars(host, s, std::nullopt, {calm(0), calm(1, 130)});
     CHECK(host.physical_position().signed_units == 2);
     CHECK(events<no::MatchRejectedEvent>(host).empty());
 }
 
-void call_uses_the_printed_tick_and_open_rate() {
+void call_uses_the_printed_tick_and_its_own_rate() {
     auto s = clock_spec("call-basis");
     s.initial_margin_fraction = 1;
     AdmitHost tick;
@@ -1215,10 +1187,24 @@ void call_uses_the_printed_tick_and_open_rate() {
     s.initial_capital = 100;
     s.fee_value = 1;
     run_bars(tick, s, std::nullopt, {calm(0, 100.004), calm(1)});
-    // expectation corrected: 0 -> 1, because the tick price of 100 fits
-    // exactly before the ticket is charged.
-    CHECK(tick.physical_position().signed_units == 1);
-    CHECK(tick.native_marked_equity(100) == 99);
+    // expectation corrected: 1 -> 0, because the fill is asked for its ticket
+    // as well (docs/pages/native-engine.md, "Opening admission", and 1.16.0):
+    // 100 does not fit 100 - 1.
+    CHECK(tick.physical_position().signed_units == 0);
+    CHECK(tick.native_marked_equity(100) == 100);
+    // A size frozen at a close of 100.004 is worked out and asked for at that
+    // price as it stands: 100 / 100.004 = 0.99996, and its 100 fits 101 - 1.
+    // expectation corrected: 1 -> 0.99996, because the price of the moment is not
+    // set on a tick first (docs/pages/native-engine.md, "The sizing price", and 1.16.0).
+    Host frozen;
+    frozen.calculation = [](Host& book) {
+        if (book.calculations == 1)
+            put(book, no::Request{at_acceptance(no::CashValue{100}), "freeze", ""});
+    };
+    s.initial_capital = 101;
+    run_bars(frozen, s, std::nullopt, {calm(0, 100.004), calm(1)});
+    near(frozen.physical_position().signed_units, 0.99996);
+    CHECK(frozen.native_marked_equity(100) == 100);
     Host rate;
     rate.calculation = [](Host& book) {
         if (book.calculations == 1)
@@ -1228,34 +1214,43 @@ void call_uses_the_printed_tick_and_open_rate() {
     s.initial_capital = 250;
     const NativeFxCurve curve{{T + 30000}, {2}};
     run_bars(rate, s, curve, {calm(0), calm(1)});
-    // Bar 0 freezes 100 / (100 * 1) = 1; bar 1 needs 1 * 100 * 2 <= 250.
-    // expectation corrected: 0.5 -> 1, because rule 17 turns money at the rate of the bar's open.
-    CHECK(rate.physical_position().signed_units == 1);
+    // The step stands inside bar 0, whose closing calculation comes behind it.
+    // expectation corrected: 1 -> 0.5, because "The close and the closing calculation have
+    // the time of the next open" (docs/pages/native-engine.md): 100 / (100 * 2). Bar 1
+    // needs 0.5 * 100 * 2 <= 250.
+    CHECK(rate.physical_position().signed_units == 0.5);
 }
 
-void stop_uses_the_opening_rate() {
-    Host host;
-    auto s = clock_spec("stop-rate", "3");
-    s.input_tf = "3";
-    s.initial_capital = 107;
-    s.initial_margin_fraction = 0.5;
-    s.fee_value = 2;
-    IntrabarPath::lower_tf path;
-    path.tf = "1";
-    path.bars = {calm(0), calm(1), calm(2), calm(3), calm(4), ohlc(5, 100, 111, 100, 110)};
-    s.intrabar.value = path;
-    host.calculation = [](Host& book) {
-        if (book.calculations != 1) return;
-        apply(book, put(book, tx(1)));
-        auto add = tx(1);
-        add.trigger = no::Stop{110};
-        put(book, add);
-    };
-    const NativeFxCurve curve{{T + 4 * kMinute}, {1.05}};
-    run_bars(host, s, curve, {calm(0), ohlc(3, 100, 111, 100, 110)});
-    // At the opening rate, 107 + 10 - 2 - 2 covers 2 * 110 * 0.5.
-    CHECK(host.physical_position().signed_units == 2);
-    CHECK(events<no::MatchRejectedEvent>(host).empty());
+void stop_asks_its_money_at_the_rate_of_its_fill() {
+    for (const bool at_bar_open : {true, false}) {
+        Host host;
+        auto s = clock_spec("stop-rate", "3");
+        s.account_fx_at_bar_open = at_bar_open;
+        s.input_tf = "3";
+        s.initial_capital = 107;
+        s.initial_margin_fraction = 0.5;
+        s.fee_value = 2;
+        IntrabarPath::lower_tf path;
+        path.tf = "1";
+        path.bars = {calm(0), calm(1), calm(2), calm(3), calm(4), ohlc(5, 100, 111, 100, 110)};
+        s.intrabar.value = path;
+        host.calculation = [](Host& book) {
+            if (book.calculations != 1) return;
+            apply(book, put(book, tx(1)));
+            auto add = tx(1);
+            add.trigger = no::Stop{110};
+            put(book, add);
+        };
+        const NativeFxCurve curve{{T + 4 * kMinute}, {1.05}};
+        run_bars(host, s, curve, {calm(0), ohlc(3, 100, 111, 100, 110)});
+        // The stop trades in the smaller bar at +5. At the rate of the chart bar's
+        // opening, 107 + 10 - 2 - 2 covers 2 * 110 * 0.5. At the rate of its own
+        // moment, 107 + 10 * 1.05 - 2 - 2 = 113.5 does not cover 2 * 110 * 1.05 * 0.5 = 115.5.
+        CHECK(host.physical_position().signed_units == (at_bar_open ? 2 : 1));
+        const auto refused = events<no::MatchRejectedEvent>(host);
+        REQUIRE(refused.size() == (at_bar_open ? 0u : 1u));
+        for (const auto& event : refused) CHECK(event.reason == no::MatchRejectReason::InitialMargin);
+    }
 }
 
 void reversal_preserves_the_exact_target() {
@@ -1393,10 +1388,10 @@ void the_stream_gate_decides_what_the_batch_decides() {
 // ── 9. One marked equity, one implementation (R5 lane E21) ──────────────
 // BacktestEngine::marked_equity_at(price, fx) is the engine's only spelling
 // of the account's marked equity: marked_equity(price) is that function at
-// the chart's opening rate. This row reads the kernel's own sources
+// the presented clock's rate. This row reads the kernel's own sources
 // (comments stripped) and fails if the engine spells the arithmetic anywhere
-// else again. The margin look takes its equity from the order machine's
-// account, a second implementation; row 9b holds the two equal by behaviour.
+// else again. The account of a run with orders of its own answers there itself,
+// as it does for the margin look; row 9b holds the two equal by behaviour.
 std::string read_text(const std::string& path) {
     std::ifstream input(path);
     std::ostringstream buffer;
@@ -1510,7 +1505,7 @@ void one_marked_equity_implementation() {
     CHECK(twins == 0);
     CHECK(declarations == 1);
 
-    // The accessor is the one implementation at the chart's opening rate,
+    // The accessor is the one implementation at the presented clock's rate,
     // and nothing else.
     const auto accessor = body_of(engine_execution,
                                   "double BacktestEngine::marked_equity(double price) const");
@@ -1523,12 +1518,12 @@ void one_marked_equity_implementation() {
 }
 
 // ── 9b. The margin look's equity is the marked equity ───────────────────
-// The margin look takes its equity from the order machine's account; the
-// engine marks its own (BacktestEngine::marked_equity_at). The two must
-// agree at every price. The account's equity is not public, but its
+// The margin look and BacktestEngine::marked_equity_at both take the equity
+// from the order machine's account, each at a rate of its own. The two must
+// agree at every price. The one of the look is not public, but its
 // liquidation price is: the price at which that equity meets the maintenance
-// requirement |Q| * P * point_value * fx * 0.5. The mark moves from that
-// continuous level to the nearest tick at the position's slope. Each book holds an
+// requirement |Q| * P * point_value * fx * 0.5. That price can lie between
+// two ticks, and the account sees it as it is. Each book holds an
 // opening fee, long and short, at the account's own rate and at 2.5. No
 // number is pinned: only the agreement of the two.
 void the_margin_equity_is_the_marked_equity() {
@@ -1564,11 +1559,10 @@ void the_margin_equity_is_the_marked_equity() {
         REQUIRE(units == book.units);
         REQUIRE(level.has_value());
         const double size = units < 0.0 ? -units : units;
-        // expectation corrected: 830 -> 829.95 and 746.66666666666674 -> 746.625,
-        // because rule 1 marks equity on the tick, even between liquidation ticks.
-        const double mark = std::floor(*level / spec.price_tick + 0.5) * spec.price_tick;
-        const double required = size * *level * spec.point_value * book.fx * 0.5;
-        near(engine, required + (mark - *level) * units * spec.point_value * book.fx);
+        // expectation corrected: 829.95 -> 830 and 746.625 -> 746.66666666666674,
+        // because a program's account sees the price as it is, also between two
+        // ticks (docs/pages/native-engine.md, "Price grid"), as in version 1.16.0.
+        near(engine, size * *level * spec.point_value * book.fx * 0.5);
     }
 }
 
@@ -1602,12 +1596,12 @@ void overflowing_mark_reverts_on_next_bar() {
 // settlement inspection: the resulting notional and the quoted charges. So
 // the inspection takes the rate from its caller
 // (BacktestEngine::inspect_native_settlement_scoped_at) and reads no clock;
-// inspect_native_settlement_scoped() uses the opening rate of the fill's
-// bar. Percent fee 1 %, LONG 5 at 100 held, a
+// inspect_native_settlement_scoped() is that inspection at the presented
+// clock's rate, bit for bit. Percent fee 1 %, LONG 5 at 100 held, a
 // 14.5-unit opening inspected from the entry's applied callback, whose clock
 // (T+2m) stands on the curve's 3.0 while its point (T+1m) stood on 1.0:
 //   at 1.0 : notional 19.5 * 100 * 1.0 = 1950, ticket 100 * 14.5 * 1.0 * 1 % = 14.5
-//   at 3.0 : notional 5850, ticket 43.5 only for an explicit later quote
+//   at 3.0 : notional 5850, ticket 43.5 -- the clock's own inspection
 struct InspectHost final : Host {
     int bars = 0;
     bool inspected = false;
@@ -1631,7 +1625,7 @@ struct InspectHost final : Host {
         fill.price = 100.0;
         const order_action::Transact opening{14.5};
         at_point = inspect_native_settlement_scoped_at(
-            opening, fill, ex::Book{}, account_currency_fx_at(context.coordinate.open_ms));
+            opening, fill, ex::Book{}, account_currency_fx_at(context.coordinate.effective_time_ms));
         at_clock_rate = inspect_native_settlement_scoped_at(
             opening, fill, ex::Book{}, account_currency_fx_at(presented_ms));
         at_clock = inspect_native_settlement_scoped(opening, fill, ex::Book{});
@@ -1657,19 +1651,19 @@ void the_inspection_converts_at_the_rate_it_is_given() {
     near(host.at_point.current_ticket, 14.5);
     near(host.at_clock_rate.resulting_abs_notional, 5850.0);
     near(host.at_clock_rate.current_ticket, 43.5);
-    CHECK(host.at_clock.status == host.at_point.status);
-    CHECK(host.at_clock.closed_units == host.at_point.closed_units);
-    CHECK(host.at_clock.opened_units == host.at_point.opened_units);
-    CHECK(host.at_clock.resulting_abs_units == host.at_point.resulting_abs_units);
-    CHECK(host.at_clock.resulting_lot_count == host.at_point.resulting_lot_count);
-    // Implicit inspection prices the same 19.5 units and 14.5-unit ticket
-    // at the fill bar's opening rate of 1, despite the later callback clock.
-    // expectation corrected: 5850 -> 1950, because rule 17 turns money at the rate of the bar's open.
-    CHECK(host.at_clock.resulting_abs_notional == host.at_point.resulting_abs_notional);
-    // expectation corrected: 43.5 -> 14.5, because rule 17 turns money at the rate of the bar's open.
-    CHECK(host.at_clock.current_ticket == host.at_point.current_ticket);
-    CHECK(host.at_clock.would_open == host.at_point.would_open);
-    CHECK(host.at_clock.incoming_short == host.at_point.incoming_short);
+    // The clock's own inspection IS the rate-explicit one at the clock's rate.
+    // expectation corrected: 1950 -> 5850 and 14.5 -> 43.5, as in 1.16.0's copy of this
+    // test, because a question without a price's moment takes the rate of the instant
+    // the run presents (docs/pages/native-engine.md).
+    CHECK(host.at_clock.status == host.at_clock_rate.status);
+    CHECK(host.at_clock.closed_units == host.at_clock_rate.closed_units);
+    CHECK(host.at_clock.opened_units == host.at_clock_rate.opened_units);
+    CHECK(host.at_clock.resulting_abs_units == host.at_clock_rate.resulting_abs_units);
+    CHECK(host.at_clock.resulting_lot_count == host.at_clock_rate.resulting_lot_count);
+    CHECK(host.at_clock.resulting_abs_notional == host.at_clock_rate.resulting_abs_notional);
+    CHECK(host.at_clock.current_ticket == host.at_clock_rate.current_ticket);
+    CHECK(host.at_clock.would_open == host.at_clock_rate.would_open);
+    CHECK(host.at_clock.incoming_short == host.at_clock_rate.incoming_short);
     // Asking for a rate moves no clock.
     CHECK(host.presented_after_ms == host.presented_ms);
 }
@@ -1719,29 +1713,13 @@ void submitting_touches_no_clock() {
     REQUIRE(!engine_execution.empty());
     REQUIRE(!consumer.empty());
 
-    // make_command_context reads the host through a const reference;
-    // admit_opening_inspect takes no host at all, only the inspection.
-    const std::pair<const char*, bool> heads[] = {
-        {"NativeExecutionConsumer::make_command_context(", true},
-        {"NativeExecutionConsumer::admit_opening_inspect(", false},
-    };
-    for (const auto& [head, takes_host] : heads) {
-        const auto found = definitions_of(consumer, head);
-        REQUIRE(found.size() == 1);
-        const auto signature = squeezed(found[0].first);
-        const bool const_engine =
-            takes_host ? signature.find("(constNativeStrategyHost&engine,") != std::string::npos
-                       : signature.find("engine") == std::string::npos;
-        const bool names_clock = found[0].second.find("current_bar_") != std::string::npos;
-        const bool casts = found[0].second.find("const_cast") != std::string::npos;
-        if (!const_engine || names_clock || casts) {
-            std::printf("  %s: const engine %d, names the bar clock %d, const_cast %d\n",
-                        head, const_engine, names_clock, casts);
-        }
-        CHECK(const_engine);
-        CHECK(!names_clock);
-        CHECK(!casts);
-    }
+    // make_command_context asks for the money as well and reads the host through
+    // a const reference.
+    const auto context = definitions_of(consumer, "NativeExecutionConsumer::make_command_context(");
+    REQUIRE(context.size() == 1);
+    CHECK(squeezed(context[0].first).find("(constNativeStrategyHost&engine,") != std::string::npos);
+    CHECK(context[0].second.find("current_bar_") == std::string::npos);
+    CHECK(context[0].second.find("const_cast") == std::string::npos);
     for (const char* head : {"NativeExecutionConsumer::submit_with_surface(",
                              "NativeExecutionConsumer::replace_with_surface("}) {
         const auto found = definitions_of(consumer, head);
@@ -1749,24 +1727,23 @@ void submitting_touches_no_clock() {
         CHECK(found[0].second.find("current_bar_") == std::string::npos);
     }
 
-    const std::pair<const char*, std::size_t> inspection[] = {
-        {"BacktestEngine::inspect_native_settlement_scoped_at(", 1},
-        {"BacktestEngine::inspect_with_membership(", 1},
-        {"BacktestEngine::stage_native_settlement(", 2},
-        {"BacktestEngine::finish_native_settlement_stage(", 1},
-        {"BacktestEngine::quote_execution_commissions(", 1},
-        {"BacktestEngine::inspect_native_settlement_stage(", 1},
-        {"BacktestEngine::marked_equity_at(", 1},
+    // The machine's own picking of lots takes the engine const as well.
+    const struct { const std::string& source; const char* head; const char* reads_only; } inspection[] = {
+        {engine_execution, "BacktestEngine::inspect_native_settlement_scoped_at(", ")const"},
+        {consumer, "NativeExecutionConsumer::what_if(", "(constBacktestEngine&engine,"},
+        {consumer, "NativeExecutionConsumer::stage_cuts(", "constBacktestEngine&host,"},
+        {engine_execution, "BacktestEngine::finish_native_settlement_stage(", ")const"},
+        {engine_execution, "BacktestEngine::quote_execution_commissions(", ")const"},
+        {engine_execution, "BacktestEngine::inspect_native_settlement_stage(", ")const"},
+        {engine_execution, "BacktestEngine::marked_equity_at(", ")const"},
     };
     for (const auto& row : inspection) {
-        const auto found = definitions_of(engine_execution, row.first);
-        REQUIRE(found.size() == row.second);
-        for (const auto& definition : found) {
-            CHECK(squeezed(definition.first).find(")const") != std::string::npos);
-            CHECK(definition.second.find("current_bar_") == std::string::npos);
-            CHECK(definition.second.find("active_account_currency_fx") == std::string::npos);
-            CHECK(definition.second.find("const_cast") == std::string::npos);
-        }
+        const auto found = definitions_of(row.source, row.head);
+        REQUIRE(found.size() == 1);
+        CHECK(squeezed(found[0].first).find(row.reads_only) != std::string::npos);
+        CHECK(found[0].second.find("current_bar_") == std::string::npos);
+        CHECK(found[0].second.find("active_account_currency_fx") == std::string::npos);
+        CHECK(found[0].second.find("const_cast") == std::string::npos);
     }
 #else
     std::printf("  PINEFORGE_E21_KERNEL_FILES is undefined\n");
@@ -1780,27 +1757,59 @@ void held_lot_uses_each_chart_close_and_rate() {
     spec.point_value = 5.0;
     spec.fee_value = 1.0;
     const std::vector<Bar> bars{calm(0), calm(1), calm(2, 103), calm(3, 98), calm(4, 98)};
-    const NativeFxCurve fx{{T + 2 * kMinute, T + 3 * kMinute, T + 4 * kMinute}, {2.0, 1.5, 3.0}};
+    // Each step stands at a bar's close, which has the moment of the next opening.
+    const NativeFxCurve fx{{T + 3 * kMinute, T + 4 * kMinute, T + 5 * kMinute}, {2.0, 1.5, 3.0}};
     ClockHost host;
     host.open_units = 2.0;
     run_bars(host, spec, fx, bars);
     REQUIRE(host.seen.size() == 1 && host.lots().size() == 1);
     REQUIRE(host.seen.front().price == 100.0 && host.seen.front().units == 2.0);
     REQUIRE(host.equity_curve_.size() == bars.size());
-    // Source: derived: rules-o :253 (6e). One ticket at 100 costs 1; the final two closes differ only in FX.
+    // The final two closes differ only in FX. The ticket at 100 costs 1.
+    // expectation corrected: 999 -> 1000 plus the open profit, because an
+    // entry's fee counts with its close (docs/pages/native-engine.md,
+    // "Reporting for native hosts").
     const double rates[] = {2.0, 1.5, 3.0};
     for (std::size_t i = 2; i < bars.size(); ++i) {
         const auto& point = host.equity_curve_[i];
         const double gross = (bars[i].close - 100.0) * 2.0 * 5.0 * rates[i - 2];
         CHECK(point.time_ms == bars[i].timestamp);
         CHECK(point.open_profit == gross);
-        CHECK(point.equity == 1000.0 - 1.0 + gross);
+        CHECK(point.equity == 1000.0 + gross);
     }
+}
+
+// The curve has a point at T+1m and one at T+3m. The rate read at a moment is
+// still there just before the moment that is named for it, and no longer then.
+// Behind the last point, and without a curve, none is named.
+void a_rate_stays_until_the_next_point() {
+    constexpr auto never = std::numeric_limits<std::int64_t>::max();
+    const std::vector<Bar> bars{calm(0), calm(1), calm(2), calm(3)};
+    const NativeFxCurve curve{{T + kMinute, T + 3 * kMinute}, {2.0, 3.0}};
+    ClockHost host;
+    run_bars(host, clock_spec("fx-clock-until"), curve, bars);
+    const struct { std::int64_t at, until; double rate, then; } rows[] = {
+        {T, T + kMinute, 1.0, 2.0},
+        {T + kMinute - 1, T + kMinute, 1.0, 2.0},
+        {T + kMinute, T + 3 * kMinute, 2.0, 3.0},
+        {T + 3 * kMinute - 1, T + 3 * kMinute, 2.0, 3.0},
+    };
+    for (const auto& row : rows) {
+        CHECK(host.rate_until(row.at) == row.until);
+        CHECK(host.rate_at(row.at) == row.rate);
+        CHECK(host.rate_at(row.until - 1) == row.rate);
+        CHECK(host.rate_at(row.until) == row.then);
+    }
+    CHECK(host.rate_until(T + 3 * kMinute) == never);
+    ClockHost fixed;
+    run_bars(fixed, clock_spec("fx-clock-fixed"), std::nullopt, bars);
+    CHECK(fixed.rate_until(T) == never);
 }
 
 }  // namespace
 
 int main() {
+    test("a rate stays until the next point", a_rate_stays_until_the_next_point);
     test("held lot uses each chart close and rate", held_lot_uses_each_chart_close_and_rate);
     test("applied check converts at its own fill", applied_check_converts_at_its_own_fill);
     test("both terms convert at the cursor", both_terms_convert_at_the_cursor);
@@ -1811,8 +1820,8 @@ int main() {
     test("the tick route keeps its refusal", the_tick_route_keeps_its_refusal);
     test("placement gate converts at its acceptance point",
          placement_gate_converts_at_its_acceptance_point);
-    test("a staged series prices each calculation at its open",
-         staged_series_prices_each_calculation_at_its_open);
+    test("a staged series prices each calculation at its moment",
+         staged_series_prices_each_calculation_at_its_moment);
     test("the model spelling takes the same gate", the_model_spelling_takes_the_same_gate);
     test("placement gate refuses what its point cannot fund",
          placement_gate_refuses_what_its_point_cannot_fund);
@@ -1821,38 +1830,33 @@ int main() {
     test("placement gate nets its ticket at its point",
          placement_gate_nets_its_ticket_at_its_point);
     test("a crossed limit uses its fill price", crossed_limits_use_the_execution_price);
-    test("a higher rate at the open leaves the call funded", [] {
+    test("a higher rate at the open refuses the buy", [] {
         market_buy_across_a_rate_change(2.5);
     });
     test("a lower rate at the open reduces the ticket", [] {
         market_buy_across_a_rate_change(0.5);
     });
-    test("a resumed buy keeps the rate from its call", resumed_buy_keeps_the_call_rate);
-    test("an old buy takes the rate at its decision time", [] {
-        resume_old_buy(NativeFxCurve{{T + kMinute, T + 2 * kMinute}, {0.5, 2.5}}, 0.5, 102, 2.5);
-    });
-    test("an old buy in the account currency resumes at one", [] {
-        resume_old_buy(std::nullopt, 1.0, 101, 1.0);
-    });
+    test("a resumed buy is asked at the rate of its fill",
+         resumed_buy_is_asked_at_the_rate_of_its_fill);
     test("check frozen units before queuing", frozen_units_are_checked_at_acceptance);
     test("sub-unit addition is refused before placement", a_sub_unit_addition_is_refused);
-    test("an activated limit keeps its call funds", an_activated_limit_already_inside_its_price);
+    test("an activated limit is asked at its fill", an_activated_limit_already_inside_its_price);
     test("fund the precise remainder", a_small_remainder_uses_the_book_quantity);
     test("fund the resolved target", resolved_terms_set_the_whole_opening);
     test("partial fills keep the bound size", each_partial_fill_uses_the_bound_total);
-    test("placement checks the executable trigger", placement_uses_executable_levels);
+    test("the fill is asked at the executable trigger", placement_uses_executable_levels);
     test("the first price uses directional ticks", admission_prices_each_side_on_the_declared_tick);
     test("unfunded cash is refused at the match", unfunded_cash_is_refused_at_the_match);
-    test("signal size uses the call funds at either sizing time", [] {
-        signal_quantity_uses_the_call_funds(no::SizeTime::AtAcceptance);
-        signal_quantity_uses_the_call_funds(no::SizeTime::AtMatch);
+    test("signal size uses the funds of its fill at either sizing time", [] {
+        signal_quantity_uses_the_funds_of_its_fill(no::SizeTime::AtAcceptance);
+        signal_quantity_uses_the_funds_of_its_fill(no::SizeTime::AtMatch);
     });
     test("opening depends on the current position", opening_depends_on_the_position_at_execution);
-    test("reductions keep the call ceiling", reductions_keep_the_call_ceiling);
-    test("an addition within the call ceiling fills at the open", addition_within_the_call_ceiling_fills_at_the_open);
-    test("call tick and chart open rate", call_uses_the_printed_tick_and_open_rate);
-    test("stop price uses the opening rate", stop_uses_the_opening_rate);
-    test("paid fees use the opening rate", a_payment_uses_the_opening_rate);
+    test("a reduction has no ceiling", a_reduction_has_no_ceiling);
+    test("an addition within the funds fills at the open", addition_within_the_funds_fills_at_the_open);
+    test("call tick and the call's own rate", call_uses_the_printed_tick_and_its_own_rate);
+    test("a stop asks its money at the rate of its fill", stop_asks_its_money_at_the_rate_of_its_fill);
+    test("paid fees use the rate of their fill", a_payment_uses_the_rate_of_its_fill);
     test("the turn keeps the target at equality", reversal_preserves_the_exact_target);
     test("signal price uses match bar equity and rate", signal_price_uses_match_bar_equity_and_rate);
     test("the freeze takes its equity at the same point",

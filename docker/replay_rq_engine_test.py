@@ -25,85 +25,28 @@ FINITE_FIELDS = [
     ("R", "transaction_fee", "trades.recut.transaction_fee"),
     ("Q", "net_profit_sum", "equity_curve.net_profit_sum"),
     ("Q", "equity_term", "equity_curve.equity_term"),
+    ("Q", "open_fee_sum", "equity_curve.open_fee_sum"),
 ]
 
 
-def assert_fifo(document, parent, expected, *, first=0, fee=1):
-    rows = [row for row in document["trades"]
-            if row["recut"] is not None and row["recut"]["parent_id"] == str(parent)]
-    rows.sort(key=lambda row: row["recut"]["slice_index"])
-    # Independent intersection walk: original source order, child order [1,0].
-    wanted_slices, lot, left = [], 0, expected[0]["qty"]
-    for child in (1, 0):
-        transaction = expected[child]["qty"]
-        wanted = transaction
-        while wanted > 0:
-            quantity = min(left, wanted)
-            wanted_slices.append((first + lot, child, transaction, quantity))
-            left = left - quantity
-            wanted = wanted - quantity
-            if left == 0:
-                lot += 1
-                if lot < len(expected):
-                    left = expected[lot]["qty"]
-    assert lot == len(expected)
-    assert len(rows) == len(wanted_slices) == 3
-    for index, (row, (settlement, child, transaction, quantity)) in enumerate(
-            zip(rows, wanted_slices)):
-        marker, whole = row["recut"], expected[settlement - first]
-        assert row["settlement_index"] == settlement
-        assert marker["slice_index"] == index and marker["slice_count"] == len(rows)
-        assert marker["parent_id"] == str(parent)
-        assert marker["recut_fields"] == rq.RECUT_FIELDS
-        assert type(marker["child_index"]) is int and marker["child_index"] == child
-        rq.same(marker["transaction_qty"], transaction)
-        rq.same(marker["whole_qty"], whole["qty"])
-        for field in ("pnl", "commission", "max_runup", "max_drawdown"):
-            rq.same(marker["whole_" + field], whole[field])
-        if fee:
-            rq.same(marker["whole_exit_fee"], whole["qty"] * fee)
-            rq.same(marker["transaction_fee"], transaction * fee)
-        else:
-            assert marker["whole_exit_fee"] is None and marker["transaction_fee"] is None
-        # Sig10 leaves EVERY operand here unchanged: integers and .25/.5/.75
-        # shares only. This oracle never calls the producer's round helper.
-        share = quantity / whole["qty"]
-        entry_part = (whole["commission"] - whole["qty"] * fee) * share
-        exit_part = ((transaction * fee) * quantity) / transaction
-        commission = entry_part + exit_part
-        pnl = ((whole["pnl"] + whole["commission"]) * share) - commission
-        rq.same(row["qty"], quantity)
-        rq.same(row["commission"], commission)
-        rq.same(row["pnl"], pnl)
-        rq.same(row["pnl_pct"], (pnl / ((whole["entry_price"] * quantity) * 1.0 + entry_part)) * 100.0)
-        rq.same(row["max_runup"], whole["max_runup"] * share)
-        rq.same(row["max_drawdown"], whole["max_drawdown"] * share)
-
-
 @pytest.mark.parametrize("route", ["array", "sink"])
-def test_c2a_any_permutation_has_empty_marker_and_bit_identical_source_values(
+def test_c2a_any_exit_of_two_lots_gives_each_lot_a_row_of_its_own(
         tmp_path, monkeypatch, route):
-    """DELTA:60-68,127-136; ANSWER:197,202-214; C1 DELTA:104-110."""
+    """The later lot's order closes first."""
     result = rq.invoke(tmp_path, monkeypatch, "any", route=route)
     observation = rq.successful(result)
     document = result.document
     assert observation["groups"] == 1 and observation["physical"] == [2]
     rows = document["trades"]
     assert len(rows) == 2
-    assert [row["settlement_index"] for row in rows] == [1, 0]
-    expected = rq.sources("any")
-    for slice_index, (row, source_index) in enumerate(zip(rows, (1, 0))):
-        marker = row["recut"]
-        assert marker["parent_id"] == str(observation["parents"][0])
-        assert marker["slice_index"] == slice_index and marker["slice_count"] == 2
-        assert marker["recut_fields"] == [] and marker["child_index"] == source_index
-        assert marker["whole_exit_fee"] is None and marker["transaction_fee"] is None
-        rq.same(marker["transaction_qty"], expected[source_index]["qty"])
-        for field in rq.PRIMARY_FLOATS:
-            rq.same(row[field], expected[source_index][field])
+    # expectation corrected: [1, 0] with a marker -> [0, 1] without one, because every cut
+    # that the account books is a row of its own (docs/pages/report-replay-rq.md, R2).
+    assert [row["settlement_index"] for row in rows] == [0, 1]
+    assert [row["recut"] for row in rows] == [None, None]
+    for row, entry_bar in zip(rows, (2, 1)):
         assert row["side"] == "long" and row["open_at_end"] is False
-        assert row["entry_bar_index"] == source_index + 1 and row["exit_bar_index"] == 3
-        assert row["entry_time"] == rq.START + (source_index + 1) * rq.MINUTE
+        assert row["entry_bar_index"] == entry_bar and row["exit_bar_index"] == 3
+        assert row["entry_time"] == rq.START + entry_bar * rq.MINUTE
         assert row["exit_time"] == rq.START + 3 * rq.MINUTE
         assert type(row["entry_incarnation"]) is int and row["entry_incarnation"] > 0
     assert rows[0]["entry_incarnation"] != rows[1]["entry_incarnation"]
@@ -112,21 +55,32 @@ def test_c2a_any_permutation_has_empty_marker_and_bit_identical_source_values(
 
 
 @pytest.mark.parametrize("route", ["array", "sink"])
-def test_c2b_fifo_three_slices_retain_whole_operands_and_enabled_fee_quotes(
+def test_c2b_fifo_rows_of_one_exit_add_up_to_the_lots_it_closes(
         tmp_path, monkeypatch, route):
-    """DELTA:138-158; ANSWER:197,202-214,241-245; C1 DELTA:104-110."""
+    """Two orders of 2 and 4 units take the lots of 4 and 2 units in three cuts of 2."""
     result = rq.invoke(tmp_path, monkeypatch, "fifo", route=route)
     observation = rq.successful(result)
     assert observation["groups"] == 1 and observation["physical"] == [2]
-    assert_fifo(result.document, observation["parents"][0], rq.sources("fifo"))
-    assert [row["settlement_index"] for row in result.document["trades"]] == [0, 0, 1]
+    rows = result.document["trades"]
+    # expectation corrected: [0, 0, 1] with the whole lots in a marker -> [0, 1, 2] without
+    # one, because every cut that the account books is a row of its own
+    # (docs/pages/report-replay-rq.md, R2).
+    assert [row["settlement_index"] for row in rows] == [0, 1, 2]
+    assert [row["recut"] for row in rows] == [None, None, None]
+    assert [row["entry_bar_index"] for row in rows] == [1, 1, 2]
+    # A unit pays 1 at each end and gains 8. The rows of a lot add up to what the marker of
+    # 1.16.0 gave for the whole lot: 4 units, 8 paid, 24 won; 2 units, 4 paid, 12 won.
+    for entry_bar, units in ((1, 4), (2, 2)):
+        lot = [row for row in rows if row["entry_bar_index"] == entry_bar]
+        rq.same(sum(row["qty"] for row in lot), units)
+        rq.same(sum(row["commission"] for row in lot), units * (1 + 1))
+        rq.same(sum(row["pnl"] for row in lot), units * (8 - (1 + 1)))
     rq.assert_exact(result.document, "fifo")
     rq.assert_q_schedule(result.document, "fifo")
 
 
-def test_c2c_two_recut_groups_in_one_bar_have_disjoint_settlements_and_parents(
-        tmp_path, monkeypatch):
-    """DELTA:160-166,62,66; C1 DELTA:104-110. Real C ABI tick lifecycle."""
+def test_c2c_a_second_exit_in_the_same_bar_goes_on_counting(tmp_path, monkeypatch):
+    """Real C ABI tick lifecycle."""
     result = rq.invoke(tmp_path, monkeypatch, "two_groups", route="array")
     observation = rq.successful(result)
     assert observation["groups"] == 2 and observation["physical"] == [2, 2]
@@ -137,13 +91,9 @@ def test_c2c_two_recut_groups_in_one_bar_have_disjoint_settlements_and_parents(
     assert {row["exit_bar_index"] for row in rows} == {3}
     assert {row["exit_time"] // rq.MINUTE for row in rows} == {
         (rq.START + 3 * rq.MINUTE) // rq.MINUTE}
-    expected = rq.sources("two_groups")
-    assert_fifo(result.document, first, expected[:2])
-    assert_fifo(result.document, second, expected[2:], first=2)
-    groups = {}
-    for row in rows:
-        groups.setdefault(row["recut"]["parent_id"], set()).add(row["settlement_index"])
-    assert groups == {str(first): {0, 1}, str(second): {2, 3}}
+    # expectation corrected: {0, 1} and {2, 3} with a parent each -> 0 to 5 without one, because
+    # every cut that the account books is a row of its own (docs/pages/report-replay-rq.md, R2).
+    assert [row["settlement_index"] for row in rows] == list(range(6))
     rq.assert_exact(result.document, "two_groups")
     rq.assert_q_schedule(result.document, "two_groups")
 
@@ -165,7 +115,9 @@ def test_c2d_sealed_retired_group_is_replayed_from_companion_with_stable_global_
     assert len(document["trades"]) == 6 + 3 + 3
     assert len(before.document["trades"]) == len(document["trades"])
     assert [row["n"] for row in document["trades"]] == list(range(1, 13))
-    assert_fifo(document, retired["parents"][0], rq.sources("sealed")[6:8], first=6)
+    # expectation corrected: the exit's rows 6, 6, 7 with a marker -> 6, 7, 8 without one, because
+    # every cut that the account books is a row of its own (docs/pages/report-replay-rq.md, R2).
+    assert [row["settlement_index"] for row in document["trades"]] == list(range(12))
     for left, right in zip(before.document["trades"], document["trades"]):
         assert left["n"] == right["n"]
         assert left["settlement_index"] == right["settlement_index"]
@@ -176,26 +128,13 @@ def test_c2d_sealed_retired_group_is_replayed_from_companion_with_stable_global_
     rq.assert_q_schedule(document, "sealed")
 
 
-def test_marker_moves_with_distinguishable_slices_through_real_same_bar_sort(
-        tmp_path, monkeypatch):
-    """DELTA:68,86-87. Existing phase-key injection forces real sort cycles."""
-    result = rq.invoke(tmp_path, monkeypatch, "sort", route="array")
-    observation = rq.successful(result)
-    assert observation["groups"] == 1 and observation["sort_first"] == 1
-    rows = result.document["trades"]
-    assert [row["recut"]["slice_index"] for row in rows] == [0, 2, 1]
-    assert [row["qty"] for row in rows] == [1.0, 1.0, 3.0]
-    assert [row["recut"]["child_index"] for row in rows] == [1, 0, 1]
-    assert_fifo(result.document, observation["parents"][0], rq.sources("sort"))
-    rq.assert_exact(result.document, "sort")
-    rq.assert_q_schedule(result.document, "sort")
-
-
-def test_fifo_without_fees_still_is_money_recut_and_has_null_fee_operands(tmp_path, monkeypatch):
-    """DELTA:64,154; ANSWER:213-214. Branch semantics, not value-change guessing."""
+def test_fifo_without_fees_gives_each_cut_an_index_of_its_own(tmp_path, monkeypatch):
+    """The rows carry the bare price gain."""
     result = rq.invoke(tmp_path, monkeypatch, "fifo_no_fees")
-    observation = rq.successful(result)
-    assert_fifo(result.document, observation["parents"][0], rq.sources("fifo_no_fees"), fee=0)
+    rq.successful(result)
+    # expectation corrected: [0, 0, 1] with a marker without fees -> [0, 1, 2] without one, because
+    # every cut that the account books is a row of its own (docs/pages/report-replay-rq.md, R2).
+    assert [row["settlement_index"] for row in result.document["trades"]] == [0, 1, 2]
     rq.assert_exact(result.document, "fifo_no_fees")
     rq.assert_q_schedule(result.document, "fifo_no_fees")
 
@@ -284,8 +223,9 @@ def test_nondyadic_unamended_pnl_is_the_exact_settlement_operand(
 
 
 @pytest.mark.parametrize("route", ["array", "sink"])
-def test_terminal_quote_basis_uses_pre_capital_report_operand_not_raw_n(tmp_path, monkeypatch, route):
-    """ANSWER:200-201,239,248: distinct terminal_quote formula and retimed Q2."""
+def test_terminal_quote_retimes_the_last_point_and_adds_it_up_like_the_others(
+        tmp_path, monkeypatch, route):
+    """The quote sets the time and the basis. The term is the open profit, not the net."""
     result = rq.invoke(tmp_path, monkeypatch, "quote", route=route)
     rq.successful(result)
     assert len(result.document["trades"]) == 2
@@ -307,6 +247,7 @@ def test_terminal_quote_basis_uses_pre_capital_report_operand_not_raw_n(tmp_path
     assert q["equity_basis"] == point["equity_basis"]
     rq.same(q["net_profit_sum"], point["net_profit_sum"])
     rq.same(q["equity_term"], point["equity_term"])
+    rq.same(q["open_fee_sum"], point["open_fee_sum"])
 
 
 @pytest.mark.parametrize("route", ["array", "sink"])
@@ -362,7 +303,9 @@ def test_array_and_sink_json_pass_through_every_rq_member_from_the_real_run(tmp_
     assert len(rs) == 3 and len(qs) == 8
     for trade, row in zip(sink.document["trades"], rs):
         assert trade["n"] == row["n"] and trade["settlement_index"] == row["settlement_index"]
-        assert trade["recut"] == {key: row[key] for key in rq.MARKER_FIELDS}
+        # expectation corrected: a marker -> none, because every cut that the account books is a
+        # row of its own (docs/pages/report-replay-rq.md, R2).
+        assert trade["recut"] is None and all(row[key] is None for key in rq.MARKER_FIELDS)
     for point, row in zip(sink.document["equity_curve"], qs):
         assert {key: point[key] for key in rq.POINT_FIELDS} == {
             key: row[key] for key in rq.POINT_FIELDS}
@@ -376,16 +319,9 @@ def test_exact_replay_keeps_signed_totals_when_report_order_changes_a_running_su
     observation = rq.successful(result)
     assert observation["physical"] == [3] and observation["groups"] == 1
     rows = result.document["trades"]
-    assert [row["settlement_index"] for row in rows] == [2, 0, 1]
-    expected = rq.sources("cancellation")
-    for row in rows:
-        marker = row["recut"]
-        source = expected[row["settlement_index"]]
-        assert marker["parent_id"] == str(observation["parents"][0])
-        assert marker["recut_fields"] == []
-        assert marker["whole_exit_fee"] is None and marker["transaction_fee"] is None
-        for field in rq.PRIMARY_FLOATS:
-            rq.same(row[field], source[field])
+    # expectation corrected: [2, 0, 1] with a marker -> [0, 1, 2] without one, because every cut
+    # that the account books is a row of its own (docs/pages/report-replay-rq.md, R2).
+    assert [row["settlement_index"] for row in rows] == [0, 1, 2]
     rq.assert_exact(result.document, "cancellation", capital=float(1 << 60))
     rq.assert_q_schedule(result.document, "cancellation")
     presented = 0.0
@@ -399,13 +335,23 @@ def test_exact_replay_keeps_signed_totals_when_report_order_changes_a_running_su
 def test_sink_join_preserves_absent_rq_values_after_a_real_native_capture(
         tmp_path, monkeypatch, tag, field, label, bad):
     """ANSWER JT/JQ finite validation:184-185. Fault only after real decoding."""
-    healthy = rq.invoke(tmp_path / "healthy", monkeypatch, route="sink")
-    rq.successful(healthy)
     original_next = pf_sink.ReplaySinkReader.__next__
     injected = []
 
-    def corrupted_next(reader):
+    def older_next(reader):
+        # The R rows as a file of 1.16.0 has them: only such a file fills R3 to R15.
         record = original_next(reader)
+        if record.tag == "R":
+            number = record.values[0]
+            return record._replace(values=(number, *rq.divided("fifo")[number - 1]))
+        return record
+
+    monkeypatch.setattr(pf_sink.ReplaySinkReader, "__next__", older_next)
+    healthy = rq.invoke(tmp_path / "healthy", monkeypatch, route="sink")
+    rq.successful(healthy)
+
+    def corrupted_next(reader):
+        record = older_next(reader)
         if record.tag == tag:
             values = list(record.values)
             values[record.fields.index(field)] = bad
@@ -445,6 +391,8 @@ def test_array_validation_preserves_absent_rq_members_after_real_engine_assembly
         key = "trades" if tag == "R" else "equity_curve"
         rows = [copy.deepcopy(row) for row in document[key]]
         assert rows, "native array capture is empty"
+        if tag == "R":  # a marker as 1.16.0 gave it: only that version fills one
+            rows[0]["recut"] = dict(zip(rq.MARKER_FIELDS, rq.divided("fifo")[0][1:]))
         target = rows[0]["recut"] if tag == "R" else rows[0]
         assert type(target) is dict, "required replay marker is missing"
         assert field in target, "required replay member is missing"

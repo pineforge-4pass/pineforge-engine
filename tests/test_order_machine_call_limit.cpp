@@ -21,7 +21,7 @@ using Machine = pine::orders::Desk;
 struct Desk final : Host {
     Market market{1, 1};
     Account account;
-    Machine machine{market, order_words::lot_rank, &account};
+    Machine machine{market, &account};
     Run run{machine, {}, *this};
     std::vector<Fill> fills;
     Ticket first, second;
@@ -103,14 +103,13 @@ void short_gap_any() {
 void call_at_most_held() {
     // Supply the raw shortfall from a host account and check the issued amount.
     struct Funds final : Money {
-        Allowed asked(const Asked& call) override { return {call.units}; }
         Due booked(const Booked&, Steps waiting) override { return {waiting}; }
         Due look(double, Steps) override {
             // At 270 the shortage is 3600, or 26 whole steps at half margin.
             return {4 * 26, std::numeric_limits<double>::infinity(), true};
         }
     } funds;
-    Machine m({1, 1}, order_words::lot_rank, &funds);
+    Machine m({1, 1}, &funds);
     m.jump(240);
     m.start();
     m.order({"held", "held"}, Side::Sell, 80);
@@ -138,11 +137,10 @@ void count_before_issue() {
 // and has not asked for separate exits on the individual lots.
 void amount_only() {
     struct Funds final : Money {
-        Allowed asked(const Asked& call) override { return {call.units}; }
         Due booked(const Booked&, Steps waiting) override { return {waiting}; }
         Due look(double, Steps) override { return {2}; }
     } funds;
-    Machine m({1, 1}, order_words::lot_rank, &funds);
+    Machine m({1, 1}, &funds);
     m.jump(100);
     m.start();
     m.order({"first", "first"}, Side::Buy, 1);
@@ -162,7 +160,7 @@ void amount_only() {
 void issue_after_recovery() {
     for (const bool fifo : {true, false}) {
         Account account({1, 1}, {900, 1, 0.5, 0.5, Terms::Percent, 0, fifo});
-        Machine m({1, 1}, order_words::lot_rank, &account);
+        Machine m({1, 1}, &account);
         m.jump(100);
         m.start();
         m.order({"a", "a"}, Side::Buy, 10);
@@ -203,7 +201,7 @@ void growth_before_collection() {
     for (bool fifo : {true, false}) {
         Market grid{1, 1};
         Account account(grid, {300, 1, 0.5, 0.5, Terms::Percent, 0, fifo});
-        Machine m(grid, order_words::lot_rank, &account);
+        Machine m(grid, &account);
         m.jump(100);
         m.start();
         m.order({"first", "first"}, Side::Buy, 5);
@@ -236,7 +234,7 @@ void growth_before_collection() {
 
 void every_lot_by_id_order() {
     Account account({1, 1}, {450, 1, 0.5, 0.5, Terms::Percent, 0, false});
-    Machine m({1, 1}, order_words::lot_rank, &account);
+    Machine m({1, 1}, &account);
     m.jump(100);
     m.start();
     m.order({"C", "C"}, Side::Buy, 5);
@@ -265,7 +263,7 @@ void every_lot_by_id_order() {
 
 void partial_call_after_growth() {
     Account account({1, 1}, {300, 1, 0.5, 0.5, Terms::Percent, 0, false});
-    Machine m({1, 1}, order_words::lot_rank, &account);
+    Machine m({1, 1}, &account);
     m.jump(100);
     m.start();
     m.order({"C", "C"}, Side::Buy, 5);

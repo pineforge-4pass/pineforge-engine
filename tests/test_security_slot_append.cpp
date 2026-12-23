@@ -25,12 +25,14 @@ struct Host final : source::PineStrategyHost {
     void evaluate_security(int id, const Bar& bar, bool) override {
         if (bar.timestamp != 80 * minute || saw_first_delivery) return;
         saw_first_delivery = true;
-        // Kept; no TradingView reading (probe row :1)
-        assert(bar.close == 190 && bar.volume == 3);
+        // expectation corrected: close 190, volume 3 and 3 inputs -> 195, 4 and 4, because
+        // the first delivery already is the period to its end (docs/order-machine.md:
+        // "Lookahead on gives its final value throughout").
+        assert(bar.close == 195 && bar.volume == 4);
         assert(current_request_delivery(id).requested_slot == 1);
         // General path: count inputs in the requested bucket, even before its first delivery.
-        // 01:20, 01:25 and 01:30 all contribute, so the slot holds 3 inputs.
-        assert(security_eval_states_.front().current_sub_bar_count == 3);
+        // 01:20, 01:25, 01:30 and 01:35 all contribute, so the slot holds 4 inputs.
+        assert(security_eval_states_.front().current_sub_bar_count == 4);
         assert(security_series_slot_is_new(id));
     }
 
@@ -39,8 +41,8 @@ struct Host final : source::PineStrategyHost {
 }  // namespace
 
 int main() {
-    // The 01:20 native row is missing. The 01:15 chart bar already fed
-    // 01:20 and 01:25 before 01:30 selects this bucket for the first time.
+    // The 01:20 native row is missing. The 01:15 chart bar holds 01:20 and
+    // 01:25, but 01:30 is the first one that opens in this bucket.
     Host host;
     const Bar chart[] = {flat(60), flat(75), flat(90), flat(105)};
     const Bar native[] = {flat(60), flat(100)};

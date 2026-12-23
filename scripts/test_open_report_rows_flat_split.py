@@ -218,11 +218,13 @@ class OpenReportSlicesCover(unittest.TestCase):
         self.assertIn('pyramid_entries_.swap(prefix_);', code)
         self.assertEqual(code.count('for (int i = 0; i < lots; ++i)'), 2)
         self.assertIn('check_row(report.trades[i], expected);', code)
+        # expectation corrected: 0 -> the sum of the rows, because this program asks for the
+        # rows of what is still held, and they count as closed (report_open_position_at_end
+        # in include/pineforge/native_run_spec.hpp). Version 1.16.0 looks for the same lines.
         self.assertIn(
-            'expected_net -= summary.reference_row(static_cast<std::size_t>(i)).entry_commission;',
+            'expected_net += summary.reference_row(static_cast<std::size_t>(i)).pnl;',
             code)
-        # Rule 25: a terminal mark contributes to the row summary, not closed profit.
-        self.assertIn('CHECK(same_bits(envelope.report.net_profit, 0.0));', code)
+        self.assertIn('CHECK(same_bits(envelope.report.net_profit, expected_net));', code)
         self.assertIn('CHECK(same_bits(envelope.report.metrics.all.net_profit, expected_net));', code)
         self.assertIn('CHECK(peak.bytes <= kPeakReportBytes);', code)
         self.assertIn('constexpr std::size_t kPeakReportBytes = 256u * 1024u;', code)

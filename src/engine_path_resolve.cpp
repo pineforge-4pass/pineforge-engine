@@ -29,10 +29,6 @@ bool bar_path_uses_high_first(const Bar& bar) {
 
 // Return earliest path position (segment index + [0..1] interpolation) where
 // price level is crossed on OHLC path. Returns false if never crossed.
-bool first_touch_position(const Bar& bar, double level, double* out_pos) {
-    return first_touch_position(bar, bar_path_uses_high_first(bar), level, out_pos);
-}
-
 bool first_touch_position(const Bar& bar, bool high_first, double level,
                           double* out_pos) {
     if (std::isnan(level) || out_pos == nullptr) return false;

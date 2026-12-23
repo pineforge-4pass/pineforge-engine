@@ -251,8 +251,7 @@ void the_source_layer_writes_no_clock() {
     for (const char* file : {"pine_strategy_host.cpp", "pine_adapter.cpp",
                              "pine_scheduler_native.cpp", "pine_scheduler.cpp",
                              "pine_security_eval.cpp", "pine_aux_security.cpp",
-                             "pine_state_hash.cpp", "pine_strategy_commands.cpp",
-                             "market_admission.cpp"}) {
+                             "pine_state_hash.cpp", "pine_strategy_commands.cpp"}) {
         const std::string text = read_file(dir + "/" + file);
         CHECK(!text.empty());
         std::size_t at = 0;

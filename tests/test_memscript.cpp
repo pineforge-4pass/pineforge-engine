@@ -574,7 +574,11 @@ void dense_workspace() {
                 solver_scope.resident_bytes() == 0, site);
         return solver_scope.peak_charged_bytes();
     };
-    check("power charge", [](const auto& m) { (void)m.pow(2); });
+    const auto power = [&](int n) {
+        return check("power charge", [n](const auto& m) { (void)m.pow(n); });
+    };
+    // A square of the matrix waits on disk, so a high power needs no more room than a low one.
+    require(power(1 << 20) == power(2), "the work space of a power grows with the power");
     check("inverse charge", [](const auto& m) { (void)m.inv(); });
     check("pseudoinverse charge", [](const auto& m) { (void)m.pinv(); });
     check("rank charge", [](const auto& m) { (void)m.rank(); });

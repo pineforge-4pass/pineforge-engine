@@ -1,5 +1,6 @@
 #include "../src/source/order_link_run.hpp"
 #include "../src/source/pine_value_admit_doors.hpp"
+#include "planted_lots.hpp"
 
 #include <orders/closes.hpp>
 #include <orders/sizes.hpp>
@@ -25,9 +26,8 @@ struct OrderLinkTest {
     static auto& account(OrderLink& link) { return link.run_->account; }
     static double size(OrderLink& link, order_machine::Side side, double qty, const char* function) {
         const auto& run = *link.run_;
-        const auto margin = side == order_machine::Side::Buy ? run.terms.long_margin : run.terms.short_margin;
         return pine::orders::order_size(run.settings, run.moment(), side, {}, qty, function,
-                                        &run.machine.price_steps(), margin).units;
+                                        &run.machine.price_steps()).units;
     }
     static double sell_size(OrderLink& link, double qty) {
         return size(link, order_machine::Side::Sell, qty, "strategy.order");
@@ -42,10 +42,6 @@ struct OrderLinkTest {
     }
     static auto margin_calls(const OrderLink& link) {
         return link.run_->machine.state().margin_calls;
-    }
-    static auto save(const OrderLink& link) { return link.snapshot(); }
-    static void restore(OrderLink& link, OrderLink::Snapshot saved) {
-        link.restore(std::move(saved));
     }
 };
 } // namespace pineforge::source
@@ -107,6 +103,7 @@ struct Strategy final : source::PineStrategyHost {
     SymInfo& symbol() { return syminfo_; }
     void step(double units) { qty_step_ = units; }
     using PineStrategyHost::signed_position_size;
+    using PineStrategyHost::open_entry_fees_paid;
 
     void sum_host_lots() {
         position_qty_ = 0;
@@ -118,7 +115,6 @@ struct Strategy final : source::PineStrategyHost {
         initial_capital_ = config_.initial_capital;
         commission_type_ = static_cast<CommissionType>(config_.commission_type);
         commission_value_ = config_.commission_value;
-        slippage_ = config_.slippage;
         reset_run_state();
         link.begin();
     }
@@ -134,8 +130,8 @@ struct Strategy final : source::PineStrategyHost {
     }
 
     void outside(const execution::Action& action, std::uint64_t opening) {
-        const auto result = settle_native_execution_at(
-            action, {41, "same", {}, opening}, {86'640'000, 4, {}, 1.0});
+        const auto result = planted::settle(
+            *this, action, {41, "same", {}, opening}, {86'640'000, 4, {}, 1.0});
         check("host settlement applied", true, result.status == execution::Status::Applied);
     }
 
@@ -145,6 +141,12 @@ struct Strategy final : source::PineStrategyHost {
         row.qty = 1;
         row.pnl = result;
         record_close_trade(row);
+    }
+
+    // Puts the host's own fee and its sum of the open ones wrong. The account keeps its own.
+    void misstate_fees() {
+        commission_value_ = 77;
+        open_entry_fee_total_ = 1'000;
     }
 };
 
@@ -240,18 +242,17 @@ void resting_orders(int d) {
 void close_call_keys(int d) {
     namespace om = pineforge::order_machine;
     const pine::orders::Settings settings{1, 1, 1};
-    const pine::orders::Moment now{40, 10'000, 1, true};
     const auto verify = [&](const pine::orders::CloseCall& call, const char* generated, int steps) {
-        const auto event = pine::orders::close_event(call, now.bar_closing);
+        const auto event = pine::orders::close_event(call);
         check("generated key", generated, event.key);
         check("generated opening ID", generated, event.lot_id);
 
-        pine::orders::Desk machine({1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; });
+        pine::orders::Desk machine({1, 1});
         machine.start();
         machine.order({"H", "H"}, d > 0 ? om::Side::Buy : om::Side::Sell, 4);
         if (!check("NOT COMPARED: opening fills", 1u, machine.point(40).size())) return;
         machine.start();
-        pine::orders::close(machine, settings, now, call);
+        pine::orders::close(machine, settings, call);
         if (!check("NOT COMPARED: working closes", 1u, machine.orders().size())) return;
         const auto& order = machine.orders().front();
         check("direct key", generated, order.terms.key);
@@ -697,6 +698,26 @@ void change_group_after_market(int kind) {
     s.link.end();
 }
 
+// A name without a kind makes no group ("joins no group", orders/call.hpp). When one
+// of two such bids fills, the other neither goes nor loses units.
+void share_group_name_without_a_kind(int) {
+    Strategy s;
+    s.step(1);
+    s.begin();
+    s.play(flat(0, 100), [&](const Piece&, bool) {
+        s.link.order("near", true, 90, none, 1, {}, "pair", 0);
+        s.link.order("far", true, 80, none, 3, {}, "pair", 0);
+        check("NOT COMPARED: two bids", 2u, source::OrderLinkTest::orders(s.link).size());
+    });
+    s.play(bar(1, 100, 100, 85, 85), [&](const Piece&, bool) {
+        check("the near bid has filled", 1, s.signed_position_size());
+        const auto& orders = source::OrderLinkTest::orders(s.link);
+        if (check("the far bid still waits", 1u, orders.size()))
+            check("all its units", 3, orders.front().steps);
+    });
+    s.link.end();
+}
+
 void change_size_with_room(int) {
     Strategy s;
     s.step(1);
@@ -862,6 +883,37 @@ void pending_after_spent_trail(int d) {
     check("spent trail left in pending list", 0, s.link.pending_orders({}));
     s.link.close_bar(100 + 7*d, [](const Piece&, bool) {});
     s.link.end();
+}
+
+// The rule is recorded on TradingView; the prices here are our own. The calculation after
+// the opening makes an exit whose trail has already begun at this very price. Without a
+// distance its stop is that price, so it trades there at once and waits for no better one.
+void trail_begun_at_the_fill(int d) {
+    Strategy s;
+    s.declaration().calc_on_order_fills = true;
+    s.begin();
+    s.play(flat(0, 100), [&](const Piece&, bool) { s.enter("A", d, 1); });
+    int calls = 0;
+    // The better extreme comes first: 104 for the long lot, 96 for the short one.
+    s.play(d > 0 ? bar(1, 100, 104, 94, 101) : bar(1, 100, 106, 96, 99),
+           [&](const Piece& so_far, bool) {
+        if (++calls > 1) {
+            check("units behind the opening", 0, s.signed_position_size());
+            return;
+        }
+        check("price of the opening's calculation", 100, so_far.close);
+        check("units at the opening", d, s.signed_position_size());
+        auto exit = whole_exit("X", "A");
+        exit.trail_price = 100 - 2 * d;
+        exit.trail_offset = 0;
+        s.link.exit(exit);
+    });
+    s.link.end();
+    if (!check("closed trades", 1u, s.closed_trade_count())) return;
+    const auto trade = s.closed_trade(0);
+    check("entry price", 100, trade.entry_price);
+    check("exit price", 100, trade.exit_price);
+    check("exit bar", 1, trade.exit_bar_index);
 }
 
 void working_exit_hash(int) {
@@ -1368,8 +1420,9 @@ void close_at_deficit(int) {
 
 using By = pine::orders::Function;
 
-// docs/order-machine.md: "A refusal for funds alone keeps the old order if function,
-// kind, group and group name match." An entry left without units removes the old order.
+// docs/order-machine.md: "A refusal for funds alone or by a limit (rule 22) keeps the old
+// order if function, kind, group and group name match." An entry left without units removes
+// the old order.
 // Recorded on TradingView for plain limits with margin 100: every older order waited on.
 // The price is 4 and one unit waits one point away; it needs 4 of the 8. A loss of 16
 // then leaves 8 - 16 = -8, and the same id asks for two units two points away.
@@ -1425,9 +1478,90 @@ void reduction_at_deficit(int d, double margin, double traded) {
     s.link.end();
 }
 
+// The next three: 8 - 16 = -8 over four units would be a highest price of -2, and a highest price
+// below zero is none (recorded on TradingView). Here the calculation stands at -4, where four
+// units cost -16. The older order under the same id has two units and is called before the loss.
+void recall_below_zero(int d) {
+    for (const double level : {0.25, 0.0, -0.25}) {
+        for (const bool stop : {false, true}) {
+            Strategy s;
+            auto& config = s.declaration();
+            config.initial_capital = 8;
+            config.margin_long = config.margin_short = 100;
+            s.begin();
+            s.play(flat(0, -4), [&](const Piece&, bool) {
+                const auto call = [&](double units) {
+                    s.enter("A", d, units, stop ? none : level, stop ? level : none);
+                };
+                call(2);
+                source::OrderLinkTest::account(s.link).restore({{}, 0, 16});
+                call(4);
+            });
+            const auto& waiting = source::OrderLinkTest::orders(s.link);
+            if (check("orders waiting", 1u, waiting.size()))
+                check("units waiting", 4, waiting.front().steps * 0.5);
+            s.link.end();
+        }
+    }
+}
+
+// Called at -4, the order trades at the next open, wherever that is. At -6 its four units cost
+// -24, which the account has. At -1 and at 4 they cost more, and the margin call sells them there.
+void open_after_a_call_below_zero(int d) {
+    for (const double open : {-6.0, -1.0, 4.0}) {
+        Strategy s;
+        auto& config = s.declaration();
+        config.initial_capital = 8;
+        config.margin_long = config.margin_short = 100;
+        s.begin();
+        source::OrderLinkTest::account(s.link).restore({{}, 0, 16});
+        s.play(flat(0, -4), [&](const Piece&, bool) { s.enter("A", d, 4); });
+        s.play(flat(1, open));
+        const bool kept = open < -4;
+        check("units held", kept ? 4 * d : 0, s.signed_position_size());
+        if (check("trades closed", kept ? 0u : 1u, s.closed_trade_count()) && !kept) {
+            const auto trade = s.closed_trade(0);
+            check("units traded", 4, trade.qty);
+            check("opening price", open, trade.entry_price);
+            check("closed by", "Margin call", trade.exit_comment);
+        }
+        s.link.end();
+    }
+}
+
+// A margin call found at a close at -4 trades its own size at the next open, at 4. Eight units
+// stand under 8 - 30 = -22, and each order costs 2. Two cut at the close leave -26 against the
+// -24 of six units. The 2 that are missing are half a unit, so the call is for two. Behind it
+// the account lacks money again, and a second call takes the other four.
+void margin_call_below_zero(int d) {
+    Strategy s;
+    auto& config = s.declaration();
+    config.initial_capital = 8;
+    config.margin_long = config.margin_short = 100;
+    config.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+    config.commission_value = 2;
+    s.begin();
+    source::OrderLinkTest::account(s.link).restore({{}, 0, 30});
+    s.play(flat(0, -4), [&](const Piece&, bool) { s.enter("held", d, 8); });
+    s.play(flat(1, -4), [&](const Piece&, bool) { s.link.close("held", "cut", 2, none, true, 1); });
+    if (!check("NOT COMPARED: units held", 6 * d, s.signed_position_size())
+        || !check("NOT COMPARED: calls at the close", 1u, source::OrderLinkTest::margin_calls(s.link)))
+        return;
+    s.play(flat(2, 4));
+    s.link.end();
+    check("calls made", 2u, source::OrderLinkTest::margin_calls(s.link));
+    check("nothing left", 0, s.signed_position_size());
+    if (!check("NOT COMPARED: the cut and two calls", 3u, s.closed_trade_count())) return;
+    for (int i : {1, 2}) {
+        const auto trade = s.closed_trade(i);
+        check("units of the call", i == 1 ? 2 : 4, trade.qty);
+        check("price of the call", 4, trade.exit_price);
+        check("margin trade", "Margin call", trade.exit_comment);
+    }
+}
+
 // docs/order-machine.md refuses an order whose cost exceeds the equity. Three units at -4 cost
-// -12, six cost -24, and neither exceeds the equity of 8 - 16 = -8. Derived from that rule: no
-// price below zero is recorded with an account below zero.
+// -12, six cost -24, and neither exceeds the equity of 8 - 16 = -8. Derived from that rule.
 void negative_price_at_deficit(int d) {
     Strategy s;
     auto& config = s.declaration();
@@ -1501,11 +1635,13 @@ void percent_ceiling_on_default_only(int d) {
 void unit_sizes(int d) {
     pine::orders::Settings settings{0.5, 0.25, 1};
     settings.declare_size(pine::orders::SizeKind::Units, 2.5);
-    const pine::orders::Moment moment{40, 10'000, 1, true};
     const auto direction = d > 0 ? order_machine::Side::Buy : order_machine::Side::Sell;
+    const auto units = [&](double qty) {
+        return pine::orders::order_size(settings, {40, 10'000}, direction, {}, qty, "strategy.entry").units;
+    };
     // Cut the decimal request to whole steps.
-    check("explicit units", 1.0, pine::orders::own_units(settings, moment, direction, {}, 1.25));
-    check("declared units", settings.size, pine::orders::own_units(settings, moment, direction, {}, none));
+    check("explicit units", 1.0, units(1.25));
+    check("declared units", settings.size, units(none));
 }
 
 void position_room_in_steps(int d) {
@@ -1534,6 +1670,39 @@ void position_room_in_steps(int d) {
     // Booked units are multiples of 0.00000001, even for three tenths.
     add(1.2, 0.9, 3.0);
     add(0.8999999999999999, 0.6, 2.7);
+}
+
+// Recorded on TradingView: an entry takes a position to 1,000,000,000,000 units at most, also
+// when the script sets a larger limit. A plain order goes past that, and the units that a turn
+// closes don't count.
+void largest_position(int d) {
+    constexpr double most = 1'000'000'000'000, part = 800'000'000'000;
+    struct Row { const char* name; double limit, first, second, held; bool plain; };
+    for (const auto& row : {
+             Row{"the second entry is cut", none, part, part, most, false},
+             Row{"a larger limit lifts nothing", 2 * most, part, part, most, false},
+             Row{"plain orders", none, part, part, 2 * part, true},
+             Row{"a turn", none, -part, most, most, false}}) {
+        Strategy s;
+        auto& config = s.declaration();
+        config.pyramiding = 2;
+        config.margin_long = config.margin_short = 0;
+        s.begin();
+        if (!std::isnan(row.limit)) s.link.most_units(row.limit);
+        const auto send = [&](const char* id, double units) {
+            const bool buy = (units > 0) == (d > 0);
+            if (row.plain) s.link.order(id, buy, none, none, std::abs(units), {}, {}, 0);
+            else s.link.entry(id, buy, none, none, std::abs(units), {}, {}, 0);
+        };
+        s.play(flat(0, 100), [&](const Piece&, bool) { send("first", row.first); });
+        s.play(flat(1, 100), [&](const Piece&, bool) {
+            check("first holding", d * row.first, s.signed_position_size());
+            send("second", row.second);
+        });
+        s.play(flat(2, 100));
+        check(row.name, d * row.held, s.signed_position_size());
+        s.link.end();
+    }
 }
 
 void replace_plain_order(int d) {
@@ -1889,6 +2058,8 @@ void refused_plain_recall(int) {
             check("earlier place", plain.place, pending.front().place);
             check("earlier units", plain.steps, pending.front().steps);
         }
+        s.link.order("plain", true, 45, none, 0, {}, {}, 0);
+        check("a plain order for 0 units takes it away", 0u, pending.size()); // recorded 2026-12-23
     });
     s.link.end();
 }
@@ -1916,6 +2087,72 @@ void refused_plain_of_another_kind(int d) {
         s.play(bar(2, 50, 65, 35, 50));
         check("flat", 0, s.signed_position_size());
         check("only the first order traded", 1u, s.closed_trade_count());
+        s.link.end();
+    }
+}
+
+// Recorded on TradingView (2026-12-23). The day's limit is reached inside the bar, and at its
+// close the other side is still held. The refused entry leaves the older one alone: its place, its
+// price and its units. So does one for 0 units. With its own side held, even above the largest
+// position, or nothing held it takes the older one away, and so does a call with another kind of
+// price, another group or another function, whatever is held.
+void refused_entry_recall(int d) {
+    const double old = 50 + d * 10, nearer = 50 + d * 5, limit = 50 - d * 5;
+    struct Row {
+        const char* again; int held; double limit, stop; const char* group; bool plain, stays;
+        double units = 1, most = 0; // of the second call, and the largest position if there is one
+    };
+    for (const auto& row : {Row{"another stop", -2 * d, none, nearer, "", false, true},
+                            Row{"another stop for 0 units", -2 * d, none, nearer, "", false, true, 0},
+                            Row{"another stop, too much held", 3 * d, none, nearer, "", false, false, 1, 1},
+                            Row{"another stop, its own side held", 2 * d, none, nearer, "", false, false},
+                            Row{"another stop, nothing held", 0, none, nearer, "", false, false},
+                            Row{"a limit", -2 * d, limit, none, "", false, false},
+                            Row{"a limit, its own side held", 2 * d, limit, none, "", false, false},
+                            Row{"a limit, nothing held", 0, limit, none, "", false, false},
+                            Row{"another group", -2 * d, none, nearer, "new", false, false},
+                            Row{"a plain order", -2 * d, none, nearer, "", true, false}}) {
+        const std::string what = row.again;
+        const int way = row.held * d > 0 ? d : -d;
+        Strategy s;
+        s.declaration().pyramiding = 3;
+        s.begin();
+        s.play(flat(0, 50), [&](const Piece&, bool) {
+            s.link.most_fills_per_day(row.held ? 3 : 2);
+            if (row.held) s.enter("held", way, way * row.held);
+        });
+        s.play(flat(1, 50), [&](const Piece&, bool) {
+            s.enter("stop", d, 1, none, old);
+            s.enter("dip", way, 1, 50 - way * 3);
+            auto out = whole_exit("out", "dip");
+            out.limit = 50 - way;
+            s.link.exit(out);
+        });
+        // The dip trades on the way to the farther extreme and its exit on the way back: the day's
+        // last order. The limit's own close trades behind this calculation.
+        s.play(way > 0 ? bar(2, 50, 51, 46, 50) : bar(2, 50, 54, 49, 50), [&](const Piece&, bool) {
+            const auto place = [&]() -> std::uint64_t {
+                for (const auto& order : source::OrderLinkTest::orders(s.link))
+                    if (order.terms.key == "stop") return order.place;
+                return 0;
+            };
+            const auto older = place();
+            if (!check("NOT COMPARED: limit reached", true, source::OrderLinkTest::risk(s.link).refuses())
+                || !check("NOT COMPARED: still held", row.held, s.signed_position_size())
+                || !check("NOT COMPARED: older stop", true, older > 0)) return;
+            if (row.most > 0) s.link.most_units(row.most);
+            if (row.plain) s.link.order("stop", d > 0, row.limit, row.stop, row.units, {}, row.group, 1);
+            else s.link.entry("stop", d > 0, row.limit, row.stop, row.units, {}, row.group, 1);
+            check((what + ": the older stop's place").c_str(), row.stays ? older : 0, place());
+        });
+        check("NOT COMPARED: closed by the limit", 0, s.signed_position_size());
+        // The next bar goes through every price. The older stop has one unit of its own and two
+        // that were to end the other side.
+        s.play(bar(3, 50, 65, 35, 50));
+        check((what + ": units").c_str(), row.stays ? 3 * d : 0, s.signed_position_size());
+        const auto lots = s.native_open_lots(50);
+        if (row.stays && check("NOT COMPARED: one lot", 1u, lots.size()))
+            check((what + ": price").c_str(), old, lots[0].entry_price);
         s.link.end();
     }
 }
@@ -2275,7 +2512,7 @@ void loss_close_stops_calls(int) {
     check("room before the loss fill", false, risk.refuses());
 
     s.play(bar(2, 97, 99, 95, 98), [&](const Piece&, bool) {
-        check("no room after the loss fill", 0, risk.call_steps());
+        check("no room after the loss fill", 0, risk.left_to_call(false));
         s.enter("late", 1, 1);
     });
     if (!check("NOT COMPARED: cut and loss close", 2u, s.closed_trade_count())) return;
@@ -2536,25 +2773,6 @@ void booked_trade(int d) {
           error([&] { s.link.end(); }));
 }
 
-void booked_after_restore(int d) {
-    auto saved = [&] {
-        Strategy first;
-        first.begin();
-        first.play(flat(0, 41), [&](const Piece&, bool) { first.enter("known", d, 1); });
-        first.play(flat(1, 41), [&](const Piece&, bool) { first.link.close_all(); });
-        first.play(flat(2, 41));
-        first.book(-2'000);
-        return source::OrderLinkTest::save(first.link);
-    }();
-    // The first host and its account are gone. The next loss belongs to this one.
-    Strategy s;
-    s.begin();
-    source::OrderLinkTest::restore(s.link, std::move(saved));
-    s.book(-1'000);
-    check("money left after both", 7'000, source::OrderLinkTest::account(s.link).equity(41));
-    check("both rows known", "no error", error([&] { s.link.end(); }));
-}
-
 void booked_beside_lot(int d) {
     Strategy s;
     s.declaration().commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
@@ -2573,6 +2791,33 @@ void booked_beside_lot(int d) {
     check("total after the lot", -420, s.closed_trade(1).cumulative_pnl);
     check("equity of the trade list", 9'580, s.live_current_equity());
     check("equity of the account", 9'580, source::OrderLinkTest::account(s.link).equity(better));
+    check("all rows known", "no error", error([&] { s.link.end(); }));
+}
+
+void fees_from_the_account(int d) {
+    Strategy s;
+    s.declaration().commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+    s.declaration().commission_value = 10;
+    s.begin();
+    s.misstate_fees();
+    s.play(flat(0, 100), [&](const Piece&, bool) { s.enter("held", d, 10); });
+    s.play(flat(1, 100), [&](const Piece&, bool) {
+        const auto lots = s.native_open_lots(100);
+        if (check("open lot", 1u, lots.size())) check("fee of the opening", 10, lots[0].entry_commission);
+        check("paid for what is open", 10, s.open_entry_fees_paid());
+        s.link.close("held", "cut", 4, none, false, 1);
+    });
+    s.play(flat(2, 100), [&](const Piece&, bool) { s.link.close_all(); });
+    s.play(flat(3, 100));
+    if (!check("a cut and the rest", 2u, s.closed_trade_count())) return;
+    // Nothing is won. The cut pays 4 of the 10 for the opening and its own 10, so 6 stay open.
+    check("result of the cut", -14, s.closed_trade(0).pnl);
+    check("total behind the cut", -20, s.closed_trade(0).cumulative_pnl);
+    // The rest pays those 6 and its own 10.
+    check("result of the rest", -16, s.closed_trade(1).pnl);
+    check("total behind the rest", -30, s.closed_trade(1).cumulative_pnl);
+    check("equity of the trade list", 9'970, s.live_current_equity());
+    check("equity of the account", 9'970, source::OrderLinkTest::account(s.link).equity(100));
     check("all rows known", "no error", error([&] { s.link.end(); }));
 }
 
@@ -2651,8 +2896,8 @@ void sizing_uses_working_tick(int direction) {
     const auto side = direction > 0 ? om::Side::Buy : om::Side::Sell;
     const om::Price stop{om::Price::Stop, (16 + direction * 0.25) * tick};
     const pine::orders::Settings settings{1, tick, 1};
-    const pine::orders::Moment now{16 * tick, 1, 1, true};
-    pine::orders::Desk machine({1, tick}, [](const auto&, auto, auto) { return std::size_t{0}; });
+    const pine::orders::Moment now{16 * tick, 1};
+    pine::orders::Desk machine({1, tick});
     machine.start();
     machine.order({"stop", "stop"}, side, 1, stop);
     if (!check("NOT COMPARED: working stop count", 1u, machine.orders().size())) return;
@@ -2667,16 +2912,16 @@ void exact_quotient_sizes() {
     run("a supplied grid without a declared price step", [](int) {
         pine::orders::Settings settings{1, 1, 1};
         settings.declare_size(SizeKind::Cash, 100);
-        pine::orders::Desk desk({1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; });
+        pine::orders::Desk desk({1, 1});
         const order_machine::Price stop{order_machine::Price::Stop, 10.005};
         check("units inside the tick allowance", 10,
-              pine::orders::own_units(settings, {10, 100, 1, true}, order_machine::Side::Buy,
-                                      stop, none, &desk.price_steps()));
+              pine::orders::order_size(settings, {10, 100}, order_machine::Side::Buy, stop, none,
+                                       "strategy.entry", &desk.price_steps()).units);
     }, 1);
     run("sizing with a tick and no declared scale", [](int) {
         constexpr double tick = 0x1p-30;
         const pine::orders::Settings settings{1, tick, 1};
-        const pine::orders::Moment moment{1000 * tick, 1, 1, true};
+        const pine::orders::Moment moment{1000 * tick, 1};
         const auto stop_price = [&](double level) {
             return pine::orders::size_price(settings, moment, order_machine::Side::Buy,
                                            {order_machine::Price::Stop, level});
@@ -2713,21 +2958,21 @@ void exact_quotient_sizes() {
         run(e.name, [&](int) {
             pine::orders::Settings settings{0.01, e.tick, 1};
             settings.declare_size(e.kind, e.size);
-            const pine::orders::Moment moment{e.price, e.equity, 1, true};
             check("own units", e.expected,
-                  pine::orders::own_units(settings, moment, order_machine::Side::Buy, {}, none));
+                  pine::orders::order_size(settings, {e.price, e.equity}, order_machine::Side::Buy, {},
+                                           none, "strategy.entry").units);
         }, 1);
     }
     run("exact quotient with a percent fee", [](int) {
         pine::orders::Settings settings{0.01, 0.00001, 1};
         settings.declare_size(SizeKind::PercentOfEquity, 100, order_machine::Terms::Percent, 0.0375);
-        const pine::orders::Moment moment{1.23402, 61724.13788, 1, true};
         // 123402 * 0.00001 * 1.000375 is 1.2344827575000001 in binary64.
         // The unit rounds to ten digits: 61724.13788 / 1.234482758 =
         // 49999.999983798887, or 4,999,999 steps. The raw unit would
         // give 50000.000004050278, or 5,000,000 steps.
         check("own units", 49999.99,
-              pine::orders::own_units(settings, moment, order_machine::Side::Buy, {}, none));
+              pine::orders::order_size(settings, {1.23402, 61724.13788}, order_machine::Side::Buy, {},
+                                       none, "strategy.entry").units);
     }, 1);
 }
 
@@ -2801,16 +3046,28 @@ void exact_quotient_entry(int d) {
 // Derived from the reading of days that are not finite, not measured.
 void losing_days_at_overflow(int) {
     const double bottom = -std::numeric_limits<double>::infinity();
-    pine::orders::Risk one(100), two(100), later(100);
-    one.limits.losing_days = 1;
-    two.limits.losing_days = later.limits.losing_days = 2;
-    check("first loss stops the next day", true, one.end_day(bottom));
+    NativeOrderRules rules;
+    rules.risk_limits_stop_calls = rules.day_loss_at_each_price = rules.loss_days_count_open = true;
+    pine::orders::Risk one(100, rules), two(100, rules), later(100, rules);
+    pine::orders::RiskLimits limits;
+    limits.losing_days = 1;
+    one.declare(limits);
+    limits.losing_days = 2;
+    two.declare(limits);
+    later.declare(limits);
+    // A day begins, the account looks at it, and it ends with this equity.
+    const auto day = [](pine::orders::Risk& risk, double left) {
+        risk.next_day(left);
+        risk.at_price(left, false);
+        return risk.next_day(left);
+    };
+    check("first loss stops the next day", true, day(one, bottom));
     check("one day stopped", true, one.refuses());
-    check("first finite loss", false, two.end_day(99));
-    check("second loss stops the next day", true, two.end_day(bottom));
+    check("first finite loss", false, day(two, 99));
+    check("second loss stops the next day", true, day(two, bottom));
     check("two days stopped", true, two.refuses());
-    check("one loss under two", false, later.end_day(bottom));
-    check("undefined change", false, later.end_day(bottom));
+    check("one loss under two", false, day(later, bottom));
+    check("undefined change", false, day(later, bottom));
     check("still trading", false, later.refuses());
 }
 
@@ -2976,6 +3233,8 @@ void limit_after_cut(int d, Reason limit, bool all, CutAt when) {
     const auto& machine = source::OrderLinkTest::machine(s.link);
     auto chart = flat(1, 100);
     if (cancel) {
+        // The smaller bar stays at 100, only the chart closes beyond it.
+        chart.pieces = {{100, 100, 100, 100}};
         chart.close = 100 - d * 10;
         (d > 0 ? chart.low : chart.high) = chart.close;
     }
@@ -3285,6 +3544,7 @@ int main() {
     run("repeat market group kind", repeat_market_group_kind, 1);
     run("change group after market", change_group_after_market, 1);
     run("change group name without a kind", change_group_after_market, 0);
+    run("share a group name without a kind", share_group_name_without_a_kind, 1);
     run("the increase fits beside the projected market order", change_size_with_room, 1);
     run("raise a waiting bid by all the room", [](int) { raise_waiting_bid(3, 3); }, 1);
     run("raise a waiting bid by less than the room", [](int) { raise_waiting_bid(2, 2); }, 1);
@@ -3301,6 +3561,8 @@ int main() {
     run("refused plain recall", refused_plain_recall, 1);
     run("refused plain of another kind", refused_plain_of_another_kind, 1);
     run("refused plain of another kind", refused_plain_of_another_kind, -1);
+    run("refused entry recall", refused_entry_recall, 1);
+    run("refused entry recall", refused_entry_recall, -1);
     run("refused group member", refused_group_member, 1);
     run("symbol step ends with run", symbol_step_ends_with_run, 1);
     run("fractional lots at bar end", fractional_lot_position, -1);
@@ -3343,6 +3605,9 @@ int main() {
         run("reduction at a deficit without margin",
             [](int dir) { reduction_at_deficit(dir, 0, 1); }, d);
         run("price below zero at a deficit", negative_price_at_deficit, d);
+        run("second call below zero at a deficit", recall_below_zero, d);
+        run("open after a call below zero", open_after_a_call_below_zero, d);
+        run("margin call sent below zero", margin_call_below_zero, d);
         run("market and reuse", market_and_reuse, d);
         run("stop with tick alone", tick_only_stop, d);
         run("resting orders", resting_orders, d);
@@ -3369,6 +3634,7 @@ int main() {
         run("sizing on a fine tick", sizing_uses_working_tick, d);
         run("unit sizes on the declared step", unit_sizes, d);
         run("position room in steps", position_room_in_steps, d);
+        run("largest position", largest_position, d);
         run("infinite quantity on a plain replacement", replace_plain_order, d);
         run("no declared step", undeclared_step, d);
         run("shown and filled size without a declared step", undeclared_step_quotes, d);
@@ -3378,6 +3644,7 @@ int main() {
         run("orders on close", orders_on_close, d);
         run("FIFO half close across a margin call", fifo_half_close_across_margin_call, d);
         run("calculations", calculations, d);
+        run("trail begun at the fill", trail_begun_at_the_fill, d);
         run("daily fills", daily_fills, d);
         run("cap reached inside a bar", cap_inside_bar, d);
         run("cap reached before the close", cap_before_close, d);
@@ -3391,8 +3658,8 @@ int main() {
         run("replacement lot", untracked_trade, d);
         run("extra trade", extra_trade, d);
         run("row booked by the host", booked_trade, d);
-        run("row booked after a restore", booked_after_restore, d);
         run("row booked beside a lot", booked_beside_lot, d);
+        run("fees from the account", fees_from_the_account, d);
         run("foreign position", foreign_position, d);
     }
     std::cout << checks << " checks, " << failures << " failures\n";

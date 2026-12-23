@@ -340,7 +340,9 @@ void accepted_name_controls() {
     // At epoch zero New York is five hours west of UTC (standard time),
     // hence Wednesday 1969-12-31 19:00; UTC is Thursday 1970-01-01.
     // Conventional UTC/GMT offsets have the opposite sign to POSIX TZ.
-    // Week numbers retain the Monday-based week-zero convention.
+    // Both dates lie in the week of the first Thursday of 1970, its ISO week 1.
+    // expectation corrected: week 52 -> 1 in New York and 0 -> 1 elsewhere, because
+    // the week was counted from the year's first Monday.
     // Premarket is observed at 07:00 UTC: New York is 02:00, UTC is 07:00,
     // and the positive-offset zones are 10:00 or 10:30. Only the UTC and
     // Etc/UTC rows are in 04:00-09:30.
@@ -352,17 +354,17 @@ void accepted_name_controls() {
         const char* text;
         bool premarket;
     } rows[] = {
-        {"America/New_York", 1969, 12, 31, 4, 52, 19, 0,
+        {"America/New_York", 1969, 12, 31, 4, 1, 19, 0,
          -68400000, 18000000, "1969-12-31 19:00:00", false},
-        {"UTC", 1970, 1, 1, 5, 0, 0, 0,
+        {"UTC", 1970, 1, 1, 5, 1, 0, 0,
          0, 86400000, "1970-01-01 00:00:00", true},
-        {"Etc/UTC", 1970, 1, 1, 5, 0, 0, 0,
+        {"Etc/UTC", 1970, 1, 1, 5, 1, 0, 0,
          0, 86400000, "1970-01-01 00:00:00", true},
-        {"UTC+3", 1970, 1, 1, 5, 0, 3, 0,
+        {"UTC+3", 1970, 1, 1, 5, 1, 3, 0,
          -10800000, 75600000, "1970-01-01 03:00:00", false},
-        {"UTC+03:30", 1970, 1, 1, 5, 0, 3, 30,
+        {"UTC+03:30", 1970, 1, 1, 5, 1, 3, 30,
          -12600000, 73800000, "1970-01-01 03:30:00", false},
-        {"GMT+3", 1970, 1, 1, 5, 0, 3, 0,
+        {"GMT+3", 1970, 1, 1, 5, 1, 3, 0,
          -10800000, 75600000, "1970-01-01 03:00:00", false},
     };
     for (const auto& row : rows) {
@@ -448,12 +450,14 @@ void alternating_timezone_memo_row() {
 
 class ZonedHost : public pineforge::source::PineStrategyHost {
 public:
-    std::array<std::int64_t, 12> readings{};
+    std::array<std::int64_t, 8> readings{};
     int bars_seen = 0;
     std::size_t* first_bar_allocation = nullptr;
 
-    std::int64_t read_chart_day(std::int64_t timestamp_ms) const {
-        return fixture_chart_day_key(timestamp_ms);
+    // The day of a script's daily limits, on the exchange clock.
+    std::int64_t read_risk_day(std::int64_t timestamp_ms) const {
+        return pineforge::compat::pine::IntradayCap::session_day_key(
+            timestamp_ms, "24x7", "America/New_York");
     }
     std::int64_t read_chart_hour(std::int64_t timestamp_ms) const {
         return fixture_chart_time(timestamp_ms).hour;
@@ -463,15 +467,13 @@ public:
         if (bars_seen == 0 && first_bar_allocation != nullptr)
             *first_bar_allocation = fail_alloc::attempts();
         const auto fields = fixture_chart_time(bar.timestamp);
-        const auto day = fixture_chart_day_key(bar.timestamp);
-        const std::size_t offset = static_cast<std::size_t>(bars_seen) * 3;
-        readings.at(offset) = day;
-        readings.at(offset + 1) = fields.dayofmonth;
-        readings.at(offset + 2) = fields.hour;
+        const std::size_t offset = static_cast<std::size_t>(bars_seen) * 2;
+        readings.at(offset) = fields.dayofmonth;
+        readings.at(offset + 1) = fields.hour;
         if (bars_seen == 0) {
             const double missing = std::numeric_limits<double>::quiet_NaN();
             strategy_entry("zone", true, missing, missing,
-                           1.0 + static_cast<double>(fields.hour + day) / 1000.0);
+                           1.0 + static_cast<double>(fields.hour + fields.dayofmonth) / 1000.0);
         } else if (bars_seen == 1) {
             strategy_close_all();
         }
@@ -504,7 +506,9 @@ void timezone_system_error_host_rows() {
         Read read;
         std::int64_t expected;
     } rows[] = {
-        {"chart_day_key", &ZonedHost::read_chart_day, 101},
+        // 01:00 UTC is 20:00 of 1 January 2025 in New York. From 1970 that
+        // is day 55 * 365 + 14 leap days = 20089.
+        {"risk_day", &ZonedHost::read_risk_day, 20089},
         {"chart_time", &ZonedHost::read_chart_hour, 20},
     };
     const auto real = libc_setenv();
@@ -595,7 +599,7 @@ struct Outcome {
     bool report = false;
     int bars = 0;
     int trades = 0;
-    std::array<std::int64_t, 12> readings{};
+    std::array<std::int64_t, 8> readings{};
     std::string trade_bytes;
 };
 
@@ -667,7 +671,7 @@ void allocation_differential_row() {
     const Outcome clean = zoned_run(0);
     CHECK(clean.report && clean.status == 0 && clean.code.empty() && clean.text.empty());
     CHECK(clean.bars == 4 && clean.trades == 1);
-    CHECK(clean.readings[0] == 101 && clean.readings[1] == 1 && clean.readings[2] == 20);
+    CHECK(clean.readings[0] == 1 && clean.readings[1] == 20);
     CHECK(clean.allocations > 0);
     if (!clean.report) return;
     std::printf("allocation_differential_row: the first clean bar callback follows run allocation %zu\n",
@@ -765,8 +769,8 @@ void native_module_invalid_name_row() {
     const char* text = strategy_get_last_error(strategy);
     const char* args = strategy_get_last_error_args(strategy);
     CHECK(code && std::strcmp(code, "pine_timezone_error") == 0);
-    // The native callback installs only MapBarContextScope, not a TA context
-    // (src/native_execution_consumer.cpp:8856); this fixture inherits no TA bar.
+    // The native callback names a bar for maps only (HostCallScope), not a TA
+    // context; this fixture inherits no TA bar.
     CHECK(args && std::string(args) == expected_timezone_args("hour", unknown_zone));
     CHECK(text && std::string(text) == expected_timezone_text("hour", unknown_zone));
     // This is the harness's failure predicate: no report is requested on failure.

@@ -23,46 +23,6 @@ namespace pineforge::source {
 
 enum class L4cOrderType { MARKET = 0, ENTRY = 1, EXIT = 2, RAW_ORDER = 3 };
 
-struct L4cBirthCursor {
-    BirthCursorDomain domain_value = BirthCursorDomain::None;
-    BirthCursorPosition position_value = BirthCursorPosition::None;
-    int index_value = -1;
-    int count_value = 0;
-
-    BirthCursorDomain domain() const noexcept { return domain_value; }
-    BirthCursorPosition position() const noexcept { return position_value; }
-    int index() const noexcept { return index_value; }
-    int count() const noexcept { return count_value; }
-    bool first_point() const noexcept {
-        return position_value == BirthCursorPosition::Point && index_value == 0;
-    }
-    bool terminal_point() const noexcept {
-        return position_value == BirthCursorPosition::Point && index_value + 1 == count_value;
-    }
-};
-
-struct L4cOrderBirth {
-    OrderBirthCause cause_value = OrderBirthCause::Unattributed;
-    int bar_value = -1;
-    std::int64_t timestamp_value = 0;
-    L4cBirthCursor cursor_value{};
-    double cursor_price_value = std::numeric_limits<double>::quiet_NaN();
-    std::uint64_t first_fill_value = 0;
-    std::uint64_t last_fill_value = 0;
-    std::uint64_t evaluation_ordinal_value = 0;
-
-    OrderBirthCause cause() const noexcept { return cause_value; }
-    bool from_fill() const noexcept { return cause_value == OrderBirthCause::FillEvaluation; }
-    bool at_terminal_fill() const noexcept { return from_fill() && cursor_value.terminal_point(); }
-    int bar() const noexcept { return bar_value; }
-    std::int64_t timestamp() const noexcept { return timestamp_value; }
-    const L4cBirthCursor& cursor() const noexcept { return cursor_value; }
-    double cursor_price() const noexcept { return cursor_price_value; }
-    std::uint64_t first_fill() const noexcept { return first_fill_value; }
-    std::uint64_t last_fill() const noexcept { return last_fill_value; }
-    std::uint64_t evaluation_ordinal() const noexcept { return evaluation_ordinal_value; }
-};
-
 struct L4cLegActivationBounds {
     std::int64_t position_cycle = 0;
     std::int64_t stop_first_bar = 0;
@@ -93,36 +53,6 @@ struct L4cExitActivation {
     const std::optional<L4cExitActivationEvidence>& evidence() const noexcept { return value; }
 };
 
-struct L4cExitLegPrices {
-    double limit_price = std::numeric_limits<double>::quiet_NaN();
-    double stop_price = std::numeric_limits<double>::quiet_NaN();
-    double trail_points = std::numeric_limits<double>::quiet_NaN();
-    double trail_price = std::numeric_limits<double>::quiet_NaN();
-    double trail_offset = std::numeric_limits<double>::quiet_NaN();
-    double profit_ticks = std::numeric_limits<double>::quiet_NaN();
-    double loss_ticks = std::numeric_limits<double>::quiet_NaN();
-};
-
-struct L4cExitLegs {
-    L4cExitLegPrices price_values{};
-    bool dormant_value = false;
-    bool pending_replacement_value = false;
-    double original_stop_value = std::numeric_limits<double>::quiet_NaN();
-
-    const L4cExitLegPrices& prices() const noexcept { return price_values; }
-    bool dormant() const noexcept { return dormant_value; }
-    bool pending_replacement() const noexcept { return pending_replacement_value; }
-    double original_stop() const noexcept { return original_stop_value; }
-};
-
-struct L4cReservationExpansion {
-    bool present = false;
-    bool population_open_value = false;
-    bool first_later_admission_present = false;
-
-    bool population_open() const noexcept { return present && population_open_value; }
-};
-
 struct L4cPendingOrder {
     std::string id{};
     std::string from_entry{};
@@ -151,11 +81,6 @@ struct L4cPendingOrder {
     bool stop_limit_activated = false;
     L4cLegActivation leg_activation{};
     L4cExitActivation pine_exit_activation{};
-    L4cOrderBirth birth{};
-    L4cExitLegs legs{};
-    L4cReservationExpansion reservation_expansion{};
-    compat::pine::HistoricalBirthReach pine_birth_reach =
-        compat::pine::HistoricalBirthReach::Standard;
 };
 
 class L4cFixtureHost : public PineStrategyHost {
@@ -227,127 +152,9 @@ public:
                     row.pine_exit_activation_stop_level_at_birth,
                     row.pine_exit_activation_limit_level_at_birth};
             }
-            projection.birth.cause_value = static_cast<OrderBirthCause>(row.birth_cause);
-            projection.birth.bar_value = row.birth_bar;
-            projection.birth.timestamp_value = row.birth_timestamp;
-            projection.birth.cursor_value = {
-                static_cast<BirthCursorDomain>(row.birth_cursor_domain),
-                static_cast<BirthCursorPosition>(row.birth_cursor_position),
-                row.birth_cursor_index, row.birth_cursor_count};
-            projection.birth.cursor_price_value = row.birth_cursor_price;
-            projection.birth.first_fill_value = row.birth_first_fill;
-            projection.birth.last_fill_value = row.birth_last_fill;
-            projection.birth.evaluation_ordinal_value = row.birth_evaluation_ordinal;
-            projection.legs.price_values = {row.legs_definition_limit_price,
-                                             row.legs_definition_stop_price,
-                                             row.legs_definition_trail_points,
-                                             row.legs_definition_trail_price,
-                                             row.legs_definition_trail_offset,
-                                             row.legs_definition_profit_ticks,
-                                             row.legs_definition_loss_ticks};
-            projection.legs.dormant_value = row.dormant_bracket != 0U;
-            projection.legs.pending_replacement_value = row.dormant_reissue_pending != 0U;
-            projection.legs.original_stop_value = row.dormant_original_stop_price;
-            projection.reservation_expansion.present = row.reservation_expansion_present != 0U;
-            projection.reservation_expansion.population_open_value =
-                row.pooc_global_full_exit_dynamic_qty != 0U;
-            projection.reservation_expansion.first_later_admission_present =
-                row.reservation_expansion_first_later_admission_present != 0U;
-            projection.pine_birth_reach =
-                static_cast<compat::pine::HistoricalBirthReach>(row.pine_birth_reach);
             result.push_back(std::move(projection));
         }
-        for (const auto& row : adapter_.fixture_pending_snapshots()) {
-            if (!row.staged) continue;
-            if (row.incarnation != 0
-                && std::any_of(result.begin(), result.end(), [&](const L4cPendingOrder& value) {
-                    return value.incarnation == row.incarnation;
-                })) {
-                continue;
-            }
-            const PlacementSnapshot& snapshot = row.snapshot;
-            L4cPendingOrder projection;
-            projection.incarnation = row.incarnation;
-            projection.id = snapshot.source_id;
-            projection.from_entry = snapshot.from_entry;
-            switch (snapshot.family) {
-            case PineOrderFamily::Entry:
-                projection.type = L4cOrderType::ENTRY;
-                break;
-            case PineOrderFamily::Order:
-                projection.type = L4cOrderType::RAW_ORDER;
-                break;
-            case PineOrderFamily::Close:
-            case PineOrderFamily::CloseAll:
-            case PineOrderFamily::ExitLimit:
-            case PineOrderFamily::ExitStop:
-            case PineOrderFamily::ExitTrail:
-            case PineOrderFamily::Margin:
-                projection.type = L4cOrderType::EXIT;
-                break;
-            }
-            projection.is_long = snapshot.is_long;
-            projection.limit_price = snapshot.exit_levels.limit;
-            projection.stop_price = snapshot.exit_levels.stop;
-            projection.trail_points = snapshot.exit_levels.trail_points;
-            projection.trail_price = snapshot.exit_levels.trail_price;
-            projection.trail_offset = snapshot.exit_levels.trail_offset;
-            projection.profit_ticks = snapshot.exit_levels.profit_ticks;
-            projection.loss_ticks = snapshot.exit_levels.loss_ticks;
-            projection.qty = snapshot.requested_qty;
-            projection.qty_type = snapshot.qty_type;
-            projection.qty_percent = snapshot.qty_percent;
-            projection.oca_name = snapshot.oca_name;
-            projection.oca_type = snapshot.oca_type;
-            projection.created_bar = snapshot.projection_created_bar;
-            projection.created_seq = static_cast<std::int64_t>(snapshot.source_sequence);
-            projection.replaced_order_incarnation = snapshot.projection_predecessor;
-            projection.recreated_after_named_cancelled_entry_incarnation =
-                snapshot.recreated_after_named_cancelled_entry_incarnation;
-            projection.named_cancel_surviving_exit_incarnation =
-                snapshot.named_cancel_surviving_exit_incarnation;
-            projection.created_position_side =
-                static_cast<PositionSide>(snapshot.projection_position_side);
-            projection.created_position_cycle_seq = snapshot.placement_cycle();
-            if (const auto& bounds = snapshot.leg_activation.bounds()) {
-                projection.leg_activation.value = {bounds->position_cycle,
-                                                   bounds->stop_first_bar,
-                                                   bounds->limit_first_bar};
-            }
-            projection.pine_exit_activation.hold_stop = snapshot.exit_activation.holds_stop();
-            projection.pine_exit_activation.hold_limit = snapshot.exit_activation.holds_limit();
-            projection.birth.cause_value = snapshot.birth.cause();
-            projection.birth.bar_value = snapshot.birth.bar();
-            projection.birth.timestamp_value = snapshot.birth.timestamp();
-            projection.birth.cursor_value = {snapshot.birth.cursor().domain(),
-                                              snapshot.birth.cursor().position(),
-                                              snapshot.birth.cursor().index(),
-                                              snapshot.birth.cursor().count()};
-            projection.birth.cursor_price_value = snapshot.birth.cursor_price();
-            projection.birth.first_fill_value = snapshot.birth.first_fill();
-            projection.birth.last_fill_value = snapshot.birth.last_fill();
-            projection.birth.evaluation_ordinal_value = snapshot.birth.evaluation_ordinal();
-            projection.legs.price_values = {snapshot.exit_levels.limit,
-                                             snapshot.exit_levels.stop,
-                                             snapshot.exit_levels.trail_points,
-                                             snapshot.exit_levels.trail_price,
-                                             snapshot.exit_levels.trail_offset,
-                                             snapshot.exit_levels.profit_ticks,
-                                             snapshot.exit_levels.loss_ticks};
-            projection.legs.dormant_value = snapshot.legs.dormant();
-            projection.legs.pending_replacement_value = snapshot.legs.pending_replacement();
-            projection.legs.original_stop_value = snapshot.legs.original_stop();
-            projection.reservation_expansion.present =
-                snapshot.reservation_expansion.capture().has_value();
-            projection.reservation_expansion.population_open_value =
-                snapshot.pooc_global_full_exit_dynamic_qty;
-            projection.reservation_expansion.first_later_admission_present =
-                projection.reservation_expansion.present
-                && snapshot.reservation_expansion.capture()->first_later_admission.has_value();
-            projection.pine_birth_reach = snapshot.birth_reach;
-            result.push_back(std::move(projection));
-        }
-        const auto same = [](const L4cPendingOrder& left,
+        const auto same =[](const L4cPendingOrder& left,
                              const L4cPendingOrder& right) {
             const auto equal_number = [](double lhs, double rhs) {
                 return lhs == rhs || (std::isnan(lhs) && std::isnan(rhs));
@@ -373,9 +180,6 @@ public:
 
     bool l4c_coof_recalc_active() const noexcept {
         return adapter_.fixture_coof_recalc_active();
-    }
-    bool l4c_coof_cursor_is_bar_close() const noexcept {
-        return adapter_.fixture_coof_cursor_is_bar_close();
     }
     const std::vector<std::uint64_t>& l4c_callsite_close_callsites() const noexcept {
         static const std::vector<std::uint64_t> none;

@@ -36,9 +36,10 @@ int main() {
     CHECK(std::strcmp(order.id, "E") == 0);
     CHECK(order.is_long == 1 && order.qty == 1.0);
     CHECK(order.stop_price == 110.0 && std::isnan(order.limit_price));
-    CHECK(order.birth_bar == -1);
     // expectation corrected: -1 -> 0, because E was called on the only input bar.
-    CHECK(order.created_bar == probe.placed_bar && order.created_seq == 0 && order.incarnation == 0);
+    CHECK(order.birth_bar == probe.placed_bar && order.created_bar == probe.placed_bar);
+    // expectation corrected: 0 -> the ticket read at placement, before any price change.
+    CHECK(order.incarnation == probe.place && order.created_seq == 0);
     CHECK(probe.placed_bar == 0);
     CHECK(probe.place != 0);
     CHECK(probe.place == 1);

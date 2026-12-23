@@ -51,10 +51,10 @@ The repository root is searched first - the lane brief's order starts at
 ``include/pineforge/``, but a bare ``CMakeLists.txt`` must mean the top-level
 one that defines ``pineforge_kernel``, not ``examples/native/CMakeLists.txt``.
 The adapter, runner and docs directories are appended for the same reason: the
-pages cite ``intraday_cap.hpp``, ``order_birth.cpp``, ``main.cpp`` and
+pages cite ``intraday_cap.hpp``, ``order_link.cpp``, ``main.cpp`` and
 ``native-feature-parity.md`` by bare name, and a resolution gap would be
 reported as NOFILE drift that is not drift.  First hit wins; the order is the
-only tie-break, so ``market_admission.hpp`` means the source-layer one.
+only tie-break.
 
 The symbol claim
 ----------------
@@ -385,8 +385,8 @@ def symbol_of(span: str) -> tuple[str | None, str]:
 
 def qualifier_of(span: str) -> str | None:
     """The scope a qualified span claims: ``NativeRiskLimits`` of
-    ``NativeRiskLimits::max_fills_per_day``, ``Domain`` of
-    ``exit_legs::Domain::FillRecalc``; None for an unqualified span."""
+    ``NativeRiskLimits::max_fills_per_day``, ``Machine`` of
+    ``order_machine::Machine::attach``; None for an unqualified span."""
     text = span.strip()
     for cut in '({<[':
         index = text.find(cut)

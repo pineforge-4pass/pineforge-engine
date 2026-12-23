@@ -14,12 +14,17 @@ same native strategy instance alive, and sends simulated fill actions to a
 broker-neutral webhook. Normalized-feed transport, aggregation, strategy
 execution, SQLite journaling, recovery and HTTP delivery run in C++.
 
+The commands on this page call the program `pineforge-live`. The [build](#build) puts it at
+`build-live/bin/pineforge-live`. The file after `--ledger` belongs to one deployment: the same
+run goes on with it, and a run with another strategy, warmup, symbol or setting is refused and
+needs a file of its own.
+
 Both hand-written C++ strategies and `pineforge-codegen-oss` output can expose
 the same strategy C ABI. The new additive native stream API is version 1;
-rebuild strategy libraries against this engine's ABI 8 before using the runner.
-A library stamped 7 or older is refused at the ABI check, and a matching library without
+rebuild strategy libraries against this engine's ABI 10 before using the runner.
+A library stamped 9 or older is refused at the ABI check, and a matching library without
 the native stream extension is refused before execution.
-<!-- expectation corrected: 7 -> 8, because the old host-sized intent is rejected. -->
+<!-- expectation corrected: 8 -> 10, because pineforge.h defines 10 and this page had stayed behind. -->
 The engine and runner are Apache-2.0. The separately distributed compiler
 retains its own source-available/commercial terms.
 
@@ -35,12 +40,13 @@ computed order actions, not an exchange connection.
 For `pineforge-run`, supply both flags together or omit both:
 
 - `--aux-security-feed <path>` supplies a CSV for same-symbol `request.security`
-  calls. Use `timestamp` in milliseconds and `open,high,low,close,volume` columns.
+  calls. Use `timestamp` in milliseconds and `open,high,low,close,volume` columns, or
+  TradingView's chart export (`time` in seconds or dated). Without a volume it is na.
 - `--aux-security-input-tf <tf>` gives the CSV bar interval. It must be finer
   than the chart interval and divide it evenly.
 
-Chart bars still drive fills. A selected window keeps auxiliary rows strictly
-before `--window-end-ms`, including history before the window starts.
+Chart bars still drive fills. A selected window takes the whole file too. Every
+chart bar reads its own auxiliary rows, and no bar reads those behind the last one.
 
 For higher timeframe requests on the chart's own instrument, give `pineforge-run`
 a `--symbol-feeds` index such as
@@ -52,6 +58,28 @@ matching bar's open, high, low, close and volume. Weekly and monthly requests
 without their own feed can use the supplied daily bars. A period with no
 matching bar keeps its chart aggregate. `applied_runtime.own_feeds` records
 the count, first and last timestamps and values digest for each supplied timeframe.
+
+## Batch runner names and comments
+
+A trade in the report of `pineforge-run` has no names and no comments. With
+`--trade-text PATH` the program writes them to a file of their own: the entry ID, the
+exit ID, the entry comment and the exit comment of every trade, also of a lot that is
+still open at the end. The file has the same form as that of
+`pineforge-live run --trade-text PATH` ([below](#cumulative-reports)). The report stays
+the same. Row 0 of the file is the first trade of the report, `n` 1, and so on, and both
+have the same `entry_incarnation`. The run ID in the file is the text of `--run-id`, or
+empty without it.
+
+The path must be new, and its folder must exist and be writable. Otherwise the run is
+refused before a bar is read. The file is written when the run is over, before the
+report. Use it only when it has its closing line and the program ended with status 0.
+
+The engine can drop the trades that it has sent to a report sink. So a run with this
+option has no sink and keeps the rows of its report until the end. It can't be combined
+with `--report-sink`, `--report-sink-fd`, a report channel, `--metrics-only` or the
+jailed profile. It also refuses a memory plan, a memory record and a limit for the
+process or the container, because these rows have no number there. When you need the
+texts, run once more without them: without the sink, the channel or the limit.
 
 ## Cumulative reports
 
@@ -218,10 +246,7 @@ error of a spool file (the files the cumulative `--report-jsonl` lines are
 written from; `cumulative report spool read failed`) is not covered either and
 cannot fall back, since the bytes are only in the file: it ends the run with
 exit status 1 after the input is durable, and a restart replays the ledger
-(1.13.0 read no such files). The environment variable
-`PINEFORGE_LIVE_TEST_SPOOL_FILE_LIMIT` (bytes, unset by default) is a test
-seam: it caps every spool file at that size, so that a test can make the spool
-fail part way through a run (`test_native_live_report_spool_write_failure`).
+(1.13.0 read no such files).
 These apply without any option, for every module with the matching
 stamp: the spool files and their fall-back to memory, the settled rows'
 memory-filesystem warning, and the checkpoint fold from cursor 0 (below).
@@ -283,7 +308,9 @@ checkpoints unchanged. Interval-mode ledgers bind K into their deployment
 identity, so resuming requires the same K; K = 1 retains the existing identity.
 
 The ratio recomputation is still O(series), including its batch return mean and
-variance/downside passes. K = 1 pays that cost at every input; K > 1 pays it at
+variance/downside passes. K = 1 pays that cost at every new input; a restart
+takes the ratios of the inputs it replays from their committed reports and
+computes only the newest. K > 1 pays it at
 the scheduled boundaries and final/export reads. Other ordinary-live report
 materialization and folding are O(new/replaced rows) per input, plus current
 open lots and security diagnostics. A fixed K > 1 reduces ratio work frequency;
@@ -327,8 +354,10 @@ durable), so its memory does not grow with T, the full report size. With
 neither option, or for a module without the stamp, the payload is built as one string and stored as TEXT, as in
 1.13.0. The report row of cursor 0 does not follow the option: above 1 MiB
 every run of a module with the stamp writes it in pieces and stores it as a BLOB
-with the same bytes, because SQLite takes a TEXT value only whole. Except for
-that row, a ledger of a run without the option has the 1.13.0 form.
+with the same bytes, because SQLite takes a TEXT value only whole. A checkpoint
+above 1 MiB over such a row is written in the same way, with or without the
+option. Except for these rows, a ledger of a run without the option has the
+1.13.0 form.
 A checkpoint still reads O(N) report rows at a boundary,
 which can delay the input loop, and it does not provide constant export time.
 With a ledger byte budget SQLite keeps a transaction's pages in memory until
@@ -352,16 +381,11 @@ Without one, full reconstruction reads all `N+1` report rows, including
 warmup. Checkpoint-verification fallback performs that full reconstruction
 plus the rejected checkpoint probe; its counters describe the full path.
 Failed writes or changes to K can leave missing boundaries; the fixed-K
-geometric bound then does not apply. The existing JSON parser limit also
-applies: a checkpoint payload over 1 MiB is refused as `invalid_payload` and
-export reconstructs from the individual report rows. Such payloads are still
-written and their bytes count against the storage budget, but they can never be
-read back. Each export and restart that encounters one reconstructs from the
-individual report rows. That fallback can return a larger report when each
-stored row fits the parser limit; no checkpoint read bound is claimed for it.
-The same limit holds for a first report above 1 MiB: no checkpoint can be folded
-over it (recorded as `write_failed`, reason `build`), and `pineforge-live report`
-refuses it.
+geometric bound then does not apply. It holds for long reports too: an export
+and a restart read a checkpoint above 1 MiB, and a first report above 1 MiB, in
+pieces, and put their growing arrays into spool files. Checkpoints are folded
+over such a first report as over any other. Every other report row still has to
+fit the JSON parser's limit of 1 MiB.
 
 This avoids quadratic report storage under bounded per-input report growth.
 If cumulative payload bytes satisfy `B(c) <= H + b*c`, the geometric
@@ -389,8 +413,9 @@ With a large budget, either can spend most of the remaining headroom on an
 O(T) payload before the first live input. The run can stop sooner, never over
 budget; this is the intended cost of preparing the report shortcut at startup.
 
-Recovery still replays every committed strategy input because the
-strategy state has no restore API; it verifies warmup, every input's engine hash
+Recovery loads the [saved state](#the-saved-state) of the run and replays the
+committed inputs after it. Without a saved state it replays the warmup and
+every committed input. It verifies every replayed input's engine hash
 and actions before delivery, verifies the recomputed report at the
 checkpoint and later inputs, and uses the checkpoint only for the report-side
 prefix. At the checkpoint boundary, restart compares the checkpoint payload
@@ -402,7 +427,7 @@ report equality is checked (at or after the verified checkpoint, or all rows
 without one); rows below the checkpoint keep the full syntax parse.
 Existing full-report rows remain immutable and readable; when recovery verifies
 one, it compares it with the recomputed cumulative document. New inputs use
-deltas. Strategy-state recovery remains full replay work.
+deltas. Only a run without a saved state needs the full replay.
 
 The batch `fill_report` and existing C exports retain their behaviour;
 `strategy_stream_engine_layout_version` is additive. Delta output costs
@@ -458,9 +483,10 @@ flags do not change it.
 Every scalar and array of `pf_report_t` is exported under `report`, including
 metrics, diagnostics, traces, equity points and broker hashes. Finite binary64
 numbers use 17 significant digits; undefined values are the strings `NaN`,
-`Infinity` or `-Infinity`, not omitted fields. `equity` and `open_profit` value
-the account at the latest price, even when the last curve point uses a fill
-price. Both are null when there are no points.
+`Infinity` or `-Infinity`, not omitted fields. For a C++ or C program `equity`
+and `open_profit` are the last cumulative equity point. For a converted script
+they value the account at the latest price, because its points stand at fills.
+Both are null when there are no points.
 `closed_trades` contains actual closed rows; `report.trades` also includes the
 engine's hypothetical range-end rows (`open_at_end=1`). Those rows and their
 range-end fees match a batch report at the same cursor; they never enqueue
@@ -480,12 +506,18 @@ no report field is silently excluded from the confirmed-bar E2E comparison.
 ```sh
 pineforge-live run --strategy strategy.so --warmup history-15m.csv --script-tf 15 \
   --symbol EXCHANGE:SYMBOL --mode bars --feed - --ledger orders.sqlite3 \
+  --webhook-url https://receiver.example/order-actions \
   --status-file status.json --status-interval 1 --control-dir control \
-  --feed-idle-timeout 15 --feed-message-timeout 15 --checkpoint-interval 1024 \
+  --feed-idle-timeout 1200 --feed-message-timeout 15 --checkpoint-interval 1024 \
   --max-ledger-bytes 1073741824
 pineforge-live probe --status-file status.json --max-age 3
 pineforge-live probe --status-file status.json --max-age 3 --ready
 ```
+
+The feed comes in on stdin here. `--feed-idle-timeout` has to be longer than the longest time
+between two messages, or the run stops with an error: 1200 seconds fit a bar every 15 minutes
+from a market that never closes. For a market that closes, leave the option out. Call the two
+probes from another terminal while the run goes on.
 
 - `--status-file PATH` enables private atomic JSON replacement, coalesced to at
   most once per `--status-interval S` seconds (default 1, integer 1..300),
@@ -629,9 +661,12 @@ pineforge-live probe --status-file status.json --max-age 3 --ready
   byte, run spec digest or state hash. `window` also writes a report
   checkpoint payload above 1 MiB in pieces and stores it as a BLOB, with the
   same bytes (above); `commands`, `full` and no option store it as TEXT. A first
-  report above 1 MiB is a BLOB with every choice.
+  report above 1 MiB is a BLOB with every choice, and so is each checkpoint
+  above 1 MiB over it.
 - `--memory-plan` prints the memory that this run needs, as one line of JSON,
-  and starts nothing. No ledger is opened or made.
+  and starts nothing. No ledger is opened or made. With
+  [finer bars](#finer-bars) it counts each of them as a chart bar, so its numbers
+  are upper bounds.
 - `--process-memory-limit BYTES|auto` holds the whole process to a limit for as
   long as it runs. `auto` takes the run's own number, `total_bytes` of the plan.
   `PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES` says the same, and the option wins. A
@@ -677,6 +712,10 @@ Then submit without stopping the runner:
 pineforge-live redeliver --ledger orders.sqlite3 --deployment DEPLOYMENT \
   --target default --failed-only --control-dir control
 ```
+
+`DEPLOYMENT` is the value of `deployment` in the status file, in every action and in the last
+line that a run prints. `default` is the name of the target that `--webhook-url` gives. A run
+without a webhook has no target, and the command refuses it.
 
 The command atomically creates a request, prints `queued: true` and its
 `request_id`, and exits 0; this is submission, not successful delivery. It
@@ -739,14 +778,26 @@ and historical action payload bytes remain unchanged.
 ## Build
 
 ```sh
+sudo apt-get install -y g++ cmake ninja-build curl libeigen3-dev libsqlite3-dev \
+  libssl-dev zlib1g-dev tzdata
+bash scripts/build_live_curl.sh build-native-deps 4
 cmake -S . -B build-live \
   -DCMAKE_BUILD_TYPE=Release \
-  -DPINEFORGE_BUILD_LIVE_RUNNER=ON
-cmake --build build-live -j
-ctest --test-dir build-live --output-on-failure
+  -DPINEFORGE_BUILD_TESTS=OFF \
+  -DPINEFORGE_BUILD_LIVE_RUNNER=ON \
+  -DCURL_DIR="$PWD/build-native-deps/curl-install/lib/cmake/CURL"
+cmake --build build-live -j 4
 ```
 
-The option defaults to **OFF**. Core-only engine users gain no SQLite,
+The packages have these names on Debian and Ubuntu. The script builds libcurl 8.14.1 with
+WebSockets from its release archive, whose SHA-256 it checks. If your system's libcurl is new
+enough, leave out the script and `-DCURL_DIR`.
+
+The engine's own tests are several hundred programs more. For them configure with
+`-DPINEFORGE_BUILD_TESTS=ON`, build again and call
+`ctest --test-dir build-live --output-on-failure`.
+
+`PINEFORGE_BUILD_LIVE_RUNNER` is **OFF** by default. Core-only engine users gain no SQLite,
 networking or cryptography dependencies. The optional runner requires
 SQLite3, libcurl 8.14.1+ and OpenSSL Crypto. Older curl versions are refused
 at configure time, including for a runner intended only for file/HTTP feeds.
@@ -799,9 +850,9 @@ while it exists. No global compiler flags are necessary. Compile-command
 coverage is checked before building; all runner CTest rows and Python E2Es
 run with strict ASan/UBSan settings (including Linux leak detection).
 While `runner/transport.cpp` exists, WebSocket support and its CTest row are
-mandatory, with a default floor of nine runner rows. If transport is removed,
+mandatory, with a default floor of 21 runner rows. If transport is removed,
 the automatic WebSocket requirement and row pin go away and the floor becomes
-eight; an explicit `--require-websocket` still requires the WebSocket test.
+20; an explicit `--require-websocket` still requires the WebSocket test.
 No runner row may skip in either state. This focused profile supplements,
 rather than replaces, engine-wide sanitizer verification.
 
@@ -814,10 +865,74 @@ input/override setters, and links the engine's C ABI object. See
 already provide their strategy factory and setters; no codegen-specific live
 strategy implementation is required.
 
+## Live prices with play money
+
+The program `pineforge-feed` reads public market prices and writes the events that this runner
+takes. It needs no account and no key, and it sends no orders. It belongs to the repository
+[pineforge-data](https://github.com/pineforge-4pass/pineforge-data/tree/main/native/feed), and
+its page there says how to build it. The commands below find it at `build-feed/pineforge-feed`.
+
+First say what to read. The feed program's page lists its venues and markets; `ticker` is the same
+symbol with the venue's prefix, and `currency` is what it is quoted in:
+
+```sh
+venue=... market=spot symbol=... ticker=... currency=... mintick=0.01
+```
+
+The history comes first: closed bars of one minute up to the minute that has just begun.
+
+```sh
+start=$(date -u -d '2 days ago' +%Y-%m-%dT00:00:00Z)
+now=$(date -u +%Y-%m-%dT%H:%M:00Z)
+build-feed/pineforge-feed warmup --venue "$venue" --market "$market" --symbol "$symbol" \
+  --start "$start" --end "$now" --output history-1m.csv
+```
+
+The live run goes on where the history ends:
+
+```sh
+build-feed/pineforge-feed run --venue "$venue" --market "$market" --symbol "$symbol" \
+  --mode bars --state-dir feed-state --start "$now" |
+  build-live/bin/pineforge-live run --strategy build-live/lib/native-live-example.so \
+    --warmup history-1m.csv --script-tf 1 --mode bars --feed - --ledger play.sqlite3 \
+    --symbol "$ticker" --syminfo type=crypto --syminfo currency="$currency" \
+    --syminfo mintick="$mintick"
+```
+
+It names no webhook, so it sends nothing. Its orders fill in the run alone, and the ledger keeps
+them. The example strategy buys once in every four bars and closes two bars later. Put your own
+library behind `--strategy`. For a chart of 15 minutes write `--input-tf 1 --script-tf 15`: the
+runner then makes its bars out of the same minutes.
+
+In another terminal the first command prints each order as it fills, and the second one the
+trades, the profit and the equity so far:
+
+```sh
+build-live/bin/pineforge-live actions --ledger play.sqlite3 --after 0 --follow
+build-live/bin/pineforge-live report --ledger play.sqlite3
+```
+
+Ctrl-C ends the live run, and the runner's last line names `inputs_committed`. With that number
+in both places of `N` the run goes on where it stopped. Everything else stays as it was, the file
+`history-1m.csv` too:
+
+```sh
+build-feed/pineforge-feed run --venue "$venue" --market "$market" --symbol "$symbol" \
+  --mode bars --state-dir feed-state --resume --output-from N |
+  build-live/bin/pineforge-live run --strategy build-live/lib/native-live-example.so \
+    --warmup history-1m.csv --script-tf 1 --mode bars --feed - --from-input N \
+    --ledger play.sqlite3 --symbol "$ticker" --syminfo type=crypto \
+    --syminfo currency="$currency" --syminfo mintick="$mintick"
+```
+
+A script that calculates on each trade needs `--mode ticks` in both programs. Its history has to
+hold bars of the chart's own timeframe, so this file fits a chart of one minute.
+
 ## Warmup and feeds
 
-Warmup is a user-provided CSV with exactly these columns. The illustrated
-`history-15m.csv` used by the examples has 15-minute chart bars:
+Warmup is a user-provided CSV with exactly these columns. For a market without
+volume leave the `volume` cells empty, or the column out: the script reads na.
+The illustrated `history-15m.csv` used by the examples has 15-minute chart bars:
 
 ```csv
 timestamp,open,high,low,close,volume
@@ -829,50 +944,80 @@ These examples use `--script-tf 15`, with omitted `--input-tf` also meaning
 15 minutes. A different script clock requires matching warmup and confirmed
 feed bars at that clock; the illustrated timestamps cannot be reused unchanged.
 
-Pine strategies use **chart-timeframe input**: input and script timeframes
-must match in both bars and ticks modes, including warmup. Omit `--input-tf`
-to use `--script-tf`, or specify that same clock explicitly. For example,
-`--input-tf 1 --script-tf 15` is refused before a ledger exists; supply
-15-minute warmup/feed bars and omit `--input-tf` instead. Script/input `1`
-is unchanged: warmup remains contiguous at 60-second intervals, including
-closed-session minutes, and the engine guards live and replayed minute input.
-Other chart warmup timestamps are nonnegative Unix milliseconds, aligned
-and contiguous at the input clock on the configured session calendar;
-prices are positive finite values and volume is nonnegative. Provide at
-least one complete chart bar. Confirmed feeds must deliver actual chart OHLCV
-bars labelled at their session-aware opening times; relabelling one-minute
-prices is not aggregation. `tools/aggregate_feed.cpp` is a UTC/24x7 corpus tool,
-not a session-aware live feed adapter. In bars mode, chart periods must fit
-the configured trading days, including each reopen after a session break.
-For `0930-1130,1300-1500`, 60-minute bars are refused while 30-minute bars
-cross the lunch reopen correctly. Some split-session charts are refused
-conservatively until calendar-aware chart labels ship. Startup checks the whole
-warmup and 1,098 days after its last bar (about three years), including clock
-changes within that window, before creating a ledger.
-For 24x7 UTC, use a period that divides 1440 minutes (240 works; 7 does not).
-For New York calendars, use a period that divides 60 minutes (60 works;
-45, 120 and 240 do not), including 17:00-cutoff and regular-hours sessions.
-Other zones with non-hour clock changes are checked against their actual
-session opening times. Unsupported bars refuse by name with guidance to use
-a supported chart timeframe without changing the session or timezone. The corresponding
-intraday ticks-mode paths remain admitted where they pass the engine's
-calendar aggregation. These restrictions lift when the engine supports
-the corresponding session-aware chart-bar delivery. Confirmed count-1 daily and
-weekly bars are supported on daylight-saving calendars; openings follow the
-session calendar. Other counts and tick/clock delivery on those calendars are
-refused with "daily/weekly chart delivery on a daylight-saving calendar is not supported yet;
-only confirmed count-1 daily/weekly bars are supported." Exchange holidays and
-early closes are not covered by this change.
-Standard-offset changes can also make a chart unsupported when they fall
-within the checked warmup-plus-1,098-day window, which remains anchored at
-the original warmup end on restart.
-UTC daily/weekly charts
-are supported; monthly stream input remains unsupported. The configured
-warmup never produces webhook actions, but it can establish a modeled
-position and pending orders. Your broker bridge must reconcile actual
+Pine strategies use **chart-timeframe input**: the strategy reads whole bars of
+`--script-tf`, and without `--input-tf` the warmup and a feed of closed bars hold
+these. With `--mode bars` both can hold [finer bars](#finer-bars) instead, for example
+with `--input-tf 1 --script-tf 15`. In ticks mode `--input-tf` has to be the script
+timeframe. Any other pair is refused before a ledger exists. One minute follows
+the same rule as every other chart timeframe: a bar of the closed market is
+refused in the warmup and in the feed, and the refusal names its timestamp.
+One such bar can be right: some feeds send a closing print, one more bar stamped
+at the close itself. Say so with `--syminfo closing_prints=1`, and the runner takes
+it in the warmup and in the feed, as a bar of its own on the chart. Without it the
+refusal of a bar at that time names the setting.
+Chart warmup timestamps are Unix milliseconds, negative before 1970, aligned
+and contiguous at the input clock on the configured session calendar.
+As over history, a price is any finite number, zero and below included, and a
+volume is nonnegative or missing. (A hand-written strategy takes such prices
+and bars without volume if its run spec sets `BatchStructuralBars`.) Provide at
+least one complete chart bar. Confirmed feeds must deliver actual OHLCV bars of
+the input timeframe, labelled at their session-aware opening times; relabelling
+one-minute prices is not aggregation. `tools/aggregate_feed.cpp` is a UTC/24x7 corpus
+tool, not a session-aware live feed adapter.
+
+The market's calendar, its session and timezone, says where each bar of the
+chart, and of a finer input, begins and ends: for every period of seconds, minutes,
+days, weeks or months, in bars and in ticks mode, across a change of the clock, a
+break at noon, a weekend and a new year. A live run asks it for the bar that comes
+next and checks the bar that came. Nothing is checked ahead of time, so a live run
+starts wherever a run over history starts. A period need not divide the day:
+
+- On `0930-1130,1300-1500`, 60-minute bars open at 09:30, 10:30, 13:00 and 14:00,
+  45-minute bars at 09:30, 10:15, 11:00, 13:00, 13:45 and 14:30. The last bar
+  before a break or a close can be shorter.
+- On `24x7` in New York, 240-minute bars open every four hours from midnight. On
+  the day when the clock goes forward they open at 00:00, 05:00, 09:00, 13:00,
+  17:00 and 21:00, and the last one has three hours.
+- Bars of several days are counted from 1 January of each year. A chart bar that
+  the run joins from a finer input counts the dates that trade, as a backtest does.
+  Where the input has bars of several days itself, and with `--native-config`,
+  dates without trading count too. A bar carries the opening of its first date that
+  trades.
+- Bars of several weeks are counted in each year from its first Monday, bars of
+  several months from its January. The days before that Monday belong to the last
+  bar of the year before. The last bar of a year can be shorter. With
+  `--native-config` weeks are counted on from Monday, 29 December 1969, and
+  months from January of the year 0.
+- A bar of a week or a month carries the opening of its first day that trades. On a
+  stock exchange a week that begins with a holiday opens on Tuesday, and January on the
+  2nd or later. With `--native-config` the bar carries the opening by the usual hours.
+
+The warmup is checked in the same way before a ledger is created. In bars mode a
+missing bar is refused, and the refusal names its time. So a day off of the
+exchange belongs in the run's `session_holidays`, a short day in its
+`session_corrections`. The list is described below.
+
+The configured warmup never produces webhook actions, but it can establish a modeled
+position and pending orders. No action tells of an entry made there, but one
+will tell of its exit. So before the first new input the runner says once on
+stderr what the strategy holds after the warmup and the recorded inputs: each
+open lot with its side, units, entry price and entry ID, the oldest first, or
+`nothing`:
+
+```text
+pineforge-live: notice: before the first new input the strategy holds long 2 at 101.5 "Long"; long 1 at 103 "Add"
+```
+
+Orders that still wait are not in this line, and a module without the current
+engine layout stamp gets none. Your broker bridge must reconcile actual
 account state before enabling submission; the runner does not read it.
 
+Save the CSV example above as `history-15m.csv` and the three lines of [Tick mode](#tick-mode)
+as `events.jsonl`, and this command runs as it stands. The secret signs the messages to the
+receiver. The run reads it from the environment and doesn't start without it:
+
 ```sh
+export PINEFORGE_WEBHOOK_SECRET=a-secret-of-your-own
 build-live/bin/pineforge-live run \
   --strategy build-live/lib/native-live-example.so \
   --warmup history-15m.csv --script-tf 15 --mode ticks \
@@ -884,45 +1029,103 @@ build-live/bin/pineforge-live run \
   --webhook-secret-env PINEFORGE_WEBHOOK_SECRET
 ```
 
+`receiver.example` is no real address, so this run ends with a message that wasn't delivered.
+Its order stands in the ledger all the same:
+`build-live/bin/pineforge-live actions --ledger orders.sqlite3 --after 0` prints it. For a run
+with play money only, leave out the two webhook options: it sends nothing.
+
 Native strategies use `--native-config FILE` instead of `--input` /
 `--override` / `--syminfo`. The file is a strict JSON object with `run`,
 `clock`, `instrument` and `execution` keys. Explicit CLI clock/symbol flags
-must equal the file; omitted CLI clock values take the file. Monthly stream
-input and any `input_tf` other than `"1"` are refused before the ledger is
-bound. This handwritten-strategy path retains its one-minute input rule;
-the chart-input default applies to Pine libraries without `--native-config`.
-The native examples are
+must equal the file; omitted CLI clock values take the file. `input_tf` is the
+timeframe of the warmup and of the `bar` events, and `script_tf` may be a longer
+one, for example `"5"` and `"15"`. The calendar checks above hold for these bars
+as for a Pine chart. An optional `"closing_prints": true` in `execution` says that
+the feed sends closing prints. The module's chart bar then waits at the close for
+the print. The native examples are
 `native-market-example` and `native-selected-example`; the latter demonstrates
 host-sized terms, exact reversal, and a selected current-point close.
 
+### Finer bars
+
+With `--mode bars` the warmup and the feed of a Pine strategy can hold closed bars
+of a finer timeframe that divides the chart's:
+
+```sh
+build-live/bin/pineforge-live run \
+  --strategy build-live/lib/native-live-example.so \
+  --warmup history-1m.csv --input-tf 1 --script-tf 15 --mode bars \
+  --feed minutes.jsonl --ledger finer-bars.sqlite3 --symbol BINANCE:ETHUSDT.P
+```
+
+The runner cuts the chart bars out of them. The strategy gets whole chart bars only,
+so its trades, its requests and its report are those of a run on chart bars.
+
+- Both files hold bars of `--input-tf`, each labelled at its own session-aware
+  opening. A missing one is a gap, as on a chart of that timeframe.
+- A chart bar goes to the strategy with the last finer bar that is due in it, by the
+  hours of the market and the run's list of days off and short days. Where these leave
+  open whether another one comes, it goes with the first bar after it: before an evening
+  beside a day off, on a listed day off that trades all the same, and on a weekend day,
+  which a feed can hold when the hours name no days. A `time` event hands it over at once
+  if no finer bar can come in it after that time.
+- With `--syminfo closing_prints=1` the last chart bar of a day waits for the closing
+  print, one more finer bar stamped at the close itself, and holds it. A later bar or a
+  `time` behind the close hands it over without one. If the setting is missing, such a
+  finer bar is refused.
+- When the hours name no days, a weekly chart waits after Friday for any weekend
+  bars inside those hours. They count toward that week. The first bar of the next
+  week or a `time` event that rules out further bars closes it. A missing weekday
+  bar is still a gap. To close the week on Friday, name the weekdays explicitly,
+  for example `0915-1530:23456`.
+- The warmup can begin and end inside a chart bar. The first one is then made of the
+  rows that are there, and the rows of the last one wait for the feed. So does a chart
+  bar that ends the warmup on a listed short day. The file has to hold the end of at
+  least one chart bar.
+- A chart bar that is unfinished when the feed ends doesn't reach the strategy.
+- Each finer bar is an input of its own in the ledger and for `--max-events`.
+
 ### Upgrading from 1-minute input
 
-One-minute Pine deployments retain their deployment identity and existing
-session-close handling. Existing input-1/coarser-script ledgers are refused
-instead of silently migrated. Stop the old deployment, inspect its delivery
+One-minute Pine deployments retain their deployment identity, and their ledgers
+go on, unless the warmup or the feed holds minutes of the closed market. Such a
+ledger is refused, and the refusal names the first of these minutes: take them
+out of the warmup file and the feed, and begin a new ledger. Unsent actions of
+the old one can still be delivered by the previous runner.
+
+Ledgers that a runner before 1.4.0 made of one-minute input under a coarser script
+timeframe are refused instead of silently migrated, also by a run on
+[finer bars](#finer-bars). In both cases stop the old deployment, inspect its delivery
 status, and resolve or deliberately redeliver failed/unsent actions using
 the old ledger and deployment identity. For phase-A ledgers that have never
 been resumed by a routing-aware runner, drain and reconcile using the previous
 runner binary before moving to chart input. The new runner's `status` and
-`actions` commands can inspect these ledgers, but its `run` refuses the obsolete
-input-1/coarser-script shape; a new-runner `run`/`redeliver` cycle cannot prepare
-them for redelivery. Keep the old ledger for audit.
+`actions` commands can inspect these ledgers, but its `run` refuses them; a
+new-runner `run`/`redeliver` cycle cannot prepare them for redelivery. Keep the
+old ledger for audit.
 Reconcile open positions with the receiver or broker before enabling a
 replacement deployment: the runner does not close, migrate or reconcile
 external positions. A fresh ledger transfers neither old unsent actions nor
-open positions. Prepare chart-spaced warmup and feeds, then redeploy with a
-**new ledger** and input equal to script. Restoring the obsolete input-1
-configuration does not make it runnable with the new binary. Do not change
+open positions. Redeploy with a **new ledger**, on chart-spaced warmup and feeds or,
+with `--mode bars`, on the one-minute bars themselves. Restoring the old
+configuration does not make the old ledger runnable with the new binary. Do not change
 the session/timezone to bypass calendar admission.
 
 An accidental settings or routing identity mismatch in an otherwise compatible
 deployment can be resolved by restoring its original configuration. The
 input-1/coarser-clock upgrade specifically requires the reconciliation and new
-chart-input ledger above.
+ledger above.
 
-Keep symbol metadata consistent with the corresponding backtest. `--syminfo`
-supports `type`, `currency`, `basecurrency`, `description`, `volumetype`,
-`mintick`, `pointvalue`, `qty_step`, `mincontract`, `margin_long` and `margin_short`.
+Keep symbol metadata consistent with the corresponding backtest. `--syminfo NAME=VALUE`
+takes every field that a backtest's `PINEFORGE_SYMINFO` file takes, for example `type`,
+`currency`, `session_kind`, `regular_hours`, `mintick`, `qty_step`, `pricescale`, `margin_long`,
+`currency_rates` or `series_origin_ms`. The market's id, hours and time zone have options of
+their own: `--symbol`, `--session` and `--timezone`. Give the days one by one,
+`--syminfo session_holidays=20260101` and `--syminfo session_corrections=20261127=0930-1300`.
+For `type` use [the words of a backtest's file](../docker/README.md#instrument-metadata-pineforge_syminfo).
+`closing_prints`, `0` or `1`, describes the feed and not the symbol.
+A name that the runner doesn't know, such as `sector`, goes to the strategy as you write it,
+and a notice on stderr says so.
 `qty_step` and `mincontract` must be finite positive numbers. The runner forwards
 both through the existing numeric metadata setter: `mincontract` supplies the
 quantity grid when `qty_step` is absent; an explicit `qty_step` wins in either
@@ -931,11 +1134,44 @@ also declaring `qty_step`. Omitted values retain the engine defaults; a symbol
 name alone does not download instrument metadata. `--session` defaults to `24x7`,
 `--timezone` to `UTC`;
 `--chart-timezone` is independent and defaults to the engine UTC chart path.
+
+A market that is closed on some days, or open for a part of them, needs a list of
+these days. Repeat `--syminfo session_holidays=20261225` for each day off, and
+`--syminfo session_corrections=20261224=0930-1300` for each day with hours of its own.
+A native configuration has both lists in `instrument`, as
+`"session_holidays":[20261225]` and `"session_corrections":[[20261224,"0930-1300"]]`.
+The checks of the warmup and of the feed go by the list. A day that it leaves out
+stops the run at the next bar, because it can't be told from lost bars, and the
+refusal names the first missing bar. The list can grow while a deployment runs: add
+the day and start the runner again with the same ledger. A list that names another
+day before the last recorded bar's is refused, and so is one that ends a requested
+period at an earlier bar than the run did. So a script with a request needs a short
+day in the list before that day's last bar comes, and a day off before the last bar
+ahead of it.
+
+Some markets state hours that close a little behind the end of their last bar, such as
+`0845-1346` with bars of 15 minutes that end at 13:45. The minute that is left counts as
+the beginning of another bar, that bar never comes, and the run stops at the end of the
+first day. Write the later close as an extended one: `--session 0845-1345E0845-1346`.
+
 Repeat `--input TITLE=VALUE` and `--override KEY=VALUE` for strategy settings.
 Those setters belong to the compiled strategy; it must validate unsupported
-settings. The bundled example has no inputs or configurable overrides. It also exports
+settings, and what it refuses stops the run before the ledger exists.
+`--override backtest_fill_limits_assumption=N` works with every library: a limit
+order fills only after the price has passed it by N ticks. A library that wasn't
+built with this version's engine and doesn't report its own number is refused until
+you give one. The bundled example has no inputs or configurable overrides. It also exports
 `run_backtest`/`run_backtest_full`/`report_free`, so the same C++ strategy can
 be loaded by either a batch or native live harness.
+
+`--syminfo currency_rates=JSON` gives the rates between two currencies: for an
+account in another currency than the symbol's, and for the script's own conversions.
+The list has [the form of a backtest's](../docs/pages/configuration.md#rates-between-any-two-currencies),
+and its rates count at the same times. A run knows the rates that it was started with,
+and the last one goes on. They are part of the deployment identity, so other rates
+need a new ledger. The account's own rate is taken on closed bars only: with
+`--mode ticks` such an account is refused. On Linux one argument holds at most
+128 KiB, about 5,000 rates.
 
 A strategy's own arrays, matrices and maps end where these options say:
 
@@ -975,7 +1211,7 @@ text subscription/authentication message. Feed requests never receive webhook
 HMAC or idempotency headers. WebSocket close, malformed/binary frames or an
 idle/message timeout stop the runner. Reconnection and gap healing are not
 guessed: reconnect using your feed service's resume mechanism and a verified
-input prefix/tail. Both feed deadlines default to 15 seconds; see
+input prefix/tail. Neither feed deadline is set unless you give it; see
 [service operation](#service-operation) for independent idle/assembly controls.
 
 HTTP and WebSocket URLs identify **your own normalized feed service**, never
@@ -1000,26 +1236,35 @@ Exact duplicates may be replayed as the recorded input prefix on reconnect;
 changed records or duplicates introduced at new input indexes are refused.
 Timestamps cannot
 regress. Every tick updates native OHLCV and runs resting-order evaluation
-at its observed price/time. Strategies calculate on script-bar close in this
-version. An explicit `time` event declares input completeness before that
+at its observed price/time. Strategies calculate on script-bar close, and one
+that declares `calc_on_every_tick=true` on each trade as well. An explicit
+`time` event declares input completeness before that
 timestamp; it must not precede delayed trades. A bare wall-clock heartbeat
 does not prove that completeness. Crossing a boundary also closes prior
-input bars. Existing native semantics create zero-volume carry-forward bars
-for quiet in-session intervals and skip configured out-of-session intervals.
+input bars. A chart bar that the close cuts short, such as the last hour of
+`0930-1600`, ends with the first `time` at the close or behind it. With
+`closing_prints` a `time` at the close itself is not enough: trades stamped there
+still belong to the bar. A native host gets a zero-volume bar at the last price for each
+quiet in-session interval, unless its run sets `quiet_interval_bars` to `false`;
+a Pine strategy gets none. Configured out-of-session intervals make no bar.
+The file for `--native-config` has no key for `quiet_interval_bars`. A program that
+needs it gives all its settings itself, in `prepare_native_begin`, and runs without
+that option.
 
 ### Feed field validation
 
 Fields are strict: unknown keys are fatal and JSON numeric strings are not
-numbers. All fields shown below are required, except `trade_count`.
+numbers. All fields shown below are required, except `qty`, `v` and `trade_count`.
 
 | Field | JSON type | Range |
 | --- | --- | --- |
 | `type` | string | `tick`, `time`, `bar`, or `batch` |
 | `ts`, `bar.ts_open` | integer | Non-negative milliseconds, within int64 |
 | `seq` | integer | Positive uint64; subsequent ticks are contiguous |
-| `price`, `qty` | number | Finite and positive |
-| `bar.o`, `bar.h`, `bar.l`, `bar.c` | number | Finite, positive, valid OHLC range |
-| `bar.v` | number | Finite and non-negative |
+| `price` | number | Finite |
+| `qty` | number or null, optional | Finite and non-negative; null or absent leaves the trade's bar without volume |
+| `bar.o`, `bar.h`, `bar.l`, `bar.c` | number | Finite, valid OHLC range |
+| `bar.v` | number or null, optional | Finite and non-negative; null or absent for a bar without volume |
 | `bar.trade_count` | integer, optional | Non-negative uint64; accepted but ignored |
 | `events` | array | 1..1024 non-batch events |
 
@@ -1033,65 +1278,105 @@ index-aligned identical prefix, including identical message framing.
 {"type":"bar","bar":{"ts_open":1800000,"o":102,"h":104,"l":101,"c":103,"v":4}}
 ```
 
-Use `--mode bars`. Each Pine event is a confirmed chart-timeframe bar.
-The engine executes its established OHLC path on that bar's close.
+Use `--mode bars`. Each Pine event is a confirmed bar of the chart's timeframe or
+a [finer](#finer-bars) one. The engine executes its established OHLC path on each
+chart bar's close.
 Missing active-session bars, invalid prices, regression
 or mixed tick/bar input are refused. A later bar cannot silently supply a
 missing active interval. This mode does not invent synthetic trade ticks.
 
+If nothing traded for a while, for example in a daily pause that the session
+doesn't name, say so before the next bar:
+
+```json
+{"type":"time","ts":4500000}
+{"type":"bar","bar":{"ts_open":4500000,"o":103,"h":105,"l":102,"c":104,"v":2}}
+```
+
+A `time` event says that nothing traded up to that time, so no bar is missing
+before it. It makes no bar and moves no order, but it can be the end of a chart bar that
+is longer than the input ([finer bars](#finer-bars), or a native module with a longer
+`script_tf`), which is then calculated. A bar that opens before
+that time is refused after it, and so is an earlier `time`. A native host that runs
+on bars sets `quiet_interval_bars` to `false`: otherwise a `time` before the
+first bar makes bars of the quiet intervals, and the run then takes ticks only.
+The host sets it in `prepare_native_begin`; the file for `--native-config` has no
+key for it.
+
 Tick and bar modes share strategy/indicator/order implementations but can
 produce different fills: ticks reveal an actual intrabar path, whereas OHLC
 bars require the backtest's path assumptions. Native fills are simulated
-engine actions, not broker execution acknowledgments. Native close-only
-execution requires strategies that calculate only on bar close. Do not use
-strategies that require intrabar calculation. Regenerated libraries expose the
+engine actions, not broker execution acknowledgments. A strategy calculates on
+each bar's close. One that declares `calc_on_every_tick=true` also calculates on
+each trade and needs `--mode ticks`. Regenerated libraries expose the
 versioned [compiled execution-capabilities receipt](../docs/strategy-capabilities.md).
 The capability extension and receipt-based runner admission are available
 **since 1.2.0**.
 Before beginning execution or binding the ledger, the runner refuses compiled
-`calc_on_every_tick=true`, `calc_on_order_fills=true`, `calc_on_every_history_tick=true`,
-`use_bar_magnifier=true`,
-`fill_orders_on_standard_ohlc=true`, and nonzero `backtest_fill_limits_assumption`.
-It also refuses declaration-owned clocks, account-currency conversion/FX curves,
+`calc_on_every_tick=true` with `--mode bars`, which has no trades inside a bar, and
+`calc_on_order_fills=true`, because a fill starts no calculation in a live run.
+It takes `use_bar_magnifier=true` and `calc_on_every_history_tick=true`, which work
+on history only: new bars never use them. The warmup is history and has history ticks,
+so it makes the trades of a backtest over the same bars. It runs without the bar
+magnifier, so there its trades can differ. A notice says so for each switch.
+It also takes `fill_orders_on_standard_ohlc=true`, which changes nothing here because
+the runner's chart has the market's own bars, and any `backtest_fill_limits_assumption`.
+It also refuses an account in another currency than the
+symbol's (`--syminfo currency=CODE`, else USD) when the run has no rate between them,
 auxiliary/native security feeds, recorded request series, historical probe/tail
-overrides and unresolved execution requirements. A new optional confirmed-bar
-receipt (since 1.3.0) admits only the [proven shape table](../docs/strategy-capabilities.md#confirmed-bar-extension)
-for confirmed input equal to the script clock (one-minute input up to 1.3.0), UTC/24x7 source settings: same-chart security
-close at 5/60/D, SMA(4) at 15, EMA(3) with gaps at 60, previous close at
-`timeframe.period`, and Heikin-Ashi close at 5; and standalone close-only
-`varip` only on script/input `1`. Only the
-explicitly tested script-clock controls are admitted. Constant timeframes,
-a single-literal-call helper and a Heikin-Ashi alias use the actual lowering
-metadata. Observed ticks, other clocks/expressions/merge policies, foreign feeds
-(including symbol `""`), lower-timeframe arrays and unpinned requests remain
-refused by name before any ledger exists. `process_orders_on_close=true` is
-refused for every order shape, including request-plus-POOC compositions.
-Retained POOC equivalence rows are evidence for future admission, not admitted
-shapes. CLI overrides cannot enable POOC or erase its compiled declaration.
+overrides and unresolved execution requirements. With the optional confirmed-bar
+receipt (since 1.3.0) a live run takes every `request.security` of the chart's own
+symbol whose period isn't below the chart's, with any expression, any `gaps` and
+any number of them, and `varip` on every chart period, in every market. Both need
+closed bars, the chart's own or finer ones.
+Another symbol, a period below the chart's or one that is only known while the
+script runs, `barmerge.lookahead_on`, lower-timeframe arrays and unpinned requests
+are refused by name before any ledger exists, each with
+[its reason](../docs/strategy-capabilities.md#confirmed-bar-extension). In some hours
+with an extended close before a break, a period whose bar can end before it has traded
+is refused too.
+With the same receipt a live run takes `process_orders_on_close=true` (POOC) on closed
+bars, declared or set with `--override`, with every kind of order; on ticks it is refused.
 Libraries with only the original receipt keep their previous request, POOC and
 varip refusals. A library without any receipt still warns and runs; that
-compatibility path does not prove eligibility.
+compatibility path does not prove eligibility. It runs with the
+`backtest_fill_limits_assumption` it was compiled with. An older library that
+declares no engine layout cannot report that number and is refused: rebuild it,
+or name the number with `--override backtest_fill_limits_assumption=N`.
 The larger-script-timeframe workaround in the
 [streaming known issue](../docs/pages/streaming.md#streaming_known_issues) applies
 only to direct stream-API hosts and legacy libraries without a receipt running
 the affected v1.0.0/v1.0.1 runtime. The issue is fixed in 1.1.0 (#325); its tested
-same-chart confirmed-bar shapes underpin the proven table, not a parity claim
+same-chart confirmed-bar shapes are no parity claim
 for foreign/auxiliary requests, lower-timeframe arrays or future look-ahead data.
 The error otherwise names the declaration or requirement.
 An override cannot erase an unsupported compiled declaration.
 
-The receipt does not prove arbitrary batch-versus-stream equivalence. Each
-admitted shape has a generated-library batch/stream row and a runner tape E2E
+**Orders on the close and a broker.** With `process_orders_on_close=true` an order
+fills at the close of the bar it was given on. The runner reports it once it has that
+closed bar, and then that price can no longer be had from a broker: whatever the
+broker trades at comes later. An order given on the last warmup bar fills inside the
+warmup, so no action reports it.
+
+**History and new bars.** The warmup is history and every new bar is realtime, also when a
+restart works those out again. A live run takes `barstate.ishistory`,
+`barstate.isrealtime`, `barstate.islast` and `barstate.islastconfirmedhistory` where
+only the chart reads them. Every new bar is the chart's last one, so a script that
+closes its position on the last bar closes it on every new bar, as on a live
+TradingView chart, while a backtest has one last bar.
+
+The receipt does not prove arbitrary batch-versus-stream equivalence. For requests
+`tests/live_request_equivalence.py` compares whole reports of compiled strategies,
+one run over all bars against live runs, and a set of them has a runner tape E2E
 comparing actions and every cumulative report field, including recovery. Uses of
-`barstate.isrealtime` and `timenow` are conservatively refused by name: generated
-code reads `false` and the current bar timestamp, respectively, in both warmup
-and realtime, not Pine's live phase or wall clock. `barstate.islast`,
-`barstate.islastconfirmedhistory`, `last_bar_index` and `last_bar_time` are also
-refused by name: a stream's delivered endpoint and last-bar flags differ from
-the completed batch's final bar. All six builtin uses are refused **including
+`timenow` are conservatively refused by name: generated code reads the current bar
+timestamp in both warmup and realtime, not Pine's wall clock. `last_bar_index` and
+`last_bar_time` are also refused by name, because a stream's delivered endpoint
+differs from the completed batch's final bar. These uses are refused **including
 display-only use (plots, labels, tables)**: the receipt conservatively records
 their use and does not certify that display-only code cannot influence strategy
-execution. Installed historical-only feed/FX data remains subject
+execution. The four `barstate` flags above are refused inside a request, because a
+requested bar has none of its own. Installed historical-only feed/FX data remains subject
 to the existing stream-begin validation. A present but malformed, incomplete or
 unknown-version receipt is refused. An older library lacking the extension
 **warns and runs with today's legacy behavior**; the warning says eligibility
@@ -1102,11 +1387,11 @@ wrapping, and emitted as
 
 Confirmed-bar stream fixes also close the earlier default-sized both-sided stop
 discrepancy (the historical audit measured batch 276 versus stream 277 trades).
-POOC and all request shapes remain refused by the original-only receipt policy; the runtime's
+POOC and all requests remain refused by the original-only receipt policy; the runtime's
 new equivalence tests do not automatically widen runner admission. See
 [Backtest vs live](../docs/pages/streaming.md#backtest_vs_live) for deliberate
-historical look-ahead differences and the remaining deferred calendar-boundary
-limitation. Capability checks do not change default batch computation, matching
+historical look-ahead differences and for days that the run's list leaves
+out. Capability checks do not change default batch computation, matching
 or margin.
 
 ## Durable orders and recovery
@@ -1117,12 +1402,12 @@ ordered immutable webhook events in one database transaction. Network delivery
 starts only after commit. A failed engine/database operation ends that
 process; it never continues with an advanced but uncommitted strategy.
 
-Restart uses the original strategy/warmup/settings, reconstructs the same
-native instance by replaying committed inputs, and compares hashes and every
+Restart uses the original strategy/warmup/settings. It loads the
+[saved state](#the-saved-state), or replays the warmup, then replays the
+committed inputs after it, and compares hashes and every
 action payload before sending anything. Report export can start at a verified
-checkpoint, but restart cannot restore strategy state from it and therefore
-still replays the committed strategy inputs. Strategy private members are not
-serialized: hand-written strategies must be deterministic and avoid external
+checkpoint, which holds no strategy state. Hand-written strategies must be
+deterministic and avoid external
 I/O/random state influencing decisions. The hash covers observable engine and
 stream state, not arbitrary C++ private variables.
 
@@ -1195,6 +1480,64 @@ See [Backtest vs live](../docs/pages/streaming.md#backtest_vs_live) for the
 confirmed-bar contract, historical look-ahead exceptions, missing-bar refusal,
 and the current `calc_on_order_fills` limit.
 
+### The saved state
+
+A run keeps its state in `<ledger>.state`, beside the ledger. The next start
+loads it and plays only the inputs after it, not the warmup and every input
+since the beginning:
+
+```text
+pineforge-live: notice: loaded the state saved behind input 5000 and played 3 recorded inputs after it
+```
+
+The state is saved before the first new input, after every input that completed
+a bar of the script, and at a clean stop. Saving takes at most one hundredth of
+the time: if a save took 1 second, no bar saves again for 100 seconds. The old file
+stays until the new one is whole. A state holds all closed trades and the whole
+equity curve: it grows with the run, and the ledger's folder needs room for two
+of them.
+
+The ledger stays the record of the run. A state is used only when it belongs to
+the same library and settings, when the ledger holds the same state hash at its
+input, and when the loaded run gives the report that it had when it was saved.
+The inputs after it are verified as in every replay. When anything is wrong,
+the run says why and starts over with the whole replay:
+
+```text
+pineforge-live: notice: the saved state is not used, and every input is played again: the saved state is damaged in the block at byte 65582
+```
+
+So you can delete the file at any time. `--max-ledger-bytes` does not count it.
+Under `--process-memory-limit` the state goes to the disk and comes back in
+pieces, so it can be larger than the memory of the run.
+
+With another build of the script, or with other settings, the ledger refuses the
+start, whether there is a state or not. Such a run needs a new ledger.
+
+A run that can't be saved says so before its first new input, with the reason,
+and goes on. Its next start plays every input again:
+
+```text
+pineforge-live: notice: the state of this run is not saved, so its next start takes longer: only the run of a script is saved, and this is a program
+```
+
+- **A program in C++** is not saved yet. With 100,000 recorded one-minute bars its
+  start takes about half a minute.
+- **A strategy written by hand** on the Pine host has to name its members
+  ([`strategy.hpp`](../include/pineforge/save/strategy.hpp)); otherwise the reason
+  is `the script does not tell what it keeps`. If it forgets one, that member has
+  its first value again after a load, and neither the state hash nor the report
+  notices it before a trade differs. For a converted script the converter names them.
+  Once a strategy written by hand has sent a native order of its own, the reason is
+  `a program with orders of its own is not saved yet`. The last state stays, and
+  the next start goes on from there.
+- **A script with a request inside another request** is not saved yet: `a run with a
+  request inside another one, or with requests that change their symbol or timeframe,
+  is not saved yet`. If the converter warned that it calculates the inner request
+  as on the chart, the run is saved.
+- **An older library** that declares no engine layout is not saved:
+  `its library does not say which engine it was built with`.
+
 ## Routing order actions to webhook targets
 
 Implemented B1 routing is runner-only. The engine only computes; receivers are
@@ -1221,7 +1564,7 @@ your own applications, never exchanges or fill-ingestion endpoints.
 - Without `--webhook-routes`, `--webhook-url` / `--webhook-secret-env` retain one default target, exact v1 payload bytes and `Idempotency-Key = event_id`. Delivery behavior is not unchanged: HTTP errors are final, normal runs exit 0 despite delivery failures, `--max-attempts N` caps transport retries at `min(2, N-1)`, and timeouts default to 2 s connect / 5 s total. The webhook URL is optional; see §5 and the changelog for migration and recovery.
 - With it, those two flags set the default target, and they must agree with the file.
 - URLs are HTTPS with no user info and no redirects. Plain HTTP stays a test-only opt-in.
-- Secret values never appear in the file, the ledger, a payload or a log.
+- Secret values never appear in the file, the ledger, a payload or a log. They come from the environment variables that `secret_env` names, and a run doesn't start while one of them is missing or empty.
 - Target URLs are stored in clear in the ledger's routing configuration for offline redelivery. A URL must not carry a token; use `secret_env` for signing credentials.
 
 ### 2. Matching

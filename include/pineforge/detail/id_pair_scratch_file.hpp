@@ -13,7 +13,7 @@
 
 namespace pineforge::detail {
 
-// Keep L19a's system_error surface, carrying the run's resource failure too.
+// Keep the std::system_error surface, carrying the run's resource failure too.
 class IdPairStoreError final : public std::system_error, public RunFailureInfo {
 public:
     IdPairStoreError(int error, const char* operation)

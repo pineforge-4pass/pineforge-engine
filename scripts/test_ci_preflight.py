@@ -131,20 +131,10 @@ EXPECTED_PR_SLOW_ROWS = (
     'test_l10recon1_merge_fill_liveness',
     'test_local_time_fields',
     'test_magnifier_endpoints4',
-    'test_market_admission_schema_mutations',
     'test_native_bar_open_hook',
-    'test_native_command_after_slice_1',
-    'test_native_command_after_slice_2',
-    'test_native_command_after_slice_3',
-    'test_native_command_after_slice_4',
-    'test_native_command_after_slice_5',
-    'test_native_command_after_slice_6',
-    'test_native_command_after_slice_7',
-    'test_native_command_after_slice_8',
     'test_native_cpp_abi',
     'test_native_cpp_versions',
     'test_native_definition_index',
-    'test_native_direct_mutation',
     'test_native_event_retention',
     'test_native_group_absorption',
     'test_native_group_keep_handle',
@@ -2294,10 +2284,7 @@ class WorkflowEventFleets(unittest.TestCase):
                 ('GKE pins', ci_preflight.GKE_JOB_RUNNERS),
                 ('release pins', ci_preflight.RELEASE_JOB_RUNNERS)):
             with self.subTest(inventory=name):
-                # The rule for macos.yml is here before its workflow, because the
-                # rules of main judge the workflows of a pull request.
-                ahead = {'macos.yml'} if name == 'hosted and GKE pins' else set()
-                self.assertEqual(set(inventory) - workflows.keys(), ahead)
+                self.assertEqual(set(inventory) - workflows.keys(), set())
         action_sources = {
             path.relative_to(ROOT).as_posix()
             for path in (ROOT / '.github/actions').rglob('*')
@@ -4415,8 +4402,7 @@ class ActionPins(unittest.TestCase):
             # Copy data inputs only; the real, already imported checker runs.
             shutil.copytree(ROOT / '.github/workflows', tree / '.github/workflows')
             shutil.copytree(ROOT / '.github/actions', tree / '.github/actions')
-            (tree / 'tests').mkdir()
-            shutil.copyfile(ROOT / 'tests/CMakeLists.txt', tree / 'tests/CMakeLists.txt')
+            copy_registration_files(tree)
             paths = ('.github/actions/nested/alpha/action.yml',
                      '.github/actions/nested/beta/action.yaml')
             reference = 'actions/cache/save@main'
@@ -4459,6 +4445,14 @@ class ActionPins(unittest.TestCase):
         self.assertEqual(code, 0, output)
 
 
+def copy_registration_files(tree):
+    (tree / 'tests').mkdir()
+    (tree / 'runner').mkdir()
+    for path in ('tests/CMakeLists.txt', 'runner/CMakeLists.txt'):
+        shutil.copyfile(ROOT / path, tree / path)
+    shutil.copytree(ROOT / 'tests/lanes.d', tree / 'tests/lanes.d')
+
+
 class CiFileLoading(unittest.TestCase):
     """The stages read tracked CI files as stored: bytes, strict UTF-8, no newline translation.
 
@@ -4495,8 +4489,7 @@ class CiFileLoading(unittest.TestCase):
         shutil.copytree(ROOT / '.github/actions', tree / '.github/actions')
         shutil.copyfile(ROOT / self.CONFIG, tree / self.CONFIG)
         shutil.copyfile(ROOT / CiFileLoading.IMAGE_PIN, tree / CiFileLoading.IMAGE_PIN)
-        (tree / 'tests').mkdir()
-        shutil.copyfile(ROOT / self.CMAKE, tree / self.CMAKE)
+        copy_registration_files(tree)
         (tree / 'scripts').mkdir(exist_ok=True)
         shutil.copyfile(ROOT / CiFileLoading.CONSUMER, tree / CiFileLoading.CONSUMER)
         if include_helper:
@@ -4511,6 +4504,19 @@ class CiFileLoading(unittest.TestCase):
             self.assertNotIn(b'\r', original, name)
             (tree / name).write_bytes(original.replace(b'\n', b'\r\n'))
         return tree
+
+    def test_workflow_stage_requires_new_slow_rows_to_be_pinned(self):
+        tree = self.make_tree()
+        path = 'tests/lanes.d/extra.cmake'
+        (tree / path).write_text(
+            'if(UNIX)\n'
+            '  add_test(NAME test_extra COMMAND extra)\n'
+            '  set_tests_properties(test_extra PROPERTIES LABELS slow)\n'
+            'endif()\n')
+        code, output = self.run_stage(tree, '--check-ci-workflow')
+        self.assertEqual(code, 1, output)
+        self.assertEqual(output.splitlines(), [
+            f'slow row not pinned: test_extra ({path}:3): add it to PINNED_SLOW_TEST_ROWS'])
 
     @staticmethod
     def run_stage(tree, flag):
@@ -5214,13 +5220,12 @@ class RunnerGroupAllowlist(unittest.TestCase):
             'source-guard-native-c-surface', 'source-guard-aggregate-versions',
             'source-guard-adapter-spec-shadowing', 'source-guard-dangling-comment-names',
             'source-guard-run-failure-codes', 'source-guard-run-failure-diff',
-            'source-guard-selected-window-ownership', 'source-guard-market-admission',
-            'source-guard-cancellation', 'abi-pin-guard', 'retired-test-sources',
+            'source-guard-selected-window-ownership',
+            'abi-pin-guard',
             'source-guard-cr150-source-bounds',
             'cr150-source-gate-tests', 'rng-draw-order-tests', 'rng-draw-order', 'verifier-tests',
             'preflight-tests', 'unittest-shards-tests', 'verifier-paths-tests',
             'native-c-surface-tests', 'native-x86-release-tests', 'kernel-residuals-tests',
-            'retired-test-sources-tests',
             'corpus-parity-identity-tests',
             'seeded-risk-experiment-tests',
             'verify-corpus-metrics-tests', 'verify-corpus-money-tests', 'verify-corpus-limits-tests',
@@ -5273,9 +5278,15 @@ class RunnerGroupAllowlist(unittest.TestCase):
             # both weak strategy name stages run in the full and fast tiers.
             # expectation corrected: 85 -> 87, 78 -> 80 and 76 -> 78, because
             # both kernel registration stages run in the full and fast tiers.
-            self.assertEqual(len(expected) + 1, 87)
-            self.assertEqual(len(check_commands(ROOT, tier='fast')), 80)
-            self.assertEqual(len(check_commands(ROOT, tier='slow')), 6)
+            # expectation corrected: 87 -> 86, 80 -> 79 and 78 -> 77, because
+            # the schema check of the log of admitted orders went with that log.
+            # expectation corrected: 86 -> 85, 79 -> 78 and 77 -> 76, because
+            # the check of the cancellation receipt went with that receipt.
+            # expectation corrected: 85 -> 83, 78 -> 77, 6 -> 5 and 76 -> 75,
+            # because the guard for retired test files went with those files.
+            self.assertEqual(len(expected) + 1, 83)
+            self.assertEqual(len(check_commands(ROOT, tier='fast')), 77)
+            self.assertEqual(len(check_commands(ROOT, tier='slow')), 5)
             self.assertEqual(len(check_commands(ROOT, tier='github-only')), 9)
         for platform in ('darwin', 'win32'):
             with mock.patch.object(ci_preflight.sys, 'platform', platform):
@@ -5283,7 +5294,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
                                      if name not in ('prebuilt-bookworm-tests', 'prebuilt-glibc-tests')]
                 self.assertEqual([entry[0] for entry in check_commands(ROOT, env={})],
                                  expected_platform)
-                self.assertEqual(len(check_commands(ROOT, tier='fast')), 78)
+                self.assertEqual(len(check_commands(ROOT, tier='fast')), 75)
 
 
 class PrebuiltGlibcRegistration(unittest.TestCase):
@@ -5908,9 +5919,71 @@ class PreflightFailures(unittest.TestCase):
         ]
         self.assertEqual(actual, [[], [PR_SLOW_ROWS_FINDING]])
 
+    def test_slow_pins_match_the_registered_rows(self):
+        self.assertEqual(ci_preflight.pinned_slow_row_findings(
+            ROOT, (ROOT / 'tests/CMakeLists.txt').read_text()), [])
+
+    def test_slow_labels_in_registration_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = 'tests/lanes.d/rows.cmake'
+            (root / path).parent.mkdir(parents=True)
+            (root / 'runner').mkdir()
+            (root / 'runner/CMakeLists.txt').write_text('# No runner tests here.\n')
+
+            def findings(source, *pins):
+                (root / path).write_text(source)
+                return ci_preflight.pinned_slow_row_findings(
+                    root, 'set(rows test_a test_b)\n', frozenset(pins))
+
+            def missing(name, line):
+                return (f'slow row not pinned: {name} ({path}:{line}): '
+                        'add it to PINNED_SLOW_TEST_ROWS')
+
+            self.assertEqual(findings(
+                '# set_tests_properties(ignored PROPERTIES LABELS slow)\n'
+                'set_tests_properties(test_a test_b\n'
+                '  PROPERTIES TIMEOUT 0 LABELS "slow;mem")\n'),
+                [missing('test_a', 2), missing('test_b', 2)])
+            self.assertEqual(findings(
+                'add_test(NAME test_x_slice_1 COMMAND test_x --slice 1/2)\n'
+                'set_tests_properties(test_x_slice_1 PROPERTIES LABELS "mem;slow")\n'),
+                [missing('test_x_slice_1', 2)])
+            self.assertEqual(findings(
+                'set_tests_properties(test_a PROPERTIES LABELS "mem;slower")\n', 'test_a'),
+                ["pinned slow row that CMake doesn't label: test_a"])
+            self.assertEqual(findings(
+                'foreach(row IN LISTS rows)\n'
+                '  set_property(TEST ${row} APPEND PROPERTY LABELS slow)\n'
+                'endforeach()\n', 'test_b'), [missing('test_a', 2)])
+            self.assertEqual(findings(
+                'foreach(i RANGE 1 2)\n'
+                '  set_tests_properties(test_slice_${i} PROPERTIES LABELS slow)\n'
+                'endforeach()\n', 'test_slice_1'), [missing('test_slice_2', 2)])
+            self.assertEqual(findings(
+                'set(cases quick long)\n'
+                'foreach(case IN LISTS cases)\n'
+                '  set(labels mem)\n'
+                '  if(case MATCHES "^(long|longer)$")\n'
+                '    list(APPEND labels slow)\n'
+                '  endif()\n'
+                '  set_tests_properties(test_${case} PROPERTIES LABELS "${labels}")\n'
+                'endforeach()\n'), [missing('test_long', 7)])
+            for name in ('${unknown}', 'test_${unknown}'):
+                with self.subTest(name=name):
+                    result = findings('set_tests_properties(test_a ' + name +
+                                      ' PROPERTIES LABELS slow)\n', 'test_a')
+                    self.assertEqual(len(result), 1)
+                    self.assertIn('NOT COMPARED', result[0])
+                    self.assertIn(f'{path}:1', result[0])
+                    self.assertIn('unknown', result[0])
+
     def test_measured_slow_rows_accept_exact_literal_population(self):
         # expectation corrected: 83 -> 105, because Release owns 22 more script rows.
-        self.assertEqual(len(EXPECTED_PR_SLOW_ROWS), 105)
+        # expectation corrected: 105 -> 104, because the row that compared two forms of the order core went.
+        # expectation corrected: 104 -> 103, because the schema check of the log of admitted orders went with that log.
+        # expectation corrected: 103 -> 95, because the eight rows of a reader without a caller went with it.
+        self.assertEqual(len(EXPECTED_PR_SLOW_ROWS), 95)
         self.assertEqual(EXPECTED_PR_SLOW_ROWS, tuple(sorted(EXPECTED_PR_SLOW_ROWS)))
         self.assertEqual(ci_preflight.PR_SLOW_ROWS, EXPECTED_PR_SLOW_ROWS)
         actual = [
@@ -5924,8 +5997,7 @@ class PreflightFailures(unittest.TestCase):
         # re-reading and checking every workflow for every missing name.
         cmake = self.literal_slow_sources()[3]
         valid = ci_preflight.slow_row_findings(cmake)
-        for family, count in (('test_ci_verify', 48), ('test_ci_preflight', 8),
-                              ('test_native_command_after', 8)):
+        for family, count in (('test_ci_verify', 48), ('test_ci_preflight', 8)):
             for index in range(1, count + 1):
                 name = f'{family}_slice_{index}'
                 with self.subTest(missing=name):
@@ -5934,14 +6006,12 @@ class PreflightFailures(unittest.TestCase):
                                      [[], [PR_SLOW_ROWS_FINDING]])
 
     def test_measured_slow_rows_refuse_added_name(self):
-        # The covers are already registered; adding one changes only the slow set.
-        for family in ('test_open_report_rows_flat', 'test_native_command_after'):
-            with self.subTest(family=family):
-                names = tuple(sorted((*EXPECTED_PR_SLOW_ROWS, f'{family}_slices_cover')))
-                self.assert_slow_population_refused(names)
+        # The cover is already registered; adding it changes only the slow set.
+        names = tuple(sorted((*EXPECTED_PR_SLOW_ROWS, 'test_open_report_rows_flat_slices_cover')))
+        self.assert_slow_population_refused(names)
 
     def test_measured_slow_rows_refuse_reordering_duplicates_and_substitution(self):
-        for family in ('test_ci_verify', 'test_native_command_after'):
+        for family in ('test_ci_verify', 'test_ci_preflight'):
             index = EXPECTED_PR_SLOW_ROWS.index(f'{family}_slice_1')
             reordered = list(EXPECTED_PR_SLOW_ROWS)
             reordered[index:index + 2] = reversed(reordered[index:index + 2])
@@ -5956,10 +6026,10 @@ class PreflightFailures(unittest.TestCase):
 
     def test_measured_slow_rows_refuse_variable_in_place_of_literal(self):
         sources = self.literal_slow_sources()
-        literal = '    test_native_command_after_slice_1\n'
+        literal = '    test_native_bar_open_hook\n'
         self.assertEqual(sources[3].count(literal), 1)
         changed = sources.copy()
-        changed[3] = sources[3].replace(literal, '    ${PINEFORGE_COMMAND_AFTER_SLICES}\n', 1)
+        changed[3] = sources[3].replace(literal, '    ${PINEFORGE_BAR_OPEN_ROW}\n', 1)
         self.assertEqual(
             [ci_workflow_findings(*sources), ci_workflow_findings(*changed)],
             [[], [PR_SLOW_ROWS_FINDING]])
@@ -6005,9 +6075,20 @@ class PreflightFailures(unittest.TestCase):
         # expectation corrected: 168/63 -> 169/64, because the resident map prefix gains a direct label.
         # expectation corrected: 169/64 -> 168/63, the retained sequence sweep is gone; 168/63 -> 171/66, two long-run memory rows and the map prefix.
         # expectation corrected: 171/66 -> 179/74, two memory cases of the batch outputs and six rows of the tick list.
-        self.assertEqual(inventory, [('179', '105', '74')])
-        self.assertIn('The timing list contains 105 names, and 74 additional names', text)
-        self.assertIn('making 179 distinct pinned slow names.', text)
+        # expectation corrected: 179/74 -> 176/71, the three slow rows on the roster's opening index left together with that index.
+        # expectation corrected: 176/105 -> 175/104, because the row that compared two forms of the order core went.
+        # expectation corrected: 175/71 -> 176/72, the batch of a thousand orders.
+        # expectation corrected: 176/72 -> 175/71, because the second row that ran the 100,000 scale-outs went.
+        # expectation corrected: 175/71 -> 174/70, because the cache sweep of the second file of closed rows went with it.
+        # expectation corrected: 174/104 -> 173/103, because the schema check of the log of admitted orders went with that log.
+        # expectation corrected: 173/70 -> 177/74, two runs of the living memory and two batches of many orders.
+        # expectation corrected: 177/103 -> 169/95, because the eight rows of a reader without a caller went with it.
+        # expectation corrected: 169/74 -> 188/93, twenty live rows of the runner join and a row that is gone leaves.
+        # expectation corrected: 188/93 -> 189/94, the row that counts what saving a live run costs joins.
+        # expectation corrected: 189/94 -> 192/97, three more rows of the runner count a restart's work.
+        self.assertEqual(inventory, [('192', '95', '97')])
+        self.assertIn('The timing list contains 95 names, and 97 additional names', text)
+        self.assertIn('making 192 distinct pinned slow names.', text)
         self.assertIn('`PINNED_SLOW_TEST_ROWS` includes `test_cr559_map_capacity_cli`', text)
 
     def test_documented_slow_rows_refuse_same_size_wrong_slice(self):
@@ -6035,25 +6116,6 @@ class PreflightFailures(unittest.TestCase):
                 with self.subTest(path=path, line=number):
                     self.assertEqual(source[int(number) - 1],
                                      'PRIVATE_FIXTURE_PROFILE_FLOORS = {')
-
-    def test_command_after_slices_keep_the_exact_slow_pin(self):
-        sources = self.ci_sources()
-        cmake = sources[3]
-        block = re.search(r'^set\(PINEFORGE_PR_SLOW_TESTS\n(.*?)^\)',
-                          cmake, re.MULTILINE | re.DOTALL)
-        self.assertIsNotNone(block)
-        names = re.findall(r'^    (test_[A-Za-z0-9_]+)$', block[1], re.MULTILINE)
-        family = tuple(name for name in names if name.startswith('test_native_command_after'))
-        expected = tuple(f'test_native_command_after_slice_{index}' for index in range(1, 9))
-        self.assertEqual(family, expected)
-        self.assertEqual(tuple(names), ci_preflight.PR_SLOW_ROWS)
-        for name in expected:
-            with self.subTest(missing=name):
-                changed = sources.copy()
-                changed[3] = cmake.replace(f'    {name}\n', '', 1)
-                self.assertEqual(
-                    [ci_workflow_findings(*sources), ci_workflow_findings(*changed)],
-                    [[], [PR_SLOW_ROWS_FINDING]])
 
     def test_baseline_promotion_accepts_qualified_base_ref(self):
         sources = self.ci_sources()
@@ -7115,7 +7177,6 @@ exit "$lookup_exit"
         # Expectations are independent of SLOW_PREFLIGHT_STAGES: losing a
         # classification must not also remove its control.
         slow_names = {'verifier-tests', 'kernel-residuals-tests',
-                      'retired-test-sources-tests',
                       'unittest-shards-tests', 'run-json-harness-tests',
                       'promote-guard-lookup-tests'}
         for event in ('pull_request', 'push', 'schedule', 'workflow_dispatch'):
@@ -9572,8 +9633,7 @@ finally:
         shutil.copytree(ROOT / '.github/workflows', tree / '.github/workflows')
         shutil.copytree(ROOT / '.github/actions', tree / '.github/actions')
         shutil.copyfile(ROOT / CiFileLoading.IMAGE_PIN, tree / CiFileLoading.IMAGE_PIN)
-        (tree / 'tests').mkdir()
-        shutil.copyfile(ROOT / 'tests/CMakeLists.txt', tree / 'tests/CMakeLists.txt')
+        copy_registration_files(tree)
         if mutation:
             ci = tree / '.github/workflows' / workflow_name
             ci.write_text(in_job(ci.read_text(), *mutation))
@@ -9957,41 +10017,37 @@ finally:
     def test_main_tip_notice_skips_only_the_named_history_stages(self):
         notice = ('NOT COMPARED: HEAD is the tip of main; '
                   'its commits were judged before the merge')
-        names = ('abi-pin-guard', 'retired-test-sources')
 
         def command(stdout, stderr, code):
             return [sys.executable, '-c',
                     'import sys; sys.stdout.write(sys.argv[1]); sys.stderr.write(sys.argv[2]); '
                     'sys.exit(int(sys.argv[3]))', stdout, stderr, str(code)]
 
-        console = io.StringIO()
-        code, summary, logs = self.run_preflight([
-            (names[0], command(notice + '\n', '', 77)),
-            (names[1], command('checking history\n', notice + '\n', 77)),
-        ], console=console)
-        with self.subTest(notice='recognized'):
-            self.assertEqual(code, 0, console.getvalue())
-            self.assertEqual([(s['name'], s['status'], s['exitCode']) for s in summary['stages']],
-                             [(name, 'skipped', 77) for name in names])
-            for name in names:
-                self.assertIn(notice, (logs / f'{name}.log').read_text().splitlines())
-                self.assertIn(f"ci_preflight: {name}: skipped (exit 77, main's own tip "
+        for stdout, stderr in ((notice + '\n', ''), ('checking history\n', notice + '\n')):
+            with self.subTest(notice='recognized', stdout=stdout, stderr=stderr):
+                console = io.StringIO()
+                code, summary, logs = self.run_preflight(
+                    [('abi-pin-guard', command(stdout, stderr, 77))], console=console)
+                self.assertEqual(code, 0, console.getvalue())
+                self.assertEqual([(s['name'], s['status'], s['exitCode']) for s in summary['stages']],
+                                 [('abi-pin-guard', 'skipped', 77)])
+                self.assertIn(notice, (logs / 'abi-pin-guard.log').read_text().splitlines())
+                self.assertIn("ci_preflight: abi-pin-guard: skipped (exit 77, main's own tip "
                               "has nothing to compare)", console.getvalue().splitlines())
-            self.assertIn('skipped: abi-pin-guard, retired-test-sources',
-                          console.getvalue().splitlines()[-1])
+                self.assertIn('skipped: abi-pin-guard', console.getvalue().splitlines()[-1])
 
         private = 'SKIP private fixtures not present: tests/fixtures/private/witness.csv\n'
         for name, stdout, stderr, exit_code, advisory in (
                 ('abi-pin-guard', '', '', 77, False),
-                ('retired-test-sources', 'prefix: ' + notice, '', 77, False),
+                ('abi-pin-guard', 'prefix: ' + notice, '', 77, False),
                 ('abi-pin-guard', '', notice + ' extra', 77, False),
-                ('retired-test-sources', notice[:12], notice[12:], 77, False),
+                ('abi-pin-guard', notice[:12], notice[12:], 77, False),
                 ('abi-pin-guard', private, '', 77, False),
-                ('retired-test-sources-tests', notice, '', 77, False),
+                ('abi-pin-guard-tests', notice, '', 77, False),
                 ('doc-anchors', private, notice, 77, False),
                 ('doc-anchors', '', notice, 0, False),
                 ('abi-pin-guard', notice, '', 0, False),
-                ('retired-test-sources', '', notice, 2, False),
+                ('abi-pin-guard', '', notice, 2, False),
                 ('other', '', '', 77, True),
                 ('other', '', notice, 77, True)):
             with self.subTest(stage=name, stdout=stdout, stderr=stderr, exit_code=exit_code,
@@ -14440,8 +14496,9 @@ class AbiPinGuardStage(unittest.TestCase):
     # pf_version_t is returned by value and stored nowhere: a C ABI type only.
     VERSION_FIELD = '    int         patch;       /**< Patch version. */\n'
     # pf_equity_point_t is also what BacktestEngine stores its equity curve in.
-    POINT_FIELD = ("    double  open_profit;   /**< Gross open P&L at the point's price. "
-                   'Paid entries are in net_profit. */\n')
+    POINT_FIELD = ('    double  open_profit;   /**< Mark-to-market open P&L at bar close, '
+                   "before any fees. Pine: at the point's price; "
+                   'paid entries are in net_profit. */\n')
     ENGINE_MEMBER = '    double position_qty_ = 0.0;\n'
     NOT_COMPARED = (1, 'not_compared', 2)
     _area = None
@@ -14867,9 +14924,9 @@ class AbiPinGuardStage(unittest.TestCase):
         def edits(repo):
             self.edit(repo, self.ENGINE, '    double net_profit() const { return net_profit_sum_; }',
                       '    double net_profit() const { return net_profit_sum_ + 0.0; }')
-            self.edit(repo, self.ENGINE, '    void guard_native_mutation(const char* operation);\n',
-                      '    void guard_native_mutation(const char* operation);\n'
-                      '    bool guard_native_mutation_armed() const { return !host_mutation_guard_inert_; }\n'
+            self.edit(repo, self.ENGINE, '    virtual void guard_native_mutation(const char* operation);\n',
+                      '    virtual void guard_native_mutation(const char* operation);\n'
+                      '    bool guard_native_mutation_armed() const { return !stream_warmup_mode_; }\n'
                       '    static constexpr int kGuardWitness = 3;\n')
             self.edit(repo, self.ENGINE, self.ENGINE_MEMBER,
                       '    // The signed units the position holds.\n'

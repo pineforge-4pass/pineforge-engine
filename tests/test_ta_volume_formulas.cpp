@@ -1,11 +1,64 @@
 #include "ta_na_recompute_cases.hpp"
 
-#include <algorithm>
 #include <cmath>
 
 using namespace pineforge;
 
+namespace {
+
+// A missing price affects every bar through the end of its anchor. The
+// next anchor starts fresh, even if its own first price is also missing.
+void vwap_gaps() {
+    const double n = na<double>();
+    constexpr int64_t day = 86'400'000;
+    struct Row {
+        double price;
+        int64_t time;
+        ta::VWAPBandsResult expected;
+    };
+    const Row daily[] = {
+        {10, 0, {10, 10, 10}}, {n, 1, {n, n, n}}, {14, 2, {n, n, n}},
+        {18, day, {18, 18, 18}}, {n, 2 * day, {n, n, n}},
+        {20, 2 * day + 1, {n, n, n}}, {22, 3 * day, {22, 22, 22}},
+    };
+    // Unit weights: 10 and 14 have mean 12 and standard deviation 2.
+    const Row anchored[] = {
+        {10, 0, {10, 10, 10}}, {14, 1, {12, 14, 10}},
+        {n, 2, {n, n, n}}, {18, 3, {n, n, n}},
+        {20, day, {20, 20, 20}}, {n, 2 * day, {n, n, n}},
+        {22, 2 * day + 1, {n, n, n}}, {24, 3 * day, {24, 24, 24}},
+    };
+    const auto read = [n](const char* name, auto& mean, auto& bands, const Row& row,
+                          const auto&... args) {
+        const auto expect = [&](const char* call, double value, ta::VWAPBandsResult result) {
+            ta_na_cases::expect(name, call, "average", value, row.expected.vwap);
+            ta_na_cases::expect(name, call, "middle", result.vwap, row.expected.vwap);
+            ta_na_cases::expect(name, call, "upper", result.upper, row.expected.upper);
+            ta_na_cases::expect(name, call, "lower", result.lower, row.expected.lower);
+        };
+        expect("compute", mean.compute(row.price, 1, args...), bands.compute(row.price, 1, args...));
+        const double other = is_na(row.price) ? 7 : n;
+        mean.recompute(other, 1, args...);
+        bands.recompute(other, 1, args...);
+        expect("recompute", mean.recompute(row.price, 1, args...),
+               bands.recompute(row.price, 1, args...));
+    };
+    ta::VWAP utc, session;
+    ta::VWAPBands utc_bands(1), session_bands(1);
+    for (const auto& row : daily) {
+        read("daily VWAP", utc, utc_bands, row, row.time);
+        read("session VWAP", session, session_bands, row, row.time, "UTC", "24x7");
+    }
+    ta::AnchoredVWAP custom;
+    ta::AnchoredVWAPBands custom_bands(1);
+    for (const auto& row : anchored)
+        read("anchored VWAP", custom, custom_bands, row, row.time % day == 0);
+}
+
+}  // namespace
+
 int main() {
+    vwap_gaps();
     const double gap = na<double>();
     const auto check = [](const char* name, double actual, double expected) {
         ta_na_cases::expect(name, "compute", "result", actual, expected);
@@ -24,19 +77,20 @@ int main() {
     live.compute(1);
     live.compute(2);
     live.compute(5);
-    const double window[] = {2, 5, 5};
-    check("live high", live.compute(5), std::max_element(window, window + 3) - (window + 2));
+    // Of equal values the newest wins (measured on TradingView with owned
+    // scripts, 2026-12-02). expectation corrected: -1 -> 0 for {2, 5, 5} and
+    // -2 -> -1 for {5, 5, 2}, because the oldest was taken before.
+    check("live high", live.compute(5), 0);
     ta::HighestBars expired(3);
     expired.compute(9);
     expired.compute(5);
     expired.compute(5);
-    const double rescanned[] = {5, 5, 2};
-    check("expired high", expired.compute(2),
-          std::max_element(rescanned, rescanned + 3) - (rescanned + 2));
+    check("expired high", expired.compute(2), -1);
 
     ta::Cum total;
     total.compute(7);
-    check("cumulative sum", total.compute(gap), 7);
+    // expectation corrected: 7 -> na, because the sum resumes only on the next value.
+    check("cumulative sum", total.compute(gap), gap);
     ta::AllTimeMax high;
     ta::AllTimeMin low;
     high.compute(7);

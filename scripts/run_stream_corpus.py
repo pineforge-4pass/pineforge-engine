@@ -31,7 +31,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 from run_strategy import (  # noqa: E402
-    BarC, ReportC, Strategy, TradeTickC, _report_to_dict,
+    BarC, ReportC, Strategy, TradeTickC, _market_fields, _report_to_dict,
     _VALIDATION_META_KEYS, _run_failure_text, _with_run_failure_code,
 )
 
@@ -180,8 +180,15 @@ def configure_state(strategy: Strategy, state, config: dict) -> None:
         lib.strategy_set_syminfo_mintick(state, float(runtime["mintick"]))
     if runtime.get("pointvalue") is not None:
         lib.strategy_set_syminfo_pointvalue(state, float(runtime["pointvalue"]))
-    for key, value in (runtime.get("syminfo_metadata") or {}).items():
-        lib.strategy_set_syminfo_metadata(state, str(key).encode(), float(value))
+    if runtime.get("type"):
+        lib.strategy_set_syminfo_type(state, str(runtime["type"]).encode())
+    texts, numbers = _market_fields(runtime)
+    for key, value in texts.items():
+        lib.strategy_set_syminfo_string(state, key.encode(), value.encode())
+    lots = {key: runtime.get(key) for key in ("qty_step", "mincontract")}
+    for key, value in {**lots, **numbers}.items():
+        if value is not None:
+            lib.strategy_set_syminfo_metadata(state, str(key).encode(), float(value))
 
 
 def engine_error(strategy: Strategy, state, operation: str) -> RuntimeError:
@@ -307,7 +314,7 @@ def discover_cases(pattern: str, limit: int) -> list[Path]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT)
     parser.add_argument("--handoff", help="UTC ISO-8601; default is seeded random")
     parser.add_argument("--seed", type=int, default=20250710)

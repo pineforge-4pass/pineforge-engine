@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch.hpp"
+#include "bar_csv.hpp"
 #include <cerrno>
 #include <climits>
 #include <ctime>
@@ -29,10 +30,17 @@ Sha256 identity(bool auxiliary) {
 }
 void hash_rows(Sha256& hash, const pf_bar_t* bars, const int64_t* ends, std::size_t size) {
     if (!size) return;
-    if (!ends) hash.update(bytes(bars, size * sizeof(*bars)));
-    else for (std::size_t i = 0; i < size; ++i) {
-        hash.update(bytes(bars + i, sizeof(*bars)));
-        hash.update(bytes(ends + i, sizeof(*ends)));
+    if (!ends) return hash.update(bytes(bars, size * sizeof(*bars)));
+    // Each bar with its close time behind it, 64 at a time.
+    constexpr std::size_t row = sizeof(*bars) + sizeof(*ends);
+    std::array<char, 64 * row> rows;
+    for (std::size_t i = 0; i < size;) {
+        auto* to = rows.data();
+        for (; to != rows.data() + rows.size() && i < size; ++i, to += row) {
+            std::memcpy(to, bars + i, sizeof(*bars));
+            std::memcpy(to + sizeof(*bars), ends + i, sizeof(*ends));
+        }
+        hash.update({rows.data(), static_cast<std::size_t>(to - rows.data())});
     }
 }
 bool within(int64_t stamp) { return stamp >= -stamp_max && stamp <= stamp_max; }
@@ -82,8 +90,12 @@ public:
     Array(const Array&) = delete;
     ~Array() { std::free(items_); }
     const T* data() const { return items_; }
+    // Where the next item goes, and how many more fit.
+    T* end() { return items_ + size; }
+    std::size_t room() const { return room_ - size; }
+    void grow() { resize(room_ + room_ / 2 + 4096); }
     void push(const T& item) {
-        if (size == room_) resize(room_ + room_ / 2 + 4096);
+        if (!room()) grow();
         items_[size++] = item;
     }
     std::shared_ptr<void> keep() {
@@ -98,7 +110,7 @@ public:
 class Csv {
     const string& path_;
     std::ifstream in_;
-    bool again_ = false;  // only a regular file can be read a second time
+    bool pipe_ = false;
     Sha256* raw_ = nullptr;
     vector<char> text_;
     string_view input_;
@@ -126,38 +138,15 @@ public:
     explicit Csv(const string& path) : path_(path), in_(path, std::ios::binary), text_(65536) {
         if (!in_.good()) unreadable();
         std::error_code none;
-        again_ = std::filesystem::is_regular_file(path, none);
+        pipe_ = !std::filesystem::is_regular_file(path, none);
         row_.reserve(8);
     }
     Csv(const Csv&) = delete;
     ~Csv() {
         // A refusal still takes the rest of a pipe, so its writer can finish.
-        if (!again_ && !end_) in_.ignore(std::numeric_limits<std::streamsize>::max());
+        if (pipe_ && !end_) in_.ignore(std::numeric_limits<std::streamsize>::max());
     }
     int64_t line = 0;
-    // How many rows follow the header, 0 if the text can be read only once: the
-    // lines that are not blank. Line ends between quotes make it too high, never
-    // too low.
-    std::size_t count() {
-        if (!again_) return 0;
-        const auto start = in_.tellg();
-        std::size_t lines = 0;
-        bool inside = false;
-        while (!end_) {
-            input_ = {};
-            fill();
-            for (const char c : input_) {
-                const bool plain = c != '\n' && c != '\r';
-                lines += plain && !inside;
-                inside = plain;
-            }
-        }
-        in_.clear();
-        if (!in_.seekg(start)) unreadable();
-        input_ = {};
-        end_ = false;
-        return lines ? lines - 1 : 0;
-    }
     void begin(Sha256* raw, bool skip_mark) {
         raw_ = raw;
         fill();
@@ -175,7 +164,21 @@ public:
             fill();
         }
     }
-    bool more() const { return !input_.empty(); }
+    // Every row of the text at hand, up to one that is left to next().
+    int bars(pf_bar_csv_v1& piece) {
+        piece.text = input_.data();
+        piece.text_size = input_.size();
+        piece.text_ends = end_;
+        const int result = read_bar_csv(piece);
+        input_.remove_prefix(piece.text_used);
+        line += static_cast<int64_t>(piece.lines);
+        return result;
+    }
+    bool more() {
+        if (end_) return false;
+        fill();
+        return true;
+    }
 private:
     void take() {
         row_.clear();
@@ -279,15 +282,99 @@ void validate_feed(const Bars& bars) {
     }
 }
 
+// The columns of a price file that has `time` and no `timestamp`, as TradingView writes it:
+// `time` is the open time of each bar. The other names count in any capitals; the name as
+// written here goes before other spellings, and of equals the last counts. False, with
+// `index` as it was, for a file without `time`.
+bool time_columns(const vector<string_view>& header, const char* const (&names)[7],
+                  std::array<std::size_t, 7>& index) {
+    auto found = index;
+    for (std::size_t k = 0; k < found.size(); ++k) {
+        const string_view name = k == 5 ? "time" : names[k];
+        auto exact = string::npos, other = string::npos;
+        for (std::size_t i = 0; i < header.size(); ++i) {
+            auto title = header[i];
+            // TradingView's file may begin with a byte-order mark.
+            if (!i && title.substr(0, 3) == "\xef\xbb\xbf") title.remove_prefix(3);
+            if (title == name) exact = i;
+            else if (k != 5 && lowercase(string(title)) == name) other = i;
+        }
+        found[k] = exact != string::npos ? exact : other;
+    }
+    if (found[5] == string::npos) return false;
+    index = found;
+    return true;
+}
+
+// Whether `text` begins as `shape` does: a `d` there stands for a digit, any other
+// character for itself.
+bool shaped(string_view text, string_view shape) {
+    if (text.size() < shape.size()) return false;
+    for (std::size_t i = 0; i < shape.size(); ++i)
+        if (shape[i] == 'd' ? text[i] < '0' || text[i] > '9' : text[i] != shape[i]) return false;
+    return true;
+}
+
+// A cell of a `time` column that gives no open time, with the words for it.
+struct BadTime { const char* why; };
+
+// One cell of a `time` column in milliseconds: whole seconds, or a date with a time and an
+// offset such as 2024-01-02T09:30:00-05:00. The first row says which of the two the column
+// holds; `dated` keeps that.
+int64_t time_cell(string_view cell, std::optional<bool>& dated) {
+    constexpr auto space = " \t\r\n\v\f";
+    const auto first = cell.find_first_not_of(space);
+    const auto text = first == cell.npos
+        ? string_view{} : cell.substr(first, cell.find_last_not_of(space) + 1 - first);
+    const bool date = shaped(text, "dddd-dd-dd");
+    if (date && text.size() == 10)
+        throw BadTime{"time is a date without a time, which does not say when the bar opened; "
+                      "export the file with UNIX timestamp"};
+    if (dated && *dated != date)
+        throw BadTime{*dated ? "time is not a date with a time and an offset, as in the first row"
+                             : "time is not whole seconds, as in the first row"};
+    dated = date;
+    if (!date) {
+        const auto seconds = number<int64_t>(text);
+        // Twelve digits or more are no seconds.
+        if (seconds >= 100000000000 || seconds <= -100000000000)
+            throw BadTime{"a column named time holds seconds; "
+                          "milliseconds belong in a column named timestamp"};
+        return seconds * 1000;
+    }
+    const BadTime bad{"time is not a date with a time and an offset, "
+                      "such as 2024-01-02T09:30:00-05:00"};
+    const bool utc = text.size() == 20 && shaped(text, "dddd-dd-ddTdd:dd:ddZ");
+    const bool offset = text.size() == 25 && (text[19] == '+' || text[19] == '-')
+        && shaped(text, "dddd-dd-ddTdd:dd:dd") && shaped(text.substr(20), "dd:dd");
+    if (!utc && !offset) throw bad;
+    const auto two = [&](std::size_t i) { return (text[i] - '0') * 10 + (text[i + 1] - '0'); };
+    const int year = two(0) * 100 + two(2), month = two(5), day = two(8);
+    const int hour = two(11), minute = two(14), second = two(17);
+    const int ahead_hours = utc ? 0 : two(20), ahead_minutes = utc ? 0 : two(23);
+    std::tm t{};
+    t.tm_year = year - 1900;
+    t.tm_mon = month - 1;
+    t.tm_mday = day;
+    t.tm_hour = hour;
+    t.tm_min = minute;
+    t.tm_sec = second;
+    const std::time_t local = ::timegm(&t);
+    // timegm carries a field that is too large into the next one.
+    if (year < 1 || t.tm_mon != month - 1 || t.tm_mday != day || hour > 23 || minute > 59
+        || second > 59 || ahead_hours > 23 || ahead_minutes > 59) throw bad;
+    const int64_t ahead = (ahead_hours * 60 + ahead_minutes) * 60;
+    return (static_cast<int64_t>(local) - (offset && text[19] == '-' ? -ahead : ahead)) * 1000;
+}
+
 enum class CsvMode { Values, Snapshot, AuxSecurity };
 
-Bars csv_bars(const string& path, const string& frame, CsvMode mode) {
+Bars csv_bars(const string& path, std::size_t expected, const string& frame, CsvMode mode) {
     const bool aux = !frame.empty();
     const bool security = mode == CsvMode::AuxSecurity;
     const string label = security ? "--aux-security-feed: " : aux ? "--symbol-feeds: " : "--ohlcv: ";
     Sha256 raw;
     Csv csv(path);
-    const auto expected = csv.count();
     csv.begin(mode == CsvMode::Values ? nullptr : &raw, aux || security);
     const auto& header = csv.next();
     const char* names[] = {"open","high","low","close","volume","timestamp","time_close"};
@@ -295,10 +382,13 @@ Bars csv_bars(const string& path, const string& frame, CsvMode mode) {
     for (std::size_t k = 0; k < index.size(); ++k) {
         index[k] = string::npos;
         for (std::size_t i = 0; i < header.size(); ++i) if (header[i] == names[k]) index[k] = i;
+    }
+    // Without `timestamp`, a column `time` gives the open times.
+    const bool by_time = index[5] == string::npos && time_columns(header, names, index);
+    for (std::size_t k = 0; k < index.size(); ++k)
         if (aux && k != 4 && k != 6 && index[k] == string::npos)
             throw Failure(string("no column ") + names[k], "symbol_feeds_refused",
                           object({{"reason","feed_columns_missing"}}));
-    }
     Array<pf_bar_t> rows(expected);
     Array<int64_t> closes(aux ? expected : 0);
     auto hash = identity(aux);
@@ -308,44 +398,81 @@ Bars csv_bars(const string& path, const string& frame, CsvMode mode) {
         hash_rows(hash, rows.data() + hashed, aux ? closes.data() + hashed : nullptr, rows.size - hashed);
         hashed = rows.size;
     };
-    while (csv.more()) {
+    const auto close_of = [&](const pf_bar_t& b, auto close_time) {
+        if (!valid(b)) throw FeedInputError("invalid auxiliary row", "feed_value_invalid");
+        if (!within(b.timestamp)) throw FeedInputError("invalid auxiliary row", "feed_time_out_of_range");
+        const int64_t close = close_time();
+        if (!within(close)) throw FeedInputError("invalid close", "feed_time_out_of_range");
+        return close;
+    };
+    pf_bar_csv_v1 piece{};
+    piece.struct_size = sizeof piece;
+    piece.version = 1;
+    for (std::size_t k = 0; k < index.size(); ++k)
+        piece.column[k] = index[k] > INT_MAX || (k == 6 && !aux) ? -1 : static_cast<int32_t>(index[k]);
+    // Without a first column no row is read here, each goes the way below: a `time` column has rules
+    // of its own, and only a feed can do without a volume.
+    if (by_time || (!aux && index[4] == string::npos)) piece.column[0] = -1;
+    std::optional<bool> dated;  // whether a `time` column holds dates
+    for (;;) {
+        piece.bars = rows.end();
+        piece.time_close = piece.column[6] < 0 ? nullptr : closes.end();
+        piece.room = rows.room();
+        const int result = csv.bars(piece);
+        for (std::size_t i = 0; aux && i < piece.rows; ++i, ++closes.size)
+            *closes.end() = close_of(piece.bars[i], [&] {
+                return piece.time_close ? piece.time_close[i] : end_time(piece.bars[i].timestamp, frame);
+            });
+        rows.size += piece.rows;
+        if (result == PF_BAR_CSV_NO_ROOM) {
+            rows.grow();
+            if (aux) closes.grow();
+            continue;
+        }
+        if (result == PF_BAR_CSV_READ) {
+            flush();
+            if (csv.more()) continue;
+            break;
+        }
         const auto& row = csv.next();
         if (row.empty()) continue;
         auto cell = [&](std::size_t k) -> string_view {
-            if (!aux && index[k] == string::npos)
+            if (!aux && k != 4 && index[k] == string::npos)
                 throw Failure(label + path + ": no column " + names[k], "chart_bars_unreadable",
                               object({{"reason","columns"}}));
             return index[k] < row.size() ? row[index[k]] : string_view{};
         };
+        auto open_time = [&] {
+            return by_time ? time_cell(cell(5), dated) : number<int64_t>(cell(5));
+        };
+        auto bad_row = [&](const char* why) {
+            throw Failure(label + path + " line " + std::to_string(csv.line) + ": " + why,
+                          aux ? "symbol_feeds_refused" : "chart_bars_unreadable",
+                          object({{"reason", aux ? "feed_value_not_number" : "value"}}));
+        };
         pf_bar_t b{};
         try {
-            if (aux) b.timestamp = number<int64_t>(cell(5));
+            if (aux) b.timestamp = open_time();
             b.open = number<double>(cell(0));
             b.high = number<double>(cell(1));
             b.low = number<double>(cell(2));
             b.close = number<double>(cell(3));
-            b.volume = aux && trim(cell(4)).empty() ? std::numeric_limits<double>::quiet_NaN()
-                                                    : number<double>(cell(4));
+            b.volume = trim(cell(4)).empty() ? std::numeric_limits<double>::quiet_NaN()
+                                             : number<double>(cell(4));
             if (security && cell(5).find('_') != string_view::npos)
                 throw std::invalid_argument("expected a decimal timestamp");
-            if (!aux) b.timestamp = number<int64_t>(cell(5));
-            else {
-                if (!valid(b)) throw FeedInputError("invalid auxiliary row", "feed_value_invalid");
-                if (!within(b.timestamp)) throw FeedInputError("invalid auxiliary row", "feed_time_out_of_range");
-                auto close = trim(cell(6)).empty() ? end_time(b.timestamp, frame) : number<int64_t>(cell(6));
-                if (!within(close)) throw FeedInputError("invalid close", "feed_time_out_of_range");
-                closes.push(close);
-            }
+            if (!aux) b.timestamp = open_time();
+            else closes.push(close_of(b, [&] {
+                return trim(cell(6)).empty() ? end_time(b.timestamp, frame) : number<int64_t>(cell(6));
+            }));
         } catch (const std::invalid_argument&) {
-            throw Failure(label + path + " line " +
-                          std::to_string(csv.line) + ": not a number",
-                          aux ? "symbol_feeds_refused" : "chart_bars_unreadable",
-                          object({{"reason", aux ? "feed_value_not_number" : "value"}}));
+            bad_row("not a number");
+        } catch (const BadTime& bad) {
+            bad_row(bad.why);
         }
         rows.push(b);
-        if (rows.size - hashed == 4096) flush();
+        if (rows.size - hashed >= 4096) flush();
     }
-    flush();
     if (rows.size > INT_MAX) throw FeedInputError("too many bars", "count");
     Bars bars;
     bars.count = static_cast<int>(rows.size);
@@ -443,30 +570,20 @@ Bars binary_bars(const string& path, bool verify, bool aux) {
 }
 } // namespace
 
-Bars load_bars(const string& path, bool binary, bool verify, const string& frame, bool raw_hash) {
+Bars load_bars(const string& path, bool binary, bool verify, std::size_t expected, const string& frame, bool raw_hash) {
     const unsigned one = 1;
     if (*reinterpret_cast<const unsigned char*>(&one) != 1) throw Unsupported("big-endian bar layout");
     return binary ? binary_bars(path, verify, !frame.empty())
-                  : csv_bars(path, frame, raw_hash ? CsvMode::Snapshot : CsvMode::Values);
+                  : csv_bars(path, expected, frame, raw_hash ? CsvMode::Snapshot : CsvMode::Values);
 }
 
-Bars load_aux_security_bars(const string& path, std::optional<int64_t> before_ms) {
+Bars load_aux_security_bars(const string& path, std::size_t expected) {
     // Same-symbol requests take chart-shaped rows, without a close-time column.
-    // Both digests describe the whole snapshot, even when only a subset is fed.
     Bars bars;
     try {
-        bars = csv_bars(path, {}, CsvMode::AuxSecurity);
+        bars = csv_bars(path, expected, {}, CsvMode::AuxSecurity);
     } catch (const std::runtime_error& error) {
         throw Failure(error.what(), "security_feed_refused", object({{"reason","aux_feed_shape"}}));
-    }
-    if (before_ms) {
-        const auto first = bars.data();
-        const auto last = std::remove_if(first, first + bars.count, [&](const pf_bar_t& row) {
-            return row.timestamp >= *before_ms;
-        });
-        const int kept = static_cast<int>(last - first);
-        bars.dropped = bars.count - kept;
-        bars.count = kept;
     }
     if (!bars.count)
         throw Failure("--aux-security-feed: " + path + ": no bars", "security_feed_refused",
@@ -479,6 +596,7 @@ string bar_digest(const Bars& bars, bool auxiliary) {
     hash_rows(hash, bars.data(), auxiliary ? bars.ends() : nullptr, bars.count);
     return hash.hex_digest();
 }
+#ifdef PINEFORGE_TEST_PROGRAM
 void handoff(const Bars& bars, bool auxiliary) {
     if (!std::getenv("PF_BATCH_DIAGNOSTIC_FD")) return;
     // The proof covers the actual ABI span. The domain-prefixed provenance
@@ -504,6 +622,7 @@ void handoff(const Bars& bars, bool auxiliary) {
     }
     diagnostic(lines + kind + " total " + std::to_string(bars.count) + " " + raw.hex_digest());
 }
+#endif
 
 namespace {
 struct Descriptor {
@@ -544,7 +663,7 @@ int convert(int argc, char** argv) {
     }
     if (modes != 1 || !symbol || tf.empty() || paths.size() != 2)
         throw Unsupported("csv2bin arguments");
-    const auto bars = load_bars(paths[0],false,true,aux ? tf : "");
+    const auto bars = load_bars(paths[0],false,true,0,aux ? tf : "");
     check(bars.count > 0,"csv2bin: no bars");
     for (int i = 0; i < bars.count; ++i) {
         const auto& row = bars.data()[i];

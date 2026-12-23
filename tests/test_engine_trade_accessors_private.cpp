@@ -9,9 +9,10 @@
 //
 // A strategy enters the row's size on bar 0 at a fixed size and a fee per
 // order; the entry fills at bar 1's open, and every bar is flat at the entry
-// price. On bar 1 the open commission is the fee, the open profit is minus the
-// fee, and the open profit percent is that profit over the row's cost, which
-// must be the entry price times the size plus the opening fee.
+// price. On bar 1 the open commission is the fee. The open profit is minus two
+// fees, the one paid at the entry and the one of closing now, as recorded on
+// TradingView. The open profit percent is that profit over the row's cost,
+// which must be the entry price times the size plus the opening fee.
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/na.hpp>
@@ -167,8 +168,9 @@ void check(const Row& r) {
         return;
     }
     near(r, probe.commission, r.fee, "open commission");
-    near(r, probe.profit, -r.fee, "open profit");
-    near(r, probe.percent, -r.fee / r.cost * 100.0, "open profit percent");
+    // expectation corrected: one fee -> two fees, because the closing fee is taken off too.
+    near(r, probe.profit, -2 * r.fee, "open profit");
+    near(r, probe.percent, -2 * r.fee / r.cost * 100.0, "open profit percent");
 }
 } // namespace
 

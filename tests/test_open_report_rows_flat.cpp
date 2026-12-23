@@ -148,8 +148,6 @@ public:
         context.effective_time_ms = mark_time;
         context.interval_index = bar_index_;
         context.account_fx = fx;
-        if (!std::isnan(fold_exit_trail_peak_))
-            context.preceding_exit_trail_peak = fold_exit_trail_peak_;
         Trade row = build_close_trade_with_costs(
             lot, lot.qty, mark_price, position_side_ == PositionSide::LONG,
             allocated_entry_commission(lot, lot.qty),
@@ -187,7 +185,7 @@ private:
 
     int target_;
     int first_;
-    std::vector<PyramidEntry> prefix_;
+    pineforge::detail::LotBook prefix_;
     long bars_seen_ = 0;
     int submitted_ = 0;
     bool rejected_ = false;
@@ -221,7 +219,7 @@ void check_row(const TradeC& row, const Trade& expected) {
     CHECK(row.open_at_end == 1);
     CHECK(same_bits(row.max_runup, expected.max_runup));
     CHECK(same_bits(row.max_drawdown, expected.max_drawdown));
-    CHECK(same_bits(row.commission, expected.entry_commission));
+    CHECK(same_bits(row.commission, expected.commission));
     CHECK(expected.open_at_end);
 }
 
@@ -305,12 +303,16 @@ void summary_population(int lots, int first, int report_lots) {
     double expected_net = 0.0;
     for (int i = 0; i < lots; ++i) {
         if (i != 0 && i % kProgressEvery == 0) progress("summary_rows", lots, i);
-        expected_net -= summary.reference_row(static_cast<std::size_t>(i)).entry_commission;
+        expected_net += summary.reference_row(static_cast<std::size_t>(i)).pnl;
     }
-    // Derived from rule 25 (machine play); no TradingView reading
-    CHECK(same_bits(envelope.report.net_profit, 0.0));
+    // expectation corrected: 0 -> the sum of the rows, and 0 trades -> all of
+    // them, because a program that asks for the rows of what is still held
+    // has them counted (include/pineforge/native_run_spec.hpp,
+    // report_open_position_at_end). Version 1.16.0 states the same sum here.
+    CHECK(same_bits(envelope.report.net_profit, expected_net));
+    CHECK(std::fabs(envelope.report.net_profit) > 0.0);  // the fold saw its input
     CHECK(same_bits(envelope.report.metrics.all.net_profit, expected_net));
-    CHECK(envelope.report.metrics.all.num_trades == 0);
+    CHECK(envelope.report.metrics.all.num_trades == lots);
 
     // The bound. The terminal rows must not be retained: one rebuilt row and
     // the fixed folds are the only live allocation at report construction.

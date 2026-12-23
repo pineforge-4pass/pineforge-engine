@@ -1,29 +1,17 @@
 /*
- * R5 lane R5 — the two generic kernel additions the adapter's margin
- * re-lowering needed, and nothing else.
- *
- * ── 1. The broker's own liquidation ticket ─────────────────────────────
- *
- * The request origin and the closed trade's cause identify a liquidation
- * independently of any name the host supplies. 2.0.0 removed the host's
- * ticket names and its units answer, and with them the tests of naming the
- * ticket and of quantizing an answered quantity; the default ticket stays.
+ * What a margin call of a native run is called: the label and the comment of its order, and
+ * with them the exit id and the exit comment of the trades it closes. A program can name both
+ * itself. The request's origin and the trade's cause tell a margin call without its name.
  */
 #include "native_current_fixture.hpp"
 
-#include <cmath>
 #include <cstdio>
-#include <optional>
 #include <string>
 #include <vector>
 
 using namespace r4_test;
 
 namespace {
-
-Bar ohlc(int index, double open, double high, double low, double close) {
-    return {open, high, low, close, 1.0, T + static_cast<int64_t>(index) * 60000};
-}
 
 NativeRunSpec ticket_spec(const char* key) {
     NativeRunSpec s;
@@ -51,12 +39,6 @@ NativeRunSpec ticket_spec(const char* key) {
     return s;
 }
 
-// 20 units long at 100 on 1000 of capital at a 0.5 maintenance fraction; the
-// second bar's low of 95 is the breach.
-std::vector<Bar> tape() {
-    return {ohlc(0, 100.0, 100.0, 100.0, 100.0), ohlc(1, 100.0, 101.0, 95.0, 96.0)};
-}
-
 struct OpeningHost final : Host {
     int bars = 0;
     std::vector<no::MarginCallEvent> calls;
@@ -66,7 +48,7 @@ struct OpeningHost final : Host {
             if (host.bars++ == 0) (void)put(host, tx(20.0, "entry"));
         };
     }
-    void on_margin_call(const no::MarginCallEvent& e) override { calls.push_back(e); }
+    void on_native_margin_call(const no::MarginCallEvent& e) override { calls.push_back(e); }
 };
 
 std::vector<Trade> liquidation_rows(const Host& host) {
@@ -77,23 +59,51 @@ std::vector<Trade> liquidation_rows(const Host& host) {
     return out;
 }
 
-// Source: derived: rule :769. All fills of a call share its id.
-// expectation corrected: position id -> call id,
-// because a native trade carries the order's numbered id.
-void default_ticket_is_the_kernels() {
-    OpeningHost host;
-    const auto s = ticket_spec("ticket-default");
-    REQUIRE(host.configure_native(s).status == NativeSetupStatus::Applied);
-    const auto bars = tape();
-    host.run(bars.data(), static_cast<int>(bars.size()));
-    CHECK(host.last_error().empty());
-    const auto rows = liquidation_rows(host);
-    REQUIRE(rows.size() == 1);
-    REQUIRE(!host.calls.empty());
-    CHECK(rows[0].exit_id == host.calls[0].id);
-    // Source: derived: rules :99, :768. A margin call's row has the exit comment `Margin call`.
-    // expectation corrected: "" -> "Margin call", because the row keeps the call's comment.
-    CHECK(rows[0].exit_comment == "Margin call");
+// 20 units from 100 on a capital of 1000, at half margin. At 95 the money is 900 against 950
+// and at 90 805 against 853: two calls sell a part. At 40 no money is left, and the third
+// sells the rest.
+// Source: docs/pages/native-engine.md: "That is the label of its order and the exit id of every
+// trade it closes, and `Margin call` is the exit comment. A program can put its own words there".
+// expectation corrected: "__kernel_liquidation__" and "Margin liquidation" -> "Margin call <n>" and
+// "Margin call" for a call without a name, because the run numbers its calls.
+void a_program_names_its_calls() {
+    struct Names { const char *label, *comment; };
+    constexpr Names names[] = {{"", ""}, {"forced sale", ""}, {"", "too little money"},
+                               {"forced sale", "too little money"}};
+    for (const auto& [label, comment] : names) {
+        OpeningHost host;
+        auto s = ticket_spec("call-names");
+        s.margin->liquidation_label = label;
+        s.margin->liquidation_comment = comment;
+        run(host, s, {100, 100, 95, 90, 40});
+        completed(host);
+        CHECK(host.lots().empty());
+        std::vector<no::AcceptedEvent> orders;
+        for (const auto& event : events<no::AcceptedEvent>(host))
+            if (event.definition->origin == no::RequestOrigin::KernelLiquidation) orders.push_back(event);
+        const auto rows = liquidation_rows(host);
+        REQUIRE(host.calls.size() == 3 && orders.size() == 3 && rows.size() == 3);
+        for (std::size_t i = 0; i < 3; ++i) {
+            const std::string number = "Margin call " + std::to_string(i);
+            const std::string id = *label ? label : number;
+            const std::string note = *comment ? comment : "Margin call";
+            CHECK(orders[i].request().label == id && rows[i].exit_id == id);
+            CHECK(orders[i].request().comment == note && rows[i].exit_comment == note);
+            // The notice still says which call it is.
+            CHECK(host.calls[i].id == number);
+        }
+    }
+}
+
+// Source: docs/pages/native-engine.md: "The two names fold into the spec digest only when one of
+// them is set."
+void a_name_moves_the_digest() {
+    const auto plain = ticket_spec("call-names");
+    auto label = plain, comment = plain;
+    label.margin->liquidation_label = comment.margin->liquidation_comment = "forced sale";
+    CHECK(native_run_spec_digest(label) != native_run_spec_digest(plain));
+    CHECK(native_run_spec_digest(comment) != native_run_spec_digest(plain));
+    CHECK(native_run_spec_digest(label) != native_run_spec_digest(comment));
 }
 
 void test(const char* name, void (*body)()) {
@@ -104,7 +114,8 @@ void test(const char* name, void (*body)()) {
 } // namespace
 
 int main() {
-    test("default-ticket", default_ticket_is_the_kernels);
+    test("call-names", a_program_names_its_calls);
+    test("names-digest", a_name_moves_the_digest);
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

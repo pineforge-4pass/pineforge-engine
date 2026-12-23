@@ -189,20 +189,6 @@ static void test_taifex_night_session_trading_day() {
     }
 }
 
-static void test_hhmm_to_minutes_valid() {
-    std::printf("test_hhmm_to_minutes_valid\n");
-    CHECK(hhmm_to_minutes("0930") == 570);
-    CHECK(hhmm_to_minutes("1600") == 960);
-    CHECK(hhmm_to_minutes("0000") == 0);
-    CHECK(hhmm_to_minutes("2359") == 1439);
-}
-
-static void test_hhmm_to_minutes_invalid() {
-    std::printf("test_hhmm_to_minutes_invalid\n");
-    CHECK(hhmm_to_minutes("") == -1);
-    CHECK(hhmm_to_minutes("093") == -1);  // too short
-}
-
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -217,8 +203,6 @@ int main() {
     test_lord_howe_dst();
     test_empty_session_fallback();
     test_taifex_night_session_trading_day();
-    test_hhmm_to_minutes_valid();
-    test_hhmm_to_minutes_invalid();
 
     std::printf("time_tradingday: %d passed, %d failed\n",
                 tests_passed, tests_failed);

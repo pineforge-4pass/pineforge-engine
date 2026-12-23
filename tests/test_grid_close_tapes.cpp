@@ -228,7 +228,7 @@ public:
                               kNaN, 100.0, e.comment, kNaN, "", kNaN, kNaN);
                 break;
             case 'A':
-                strategy_close("", e.comment, kNaN, kNaN, false);
+                strategy_close_all(e.comment);
                 break;
             default:
                 break;

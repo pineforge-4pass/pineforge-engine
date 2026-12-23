@@ -13,9 +13,9 @@ namespace pineforge::source {
 // Risk limits apply even before trading starts. NaN adds no drawdown or
 // daily loss limit; zero or less stops the run. A declared position size
 // must be finite and positive.
-// Cash drawdown and both daily loss units accept positive infinity.
-inline void admit_pine_risk_max_drawdown(double value, bool percent) {
-    if (std::isinf(value) && (percent || value < 0))
+// A drawdown or daily loss of positive infinity is no limit, in cash and in percent.
+inline void admit_pine_risk_max_drawdown(double value, bool /*percent*/) {
+    if (std::isinf(value) && value < 0)
         throw_strategy_value_invalid(value_field::risk_max_drawdown,
                                      StrategyValueReason::nonfinite);
     if (value <= 0)

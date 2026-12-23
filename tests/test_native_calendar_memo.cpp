@@ -145,7 +145,7 @@ Timeframe tf(const char* text) {
 }
 
 SessionCalendar calendar(const char* session, const char* zone) {
-    auto parsed = parse_session(session, zone);
+    auto parsed = parse_session(session, zone, as_written);
     CHECK(parsed.has_value());
     return parsed ? *parsed : SessionCalendar{};
 }

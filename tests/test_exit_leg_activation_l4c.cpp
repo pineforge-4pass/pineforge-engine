@@ -4,16 +4,12 @@
 #define signed_position_size live_position_size
 #include "oracle_fixture_config_shim.hpp"
 
-#include <pineforge/compat/pine/exit_activation.hpp>
 #include <pineforge/pending_order_mirror.hpp>
 
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
-#include <optional>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -392,7 +388,6 @@ static_assert(sizeof(pf_pending_order_v1_t) >= sizeof(PendingOrderPrefix), "appe
 } // namespace frozen_v2
 
 using namespace pineforge;
-using namespace pineforge::compat::pine;
 
 namespace pineforge::source {
 struct OrderLinkTest {
@@ -405,38 +400,6 @@ int checks = 0;
 int failures = 0;
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); } } while (0)
 constexpr double na = std::numeric_limits<double>::quiet_NaN();
-
-void activation_bounds_contract() {
-    ExitLegActivation activation;
-    CHECK(!activation.bounds().has_value());
-    CHECK(activation.stop_ready(1, 0));
-    CHECK(activation.limit_ready(1, 0));
-    activation.bind({7, 3, 5});
-    CHECK(activation.bounds().has_value());
-    CHECK(activation.bounds()->position_cycle == 7
-          && activation.bounds()->stop_first_bar == 3
-          && activation.bounds()->limit_first_bar == 5);
-    CHECK(!activation.stop_ready(7, 2) && activation.stop_ready(7, 3)
-          && activation.stop_ready(7, 6));
-    CHECK(!activation.stop_ready(8, 6));
-    CHECK(!activation.limit_ready(7, 4) && activation.limit_ready(7, 5)
-          && activation.limit_ready(7, 8));
-    CHECK(!activation.limit_ready(8, 8));
-    activation.unbind();
-    CHECK(!activation.bounds().has_value());
-    CHECK(activation.stop_ready(99, 0));
-    CHECK(activation.limit_ready(99, 0));
-    CHECK(activation.stop_ready(1, 0) && activation.limit_ready(1, 0));
-    bool rejected = false;
-    try { activation.bind({0, 1, 1}); } catch (const std::invalid_argument&) { rejected = true; }
-    CHECK(rejected);
-    rejected = false;
-    try { activation.bind({1, -1, 1}); } catch (const std::invalid_argument&) { rejected = true; }
-    CHECK(rejected);
-    rejected = false;
-    try { activation.bind({1, 1, -1}); } catch (const std::invalid_argument&) { rejected = true; }
-    CHECK(rejected);
-}
 
 class Route final : public pineforge::source::PineStrategyHost {
 public:
@@ -588,12 +551,7 @@ private:
 };
 
 // Ported from tests/test_exit_leg_activation.cpp:309.
-void native_values_and_connected_constraints() {
-    ExitLegActivation activation;
-    activation.bind({7, 3, 5});
-    bool refused = false;
-    try { activation.bind({0, 1, 1}); } catch (const std::invalid_argument&) { refused = true; }
-    CHECK(refused && activation.bounds().has_value() && activation.bounds()->position_cycle == 7);
+void connected_constraints() {
     const Bar bars[] = {{100,100,100,100,1,0}, {100,100,100,100,1,60000},
                         {100,100,100,100,1,120000}, {100,100,100,100,1,180000}};
     RetainedExit retained;
@@ -603,32 +561,11 @@ void native_values_and_connected_constraints() {
     book.run(bars, 4);
     CHECK(book.last_error().empty());
 }
-
-// Ported from tests/test_exit_leg_activation.cpp:347.
-void original_policy_evidence_survives_new_owner_side() {
-    bool invalid = false;
-    try { (void)PineExitActivationPolicy({1, 1, 0, 100, 110, na, std::nullopt}); }
-    catch (const std::invalid_argument&) { invalid = true; }
-    CHECK(invalid);
-    PineExitActivationPolicy policy({1, 1, 1, 100, 110, na, std::nullopt});
-    // expectation corrected: held -> ready, because the round collects
-    // all reached stops, including a stop past its level (rules :150).
-    CHECK(!policy.holds_stop() && !policy.holds_limit());
-    CHECK(policy.evidence()->position_cycle == 1 && policy.evidence()->stop_level == 110);
-    PineExitActivationPolicy recross({1, 1, 1, 110, na, 105,
-        compat::pine::LimitContinuation{compat::pine::LimitContinuationCause::FirstHighRecross, 9}});
-    CHECK(!recross.holds_limit());
-    PineExitActivationPolicy later({1, 1, 1, 110, na, 105,
-        compat::pine::LimitContinuation{compat::pine::LimitContinuationCause::LaterSameOpen, 9}});
-    CHECK(!later.holds_limit());
-}
 } // namespace
 
 int main() {
-    activation_bounds_contract();
     public_projection_contract();
-    native_values_and_connected_constraints();
-    original_policy_evidence_survives_new_owner_side();
+    connected_constraints();
     std::printf("exit leg activation: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

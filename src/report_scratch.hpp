@@ -35,7 +35,6 @@ struct ScratchReadStats {
 // close-on-exec file (empty: disk-backed TMPDIR or /tmp, with /var/tmp tried
 // only after proven tmpfs/ramfs). Query errors retain their errno.
 // A nonempty directory is used as supplied, with no fallback.
-// L18 owns a separate position_tail store for variable-length records.
 //
 // I/O errors remain std::system_error (including their errno) and carry
 // RunFailureCode::report_sink_failed through the existing failure classifier.
@@ -51,8 +50,6 @@ public:
 
     // File mode only; arena-backed stores return -1. Readers use curve_region().
     int descriptor() const noexcept;
-    std::uint64_t read_count() const noexcept { return read_count_; }
-    std::uint64_t read_bytes() const noexcept { return read_bytes_; }
     void write(std::int64_t byte_offset, const void* bytes, std::size_t length);
     void read(std::int64_t byte_offset, void* bytes, std::size_t length) const;
     void truncate(std::int64_t byte_count);
@@ -66,8 +63,6 @@ public:
 
 private:
     detail::ScratchFile file_;
-    mutable std::uint64_t read_count_ = 0;
-    mutable std::uint64_t read_bytes_ = 0;
 };
 
 // A binary curve with at most one 64 KiB RAM batch (2730 complete points).

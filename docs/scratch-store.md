@@ -45,26 +45,25 @@ Calls are serialized: there is no concurrent use of one store.
 A record is a key and a value, each a byte string of any length including
 zero. The caller's comparator defines both identity and order. A `put` whose key
 is equal to a live record's key replaces that record's key bytes and value
-bytes and keeps its handle; any other `put` adds a record. The comparator
-reads whole keys through bounded reads of a `ScratchByteSource`, so a key can be
-larger than a page. It must be a deterministic strict weak ordering, and it must
-not throw, allocate in proportion to the population, touch the store, retain
-its sources, depend on addresses or consult mutable external state. The order
-id in `ScratchKeyOrder` is a nonzero schema version: reopening under another id
-is refused.
+bytes and keeps its handle; any other `put` adds a record. `overwrite` takes a
+handle, an offset and some bytes, and changes that range of the live record's
+value where it lies: the key, the length, the handle and the place of the value
+in the backing stay.
 
-The native order and market admission journals reject an imported record with
-an undeclared enum value, even when the number fits its field. Both
-`append_journal_record` (`src/native_order.cpp`, `src/source/market_admission.cpp`)
-and `decode_journal_record` (`src/native_journal_codec.cpp`,
-`src/source/admission_journal_codec.cpp`) return `ScratchStatus::corrupt`. The native ordinal or
-the outstanding admission sequence remains available for a valid retry.
+The comparator reads whole keys through bounded reads of a `ScratchByteSource`,
+so a key can be larger than a page. It must be a deterministic strict weak
+ordering, and it must not throw, allocate in proportion to the population, touch
+the store, retain its sources, depend on addresses or consult mutable external
+state. The order id in `ScratchKeyOrder` is a nonzero schema version: reopening
+under another id is refused.
 
-`fold_journal_record` (`src/source/admission_journal_codec.cpp`) checks the
-admission fields before updating the digest. `fold_validated_journal_record`
-(`src/source/admission_journal_codec.cpp`) also checks enum values in records
-at or below the window frontier. A failed fold publishes neither a digest nor
-a summary. When `submit` rejects a native request, the core's own history keeps
+The native order journal rejects an imported record with an undeclared enum
+value, even when the number fits its field. Both `append_journal_record`
+(`src/native_order.cpp`) and `decode_journal_record`
+(`src/native_journal_codec.cpp`) return `ScratchStatus::corrupt`. The ordinal
+remains available for a valid retry.
+
+When `submit` rejects a native request, the core's own history keeps
 the attempted input even after cache eviction. Importing that rejection as a
 record checks the attempted input just like any other import.
 
@@ -108,7 +107,7 @@ The failure carrier remains available even though the workspace does not exist.
 Consumers rethrow that cause before interpreting the status. Invalid geometry
 continues to report `programming_error`.
 
-### Resident bound of the parent-terminal drain (native order)
+### Resident journal of the native order core
 
 The native request core's `JournalStore` has a resident cap of 2,048
 committed events in 32-event chunks. It spills while an append would exceed
@@ -122,34 +121,9 @@ decoded cache has four slots.
 The separately bound `CommandScratchStore` codec uses its own fixed
 workspace instead of this resident tail.
 
-This is a bound of the native request core, not of `CommandScratchStore`: the
-parent-terminal drain holds at most about 1.9 MB of resident definitions at the
-caps (book 4,096 + journal 2,048 events) for the short-id fixture; it moves with definition
-size and is not a bound on total engine memory. The test pins it as `kDrainPlateauBytes` (1,890,980 B on the
-GNU 13.4 x86-64 sizes, a per-engine figure derived from the caps and the
-allocation sizes in `tests/test_parent_terminal_scratch.cpp`). Below it the drain
-is held to 4,096 B for every population up to 2,030
-(`2048-32/2-2`), where both the book and the causes stay resident.
-At 2,031 children the late cause is at position 2,035 in chunk `[2016,2048)`.
-The append ending at 4,065 spills that chunk before the final two cause
-lookups, which decode 33 definitions. The plateau therefore applies from
-this first cold-cause population, even though the book still fits.
-Both roots coexist with the children during setup, so book spill starts
-later, at 4,095 (`4096-2+1`) children. `BookSpill::read` still reuses a
-resident event's definition after a complete value match; otherwise the
-decoded owner remains. The plateau applies until the non-owning terminal
-path (the command-scratch change) lands.
-
-The plateau derivation is
-`456*(2048 + (4096/2+2) + (32+1)) + 6720 + 524 = 1890980` bytes.
-The terms are the journal definitions, promoted half-book plus two roots,
-one decoded cause chunk with a two-definition replacement, eight side owners,
-and overlapping book-writer buffers. During growth, the side owners and a
-216-byte book read instead contribute the fixed `6720+216=6936` bytes;
-that read buffer is not the plateau's 524-byte writer overlap.
-This definition budget excludes the journal event slots and spill buffers
-reserved before the drain, and does not bound arbitrary request strings or
-nested payloads.
+A book row read back from its file (`BookSpill::read`) reuses the definition
+of a resident event after a complete value match; otherwise the row keeps its
+own decoded copy.
 
 `test_journal_resident_cap` samples residency after every command in a single
 unretired 18,000-event window, requires a peak no greater than `2048+32`,
@@ -161,19 +135,21 @@ fixture separately checks 3,000 literal round-trip trades.
 
 One transaction is active at a time. `begin` snapshots the logical state
 including handle allocation, and reads inside it include the pending edits.
-`put`, `erase` and `commit` need an active transaction. `commit(durability)`
-publishes a committed state only when it returns `ok`; `buffered` permits an
-orderly close and reopen, `data` and `full` additionally call the backing's
-durability hook, journal and data before publication. A memory backing does not
-advertise durability: asking it for `data` or `full` fails the commit.
+`put`, `overwrite`, `erase` and `commit` need an active transaction.
+`commit(durability)` publishes a committed state only when it returns `ok`;
+`buffered` permits an orderly close and reopen, `data` and `full` additionally
+call the backing's durability hook, journal and data before publication. A
+memory backing does not advertise durability: asking it for `data` or `full`
+fails the commit.
 
-A failed `put`, `erase` or `commit` leaves the transaction active and
-rollback-only. From then on only `rollback` is accepted; `begin`, `put`, `erase`,
-`commit` and every read, walk and digest return `programming_error` and change
-nothing. `rollback` restores every pre-begin byte, handle, count, allocation
-counter and the exact iteration order, however many pages were evicted or
-spilled meanwhile, and the space the aborted transaction used stays reusable:
-repeated begin, put and rollback cycles do not grow the backing without bound.
+A failed `put`, `overwrite`, `erase` or `commit` leaves the transaction active
+and rollback-only. From then on only `rollback` is accepted; `begin`, `put`,
+`overwrite`, `erase`, `commit` and every read, walk and digest return
+`programming_error` and change nothing. `rollback` restores every pre-begin
+byte, handle, count, allocation counter and the exact iteration order, however
+many pages were evicted or spilled meanwhile, and the space the aborted
+transaction used stays reusable: repeated begin, put and rollback cycles do not
+grow the backing without bound.
 A mutation attempted from inside a read, comparison or source callback returns
 `programming_error` with no effect at all; it does not poison the transaction.
 
@@ -185,15 +161,15 @@ refused by the backing publishes nothing.
 
 `ScratchStatus` has no capacity member and the API has no `RunFailureCode`
 conversion. A `put` never refuses because a resident slot is full: it spills to
-the backing. Backing I/O failure (including medium exhaustion) makes `put` and
-`erase` return `io_error`; other mutation failures return `programming_error`.
-These include input/comparison failure, a call outside a transaction or handle
-domain exhaustion. A failed `put` leaves its output untouched. These statuses
-prescribe no run failure or retry. The host provisions the
-backing: a production backing extends or spills, and a fixed test backing is
-sized by its test for the whole workload. The guard test fails if the closed
-status vocabulary gains a member or if a contract header gains an exception,
-a growing container or a heap call.
+the backing. Backing I/O failure (including medium exhaustion) makes `put`,
+`overwrite` and `erase` return `io_error`; other mutation failures return
+`programming_error`. These include input/comparison failure, a call outside a
+transaction, handle domain exhaustion or a range past the end of a value. A
+failed `put` leaves its output untouched. These statuses prescribe no run
+failure or retry. The host provisions the backing: a production backing extends
+or spills, and a fixed test backing is sized by its test for the whole workload.
+The guard test fails if the closed status vocabulary gains a member or if a
+contract header gains an exception, a growing container or a heap call.
 
 ## Digests
 
@@ -243,7 +219,7 @@ owner to rethrow. `programming_error` is reserved for caller contract violations
 The production command backing uses an explicitly attached `ScratchArena`
 when present and otherwise retains its unlinked disk-file implementation.
 Command-store bytes scale with the strategy's LIVE commands/exits/lots:
-pending orders, open lots and dependency fan-out, not window length or trade
+pending orders and open lots, not window length or trade
 count. Each store's capacity uses the exact ratio `kCommandScratchArenaShare`
 (f, provisionally 1/16 from M1) of the attached arena, with a one-chunk floor.
 At open, K = max(chunk, floor_to_chunk(f × `ScratchArena::stats().bytes_supplied`)),
@@ -320,17 +296,13 @@ well under one byte per handle ever issued even when the live set is bounded.
 | `io_error` | Backing I/O failed, or a carried allocation failure must be raised. |
 | `corrupt` | Stored bytes failed validation. |
 
-`put` and `erase` return `io_error` for backing I/O failure; other failures return
-`programming_error`. Erasing an absent handle returns `not_found` in an active
-transaction that is not rollback-only. `commit` reports the failing backing call's
-own status. Reads preserve backing `io_error`/`corrupt` and comparator failures.
-
-When a saved exit placement or pending order contains an invalid birth cursor
-or fill evaluation, the C++ scratch reader throws `ExitScratchError` with
-`status() == ScratchStatus::corrupt`. If the birth factory rejects a field,
-its message is retained; the run-failure code is `engine_invariant`.
-An unknown birth tag or fill details on a non-fill birth are rejected before
-the reader calls a factory.
+`put`, `overwrite` and `erase` return `io_error` for backing I/O failure; other
+failures return `programming_error`. Erasing or overwriting an absent handle
+returns `not_found` in an active transaction that is not rollback-only. An
+`overwrite` past the end of the value is refused with `programming_error`. Both
+refusals change nothing, and the transaction stays usable. `commit` reports the
+failing backing call's own status. Reads preserve backing `io_error`/`corrupt`
+and comparator failures.
 
 The status is a transport, not the run-failure classification. Command and
 script backings retain a prebuilt typed `out_of_memory` exception when an
@@ -341,25 +313,16 @@ A real syscall error, including kernel `ENOMEM`, keeps its I/O classification;
 no consumer infers allocation failure from errno.
 
 Freezing external openings raises a captured allocation failure before mapping
-the read/create/write status. Owning native and admission journal decoders are
-throwing diagnostic surfaces: they raise typed `out_of_memory` before their
-callers can interpret invalid-storage status. Their nonowning validation scans
-remain nonallocating and `noexcept`.
+the read/create/write status. The owning native journal decoder is a throwing
+diagnostic surface: it raises typed `out_of_memory` before its callers can
+interpret invalid-storage status. Its nonowning validation scan remains
+nonallocating and `noexcept`.
 
 When a C++ caller appends a raw record to a bound journal, the journal checks
 the pending value before committing it (`put_checked` at
-`include/pineforge/detail/journal_codec.hpp`). A native record's ordinal
-must be greater than the last committed ordinal. An admission record's sequence
-must match the key chosen for the append. The journal uses the stored outcome
-and sequence to decide whether to update the last rejected command bar.
+`include/pineforge/detail/journal_codec.hpp`). The record's ordinal must be
+greater than the last committed ordinal.
 Callers must still supply immutable byte sources.
-
-If an I/O error prevents reading a field's type tag in an otherwise valid
-admission journal record, `append_journal_record` and `decode_journal_record`
-return `io_error`. On a journal bound to a store, `Journal::events()` and
-`Journal::folded_window()` surface that read failure as an I/O error. The codec
-still reports `corrupt` for a wrong field key or a successfully read tag with
-the wrong value.
 
 ## What a consumer lane must do
 
@@ -371,7 +334,7 @@ the wrong value.
 4. Supply a deterministic comparator and bump its order id when the key schema
    changes.
 5. Group edits in a transaction, and call `rollback` on any non-`ok` result of
-   `put`, `erase` or `commit`.
+   `put`, `overwrite`, `erase` or `commit`.
 6. Never mutate the store from a callback, and never pass `put` a source that
    reads the same store.
 7. Use `state_digest` for state hashing and `ordered_digest` for content
@@ -408,6 +371,10 @@ link of `CommandScratchStore`, which they declare and do not define.
 | Buffer misuse, cancellation, failing medium, failing comparator | `misuse_and_error_surface` | no store to open |
 | Geometry floor and refused opens | `geometry_and_open_validation` | no store to open |
 | Randomized differential walk against a sorted model | `differential_random_walk` | no store to open |
+| `overwrite` changes the bytes where they lie: cells and pages, rollback, commit, reopen; no record moves, no space is taken or freed | `overwrite_changes_the_bytes_where_they_lie` | `overwrite` is absent |
+| Refused calls of `overwrite` | `overwrite_refusals_change_nothing` | `overwrite` is absent |
+| A failing read, a failing write and a torn write at every call of an `overwrite` and its commit | `overwrite_survives_a_failure_at_every_call` | `overwrite` is absent |
+| The page whose last use is the longest ago leaves the cache, an empty slot first | `tests/test_scratch_page_order.cpp` | it passes before too: it keeps the order of the backing's calls as it was |
 
 The store fixture is registered unconditionally in
 `tests/lanes.d/scratch-backing-store-and-contract.cmake`, together with the backing fixture and the
@@ -423,9 +390,9 @@ heap for the no-allocation fixture.
 
 These are named so nobody builds on an assumption:
 
-* A partial in-place write inside a value (`patch` by handle and offset) and a
-  value replacement by handle alone. A consumer chunks a large object into
-  records keyed by object and chunk index, or asks for an additive patch.
+* A value replacement by handle alone, and a write that changes the length of a
+  value. A consumer chunks a large object into records keyed by object and
+  chunk index, and puts the record anew when its length changes.
 * Reverse iteration (`last`, `prev`) and range erase. A descending comparator
   gives descending order.
 * The implementations of the `disk`, `memfd` and `tmpfs` backings, and any

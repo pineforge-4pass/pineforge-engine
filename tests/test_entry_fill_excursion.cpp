@@ -47,7 +47,7 @@ public:
                                NativeCalculationReason reason,
                                const no::ExecutionAppliedEvent*) override {
         if (reason == NativeCalculationReason::BarClose) return on_native_bar(bar, ctx);
-        // Source: derived: rules :62,67-69,74,150,247, the one calculation sees 1 + 2 units before the add.
+        // The calculation after the second fill sees 1 + 2 units.
         if (entry_ == Entry::Refill && physical_position().signed_units == side_ * units) {
             const auto add = submit({no::Transact{side_ * units}, "add", ""});
             if (add.handle) (void)execute_current({*add.handle});
@@ -58,7 +58,13 @@ public:
                            const NativeDecisionContext&) override {
         if (event.opened_units == 0 || event.request().label == "waiting") return;
         const auto& cursor = event.cursor;
-        if (event.raw_price != level) return;
+        // expectation corrected: 32 -> 32 plus one adverse tick for the add,
+        // because the calculation behind a fill stands at the price of that
+        // fill, here the waiting limit's, and "`execute_current` trades
+        // synchronously at the hook's quote" (docs/pages/native-engine.md),
+        // as in version 1.16.0.
+        const double from = event.request().label == "add" ? level + side_ * tick : level;
+        if (event.raw_price != from) return;
         switch (entry_) {
         case Entry::Market: entry_ok = cursor.point.path_phase == NativePathPhase::Open; break;
         case Entry::Crossing: entry_ok = cursor.t > 0 && cursor.t < 1; break;
@@ -132,7 +138,9 @@ bool check(const char* name, int side, Entry entry, Exit exit, const Bar& first,
     for (int i = 0; i < book.trade_count(); ++i) {
         // expectation corrected: 32 -> 32 plus one adverse tick for the
         // waiting limit, because only the first limit protects its price.
-        const double paid = entry == Entry::Refill && i == 0 ? level : level + side * tick;
+        // expectation corrected: one tick -> two for the add, because it
+        // starts from what the waiting limit paid and slips one tick itself.
+        const double paid = level + side * tick * (entry == Entry::Refill ? i : 1);
         const auto row = book.get_trade(i);
         const auto& want = expected[static_cast<std::size_t>(i)];
         if (row.is_long == (side > 0) && row.qty == want.qty && row.commission == 0
@@ -185,14 +193,18 @@ bool rounded_stop_at_turn() {
     const bool at_high = host.phase == NativePathPhase::High;
     // derived from the declared-tick rule: 31.75 reaches the 32 stop at
     // the high. One tick of slippage takes the fill to 32.50.
-    if (at_high && host.t == 1 && host.raw == 32 && host.paid == 32.50) return true;
+    // expectation corrected: 32 -> 31.875 for the raw price, because "A crossing
+    // starts from the order's level as it was written" (docs/pages/native-engine.md,
+    // "Price grid"), as in 1.16.0. Its nearest tick is 32 all the same.
+    if (at_high && host.t == 1 && host.raw == 31.875 && host.paid == 32.50) return true;
     std::cerr << "FAIL rounded stop at high " << at_high << "/1 t " << host.t
-              << "/1 stop " << host.raw << "/32 fill " << host.paid << "/32.5\n";
+              << "/1 stop " << host.raw << "/31.875 fill " << host.paid << "/32.5\n";
     return false;
 }
 
-// "What it sends trades by the same second rounds."
-// The low has a second round even when no fill preceded its calculation.
+// "Default market requests match at the modeled opening and eligible
+// AfterCalculation close". With exact waypoints the next of the bar's
+// four prices takes the order as well.
 bool market_at_the_low(bool exact) {
     struct AtLow : NativeStrategyHost {
         std::vector<double> prices;
@@ -201,7 +213,7 @@ bool market_at_the_low(bool exact) {
                                    NativeCalculationReason reason,
                                    const no::ExecutionAppliedEvent*) override {
             reasons.push_back(reason);
-            if (reason == NativeCalculationReason::Tick
+            if (reason == NativeCalculationReason::Tick && ctx.coordinate.interval_index == 0
                 && ctx.coordinate.path_phase == NativePathPhase::Low)
                 (void)submit({no::Transact{2}, "entry", ""});
         }
@@ -211,7 +223,7 @@ bool market_at_the_low(bool exact) {
             prices.push_back(fill.resolved_price);
         }
     } host;
-    const Bar bar{32, 34, 31, 33, 1, start};
+    const Bar bars[] = {{32, 34, 31, 33, 1, start}, {36, 38, 35, 37, 1, start + 60'000}};
     auto config = setup();
     config.calculation = NativeCalculationTrigger::EveryModeledPoint;
     config.exact_waypoint_execution = exact;
@@ -219,16 +231,25 @@ bool market_at_the_low(bool exact) {
         std::cerr << "stretch collection NOT COMPARED: setup refused, expected applied\n";
         return false;
     }
-    host.run(&bar, 1);
+    host.run(bars, 2);
     if (host.native_state().kind != NativeLifecycleKind::Completed || host.prices.size() != 1) {
         std::cerr << "stretch collection NOT COMPARED: expected completed with 1 fill, got "
                   << host.prices.size() << " fills and '" << host.last_error() << "'\n";
         return false;
     }
     // The next leg starts at 31 and ends at 34. The buy pays half a point.
-    const double expected_price = exact ? 34.5 : 31.5;
+    // expectation corrected: 31.5 -> 36.5, because a market order sent at the
+    // low doesn't trade there any more. It waits for the next opening, at 36.
+    const double expected_price = exact ? 34.5 : 36.5;
+    // expectation corrected: three ticks a bar -> four, and one calculation behind
+    // the fill, because native_run_spec.hpp has EveryModeledPoint calculate at every
+    // point of the way and behind every fill. The fill comes ahead of the point it
+    // trades at: the high, third of the first bar, or the second bar's open.
     using Reason = NativeCalculationReason;
-    const std::vector<Reason> expected{Reason::Tick, Reason::Tick, Reason::Tick, Reason::BarClose};
+    std::vector<Reason> expected{
+        Reason::Tick, Reason::Tick, Reason::Tick, Reason::Tick, Reason::BarClose,
+        Reason::Tick, Reason::Tick, Reason::Tick, Reason::Tick, Reason::BarClose};
+    expected.insert(expected.begin() + (exact ? 2 : 5), Reason::OrderFill);
     if (host.reasons == expected && host.prices[0] == expected_price
         && host.physical_position().signed_units == 2) return true;
     std::cerr << "stretch collection FAIL: expected 2 at " << expected_price << ", got "
@@ -253,7 +274,10 @@ public:
         } else if (cause && cause->request().label == "seed") {
             const auto lots = native_open_lots(std::numeric_limits<double>::quiet_NaN());
             if (lots.size() == 1) first_loss = lots.front().adverse_excursion;
-            (void)submit({no::Transact{side_ * (units + 1)}, "reverse", ""});
+            // A stop that is reached already trades at this turn. A market
+            // order would wait for the next opening.
+            (void)submit({no::Transact{side_ * (units + 1)}, "reverse", "",
+                          no::Stop{level - side_ * tick}});
         } else if (cause && cause->request().label == "reverse") {
             at_turn = cause->raw_price == level && cause->cursor.t == 0
                 && cause->cursor.point.path_phase == (side_ > 0 ? NativePathPhase::High
@@ -272,12 +296,13 @@ private:
 bool after_fill(int side, Bar path) {
     const double signal = path.open;
     path.timestamp = start + 60'000;
-    const Bar bars[] = {{signal, signal, signal, signal, 1, start}, path};
+    const Bar bars[] = {{signal, signal, signal, signal, 1, start}, path,
+                        {path.close, path.close, path.close, path.close, 1, start + 120'000}};
     auto spec = setup();
     spec.calculation = NativeCalculationTrigger::BarCloseAndFills;
     Reversal book(side);
     const bool ready = book.configure_native(spec).status == NativeSetupStatus::Applied;
-    if (ready) book.run(bars, 2);
+    if (ready) book.run(bars, 3);
     const bool done = book.native_state().kind == NativeLifecycleKind::Completed;
     if (!ready || !done || !book.last_error().empty() || !book.at_turn || book.trade_count() != 2) {
         std::cerr << "FAIL after fill side=" << side << " NOT COMPARED: configured " << ready
@@ -289,13 +314,20 @@ bool after_fill(int side, Bar path) {
     const double paid = level + side * tick;
     const double exit = level + side * 7 * tick;
     const double up = 7 * tick * units;
-    if (book.first_loss == tick && row.entry_bar_index == 1 && row.exit_bar_index == 1
+    // expectation corrected: exit bar 1 -> 2, because a market order sent "from
+    // the notice of a fill or from a calculation in the bar waits for the next of
+    // these rounds" (docs/pages/native-engine.md), here the next opening. That
+    // bar opens at the turn's price, as the exit had it.
+    // expectation corrected: first loss 0.5 -> 0, because the program calculates
+    // right after the fill and the look at this price comes behind the last one,
+    // as in version 1.16.0.
+    if (book.first_loss == 0 && row.entry_bar_index == 1 && row.exit_bar_index == 2
         && row.entry_price == paid && row.exit_price == exit && row.qty == units
         && row.is_long == (side > 0) && row.max_runup == up && row.max_drawdown == 0)
         return true;
-    std::cerr << "FAIL after fill side=" << side << " first loss " << book.first_loss << '/' << tick
-              << " entry bar " << row.entry_bar_index << "/1 exit bar " << row.exit_bar_index
-              << "/1 entry " << row.entry_price << '/' << paid << " exit " << row.exit_price << '/'
+    std::cerr << "FAIL after fill side=" << side << " first loss " << book.first_loss
+              << "/0 entry bar " << row.entry_bar_index << "/1 exit bar " << row.exit_bar_index
+              << "/2 entry " << row.entry_price << '/' << paid << " exit " << row.exit_price << '/'
               << exit << " units " << row.qty << '/' << units << " long " << row.is_long << '/'
               << (side > 0) << " run-up " << row.max_runup << '/' << up
               << " drawdown " << row.max_drawdown << "/0\n";
@@ -343,17 +375,28 @@ private:
     FeePath path_;
 };
 
-bool fees(const char* name, int side, NativeFeeKind kind, FeePath path,
-          const std::vector<Row>& expected) {
+struct Fee {
+    NativeFeeKind kind;
+    double value;
+};
+
+// Each of them is 1 for each of three units that open at 32.
+constexpr Fee percent{NativeFeeKind::Percent, 3.125}; // of 32
+constexpr Fee ticket{NativeFeeKind::CashPerExecution, 3}; // 3 / 3
+constexpr Fee each{NativeFeeKind::CashPerUnit, 1};
+
+// The bar that opens the trade goes to +4 behind the fill and closes at `last`.
+bool fees(const char* name, int side, Fee fee, FeePath path,
+          const std::vector<Row>& expected, double last = 2) {
     auto spec = setup();
     spec.slippage_ticks = 0;
-    spec.fee_kind = kind;
-    spec.fee_value = kind == NativeFeeKind::Percent ? 3.125 : 3;
+    spec.fee_kind = fee.kind;
+    spec.fee_value = fee.value;
     const auto p = [side](double move) { return level + side * move; };
     const double exit = path == FeePath::Return ? level : p(3);
     const Bar bars[] = {
         {p(-2), p(-2), p(-2), p(-2), 1, start},
-        {p(-2), p(side > 0 ? 4 : -3), p(side > 0 ? -3 : 4), p(2), 1, start + 60'000},
+        {p(-2), p(side > 0 ? 4 : -3), p(side > 0 ? -3 : 4), p(last), 1, start + 60'000},
         {exit, exit, exit, exit, 1, start + 120'000},
         {p(0.5), p(0.5), p(0.5), p(0.5), 1, start + 180'000},
     };
@@ -375,13 +418,14 @@ bool fees(const char* name, int side, NativeFeeKind kind, FeePath path,
         const auto row = book.get_trade(i);
         const auto& want = expected[static_cast<std::size_t>(i - first)];
         if (row.is_long == (side > 0) && row.entry_price == level && row.exit_price == want.exit
-            && row.qty == want.qty && row.commission > 0 && row.max_runup == want.up
-            && row.max_drawdown == want.down) continue;
+            && row.qty == want.qty && (row.commission > 0) == (fee.value > 0)
+            && row.max_runup == want.up && row.max_drawdown == want.down) continue;
         std::cerr << "FAIL " << name << " side=" << side << " fee=" << spec.fee_value
                   << " row " << i << " long " << row.is_long << '/' << (side > 0)
                   << " entry " << row.entry_price << '/' << level << " exit " << row.exit_price
                   << '/' << want.exit << " units " << row.qty << '/' << want.qty
-                  << " commission " << row.commission << "/positive run-up " << row.max_runup
+                  << " commission " << row.commission << (fee.value > 0 ? "/positive" : "/0")
+                  << " run-up " << row.max_runup
                   << '/' << want.up << " drawdown " << row.max_drawdown << '/' << want.down << '\n';
         ok = false;
     }
@@ -435,23 +479,54 @@ int main() {
                          // expectation corrected: 8/0 -> 7/1, because the
                          // waiting pair sees the turn one tick below cost
                          // and the next extreme seven ticks above it.
-                         {{1, p(2), 4, 0}, {2, p(2), 2 * 7 * tick, 2 * tick}, {3, p(2), 10.5, 0}});
-        // Source: derived: rules :47,67-69,74-75,153,202, the seed loses 0.5 and the reversal gains 3 * 3.5 with no adverse look.
-        failed += !after_fill(side, bar(2, 8, 0, 0));
+                         // expectation corrected: 10.5/0 -> 9/3 for the add,
+                         // because it paid two ticks more than the turn. It is
+                         // open when the account looks there, behind the last
+                         // fill and the program's reply to it, and the next
+                         // extreme is six ticks above its cost. A lot takes in
+                         // "every print and fill the lot was open for"
+                         // (docs/pages/native-engine.md).
+                         {{1, p(2), 4, 0}, {2, p(2), 2 * 7 * tick, 2 * tick},
+                          {3, p(2), 3 * 6 * tick, 3 * 2 * tick}});
+        // The reversal gains 3 * 3.5 and no price goes against it.
+        failed += !after_fill(side, bar(2, 8, 0, 8));
 
-        for (const auto fee : {NativeFeeKind::Percent, NativeFeeKind::CashPerExecution}) {
-            // Source: derived: rules :67,200,202,219, the look sees 3.125% of 32 or 3 / 3 = 1 per unit, so 3 * (4 - 1) = 9.
-            failed += !fees("away", side, fee, FeePath::Away, {{3, p(6), 9, 0}});
-            failed += !fees("exit without a mark", side, fee, FeePath::RepeatExit, {{3, level, 0, 0}});
-            const bool flat_fee = fee == NativeFeeKind::CashPerExecution;
+        // A trade's worst is its largest loss from the price it was booked at,
+        // never below 0, and its entry fee on top: "The adverse excursion plus
+        // the entry share", "both excursions are magnitudes >= 0"
+        // (docs/pages/pine-to-native.md), as in version 1.16.0. Its best is
+        // the largest gain from that price less the same fee, never below 0.
+        struct Way {
+            const char* name;
+            double last, loss; // of a unit
+        };
+        for (const Way way : {Way{"always ahead", 2, 0}, Way{"ahead by less than the fee", 0.5, 0},
+                              Way{"a little behind", -0.5, 0.5}, Way{"far behind", -2.5, 2.5}})
+            for (const Fee fee : {Fee{NativeFeeKind::Percent, 0}, percent, ticket, each}) {
+                const double paid = fee.value > 0 ? 1 : 0;
+                // expectation corrected: worst 0 -> 3 for the trade that is
+                // always ahead, in a run with a fee: (0 + 1) x 3.
+                failed += !fees(way.name, side, fee, FeePath::Away,
+                                {{3, p(6), 3 * (4 - paid), 3 * (way.loss + paid)}}, way.last);
+            }
+        for (const Fee fee : {percent, ticket, each}) {
+            // expectation corrected: 0 -> 3 for the worst. It opens and closes at 32.
+            failed += !fees("exit without a mark", side, fee, FeePath::RepeatExit, {{3, level, 0, 3}});
+            // The added unit pays 1, or 3 where the fee is for the order. Its best
+            // is 4 less that fee and its worst the fee alone.
+            // expectation corrected: worst 0 -> 3 for the three units, and for the
+            // added one 0 -> 1, or 1 -> 3 where the fee is for the order.
+            const bool whole = fee.kind == NativeFeeKind::CashPerExecution;
             failed += !fees("add at entry", side, fee, FeePath::RepeatAdd,
-                            {{3, p(6), 9, 0}, {1, p(6), flat_fee ? 1.0 : 3.0, flat_fee ? 1.0 : 0.0}});
+                            {{3, p(6), 9, 3}, {1, p(6), whole ? 1.0 : 3.0, whole ? 3.0 : 1.0}});
             failed += !fees("return to entry", side, fee, FeePath::Return, {{3, level, 9, 3}});
-            // One unit closes and three open. The flat fee is 3 / 4 per unit.
-            // The final two exit half a point ahead, short of their entry fee.
+            // One unit closes and three open. The fee of the order is 3 / 4 a
+            // unit. One unit goes first, the other two half a point ahead.
+            // expectation corrected: worst 0 -> 0.75 and 0.5 -> 1.5 for the fee of
+            // the order, 0 -> 1 and 1 -> 2 for the others.
             failed += !fees("reverse and split", side, fee, FeePath::Reverse,
-                            {{1, p(6), flat_fee ? 3.25 : 3.0, 0},
-                             {2, p(1), flat_fee ? 6.5 : 6.0, flat_fee ? 0.5 : 1.0}});
+                            {{1, p(6), whole ? 3.25 : 3.0, whole ? 0.75 : 1.0},
+                             {2, p(1), whole ? 6.5 : 6.0, whole ? 1.5 : 2.0}});
         }
     }
     return failed == 0 ? 0 : 1;

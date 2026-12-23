@@ -4,6 +4,7 @@
 #include <pineforge/selected_window_plan.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -36,7 +37,7 @@ std::string comment(int index, std::int64_t time) {
 struct Native final : NativeStrategyHost {
     std::vector<std::string> orders;
 
-    explicit Native(const char* tf) {
+    explicit Native(const char* tf, const char* zone = "UTC", const char* session = "24x7") {
         NativeRunSpec spec;
         spec.identity = {"bar-opens", 1};
         spec.input_tf = spec.script_tf = tf;
@@ -44,8 +45,8 @@ struct Native final : NativeStrategyHost {
         spec.tickerid = "TEST:MOCK";
         spec.type = "crypto";
         spec.currency = "USD";
-        spec.timezone = "UTC";
-        spec.session = "24x7";
+        spec.timezone = zone;
+        spec.session = session;
         spec.initial_capital = capital;
         spec.account_fx = spec.point_value = 1.0;
         spec.price_tick = tick;
@@ -70,15 +71,17 @@ struct Native final : NativeStrategyHost {
 struct Pine final : source::PineStrategyHost {
     std::vector<std::string> orders;
 
-    Pine() {
+    explicit Pine(const char* zone = "UTC", const char* session = "24x7") {
         source::PineStrategyConfig config;
         config.initial_capital = capital;
         config.pyramiding = 1;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
         config.default_qty_value = 1.0;
         configure_pine_strategy(config);
-        strategy_set_syminfo_timezone(this, "UTC");
-        strategy_set_syminfo_session(this, "24x7");
+        strategy_set_syminfo_timezone(this, zone);
+        strategy_set_syminfo_session(this, session);
+        // A chart is read on its market's clock; the default chart clock is UTC.
+        if (std::string_view(zone) != "UTC") strategy_set_chart_timezone(this, zone);
         strategy_set_syminfo_mintick(this, tick);
         strategy_set_syminfo_metadata(this, "mincontract", step);
     }
@@ -148,36 +151,91 @@ void aligned_both(const char* tf, std::int64_t first, std::int64_t second,
     aligned(pine, tf, first, second, third, end);
 }
 
-// derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
-void plan_and_run_share_start() {
-    constexpr auto hour = day / 24;
+// A start inside the first of three bars. The range begins with the second one, the next
+// whole bar. One bar of warm-up is the bar right before it, which the start cuts; without
+// a warm-up that bar isn't run.
+// Source: docs/pages/public-contract.md, "Public request and capability surface".
+struct Cut {
+    const char* tf;
+    std::int64_t first, start, second, third, end;
+    const char* zone = "UTC";
+    const char* session = "24x7";
+};
+
+void plan_and_run_share_start(NativeStrategyHost& host, const std::vector<std::string>& bars_run,
+                              const Cut& cut, std::uint32_t warmup) {
     const std::vector<Bar> bars = {
-        {100, 100, 100, 100, 1, hour},
-        {101, 101, 101, 101, 1, 2 * hour},
-        {102, 102, 102, 102, 1, 3 * hour},
+        {100, 100, 100, 100, 1, cut.first},
+        {101, 101, 101, 101, 1, cut.second},
+        {102, 102, 102, 102, 1, cut.third},
     };
-    const SelectedPlanRequest request{hour + 60000, 4 * hour, hour, 0,
-                                      "60", "60", "UTC", "UTC", "24x7"};
+    const SelectedPlanRequest request{cut.start, cut.end, cut.first, warmup,
+                                      cut.tf, cut.tf, cut.zone, cut.zone, cut.session};
     const auto plan = plan_selected_primary(bars.data(), bars.size(), request);
-    Pine host;
-    run_window(host, bars, "60", request.start_ms, request.end_ms);
-    CHECK(host.last_run_status() == 0);
     CHECK(plan.status == SelectedPlanStatus::Ok);
-    CHECK(plan.trim_index == 1);
-    CHECK(plan.window_first_data_ms == 2 * hour);
-    CHECK(host.orders.size() == 2);
-    CHECK(!host.orders.empty() && host.orders.front() == "L b=0 t=7200000");
+    CHECK(plan.trim_index == 1 - warmup);
+    CHECK(plan.used_script_bars == warmup);
+    CHECK(plan.window_first_data_ms == cut.second);
+
+    const std::vector<Bar> kept(bars.begin() + static_cast<std::ptrdiff_t>(plan.trim_index),
+                                bars.end());
+    run_window(host, kept, cut.tf, request.start_ms, request.end_ms);
+    CHECK(host.last_run_status() == 0);
+    std::vector<std::string> expected;
+    for (const Bar& bar : kept)
+        expected.push_back(comment(static_cast<int>(expected.size()), bar.timestamp));
+    CHECK(bars_run == expected);
+
+    pf_selected_window_counts_v1 counts{};
+    counts.struct_size = sizeof counts;
+    counts.version = 1;
+    CHECK(strategy_selected_window_counts_v1(&host, &counts) == 0);
+    CHECK(counts.preroll_script_bars == warmup);
+    CHECK(counts.window_script_bars == 2);
+    CHECK(counts.fed_input_bars == plan.fed_input_bars);
+    CHECK(counts.fed_script_bars == plan.fed_script_bars);
+
+    // One point at the start itself, then one for each bar of the range.
     const Report result(host);
+    const std::int64_t points[] = {cut.start, cut.second, cut.third};
     CHECK(result.data.equity_curve_len == 3);
-    if (result.data.equity_curve_len == 3)
-        CHECK(plan.window_first_data_ms == result.data.equity_curve[1].time_ms);
-    CHECK(plan.fed_input_bars == 2 && plan.fed_script_bars == host.orders.size());
+    for (int i = 0; i < 3 && i < result.data.equity_curve_len; ++i)
+        CHECK(result.data.equity_curve[i].time_ms == points[i]);
 }
 
 }  // namespace
 
 int main() {
-    plan_and_run_share_start();
+    constexpr std::int64_t second = 1000;
+    constexpr std::int64_t minute = 60 * second;
+    constexpr std::int64_t hour = 60 * minute;
+    const auto evening = sep7 + 22 * hour;  // 17:00 in Chicago, 7 September 2026
+    const Cut cuts[] = {
+        {"60", hour, hour + minute, 2 * hour, 3 * hour, 4 * hour},
+        {"45", sep7, sep7 + minute, sep7 + 45 * minute, sep7 + 90 * minute, sep7 + 135 * minute},
+        {"2", sep7, sep7 + minute, sep7 + 2 * minute, sep7 + 4 * minute, sep7 + 6 * minute},
+        {"15S", sep7, sep7 + second, sep7 + 15 * second, sep7 + 30 * second, sep7 + 45 * second},
+        // A day's last bar of seven minutes has five, from 23:55. Midnight opens a whole bar.
+        {"7", sep7 - 5 * minute, sep7 - 3 * minute, sep7, sep7 + 7 * minute, sep7 + 14 * minute},
+        // A daily chart, and a night market's: its day opens the evening before.
+        {"1D", sep7, sep7 + minute, sep7 + day, sep7 + 2 * day, sep7 + 3 * day},
+        {"1D", evening, evening + minute, evening + day, evening + 2 * day, evening + 3 * day,
+         "America/Chicago", "1700-1600"},
+    };
+    for (const Cut& cut : cuts)
+        for (const std::uint32_t warmup : {1u, 0u}) {
+            Native native(cut.tf, cut.zone, cut.session);
+            plan_and_run_share_start(native, native.orders, cut, warmup);
+            Pine pine(cut.zone, cut.session);
+            plan_and_run_share_start(pine, pine.orders, cut, warmup);
+        }
+    aligned_both("7", sep7 - 12 * minute, sep7 - 5 * minute, sep7, sep7 + 7 * minute);
+    aligned_both("2", sep7, sep7 + 2 * minute, sep7 + 4 * minute, sep7 + 6 * minute);
+    aligned_both("45", sep7, sep7 + 45 * minute, sep7 + 90 * minute, sep7 + 135 * minute);
+    aligned_both("360", sep7, sep7 + 6 * hour, sep7 + 12 * hour, sep7 + 18 * hour);
+    aligned_both("1S", sep7, sep7 + second, sep7 + 2 * second, sep7 + 3 * second);
+    aligned_both("90S", sep7, sep7 + 90 * second, sep7 + 180 * second, sep7 + 270 * second);
+    aligned_both("1D", sep7, sep7 + day, sep7 + 2 * day, sep7 + 3 * day);
     // Source: cap-hcw1, case A (tv_trades.csv 72b6ff44, metrics.json 397b380f)
     aligned_both("1W", sep7, sep7 + 7 * day, sep7 + 14 * day, sep7 + 21 * day);
     const auto sep1 = sep7 - 6 * day;

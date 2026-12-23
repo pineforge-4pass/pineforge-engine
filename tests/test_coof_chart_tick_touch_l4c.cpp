@@ -66,7 +66,7 @@ public:
             last_seen_raw_high = bar.high;
             last_seen_raw_low = bar.low;
         }
-        if (bar_index_ == end_) strategy_close("", "END");
+        if (bar_index_ == end_) strategy_close_all("END");
     }
     void extra_order() { extra_order_ = true; }
     const TradeLedger& rows() const { return trades_; }

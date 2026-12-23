@@ -5,12 +5,14 @@
 ## From source
 
 The canonical install path. Supported platforms: Linux x86_64 and arm64.
+On Windows or a Mac, run [the ready image](https://github.com/pineforge-4pass/pineforge-release#on-windows-and-on-a-mac)
+with Docker instead.
 
 ```bash
 git clone https://github.com/pineforge-4pass/pineforge-engine.git
 cd pineforge-engine
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DPINEFORGE_BUILD_TESTS=OFF
+cmake --build build -j 4
 sudo cmake --install build --prefix /usr/local
 ```
 
@@ -107,6 +109,9 @@ docker run --rm \
   -v "$(pwd)/tutorial/data/btcusdt_15m_7d.csv:/in/ohlcv.csv:ro" \
   ghcr.io/pineforge-4pass/pineforge-release:latest > report.json
 ```
+
+The price file may also be TradingView's "Download chart data" file as it is.
+It has a volume only when the volume is shown on the chart; without one, `volume` is na.
 
 See [`docker/README.md`](https://github.com/pineforge-4pass/pineforge-engine/blob/main/docker/README.md)
 for the full mount + JSON schema reference. This tree keeps that harness

@@ -52,9 +52,11 @@ inline namespace engine_script_run_v23 {
 template<class Fold>
 struct OpeningMembershipFold : Fold {
     std::exception_ptr read_failure;
+    bool external = false; // a list was read back
 
     template<class HashHandle>
     void hash_external(const native_order::OpeningReadback& openings, HashHandle hash) noexcept {
+        external = true;
         const auto count = openings.count();
         this->u(count);
         read_failure = native_order::OpeningMembership::visit_external(openings, count, hash);

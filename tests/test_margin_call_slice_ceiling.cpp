@@ -7,7 +7,7 @@ int main() {
     using namespace pineforge::order_machine;
     const Market grid{1, 1};
     Account account(grid, {500, 1, 0.5, 0.5});
-    Machine book(grid, [](const std::string&, std::size_t, std::size_t age) { return age; }, &account);
+    Machine book(grid, &account);
     book.jump(100);
     book.start();
     book.place(book.quote({"A", "A"}, Side::Buy, 1, {}));

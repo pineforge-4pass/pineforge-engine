@@ -72,9 +72,8 @@ Terminal input updates also call `capture_script_continuation_hash`
 does not call the broker hash; explicit broker/stream hash queries still do.
 The broker hash reaches `hash_host_extension` (`src/engine_state_hash.cpp:180`).
 The host calls `adapter_.hash_state` (`src/source/pine_state_hash.cpp:1571`).
-The adapter's `hash_state` (`src/source/pine_state_hash.cpp:521-523`) hashes
-exit scratch and records each per-entry exit child's `consumed` flag
-(`src/source/pine_state_hash.cpp:701-703`). The two broker hash calls on
+The adapter's `hash_state` (`src/source/pine_state_hash.cpp:239`) hashes
+exit scratch. The two broker hash calls on
 a recorded close do not imply two calls to the table's `fold_sorted`.
 
 `IdPairSlabFold` (`include/pineforge/detail/id_pair_slab_fold.hpp:21`)
@@ -298,7 +297,7 @@ lab remote submit --repo engine --worktree <candidate-checkout> \
 The C++ targets/CTest names to inspect explicitly are
 `test_id_pair_ordered_fold`, `test_id_pair_store`,
 `test_id_pair_store_ram`, `test_adapter_idpair_ram`, `test_scratch_slab_layout`,
-`test_scratch_defaults`, `test_adapter_auxiliary_disk`, `test_position_tail_spill`,
+`test_scratch_defaults`, `test_adapter_auxiliary_disk`,
 `test_position_tail_scale_out`, and `test_position_tail_scale_out_100k`.
 The full release/debug CTest logs must also show every recorded-hash consumer
 passing and include the unchanged 100k row's elapsed time. The original
@@ -306,25 +305,20 @@ WL-PTAILFIX fixture targeted c15d224588, whose `IdPairStore` lacked the
 ordered-fold template argument. The slab fixture instead uses the
 ba5bfdcfb2 fail-before protocol above; neither expectation is a recorded run.
 
-## Separate percentage-exit history walk (unchanged)
+## Separate percentage-exit history walk (removed)
 
-`PineExecutionAdapter::exit` still walks closed trades in reverse to
-the position-start barrier, then continues through `PositionTailSpill` when
-the resident walk reaches its base. Every qualifying percentage exit repeats
-that walk, including rows whose incarnation no longer qualifies. Its work
-is Theta(sum of history lengths), hence Theta(N^2) for an unbroken position.
+Version 2.0.0 removed this walk and the file of closed rows behind it. The
+adapter walked closed trades in reverse to the position-start barrier, then
+through that file when the resident walk reached its base. Every qualifying
+percentage exit repeated that walk, including rows whose incarnation no longer
+qualified. Its work was Theta(sum of history lengths), hence Theta(N^2) for an
+unbroken position.
 
 The 100k feed has 400,004 bars and 100,001 qualifying exit calls. In its FIFO
 shape the first exit closes one slice and every subsequent exit closes two.
 Before call j+1 there are 2*j-1 closed rows (j>=1). Summing the preceding
 histories gives `sum(j=1..100000, 2*j-1) = 10,000,000,000` row visits per
 principal execution, or 20,000,000,000 across sink-off and sink-on. This is
-a code-derived count, not a timing measurement. The streamed rows have
+a code-derived count, not a timing measurement. The streamed rows had
 96-byte IDs plus 30-byte footers, about 1.26 TB of repeated window coverage
 for its principal execution, apart from its small resident tail.
-
-That remaining walk can still take hours after hashing is fixed. A future
-fix must preserve position-start filtering, direction, live-incarnation
-ancestry, FIFO/from_entry selection, the distinct margin-call rule, and the
-reverse-order binary64 accumulation used for percentage reservation. A
-reassociated sum can change quantities and trades. No such fix is included.

@@ -10,12 +10,12 @@
 #include "native_opening_membership.hpp"
 #include "run_results_errors.hpp"
 
-#include "native_issued_range_state.hpp"
 #include "optional_window.hpp"
 #include "read_through_window.hpp"
 #include <pineforge/native_host.hpp>
 #include "engine_internal.hpp"
 #include "native_execution_consumer.hpp"
+#include <atomic>
 #include <cassert>
 #include <cerrno>
 #include <cstdlib>
@@ -28,59 +28,17 @@
 #include <cstddef>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <new>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
 #include <variant>
-#include "native_cohort_target_work.hpp"
 namespace pineforge::native_order {
 inline namespace native_order_v9 {
 
 namespace {
 using ReadStatus = detail::ScratchStatus;
-
-// Explicit LE words and complete session bytes. No RequestHandle padding,
-// interned pointer, narrowed incarnation, or population-sized staging copy.
-class CoreHistoryRecord final : public detail::ScratchByteSource {
-public:
-    CoreHistoryRecord(std::uint64_t primary, std::uint64_t secondary,
-                      std::uint64_t cohort, const RequestHandle& origin,
-                      const std::optional<RequestHandle>& canonical = {})
-        : origin_session_(origin.run.session_key),
-          canonical_session_(canonical ? canonical->run.session_key : SessionKey{}) {
-        const std::uint64_t words[]{1, primary, secondary, cohort,
-            origin.run.run_number, origin.incarnation, origin_session_.size(),
-            canonical ? 1ULL : 0ULL, canonical ? canonical->run.run_number : 0,
-            canonical ? canonical->incarnation : 0, canonical_session_.size()};
-        for (unsigned i = 0; i != 11; ++i)
-            detail::native_history_word(prefix_.data() + i * 8, words[i]);
-        size_ = detail::native_history_add(prefix_.size(),
-            detail::native_history_add(origin_session_.size(), canonical_session_.size()));
-    }
-    std::uint64_t size() const noexcept override { return size_; }
-    ReadStatus read(std::uint64_t offset, detail::ScratchBuffer out) const noexcept override {
-        if (offset > size_ || out.size > size_ - offset || (out.size && !out.data))
-            return ReadStatus::programming_error;
-        const detail::ScratchBytes parts[]{
-            {prefix_.data(), prefix_.size()},
-            {reinterpret_cast<const std::byte*>(origin_session_.data()), origin_session_.size()},
-            {reinterpret_cast<const std::byte*>(canonical_session_.data()), canonical_session_.size()}};
-        std::size_t copied = 0;
-        for (const auto& part : parts) {
-            if (offset >= part.size) { offset -= part.size; continue; }
-            const auto n = std::min(out.size - copied, part.size - static_cast<std::size_t>(offset));
-            if (n) std::memcpy(out.data + copied, part.data + offset, n);
-            copied += n;
-            offset = 0;
-        }
-        return copied == out.size ? ReadStatus::ok : ReadStatus::programming_error;
-    }
-private:
-    std::array<std::byte, 11 * 8> prefix_{};
-    SessionKey origin_session_, canonical_session_;
-    std::uint64_t size_ = 0;
-};
 
 // A synchronous throwing consumer owns the slot. No failure survives outside
 // that operation; nested operations restore the previous slot on every exit.
@@ -344,43 +302,7 @@ ReadStatus opening_at(const std::vector<RequestHandle>& owned,
     return ReadStatus::ok;
 }
 
-std::uint64_t opening_observation_count(const TargetObservation& observation) noexcept {
-    return observation.external_openings
-        ? observation.external_openings->count() : observation.openings.size();
-}
-
-ReadStatus opening_observation_at(const TargetObservation& observation,
-                                 std::uint64_t index, OpeningObservation& out) noexcept {
-    if (observation.external_openings)
-        return observation.external_openings->observation_at(index, out);
-    if (index >= observation.openings.size()) return ReadStatus::not_found;
-    out = observation.openings[static_cast<std::size_t>(index)];
-    return ReadStatus::ok;
-}
 namespace {
-
-struct ObservationRows {
-    const TargetObservation& source;
-    struct Iterator {
-        const TargetObservation* source;
-        std::uint64_t index;
-        bool operator!=(const Iterator& other) const noexcept { return index != other.index; }
-        Iterator& operator++() noexcept { ++index; return *this; }
-        OpeningObservation operator*() const {
-            OpeningObservation value;
-            if (opening_observation_at(*source, index, value) != ReadStatus::ok)
-                throw detail::ScratchIoError(EIO, "native opening observation read");
-            return value;
-        }
-    };
-    Iterator begin() const noexcept { return {&source, 0}; }
-    Iterator end() const noexcept { return {&source, opening_observation_count(source)}; }
-};
-
-constexpr std::uint8_t kLivePush = 1;
-constexpr std::uint8_t kLiveErase = 2;
-constexpr std::uint8_t kLiveUpdate = 3;
-constexpr std::uint8_t kLiveErasePush = 4;
 
 template <class T>
 void reserve_n(std::vector<T>& values, std::size_t n) {
@@ -404,6 +326,32 @@ void reserve_n(std::vector<T>& values, std::size_t n) {
 
 uint64_t event_ordinal(const CommandEvent& event) {
     return std::visit([](const auto& payload) { return payload.ordinal; }, event);
+}
+
+// The place of an event's type in CommandEvent.
+template <class Event, std::size_t Kind = 0>
+constexpr std::size_t kind_of() noexcept {
+    if constexpr (std::is_same_v<Event, std::variant_alternative_t<Kind, CommandEvent>>) return Kind;
+    else return kind_of<Event, Kind + 1>();
+}
+
+// The one thing an event says that leaves no trace in the book, the counters or the
+// receipts: why it ended an order, or why a call was refused.
+template <class Event>
+uint64_t event_reason(const Event& event) noexcept {
+    if constexpr (std::is_same_v<Event, RejectedEvent> || std::is_same_v<Event, ReplaceRejectedEvent>
+                  || std::is_same_v<Event, MatchRejectedEvent>) {
+        return static_cast<uint64_t>(event.reason);
+    } else if constexpr (std::is_same_v<Event, CancelledEvent>) {
+        return static_cast<uint64_t>(event.reason) | uint64_t{event.cause.has_value()} << 32;
+    } else if constexpr (std::is_same_v<Event, ExecutionAppliedEvent>) {
+        const auto& reason = event.terminal_reason;
+        return uint64_t{event.terminal} | (reason ? (static_cast<uint64_t>(*reason) + 1) << 8 : 0);
+    } else if constexpr (std::is_same_v<Event, ActivatedEvent> || std::is_same_v<Event, NativeRiskEvent>) {
+        return static_cast<uint64_t>(event.kind);
+    } else {
+        return 0;
+    }
 }
 
 bool finite_positive(double value) noexcept {
@@ -486,56 +434,59 @@ RemainingProjection project_remaining(const Remaining& remaining) {
 // Group reductions and partial executions both consume the front of the
 // working quantity. Its rounding remainder belongs to the unspent tail.
 RemainingUnits remaining_tail(const Remaining& before, double after, double deducted = 0.0,
-                              double step = 0.0) noexcept {
+                              const order_action::SizeStep& step = {}) noexcept {
     const auto* units = std::get_if<RemainingUnits>(&before);
     if (!units || after == 0.0 || units->roundoff == 0.0
-        || order_action::StepBalance::count_pair(units->q, deducted, step)) return {after};
+        || order_action::StepBalance::count_pair(units->q, deducted,
+                                                 internal::counted_step(step, units->q, deducted)))
+        return {after};
     const auto difference = Transact::sum(units->q, -deducted);
     const auto tail = Transact::sum(after, units->roundoff + difference.roundoff);
     return {tail.signed_units, tail.roundoff};
 }
 
-bool checked_add_positive(double a, double b, double* out) noexcept {
-    if (!std::isfinite(a) || !std::isfinite(b) || a < 0.0 || b < 0.0) return false;
-    const double sum = a + b;
-    if (!std::isfinite(sum)) return false;
-    if (a > 0.0 && b > 0.0 && !(sum > a && sum > b)) return false;
-    *out = sum;
-    return true;
-}
-
 // Spend the transaction slice once. Its opening is the unspent part after
 // closing, not another quantity to add back to the close. A proposal for
-// less than the slice is charged only for the legs it actually booked.
-bool transact_filled_units(Transact action, const ExecutionProposal& proposal,
-                           double step, double* out) noexcept {
+// less than the slice is charged only for the legs it actually booked. Its type is the
+// core's own.
+template <class Proposal>
+double transact_filled_units(Transact action, const Proposal& proposal,
+                             const order_action::SizeStep& step) noexcept {
     const double closed = proposal.inspected_closed_units;
     const double opened = std::abs(proposal.inspected_opened_units);
     const double units = std::abs(action.signed_units);
-    // The book counts whole units even without a declared order grid.
-    const double grid = step == 0.0 ? order_action::quantity_unit
-                                    : proposal.inspected_book_steps ? step : 0.0;
+    // An order that only opens, all of it: there are no two parts to count.
+    if (closed == 0.0 && opened == units) return units;
+    // A book on its declared steps counts these, and any other book its units.
+    const auto grid = proposal.counts_lots ? step
+        : order_action::SizeStep{order_action::quantity_unit, step.arithmetic()};
     // The machine can book both legs as whole steps. Compare the
     // remaining steps before adding two separately rounded quantities:
     // that sum can exceed the transaction by one binary64 unit.
     if (closed > units || (internal::transaction_opening(action, closed, grid) != opened
         && (!order_action::StepBalance::count_pair(units, closed, grid)
-            || order_action::StepBalance::difference(units, closed, grid) != opened)))
-        return checked_add_positive(closed, opened, out);
-    *out = units;
-    return true;
+            || order_action::StepBalance::difference(units, closed, grid) != opened))) {
+        // An order that is spent here traded whole counts on both sides.
+        return proposal.spent ? order_action::StepBalance::sum(closed, opened, grid)
+                              : closed + opened;
+    }
+    return units;
 }
 
 using internal::balance_after;
 
 // Accumulate deferred deductions in commit order, counting whole steps
-// when both quantities are on the grid.
-bool pending_sum(double total, double delta, double* out, double step) noexcept {
+// when both quantities are on the grid. A larger count can print as the
+// same total. The two are then added as they are.
+bool pending_sum(double total, double delta, double* out,
+                 const order_action::SizeStep& step) noexcept {
     if (!std::isfinite(total) || !std::isfinite(delta) || total < 0.0 || !(delta > 0.0)) {
         return false;
     }
-    const double sum = order_action::StepBalance::sum(total, delta, step);
-    if (!std::isfinite(sum) || sum < total) return false;
+    const double counted = order_action::StepBalance::sum(total, delta,
+                                                          internal::counted_step(step, total, delta));
+    const double sum = counted > total ? counted : total + delta;
+    if (!std::isfinite(sum)) return false;
     *out = sum;
     return true;
 }
@@ -544,7 +495,7 @@ bool pending_sum(double total, double delta, double* out, double step) noexcept 
 // become links in the chain replayed when the recipient gets its size.
 std::optional<DeferredGroupAdjustmentEvent> deferred_reduction_event(
         const LiveRequest& live, const EventId& cause, uint64_t ordinal,
-        double filled, double step) {
+        double filled, const order_action::SizeStep& step) {
     const auto* previous = std::get_if<PendingDeferred>(&live.pending);
     const double before = previous ? previous->total : 0.0;
     double total = 0.0;
@@ -589,36 +540,6 @@ TriggerState trigger_state_from(const Trigger& trigger) {
     return TrailWaitArm{};
 }
 
-bool fillable_state(const TriggerState& state) noexcept {
-    return std::holds_alternative<MarketReady>(state) || std::holds_alternative<LimitReady>(state)
-        || std::holds_alternative<StopActive>(state) || std::holds_alternative<StopLimitLive>(state)
-        || std::holds_alternative<TrailActive>(state);
-}
-
-// A close trades against its bound position. Until it binds, or when only
-// the consumer can read the cohort, neither side can be assumed.
-std::optional<bool> working_is_buy_on(const OrderIntent& intent, const Authority& authority,
-                                      std::optional<Side> cohort_side = std::nullopt) noexcept {
-    if (const auto side = declared_side(intent)) return *side == Side::Long;
-    if (const auto* close = std::get_if<BookClose>(&authority)) return close->side == Side::Short;
-    if (const auto* close = std::get_if<OpeningClose>(&authority)) return close->side == Side::Short;
-    if (const auto* close = std::get_if<OpeningsClose>(&authority)) return close->side == Side::Short;
-    if (std::holds_alternative<CohortClose>(authority) && cohort_side)
-        return *cohort_side == Side::Short;
-    return std::nullopt;
-}
-
-bool opposite_group_sides(const ExecutionAppliedEvent& fill, std::optional<Side> closed,
-                          const Request& recipient, const Authority& authority) noexcept {
-    // A transaction that only closed units still declares its side. Any other
-    // fill that only closed units traded against `closed`, the side held before it.
-    auto side = fill.opened_units != 0.0 ? side_from_opened(fill.opened_units)
-                                         : declared_side(fill.request().intent);
-    if (!side && closed) side = *closed == Side::Long ? Side::Short : Side::Long;
-    const auto buy = working_is_buy_on(recipient.intent, authority);
-    return side && buy && (*side == Side::Long) != *buy;
-}
-
 bool position_matches(const PositionIdentity& position, int64_t cycle, Side side) noexcept {
     const auto* nonflat = std::get_if<PositionNonflat>(&position);
     return nonflat && nonflat->cycle == cycle && nonflat->side == side && cycle > 0;
@@ -626,29 +547,15 @@ bool position_matches(const PositionIdentity& position, int64_t cycle, Side side
 
 bool opening_alive(const OpeningObservation& observation,
                    const RequestHandle& opening,
-                   int64_t cycle,
-                   const Side* required_side = nullptr) noexcept {
+                   int64_t cycle) noexcept {
     if (observation.queried_opening != opening || observation.queried_cycle != cycle) return false;
     if (!observation.has_live_matching_lot || cycle <= 0) return false;
     const auto* nonflat = std::get_if<PositionNonflat>(&observation.current_position);
-    if (!nonflat || nonflat->cycle != cycle) return false;
-    if (required_side && nonflat->side != *required_side) return false;
-    return true;
-}
-
-bool book_close_alive(const TargetObservation& observation, const BookClose& close) noexcept {
-    return position_matches(observation.current_position, close.cycle, close.side);
-}
-
-bool opening_close_alive(const TargetObservation& observation, const OpeningClose& close) noexcept {
-    if (!observation.opening) return false;
-    if (!opening_alive(*observation.opening, close.opening, close.cycle, &close.side)) return false;
-    return position_matches(observation.current_position, close.cycle, close.side);
+    return nonflat && nonflat->cycle == cycle;
 }
 
 bool handle_less(const RequestHandle& a, const RequestHandle& b) noexcept {
-    PF_COHORT_WORK(HandleCompare); // Accepted cohorts are run-homogeneous.
-    return a.incarnation < b.incarnation;
+    return a.incarnation < b.incarnation; // Accepted cohorts are run-homogeneous.
 }
 
 void canonicalize_owner(Request& request, const RunIdentity& run, const std::string& directory) {
@@ -681,54 +588,23 @@ bool valid_anchor_rounding(NativeAnchorRounding rounding) noexcept {
 // Writes an anchored level into the trigger it was deferred for and retires
 // the anchor, so a stored definition always reads as the absolute level it
 // now is and can never be resolved a second time. False means the level is
-// not a representable trigger level; the request is left untouched.
+// no finite number, or has no place there; the request is left untouched.
 bool install_anchored_level(Request& request, double level) noexcept {
     if (!std::holds_alternative<FromOwnerFill>(request.anchor)) return false;
     if (auto* limit = std::get_if<Limit>(&request.trigger)) {
-        if (!finite_non_negative(level)) return false;
+        if (!std::isfinite(level)) return false;
         limit->price = level;
     } else if (auto* stop = std::get_if<Stop>(&request.trigger)) {
-        if (!finite_non_negative(level)) return false;
+        if (!std::isfinite(level)) return false;
         stop->price = level;
     } else if (auto* trail = std::get_if<Trail>(&request.trigger)) {
-        if (!finite_positive(level)) return false;
+        if (!std::isfinite(level)) return false;
         trail->arm_price = level;
     } else {
         return false;
     }
     request.anchor = Absolute{};
     return true;
-}
-
-// Store the same price as a direct request. Matching places it on the tick.
-std::optional<double> anchored_kernel_level(const FromOwnerFill& anchor, double fill_price) noexcept {
-    if (!std::isfinite(fill_price) || !std::isfinite(anchor.offset)) return std::nullopt;
-    return fill_price + anchor.offset;
-}
-
-DefinitionRef anchored_definition(const LiveRequest& live, const ExecutionAppliedEvent& fill,
-                                  bool leg_is_buy, internal::PriceGrid prices, const ArmContext& arm) {
-    RequestDefinition materialized{live.definition->handle, live.request(),
-                                   live.definition->birth, live.definition->predecessor};
-    // Arming keeps the leg's chain, queue position and binding.
-    materialized.root = live.definition->root;
-    materialized.priority = live.definition->priority;
-    materialized.kept_binding = live.definition->kept_binding;
-    auto& request = materialized.request;
-    const auto& anchor = std::get<FromOwnerFill>(request.anchor);
-    auto price = anchored_kernel_level(anchor, fill.resolved_price);
-    if (!price) return {};
-    if (arm.resolve_level) {
-        // Show the host the default working tick without counting it again at match time.
-        prices.tick = arm.price_tick.value_or(prices.tick);
-        const bool above = std::holds_alternative<Stop>(request.trigger) == leg_is_buy;
-        const double working = native_matching::order_level(prices, request, *price, above);
-        const auto restated = arm.resolve_level(
-                live, fill, leg_is_buy ? Side::Long : Side::Short, anchor.offset, working);
-        if (restated) price = restated;
-    }
-    if (!install_anchored_level(request, *price)) return {};
-    return std::make_shared<RequestDefinition>(std::move(materialized));
 }
 
 bool valid_position(const PositionIdentity& position) noexcept {
@@ -746,9 +622,9 @@ bool same_position(const PositionIdentity& a, const PositionIdentity& b) noexcep
     return left && position_matches(b, left->cycle, left->side);
 }
 
-// No allocation, including during post-commit installation. The consumer's
-// canonical observations take O(M log M); unordered complete observations are
-// also legal and use a duplicate check without a persistent membership store.
+// No allocation. Canonical observations take O(M log M); unordered complete
+// observations are also legal and use a duplicate check without a persistent
+// membership store.
 std::optional<CoreFailure> observe_openings(
         const std::vector<RequestHandle>& cohort, int64_t cycle, Side side,
         const PositionIdentity& position, const std::vector<OpeningObservation>& observations,
@@ -836,210 +712,46 @@ std::optional<CoreFailure> observe_openings(
     return std::nullopt;
 }
 
-std::optional<CoreFailure> observe_openings(const TargetObservation& observation,
-                                           const OpeningsClose& close,
-                                           std::size_t* live_count) noexcept {
-    return observe_openings(close.openings, close.cycle, close.side,
-                            observation.current_position, observation.openings, live_count,
-                            close.external_openings.get(), observation.external_openings);
-}
-
-std::optional<CoreFailure> observe_openings_checked(const TargetObservation& observation,
-                                                   const OpeningsClose& close,
-                                                   std::size_t* live_count) {
-    return with_opening_failure([&] {
-        return observe_openings(observation, close, live_count);
-    });
-}
-
-// A working close ends with the last lot of its bound scope. A request
-// waiting for its parent or a roster read at match has no fixed scope yet.
-// Preserve errors reading a selection instead of counting it as empty.
-std::variant<bool, CoreFailure> bound_scope_empty(const Authority& authority,
-                                                 const TargetObservation& observation) {
-    if (const auto* book = std::get_if<BookClose>(&authority))
-        return !book_close_alive(observation, *book);
-    if (const auto* opening = std::get_if<OpeningClose>(&authority))
-        return !opening_close_alive(observation, *opening);
-    if (const auto* openings = std::get_if<OpeningsClose>(&authority)) {
-        std::size_t live_count = 0;
-        if (const auto error = observe_openings_checked(observation, *openings, &live_count))
-            return *error;
-        return live_count == 0;
-    }
-    return false;
-}
-
-bool current_shape(const LiveRequest& live) noexcept {
-    const auto& request = live.request();
-    if (!std::holds_alternative<Market>(request.trigger)
-        || !std::holds_alternative<MarketReady>(live.trigger_state)) return false;
-    if (std::holds_alternative<Independent>(request.owner)) return true;
-    if (const auto* sized = as_host_sized(request.intent)) {
-        if (sized->kind != HostSizedKind::Close) return false;
-        return std::holds_alternative<BindOpening>(request.owner)
-            || std::holds_alternative<BindOpenings>(request.owner);
-    }
-    const auto* reduce = as_reduce(request.intent);
-    if (!as_flatten(request.intent)
-        && !(reduce && (explicit_size(*reduce) || fraction_size(*reduce)))) return false;
-    return std::holds_alternative<BindOpening>(request.owner)
-        || std::holds_alternative<BindOpenings>(request.owner);
-}
-
-bool driver_class_matches_cursor(DriverEligibilityClass driver,
-                                  const MatchCursor& cursor) noexcept {
-    using pineforge::NativePriceProvenance;
-    using pineforge::NativePathPhase;
-    switch (cursor.point.provenance) {
-        case NativePriceProvenance::ObservedPrint:
-            return driver == DriverEligibilityClass::ObservedPrint;
-        case NativePriceProvenance::CarriedOpen:
-            return driver == DriverEligibilityClass::CarriedOpen;
-        case NativePriceProvenance::AfterCalculationClose:
-            // Completion describes the slot, not whether the input was ticks
-            // or a confirmed bar. The consumer supplies that transient fact.
-            return driver == DriverEligibilityClass::TickAfterCalculation
-                || driver == DriverEligibilityClass::ConfirmedAfterCalculationClose;
-        case NativePriceProvenance::Confirmed:
-            if (cursor.point.path_phase == NativePathPhase::High
-                || cursor.point.path_phase == NativePathPhase::Low
-                || cursor.point.path_phase == NativePathPhase::Close) {
-                return driver == DriverEligibilityClass::ConfirmedExcursion;
-            }
-            return driver == DriverEligibilityClass::ConfirmedOpen;
-        case NativePriceProvenance::ModeledOHLCOpen:
-            return driver == DriverEligibilityClass::ConfirmedOpen;
-        case NativePriceProvenance::ModeledOHLCClose:
-            return driver == DriverEligibilityClass::ConfirmedExcursion;
-        case NativePriceProvenance::PartialFinalized:
-        case NativePriceProvenance::Calculation:
-            return false; // the calculation itself is not a matching point
-        case NativePriceProvenance::CurrentExecution:
-            return driver == DriverEligibilityClass::CurrentExecution;
-    }
-    return false;
-}
-
-const MatchCursor& transition_cursor(const TriggerTransition& transition) noexcept {
-    return std::visit([](const auto& payload) -> const MatchCursor& { return payload.cursor; },
-                      transition);
-}
-
-// Activation puts a new limit at the back of the queue. Keep
-// the acceptance event's definition intact and the new place with the
-// working order, even after the activation leaves the journal.
-DefinitionRef activated_definition(const LiveRequest& live, uint64_t priority) {
-    auto armed = std::make_shared<RequestDefinition>(*live.definition);
-    armed->priority = priority;
-    return armed;
-}
-
 // The activation grid as the matcher spells it. A default ActivationGrid is
-// an inactive threshold, under which every helper below is the raw compare
-// and the raw print, bit for bit.
+// an inactive threshold, under which every helper below gives the raw print,
+// bit for bit.
 native_matching::GridThreshold matcher_grid(const ActivationGrid& grid) noexcept {
-    return internal::PriceGrid{grid.price_tick, grid.unit, grid.move, grid.scale};
-}
-
-// A buy activation needs the print at or above its level, a sell one at or
-// below. Under an activation grid the test is the matcher's own: the
-// level itself, or a print inside the tick-quantized region the matcher
-// reported, so a hit it accepted is never refused here.
-bool stop_price_reached(bool is_buy, double level, double reached,
-                        const native_matching::GridThreshold& grid) noexcept {
-    if (!std::isfinite(reached) || !std::isfinite(level)) return false;
-    return native_matching::region_reached(reached, level, /*le=*/!is_buy, grid);
-}
-
-using native_matching::first_trail_best;
-
-bool same_p_continuation(const LiveRequest& live, const MatchCursor& cursor) noexcept {
-    auto same = [&](const MatchCursor& cause) noexcept {
-        return cause.point.ordinal == cursor.point.ordinal;
-    };
-    if (const auto* close = std::get_if<OpeningClose>(&live.authority)) {
-        if (const auto* from = std::get_if<EnrollmentFromApplied>(&close->enrollment)) {
-            return same(from->cursor);
-        }
-    }
-    if (const auto* close = std::get_if<BookClose>(&live.authority)) {
-        return same(close->binding_cursor);
-    }
-    return false;
-}
-
-bool pre_open_delivery_cursor(const MatchCursor& cursor) noexcept {
-    return cursor.point.path_phase == NativePathPhase::Open
-        || (cursor.point.path_phase == NativePathPhase::None
-            && cursor.point.provenance == NativePriceProvenance::ObservedPrint);
-}
-
-bool same_point_allowance(const Allowance& allowance, uint64_t point) noexcept;
-
-// A grant belongs to the point the driver is delivering.
-bool cursor_birth_eligible(const LiveRequest& live, const MatchCursor& cursor,
-                           bool activation_grant, bool delivery = false) noexcept {
-    const auto& point = cursor.point;
-    const auto& birth = live.birth();
-    if (point_eligible(birth, point.ordinal, point.effective_time_ms)) return true;
-    if (!point.ordinal || point.effective_time_ms < birth.decision_time_lower_bound) return false;
-    if (same_p_continuation(live, cursor) || same_point_allowance(live.allowance, point.ordinal))
-        return true;
-    if (pre_open_delivery_cursor(cursor)) {
-        const auto& destination = live.request().destination;
-        const bool here = destination && point.path_phase == NativePathPhase::Open
-            && destination->interval_index == point.interval_index && destination->slot == 0;
-        return here || activation_grant
-            || (delivery && std::holds_alternative<Market>(live.request().trigger));
-    }
-    // A callback on a continuous leg may use only its remaining stretch.
-    return delivery && birth.acceptance_ordinal > point.ordinal
-        && point.path_phase != NativePathPhase::None
-        && (point.provenance == NativePriceProvenance::Confirmed
-            || point.provenance == NativePriceProvenance::ModeledOHLCClose);
+    return {grid.price_tick, grid.half_up};
 }
 
 const ExecutionAppliedEvent* as_applied(const CommandEvent& event) noexcept {
     return std::get_if<ExecutionAppliedEvent>(&event);
 }
 
-// Group kind and name identify one group. A cohort cannot affect itself.
-bool group_recipient(const Member& source, const Request& request) {
-    const auto* other = request.group_member();
-    return other && other->effect == source.effect && other->group == source.group
-        && other->cohort != source.cohort;
+// Whatever ends an order keeps its definition. Null for an event that ends none.
+template <class Event>
+constexpr bool ends_order = std::is_same_v<Event, ExecutionAppliedEvent> || std::is_same_v<Event, CancelledEvent>
+    || std::is_same_v<Event, NoEffectEvent> || std::is_same_v<Event, MatchRejectedEvent>;
+const DefinitionRef* kept_definition(const CommandEvent& event) noexcept {
+    return std::visit([](const auto& row) -> const DefinitionRef* {
+        if constexpr (ends_order<std::decay_t<decltype(row)>>) return &row.definition;
+        else return nullptr;
+    }, event);
 }
 
-// The parent's fill arms the child. Until then it has no standing price
-// or units against which a peer can trade.
-bool group_recipient(const Member& source, const LiveRequest& live) {
-    return !std::holds_alternative<Wait>(live.authority) && group_recipient(source, live.request());
-}
-
-// A trail can have no distance. A print at its stop reaches it.
-bool valid_trail_offset(double offset) noexcept {
-    return std::isfinite(offset) && offset >= 0.0;
-}
-
-// The anchored level is supplied by the owner's fill, so the trigger leaves
-// it unwritten until then; any other written level would be silently
-// overwritten at arm time. "Unwritten" is each field's own absence: the 0.0
-// Limit::price and Stop::price already default to, and either the absent
-// std::optional or that same 0.0 for a Trail's arm threshold.
+// A level is a price, and a price is any finite number, below zero too. An
+// anchored one is supplied by the owner's fill, so the trigger leaves it
+// unwritten until then; any other written level would be silently overwritten
+// at arm time. "Unwritten" is each field's own absence: the 0.0 Limit::price and
+// Stop::price already default to, and the absent or 0.0 start of a Trail.
 std::optional<RequestRejectReason> validate_levels(const Trigger& trigger, bool anchored) {
     if (const auto* limit = std::get_if<Limit>(&trigger)) {
-        if (!finite_non_negative(limit->price)) return RequestRejectReason::InvalidTrigger;
+        if (!std::isfinite(limit->price)) return RequestRejectReason::InvalidTrigger;
         if (anchored && limit->price != 0.0) return RequestRejectReason::InvalidTrigger;
         return std::nullopt;
     }
     if (const auto* stop = std::get_if<Stop>(&trigger)) {
-        if (!finite_non_negative(stop->price)) return RequestRejectReason::InvalidTrigger;
+        if (!std::isfinite(stop->price)) return RequestRejectReason::InvalidTrigger;
         if (anchored && stop->price != 0.0) return RequestRejectReason::InvalidTrigger;
         return std::nullopt;
     }
     if (const auto* stop_limit = std::get_if<StopLimit>(&trigger)) {
-        if (!finite_non_negative(stop_limit->stop) || !finite_non_negative(stop_limit->limit)) {
+        if (!std::isfinite(stop_limit->stop) || !std::isfinite(stop_limit->limit)) {
             return RequestRejectReason::InvalidTrigger;
         }
         // One signed distance cannot describe two levels.
@@ -1047,18 +759,16 @@ std::optional<RequestRejectReason> validate_levels(const Trigger& trigger, bool 
         return std::nullopt;
     }
     if (const auto* trail = std::get_if<Trail>(&trigger)) {
-        if (trail->ticks) {
-            if (!std::isfinite(trail->ticks->ticks) || trail->ticks->ticks < 0.0
-                || trail->offset != 0.0) {
-                return RequestRejectReason::InvalidTrigger;
-            }
-        } else if (!valid_trail_offset(trail->offset)) {
+        // Without a distance the stop rides the best price: only a price beyond
+        // that one trades.
+        if (!finite_non_negative(trail->ticks ? trail->ticks->ticks : trail->offset)
+            || (trail->ticks && trail->offset != 0.0)) {
             return RequestRejectReason::InvalidTrigger;
         }
         // The seeded start of the running best is an absolute price level,
         // whatever the anchor does to the arm threshold, so it is checked
         // before the anchored shape returns.
-        if (trail->best_seed && !finite_positive(*trail->best_seed)) {
+        if (trail->best_seed && !std::isfinite(*trail->best_seed)) {
             return RequestRejectReason::InvalidTrigger;
         }
         // An anchored trail's arm threshold comes from the owner's fill, so
@@ -1074,7 +784,7 @@ std::optional<RequestRejectReason> validate_levels(const Trigger& trigger, bool 
             }
             return std::nullopt;
         }
-        if (trail->arm_price && !finite_positive(*trail->arm_price)) {
+        if (trail->arm_price && !std::isfinite(*trail->arm_price)) {
             return RequestRejectReason::InvalidTrigger;
         }
     }
@@ -1084,153 +794,15 @@ std::optional<RequestRejectReason> validate_levels(const Trigger& trigger, bool 
     return std::nullopt;
 }
 
-// A declared grid tests the original quantity. Otherwise the same unit
-// boundary used for the quote governs the staged copy.
-bool admit_units(double& value, std::optional<double> grid, double tolerance) {
-    if (grid) {
-        // A step made of whole units proves divisibility even when the
-        // finer count exceeds the exact integer range of a double. The
-        // step itself can also exceed that range.
-        constexpr double unit = order_action::quantity_unit;
-        return quantity_on_grid(value, *grid)
-            && (quantity_on_grid(value, unit) || quantity_on_grid(*grid, unit)
-                || order_action::SizeDecimal(*grid).power >= order_action::SizeDecimal(unit).power);
-    }
-    const double magnitude = order_action::quantity_before_cut(std::abs(value), tolerance);
-    const auto size = order_machine::whole_step_size(magnitude, order_action::quantity_unit);
-    value = std::copysign(size.units, value);
-    return true;
-}
-
-// Prepared tokens are short-lived transactional envelopes. Reusing their
-// storage keeps repeated submit/replace/evaluation traffic from returning to
-// the allocator at every broker point; the contained plans still construct,
-// validate and commit exactly as before. Keep at most one idle envelope of
-// each type, rather than retaining the peak number of simultaneous tokens.
-// The block holds no constructed request state or continuation hash bytes.
-template<class Tag>
-struct PreparedImplStorage {
-    static void prepare(std::size_t size) {
-        auto& recycled = free_block();
-        if (!recycled) recycled = ::operator new(size);
-    }
-
-    static void* allocate(std::size_t size) {
-        auto& recycled = free_block();
-        if (recycled) {
-            void* block = recycled;
-            recycled = nullptr;
-            return block;
-        }
-        return ::operator new(size);
-    }
-
-    static void deallocate(void* block) noexcept {
-        if (!block) return;
-        auto& recycled = free_block();
-        if (recycled) ::operator delete(block);
-        else recycled = block;
-    }
-
-private:
-    struct Recycled {
-        void* block = nullptr;
-        Recycled() = default;
-        Recycled(const Recycled&) = delete;
-        Recycled& operator=(const Recycled&) = delete;
-        ~Recycled() { ::operator delete(block); }
-    };
-    static void*& free_block() noexcept {
-        static thread_local Recycled recycled;
-        return recycled.block;
-    }
-};
-
-struct PreparedSubmitStorageTag {};
-struct PreparedReplaceStorageTag {};
-struct PreparedCancelStorageTag {};
-struct PreparedMutationStorageTag {};
-struct PreparedExecutionStorageTag {};
-
-void fill_applied_cursor(ExecutionAppliedEvent& event, const MatchCursor& cursor) {
-    event.cursor = cursor;
-}
-
-CancelledEvent make_cancelled(uint64_t ordinal, const LiveRequest& live, CancelReason reason,
+// An order that is moved here leaves the event what it had.
+template <class Order>
+CancelledEvent make_cancelled(uint64_t ordinal, Order&& live, CancelReason reason,
                               std::optional<EventId> cause,
                               int64_t decision_time_ms = 0,
                               int decision_bar_index = -1) {
-    CancelledEvent event;
-    event.ordinal = ordinal;
-    event.definition = live.definition;
-    event.reason = reason;
-    event.cause = std::move(cause);
-    event.prior_authority = live.authority;
-    event.unexecuted = project_remaining(live.remaining);
-    event.pending = live.pending;
-    event.decision_bar_index = decision_bar_index;
-    event.decision_time_ms = decision_time_ms;
-    return event;
-}
-
-void event_decision_coords(const CommandEvent& event,
-                           int64_t& decision_time_ms,
-                           int& decision_bar_index) noexcept {
-    if (const auto* applied = std::get_if<ExecutionAppliedEvent>(&event)) {
-        decision_time_ms = applied->cursor.point.effective_time_ms;
-        decision_bar_index = applied->cursor.point.interval_index;
-    } else if (const auto* rejected = std::get_if<MatchRejectedEvent>(&event)) {
-        decision_time_ms = rejected->cursor.point.effective_time_ms;
-        decision_bar_index = rejected->cursor.point.interval_index;
-    } else if (const auto* none = std::get_if<NoEffectEvent>(&event)) {
-        decision_time_ms = none->cursor.point.effective_time_ms;
-        decision_bar_index = none->cursor.point.interval_index;
-    } else if (const auto* cancelled = std::get_if<CancelledEvent>(&event)) {
-        if (cancelled->decision_bar_index >= 0) {
-            decision_time_ms = cancelled->decision_time_ms;
-            decision_bar_index = cancelled->decision_bar_index;
-        }
-    } else if (const auto* replaced = std::get_if<ReplacedEvent>(&event)) {
-        if (replaced->successor_definition) {
-            decision_time_ms = replaced->successor_definition->birth.decision_time_lower_bound;
-        }
-    }
-}
-
-struct GroupCause {
-    const DefinitionRef& definition;
-    std::uint64_t ordinal;
-    const ExecutionAppliedEvent* fill;
-    int64_t time = 0;
-    int bar = -1;
-
-    const RequestHandle& handle() const noexcept { return definition->handle; }
-};
-
-// A machine balance accompanies a selected recipient. A replacement acts
-// through the old definition even when the successor keeps its handle.
-std::optional<GroupCause> group_cause(const CommandEvent& event, bool chosen = false) {
-    const auto* fill = as_applied(event);
-    const DefinitionRef* source = nullptr;
-    if (fill) {
-        source = &fill->definition;
-    } else if (const auto* rejected = std::get_if<MatchRejectedEvent>(&event)) {
-        if (!chosen && rejected->reason != MatchRejectReason::InitialMargin) return std::nullopt;
-        source = &rejected->definition;
-    } else if (chosen) {
-        if (const auto* cancelled = std::get_if<CancelledEvent>(&event))
-            source = &cancelled->definition;
-        else if (const auto* replaced = std::get_if<ReplacedEvent>(&event))
-            source = &replaced->predecessor_definition;
-    }
-    if (!source || !*source) return std::nullopt;
-    if (!fill) {
-        const auto* member = (*source)->request.group_member();
-        if (!member || member->effect != GroupEffect::Cancel) return std::nullopt;
-    }
-    GroupCause cause{*source, event_ordinal(event), fill};
-    event_decision_coords(event, cause.time, cause.bar);
-    return cause;
+    return {ordinal, std::forward<Order>(live).definition, reason, std::move(cause),
+            std::forward<Order>(live).authority, project_remaining(live.remaining),
+            std::forward<Order>(live).pending, decision_bar_index, decision_time_ms};
 }
 
 // Whether a handle can name a request of this run at all.
@@ -1239,42 +811,17 @@ inline bool names_run(const RequestHandle& handle, const RunIdentity& run) noexc
         && !handle.run.session_key.empty() && handle.run == run;
 }
 
-// Where the live row standing at `priority` is, or live.size() when no row
-// does. The working book is in strictly increasing priority order
-// (LiveRequest::priority), so a long book is bisected down to a short run and
-// the run is walked up to the first row not older than the one asked for
-// by the caller. WorkingRequestCore::commit and the direct forms keep that
-// order: a push and an erase-push append a row born under a fresh number of
-// the request sequence, which usable_incarnation makes larger than every one
-// the run took before; a keep_handle re-price takes such a number too and
-// moves its row to the back; an erase keeps the rest in
-// order; an update rewrites a row in place under its own priority.
-template <bool ByPriority>
-inline std::size_t book_position(const std::vector<LiveRequest>& live, uint64_t key) noexcept {
-    // A request's key: its priority, or -- while no re-priced request is
-    // live, when every priority is its incarnation -- the incarnation itself,
-    // read without the definition's priority field.
-    const auto key_of = [](const LiveRequest& row) noexcept {
-        return ByPriority ? row.priority() : row.handle().incarnation;
-    };
-    constexpr std::size_t kWalk = 16;
-    std::size_t first = 0;
-    std::size_t count = live.size();
-    while (count > kWalk) { PF_COHORT_WORK(ResidentStep);
-        const std::size_t half = count / 2;
-        if (key_of(live[first + half]) < key) {
-            first += half + 1;
-            count -= half + 1;
-        } else {
-            count = half;
-        }
-    }
-    for (std::size_t i = first; i < live.size(); ++i) { PF_COHORT_WORK(ResidentStep);
-        const uint64_t row = key_of(live[i]);
-        if (row < key) continue;
-        return row == key ? i : live.size();
-    }
-    return live.size();
+// Where the live row standing at this priority is, or the one with this
+// incarnation; live.size() when there is none. The working book is in strictly
+// increasing priority order (LiveRequest::priority). Every step of the core
+// keeps that order: a submit and a replace append a row born under a fresh
+// number of the request sequence, which usable_incarnation makes larger than
+// every one the run took before; a keep_handle re-price takes such a number too
+// and moves its row to the back; an erase keeps the rest in order; an update
+// rewrites a row in place under its own priority.
+template <bool ByPriority, class Live>
+inline std::size_t book_position(const Live& live, uint64_t key) noexcept {
+    return ByPriority ? live.at_priority(key) : live.position(key);
 }
 
 }  // namespace
@@ -1288,7 +835,7 @@ inline std::size_t book_position(const std::vector<LiveRequest>& live, uint64_t 
 // is a ScratchIoError. One event can span several transfers. Preparation can
 // open the journal files before the first spill; a run whose reservation stays
 // resident never touches them. Every spill is made where the caller may still
-// throw (reserve_plan, seal_direct), never in commit.
+// throw (seal_direct), never in commit.
 namespace {
 
 class ExtFile {
@@ -1620,7 +1167,7 @@ template <class Ar> void archive_io(Ar& ar, OpeningsClose& item);
 template <class Ar> void archive_io(Ar& ar, SelectedExposure& item);
 template <class Ar> void archive_io(Ar& ar, Request& item);
 template <class Ar> void archive_io(Ar& ar, RequestDefinition& item);
-template <class Ar> std::uint8_t archive_io(Ar& ar, LiveRequest& item);
+template <class Ar> void archive_io(Ar& ar, LiveRequest& item);
 template <class Ar> void archive_io(Ar& ar, AcceptedEvent& item);
 template <class Ar> void archive_io(Ar& ar, RejectedEvent& item);
 template <class Ar> void archive_io(Ar& ar, ReplacedEvent& item);
@@ -1638,7 +1185,7 @@ template <class Ar> void archive_io(Ar& ar, DeferredGroupAdjustmentEvent& item);
 template <class Ar> void archive_io(Ar& ar, QuantityBoundEvent& item);
 template <class Ar> void archive_io(Ar& ar, ArmedEvent& item);
 template <class Ar> void archive_io(Ar& ar, TermsResolvedEvent& item);
-template <class Ar> void archive_io(Ar& ar, MarginCallReceipt& item);
+template <class Ar> void archive_io(Ar& ar, MarginCallEvent& item);
 
 template <class Ar>
 void archive_string(Ar& ar, std::string& text) {
@@ -1993,22 +1540,20 @@ template <class Ar> void archive_io(Ar& ar, Request& item) {
         archive_variant_load<0>(ar, item.trigger, index);
     }
     ar(item.capacity); ar(item.owner); ar(item.group);
-    // With the bit clear, the two priorities still follow the anchor directly.
-    constexpr uint32_t destination_bit = uint32_t{1} << 31;
+    // With its bit clear, the two priorities still follow the anchor directly.
+    constexpr uint32_t batch_bit = uint32_t{1} << 30;
     uint32_t tag = 0;
     if constexpr (Ar::saving) {
         tag = static_cast<uint32_t>(item.anchor.index());
-        if (item.destination) tag |= destination_bit;
+        if (item.batch) tag |= batch_bit;
         ar(tag);
         std::visit([&](auto& anchor) { ar(anchor); }, item.anchor);
-        if (item.destination) ar(*item.destination);
+        if (item.batch) ar(item.batch);
     } else {
         ar(tag);
-        archive_variant_load<0>(ar, item.anchor, tag & ~destination_bit);
-        if (tag & destination_bit) {
-            item.destination = PathPoint{};
-            ar(*item.destination);
-        } else item.destination.reset();
+        archive_variant_load<0>(ar, item.anchor, tag & ~batch_bit);
+        item.batch = 0;
+        if (tag & batch_bit) ar(item.batch);
     }
     ar(item.fill_priority.open); ar(item.fill_priority.path);
 }
@@ -2016,20 +1561,11 @@ template <class Ar> void archive_io(Ar& ar, RequestDefinition& item) {
     ar(item.handle); ar(item.request); ar(item.birth); ar(item.predecessor);
     ar(item.origin); ar(item.root); ar(item.priority); ar(item.kept_binding);
 }
-template <class Ar> std::uint8_t archive_io(Ar& ar, LiveRequest& item) {
-    ar(item.definition); ar(item.remaining); ar(item.authority); ar(item.trigger_state);
-    ar(item.allowance); ar(item.pending);
-    ar(item.sizing_units); ar(item.sizing_scope); ar(item.sizing_price);
+template <class Ar> void archive_io(Ar& ar, LiveRequest& item) {
     // Keep the definition at the front for the journal's prefix comparison.
-    if constexpr (!Ar::saving) {
-        if (ar.remaining() == 0) return 0;
-    }
-    auto version = LiveRequest::format_version;
-    ar(version);
-    if (version != LiveRequest::format_version)
-        throw detail::ScratchIoError(EIO, "unknown working order format");
-    ar(item.opening_fx);
-    return version;
+    ar(item.definition); ar(item.remaining); ar(item.authority); ar(item.trigger_state);
+    ar(item.pending);
+    ar(item.sizing_units); ar(item.sizing_scope); ar(item.sizing_price); ar(item.asked_units);
 }
 template <class Ar> void archive_io(Ar& ar, AcceptedEvent& item) {
     ar(item.ordinal); ar(item.definition); ar(item.surface);
@@ -2107,11 +1643,11 @@ template <class Ar> void archive_io(Ar& ar, TermsResolvedEvent& item) {
     ar(item.prior_adjustment_ids); ar(item.pending_total); ar(item.effective_deduction);
     ar(item.remaining_before); ar(item.remaining_after); ar(item.allowance_after);
 }
-template <class Ar> void archive_io(Ar& ar, MarginCallReceipt& item) {
-    ar(item.ordinal); ar(item.definition); ar(item.applied); ar(item.cursor);
-    auto& call = item.call;
-    ar(call.id); ar(call.bar_time_ms); ar(call.units); ar(call.fill_price);
-    ar(call.equity); ar(call.required); ar(call.ticket);
+template <class Ar> void archive_io(Ar& ar, MarginCallEvent& item) {
+    ar(item.ordinal); ar(item.definition); ar(item.applied); ar(item.cursor); ar(item.side);
+    ar(item.mark); ar(item.equity); ar(item.required); ar(item.liquidation_price);
+    ar(item.units); ar(item.position_before); ar(item.position_after);
+    ar(item.id); ar(item.bar_time_ms); ar(item.fill_price); ar(item.ticket);
 }
 
 // One page of spilled journal events: the absolute positions and ordinals it
@@ -2142,8 +1678,194 @@ struct ChainSegmentRec {
     uint64_t count = 0;
 };
 
-// Rows the working book keeps in live_ before its newest ones are spilled.
+// Rows the working book keeps in live_. The others are spilled (BookSpill::leaves).
 constexpr std::size_t kBookMax = 4096;
+
+using native_matching::own_price;
+
+// Writes the texts of a call over those of another one, and says how many that took: one that
+// is the same stays.
+unsigned write_texts(Request& at, const Request& asked) {
+    const bool named = internal::same_text(at.label, asked.label);
+    const bool noted = internal::same_text(at.comment, asked.comment);
+    if (!named) at.label = asked.label;
+    if (!noted) at.comment = asked.comment;
+    return !named + !noted;
+}
+
+// The same for all that a call asks for. What is no text is sooner written than compared.
+unsigned write_request(Request& at, const Request& asked) {
+    auto& [intent, label, comment, trigger, capacity, owner, group, anchor, fill_priority,
+           call_ordinal, batch] = at;
+    intent = asked.intent;
+    trigger = asked.trigger;
+    capacity = asked.capacity;
+    // An owner can hold a list, so to write one is a call. Mostly there is none on either side.
+    if (owner.index() || asked.owner.index()) owner = asked.owner;
+    group = asked.group;
+    anchor = asked.anchor;
+    fill_priority = asked.fill_priority;
+    call_ordinal = asked.call_ordinal;
+    batch = asked.batch;
+    return write_texts(at, asked);
+}
+
+// The same where the two calls differ in nothing that the queue knows but the price
+// (same_but_price). They can still name other units, texts and numbers for the report.
+unsigned write_again(Request& at, const Request& asked) {
+    static_assert(std::variant_size_v<Capacity> == 1, "the calls have not been compared by it");
+    assert(at.trigger.index() == asked.trigger.index() && at.intent.index() == asked.intent.index());
+    at.intent = asked.intent;
+    *own_price(at.trigger) = *own_price(asked.trigger);
+    at.call_ordinal = asked.call_ordinal;
+    return write_texts(at, asked);
+}
+
+// The number that an order keeps through all its replaces: that of its chain's first handle.
+std::uint64_t first_number(const RequestDefinition& words) noexcept {
+    return (words.root ? *words.root : words.handle).incarnation;
+}
+
+// The number that no other definition of the run has: the last one issued for its order.
+std::uint64_t own_number(const RequestDefinition& words) noexcept {
+    return words.priority ? words.priority : words.handle.incarnation;
+}
+
+// Room for a run's definitions. One that has gone leaves its words there, and a later one is
+// written over them: nothing is taken apart and built anew, and a text finds its memory. The
+// later one has a count of its own, so a weak pointer to the old one stays empty. Only the run
+// takes room, and what it gives back itself stands ready at once. A program can keep a
+// definition longer than the run, and drop it on any thread.
+class DefinitionRoom {
+    struct Free {
+        Free* next = nullptr;
+    };
+    struct Place final : Free {
+        RequestDefinition words;
+        // What the library counts their holders with.
+        alignas(std::max_align_t) std::byte count[48];
+    };
+    // Nobody has the words any more. A list of lots goes at once, and so does a long text.
+    struct Gone {
+        void operator()(RequestDefinition* words) const noexcept {
+            auto& request = words->request;
+            if (std::holds_alternative<BindOpenings>(request.owner)) request.owner = Independent{};
+            for (auto* text : {&request.label, &request.comment})
+                if (text->capacity() > 256) std::string().swap(*text);
+        }
+    };
+    // Hands the library the memory of the count. When the count has gone, the place is free.
+    template <class T>
+    struct Count {
+        using value_type = T;
+        DefinitionRoom* room;
+        Place* place;
+
+        Count(DefinitionRoom* of, Place* at) noexcept : room(of), place(at) {}
+        template <class U>
+        Count(const Count<U>& other) noexcept : room(other.room), place(other.place) {}
+        T* allocate(std::size_t) noexcept {
+            static_assert(sizeof(T) <= sizeof(Place::count) && alignof(T) <= alignof(std::max_align_t));
+            return reinterpret_cast<T*>(place->count);
+        }
+        void deallocate(T*, std::size_t) noexcept { room->give(place); }
+        template <class U>
+        bool operator==(const Count<U>& other) const noexcept { return place == other.place; }
+        template <class U>
+        bool operator!=(const Count<U>& other) const noexcept { return place != other.place; }
+    };
+    static constexpr std::size_t most = 64;   // no more stand ready
+    // An order that is sent anew finds here what it said before: in the column of its number,
+    // if that was empty.
+    std::array<Place*, most> ready_{};
+    // The last two definitions of the column's order, if the newer one asked for nothing new
+    // but a price. Each stands here with its own number, and 0 is none.
+    struct Alike {
+        std::uint64_t older = 0, newer = 0;
+    };
+    std::array<Alike, most> alike_{};
+    std::uint64_t full_ = 0;                  // the columns with a place
+    std::size_t out_ = 0;                     // how many are in use
+    std::uint64_t collected_ = 0;             // how many have come back by way of back_
+    std::uint64_t taken_ = 0;                 // how many were ever in use
+    std::atomic<Free*> back_{nullptr};        // given back elsewhere since the run last looked
+    Free ended_;                              // stands in back_ once the run has ended
+    std::atomic<std::ptrdiff_t> left_{0};     // in use behind that
+
+    DefinitionRoom() = default;
+    // The column of this order, or else that of the last one before it.
+    std::size_t nearest(std::uint64_t order) const noexcept {
+        const std::size_t at = order % most;
+        const std::uint64_t before = full_ << (most - 1 - at);
+        return before ? at - __builtin_clzll(before) : most - 1 - __builtin_clzll(full_);
+    }
+    void put(std::size_t at, Place* place) noexcept {
+        ready_[at] = place;
+        full_ |= std::uint64_t{1} << at;
+    }
+    void keep(Place* place) noexcept {
+        --out_;
+        if (!~full_) return delete place;
+        std::size_t at = first_number(place->words) % most;
+        if (full_ >> at & 1) at = __builtin_ctzll(~full_);
+        put(at, place);
+    }
+    void collect(Free* list) noexcept {
+        for (; list; ++collected_) keep(static_cast<Place*>(std::exchange(list, list->next)));
+    }
+    void leave() noexcept {
+        this->~DefinitionRoom();
+        detail::LiveMemory::give(this);
+    }
+
+public:
+    // It is a block of the run itself, which says whether a thread works on that run.
+    static DefinitionRoom* make() {
+        return ::new (detail::LiveMemory::take(sizeof(DefinitionRoom))) DefinitionRoom;
+    }
+    std::uint64_t collected() const noexcept { return collected_; }
+    std::uint64_t taken() const noexcept { return taken_; }
+    Alike& alike(std::uint64_t order) noexcept { return alike_[order % most]; }
+    // A definition that nobody else has yet, for the order whose chain began with this number.
+    // It has the words of another one, mostly those that this order had before. They are
+    // written over now, so nothing is like them any more.
+    std::shared_ptr<RequestDefinition> take(std::uint64_t order) {
+        if (!full_ && back_.load(std::memory_order_relaxed))
+            collect(back_.exchange(nullptr, std::memory_order_acquire));
+        if (!full_) put(0, new Place);
+        const std::size_t at = nearest(order);
+        full_ ^= std::uint64_t{1} << at;
+        ++out_;
+        ++taken_;
+        Place* const place = ready_[at];
+        alike(first_number(place->words)) = {};
+        return std::shared_ptr<RequestDefinition>(&place->words, Gone{},
+                                                  Count<RequestDefinition>(this, place));
+    }
+    void give(Place* room) noexcept {
+        auto* next = back_.load(std::memory_order_relaxed);
+        if (next != &ended_ && detail::LiveMemory::works_on(this)) return keep(room);
+        while (next != &ended_) {
+            room->next = next;
+            if (back_.compare_exchange_weak(next, room, std::memory_order_release,
+                                            std::memory_order_relaxed)) return;
+        }
+        delete room;
+        // The last one of a run that has ended. Below 1 the run is still counting them.
+        if (left_.fetch_sub(1, std::memory_order_acq_rel) == 1) leave();
+    }
+    // The run has ended. The last definition takes the rest with it.
+    struct End {
+        void operator()(DefinitionRoom* room) const noexcept {
+            room->collect(room->back_.exchange(&room->ended_, std::memory_order_acq_rel));
+            for (; room->full_; room->full_ &= room->full_ - 1)
+                delete room->ready_[__builtin_ctzll(room->full_)];
+            const auto left = static_cast<std::ptrdiff_t>(room->out_);
+            if (room->left_.fetch_add(left, std::memory_order_acq_rel) + left == 0) room->leave();
+        }
+    };
+    using Owner = std::unique_ptr<DefinitionRoom, End>;
+};
 
 }  // namespace
 
@@ -2154,13 +1876,6 @@ constexpr std::size_t kBookMax = 4096;
 // their chunk. Positions are absolute (the core's history_base()..
 // history_end()), ordinals ascend with positions.
 struct WorkingRequestCore::JournalStore {
-    // Borrow the run's lookup for orders archived before rates were stored.
-    std::function<double(int64_t)> decision_rate;
-    // Kept in the already opaque lifetime owner: no installed core-layout
-    // change. Its fixed preparation log supplements the legacy containers
-    // until their public reference/failure contract is resolved.
-    detail::NativeCoreRegistration core_registration;
-    std::unique_ptr<detail::NativeHistoryOwner> managed_history;
     std::size_t cohort_bytes = 0;
     detail::StoreLease cohort_charge;
     std::unique_ptr<detail::DiskIdTable<std::uint64_t>> cohort_index;
@@ -2185,7 +1900,39 @@ struct WorkingRequestCore::JournalStore {
     mutable std::size_t codec_next = 0;
     std::size_t payload_bytes = CacheDefaults::NativeWindows{}.event_payload_bytes;
     SessionKey session;
+    DefinitionRoom::Owner definitions; // made with the first call
+    CallWork work;
 
+    DefinitionRoom& room() {
+        if (!definitions) definitions.reset(DefinitionRoom::make());
+        return *definitions;
+    }
+    // What a call asks for, in a definition that nobody else has yet. The order's chain began
+    // with this number.
+    std::shared_ptr<RequestDefinition> define(std::uint64_t order, const Request& asked) {
+        auto definition = room().take(order);
+        work.texts += write_request(definition->request, asked);
+        ++work.whole;
+        return definition;
+    }
+    // The same for an order that asks for nothing new but a price. `number` is the one it gets.
+    // If its last call was such a one too, it mostly gets the words back that it had before
+    // that call, and they are the same but for the price.
+    std::shared_ptr<RequestDefinition> define_again(const RequestDefinition& before,
+                                                    std::uint64_t number, const Request& asked) {
+        const std::uint64_t order = first_number(before), last = own_number(before);
+        auto& alike = room().alike(order);
+        const auto known = alike;
+        auto definition = room().take(order);
+        if (known.newer == last && known.older == own_number(*definition)) {
+            work.texts += write_again(definition->request, asked);
+        } else {
+            work.texts += write_request(definition->request, asked);
+            ++work.whole;
+        }
+        alike = {last, number};
+        return definition;
+    }
     void bind(detail::CommandScratchStore& store) {
         if (store.status() == ReadStatus::io_error)
             detail::rethrow_carried_scratch_failure(store.carried_failure());
@@ -2194,6 +1941,7 @@ struct WorkingRequestCore::JournalStore {
             throw std::invalid_argument("journal codec requires an empty committed store");
         codec_page.resize(store.page_size());
         codec = &store;
+        fits = 0;
     }
     void check(ReadStatus status) const {
         if (status == ReadStatus::ok) return;
@@ -2360,6 +2108,50 @@ struct WorkingRequestCore::JournalStore {
     uint64_t chunk0_base = 0;   // absolute position held by chunks[0].slot[0]
     uint64_t first = 0;         // first resident absolute position
     uint64_t end = 0;           // one past the newest event
+    // Every position below this has its slot already. Appending and retiring rows only raise
+    // the true number, which has_room looks up again; whatever lowers it sets this to 0.
+    uint64_t fits = 0;
+    EventDigest digest;         // of every event up to there
+
+    // The row of an accepted or replaced order, of a close's binding and of a child's arming goes
+    // with its window before anybody has read it, mostly. So it is only noted, and its slot stays
+    // empty until make_events makes the event: for whoever reads such a row, or before the
+    // definition that it names goes where make_events doesn't look. A note takes over the
+    // definition that a replaced order had or a child without its price, or the words of it that
+    // the call has written over. So a window of notes counts no reference and closes without
+    // touching a row.
+    struct Note {
+        uint64_t position = 0, ordinal = 0;
+        uint64_t order = 0;     // the order's number behind this
+        // What a replaced order was, none if it has kept its definition. Or a child without its price.
+        DefinitionRef before;
+        native_matching::CallWords said; // which said this then
+        uint64_t cause = 0;     // where the fill stands that has armed the child
+        std::size_t kind = 0;   // the event's, as kind_of counts them
+        CommandSurface surface = CommandSurface::General;
+    };
+    static constexpr bool notable(std::size_t kind) noexcept {
+        return kind == kind_of<AcceptedEvent>() || kind == kind_of<ReplacedEvent>()
+            || kind == kind_of<CloseBoundEvent>() || kind == kind_of<QuantityBoundEvent>()
+            || kind == kind_of<ArmedEvent>();
+    }
+    uint64_t filled = 0;        // where the newest fill stands
+    std::size_t noted = 0;
+    // The last window closed as a whole and nobody had read a notable row in it. Behind a
+    // reader, also one of this window, they are made at once.
+    bool unread = false;
+    bool was_read = false;
+    // The closes among the notes were all bound by one opening, to one position.
+    bool bound = false;
+    // An event of this window has the definition of an order that can live on.
+    bool named = false;
+    // Whoever stands outside the run can have any definition up to this number. Such a one
+    // stays as it is.
+    uint64_t shown = 0;
+    PositionNonflat opening;
+    MatchCursor bound_at;
+    std::array<Note, 32> notes;
+
     TailLog<JournalPage, 16> pages;
     ExtFile data;
     mutable std::array<Cached, 4> cache{};
@@ -2371,8 +2163,7 @@ struct WorkingRequestCore::JournalStore {
     // core itself holds no string for it.
     std::string where;
 
-    explicit JournalStore(const RunIdentity& identity)
-        : core_registration(identity), session(identity.session_key) {
+    explicit JournalStore(const RunIdentity& identity) : session(identity.session_key) {
         cohort_prefix.configure({}, {});
         if (detail::StoreMemory::current() && detail::StoreMemory::current()->limited())
             extra_frames.resize(detail::Store::events, 0);
@@ -2422,6 +2213,7 @@ struct WorkingRequestCore::JournalStore {
     void release() noexcept {
         released = true;
         first = end;
+        forget_notes();
         issued.reset();
         // No more cohorts can be written. Any surviving rows hold their
         // own backing; the writer must not keep the entire run alive.
@@ -2429,7 +2221,9 @@ struct WorkingRequestCore::JournalStore {
         pages.reset();
         data.reset();
         decltype(chunks){}.swap(chunks);
+        fits = 0;
         spare.reset();
+        definitions.reset();
         cache = {};
         spill.reset();
         commit_frames.reset();
@@ -2472,35 +2266,247 @@ struct WorkingRequestCore::JournalStore {
         charge();
         cache_next = 0;
     }
+    std::optional<CommandEvent>& slot_at(uint64_t position) const noexcept {
+        const uint64_t relative = position - chunk0_base;
+        return chunks[static_cast<std::size_t>(relative / kChunk)]
+                   ->slot[static_cast<std::size_t>(relative % kChunk)];
+    }
     const CommandEvent& resident_at(uint64_t position) const {
         if (codec) return codec_at(position);
-        const uint64_t relative = position - chunk0_base;
-        return *chunks[static_cast<std::size_t>(relative / kChunk)]
-                    ->slot[static_cast<std::size_t>(relative % kChunk)];
+        const auto& event = slot_at(position);
+        assert(event && "a noted row is made before it is read");
+        return *event;
     }
-    // Appends one event into storage make_room set aside.
-    void push(CommandEvent&& event) {
-        if (codec) {
-            const auto source = encode_journal_record(event);
-            check(detail::journal_codec::put(*codec, end, source));
-            // Only preload small events. A streaming reader never populates
-            // these legacy reference slots for an oversized command.
-            if (source.size() <= payload_bytes) {
-                const auto slot = codec_next++ % codec_values.size();
-                if (extra_frames.limited()) prepare_reload(slot, payload(event));
-                codec_values[slot] = std::move(event);
-                codec_positions[slot] = end;
-            }
-            ++end;
-            return;
+    bool is_note(uint64_t position) const noexcept {
+        return noted && position >= first && !slot_at(position);
+    }
+    // The number of a row in memory, which its note has too.
+    uint64_t number_at(uint64_t position) const noexcept {
+        if (const auto& event = slot_at(position)) return event_ordinal(*event);
+        const Note* note = notes.data();
+        while (note->position != position) ++note;
+        return note->ordinal;
+    }
+    bool takes_notes(std::size_t count) const noexcept {
+        return unread && !was_read && count <= notes.size() - noted;
+    }
+    // A call that asks for nothing new but a price (same_but_price): can it be written over
+    // what its order says? Not where somebody needs the old words as they stand: a program
+    // that has seen them, or an event, also one that is made to have room for this note. The
+    // last report point has a copy of what changes.
+    bool writes_over(const RequestDefinition& words, const Request& asked,
+                     const ReplaceOptions& options) noexcept {
+        const auto* flow = as_transact(asked.intent);
+        return free_to_write(words) && !options.keep_handle && !options.keep_binding
+            && !words.priority && !words.kept_binding && words.origin == RequestOrigin::Host
+            && (!flow || native_matching::double_bits(flow->roundoff)
+                    == native_matching::double_bits(as_transact(words.request.intent)->roundoff))
+            && internal::same_text(words.request.label, asked.label)
+            && internal::same_text(words.request.comment, asked.comment);
+    }
+    // Does so. The next note keeps what stood there.
+    void write_over(RequestDefinition& words, const Request& asked, uint64_t number,
+                    Birth birth) noexcept {
+        notes[noted].said = native_matching::call_words(words);
+        if (words.predecessor) words.predecessor->incarnation = words.handle.incarnation;
+        else words.root = words.predecessor = words.handle;
+        words.handle.incarnation = number;
+        words.birth = birth;
+        words.request.call_ordinal = asked.call_ordinal;
+        *own_price(words.request.trigger) = *own_price(asked.trigger);
+        take_root(words);
+    }
+    bool free_to_write(const RequestDefinition& words) noexcept {
+        return takes_notes(1) && has_room(1) && !named && own_number(words) > shown;
+    }
+    // The same for a call that names an order and its price alone (move_price). The order keeps
+    // its handle, so the number of such a call is its priority. The last report point reads in
+    // the definition whether there is one, and which binding is carried. So both stand there
+    // already: with its first new price an order gets another definition.
+    bool prices_over(const RequestDefinition& words, const std::optional<PositionNonflat>& carried) noexcept {
+        const auto& kept = words.kept_binding;
+        return free_to_write(words) && words.priority && kept.has_value() == carried.has_value()
+            && (!kept || (kept->cycle == carried->cycle && kept->side == carried->side));
+    }
+    void write_price(RequestDefinition& words, double price, uint64_t number, Birth birth) noexcept {
+        notes[noted].said = native_matching::call_words(words);
+        words.priority = number;
+        words.birth = birth;
+        *own_price(words.request.trigger) = price;
+    }
+    // What an order said before such a call, for an event that somebody reads.
+    DefinitionRef as_before(const RequestDefinition& now, const native_matching::CallWords& said) {
+        auto then = room().take(first_number(now));
+        *then = now;
+        (then->priority ? then->priority : then->handle.incarnation) = said.number;
+        then->birth = said.birth;
+        then->request.call_ordinal = said.call_ordinal;
+        *own_price(then->request.trigger) = said.price;
+        if (said.predecessor) {
+            then->predecessor->incarnation = said.predecessor;
+        } else {
+            then->predecessor.reset();
+            then->root.reset();
         }
-        const uint64_t relative = end - chunk0_base;
+        return then;
+    }
+    // Can so many closes that are bound now stay notes? They keep one opening, so behind
+    // others of this window they have to be bound at the same point to the same position.
+    bool notes_binding(std::size_t closes, const PositionNonflat& book, const MatchCursor& at) noexcept {
+        if (!takes_notes(closes)) return false;
+        if (bound)
+            return opening.cycle == book.cycle && opening.side == book.side && bound_at == at;
+        opening = book;
+        bound_at = at;
+        return true;
+    }
+    // It adds to the digest what its event would, but for an order's new number (take_root).
+    void note(std::size_t kind, uint64_t ordinal, uint64_t order, DefinitionRef&& before,
+              CommandSurface surface) noexcept {
+        take_kind(kind, ordinal, 0);
+        if (kind == kind_of<CloseBoundEvent>()) bound = true;
+        // Written at its place, field by field. No definition is left there (forget_notes).
+        auto& row = notes[noted++];
+        row.position = end++;
+        row.ordinal = ordinal;
+        row.order = order;
+        if (kind != kind_of<AcceptedEvent>() && kind != kind_of<CloseBoundEvent>())
+            row.before.swap(before);
+        assert(!before && "only a replaced order and a child with its price leave a definition");
+        row.kind = kind;
+        row.surface = surface;
+    }
+    // Where this fill stands, if it is the newest one and its row is still here.
+    std::optional<uint64_t> fill_row(uint64_t ordinal) const noexcept {
+        if (filled < first || filled >= end) return std::nullopt;
+        const auto& row = slot_at(filled);
+        const auto* const fill = row ? as_applied(*row) : nullptr;
+        if (!fill || fill->ordinal != ordinal) return std::nullopt;
+        return filled;
+    }
+    // The same for so many closes that one step binds, each under the next number. `bind` binds
+    // the i-th of them under its number and answers which order it is. What all of them only
+    // raise is written once.
+    template <class Bind>
+    [[gnu::always_inline]] void note_closes(std::size_t count, uint64_t ordinal, const Bind& bind) noexcept {
+        constexpr auto kind = kind_of<CloseBoundEvent>();
+#ifndef NDEBUG
+        const auto before = digest;
+        for (std::size_t i = 0; i != count; ++i) take_kind(kind, ordinal + i, 0);
+        const auto one_by_one = std::exchange(digest, before);
+#endif
+        auto sum = digest.events;
+        for (auto left = count; left; --left) {
+            EventDigest::add(sum, kind);
+            EventDigest::add(sum, 0);
+        }
+        digest.events = sum;
+        digest.count += count;
+        digest.newest = ordinal + count - 1;
+        const auto position = end;
+        auto* const rows = notes.data() + noted;
+        for (std::size_t i = 0; i != count; ++i) {
+            auto& row = rows[i];
+            row.position = position + i;
+            row.ordinal = ordinal + i;
+            row.order = bind(i, ordinal + i);
+            assert(!row.before && "a note has left its definition here");
+            row.kind = kind;
+            row.surface = CommandSurface::General;
+        }
+        end = position + count;
+        noted += count;
+        bound = true;
+        assert(digest.events == one_by_one.events && digest.count == one_by_one.count
+               && digest.newest == one_by_one.newest && "several closes add something else than one by one");
+    }
+    void forget_notes() noexcept {
+        while (noted) notes[--noted].before.reset();
+        bound = false;
+    }
+    // Every row of the window has gone.
+    void window_closed() noexcept {
+        unread = !was_read && !codec && !extra_frames.limited();
+        was_read = named = false;
+    }
+    // Does the whole window lie in the first chunk, and does nobody count its bytes?
+    bool at_hand(uint64_t window) const noexcept {
+        return window == first && end - chunk0_base <= kChunk && !codec && !extra_frames.limited();
+    }
+    // Lets such a window go. The next event begins the chunk again, in memory that is still at
+    // hand. A note has left its slot empty.
+    void drop_window() noexcept {
+        if (noted != end - first) {
+            auto* slot = chunks.front()->slot.data() + (first - chunk0_base);
+            for (const auto* const last = slot + (end - first); slot != last; ++slot) slot->reset();
+        }
+        forget_notes();
+        first = chunk0_base = end;
+        window_closed();
+    }
+    // Appends one event into storage make_room set aside. It is made in its slot, of itself
+    // or of words that turn into it.
+    template <class Event, class Words>
+    void push(Words&& words) {
+        static_assert(!std::is_lvalue_reference_v<Words>, "an event is appended by move");
+        if (codec) {
+            if constexpr (std::is_same_v<Event, CommandEvent>) return publish(std::move(words));
+            else return publish(CommandEvent(std::in_place_type<Event>, std::move(words)));
+        }
+        // A cancelled or refused order is gone behind its event. Behind any other one an order
+        // can live on, also with what a fill has left of it.
+        if constexpr (!ends_order<Event> || std::is_same_v<Event, ExecutionAppliedEvent>) named = true;
+        if constexpr (std::is_same_v<Event, ExecutionAppliedEvent>) filled = end;
+        auto& slot = slot_at(end);
+        if constexpr (std::is_same_v<Event, CommandEvent>) {
+            slot.emplace(std::move(words));
+            take(*slot);
+        } else {
+            slot.emplace(std::in_place_type<Event>, std::move(words));
+            take(slot->index(), *std::get_if<Event>(&*slot));
+        }
         if (extra_frames.limited()) {
-            commit_payload += payload(event);
+            commit_payload += payload(*slot);
             charge();
         }
-        chunks[static_cast<std::size_t>(relative / kChunk)]
-            ->slot[static_cast<std::size_t>(relative % kChunk)].emplace(std::move(event));
+        ++end;
+    }
+    // A new event's share of the digest.
+    template <class Event>
+    void take(std::size_t kind, const Event& event) noexcept {
+        take_kind(kind, event.ordinal, event_reason(event));
+        if constexpr (std::is_same_v<Event, ExecutionAppliedEvent>) ++digest.fills;
+        if constexpr (std::is_same_v<Event, ReplacedEvent>)
+            if (event.successor_definition) take_root(*event.successor_definition);
+    }
+    void take_kind(std::size_t kind, uint64_t ordinal, uint64_t reason) noexcept {
+        ++digest.count;
+        digest.newest = ordinal;
+        EventDigest::add(digest.events, kind);
+        EventDigest::add(digest.events, reason);
+    }
+    // An order that keeps its number is in the chain already.
+    void take_root(const RequestDefinition& next) noexcept {
+        if (!next.root || next.priority != 0) return;
+        EventDigest::add(digest.roots, next.handle.incarnation);
+        EventDigest::add(digest.roots, next.root->incarnation);
+        ++digest.chained;
+    }
+    void take(const CommandEvent& event) noexcept {
+        std::visit([&](const auto& row) { take(event.index(), row); }, event);
+    }
+    void publish(CommandEvent&& event) {
+        const auto source = encode_journal_record(event);
+        check(detail::journal_codec::put(*codec, end, source));
+        take(event);
+        // Only preload small events. A streaming reader never populates
+        // these legacy reference slots for an oversized command.
+        if (source.size() <= payload_bytes) {
+            const auto slot = codec_next++ % codec_values.size();
+            if (extra_frames.limited()) prepare_reload(slot, payload(event));
+            codec_values[slot] = std::move(event);
+            codec_positions[slot] = end;
+        }
         ++end;
     }
     // Destroys the resident events below `new_first` and frees every chunk
@@ -2523,19 +2529,28 @@ struct WorkingRequestCore::JournalStore {
             charge();
             return;
         }
+        if (new_first == end) forget_notes();
+        assert(!noted && "the rows that stay are made before others go");
+        if (extra_frames.limited())
+            for (auto position = first; position < new_first; ++position)
+                commit_payload -= payload(resident_at(position));
+        // A chunk's events lie side by side.
         while (first < new_first) {
-            if (extra_frames.limited()) commit_payload -= payload(resident_at(first));
             const uint64_t relative = first - chunk0_base;
-            chunks[static_cast<std::size_t>(relative / kChunk)]
-                ->slot[static_cast<std::size_t>(relative % kChunk)].reset();
-            ++first;
+            const auto from = static_cast<std::size_t>(relative % kChunk);
+            const auto taken = static_cast<std::size_t>(std::min<uint64_t>(kChunk - from, new_first - first));
+            auto* slot = chunks[static_cast<std::size_t>(relative / kChunk)]->slot.data() + from;
+            for (auto* const last = slot + taken; slot != last; ++slot) slot->reset();
+            first += taken;
         }
         while (!chunks.empty() && first >= chunk0_base + kChunk) {
             if (!spare) spare = std::move(chunks.front());
             chunks.erase(chunks.begin());
             chunk0_base += kChunk;
         }
-        if (chunks.empty()) chunk0_base = first;
+        // With nothing left the next event begins the first chunk again, in memory that is
+        // still at hand.
+        if (chunks.empty() || first == end) chunk0_base = first;
         charge();
     }
     // Writes the oldest resident events that fit, up to their chunk's end,
@@ -2611,6 +2626,17 @@ struct WorkingRequestCore::JournalStore {
     }
     bool payload_full() const noexcept {
         return extra_frames.limited() && commit_payload >= kSpillPageBytes;
+    }
+    // Can so many more events stay in memory, with all that are there?
+    bool keeps(std::size_t incoming) const noexcept {
+        return !codec && !extra_frames.limited() && incoming <= limit - resident_count();
+    }
+    // Do they fit in as it is? Then make_room has nothing to do.
+    [[gnu::always_inline]] bool has_room(std::size_t incoming) noexcept {
+        if (end + incoming <= fits) return true;
+        if (codec || extra_frames.limited()) return false;
+        fits = std::min<uint64_t>(first + limit, chunk0_base + chunks.size() * kChunk);
+        return end + incoming <= fits;
     }
     // Room for `incoming` more events: spill while the resident part would
     // pass its bound, then make sure the chunks that will hold them exist.
@@ -2764,8 +2790,13 @@ struct WorkingRequestCore::JournalStore {
     }
     // The retained event at an absolute position.
     const CommandEvent& at(uint64_t position, std::optional<CommandEvent>* transfer = nullptr) {
+        order_action::count_work(&order_action::TradeWork::events_read);
         if (codec) return codec_at(position, transfer);
-        if (position >= first) return resident_at(position);
+        if (position >= first) {
+            const auto& event = resident_at(position);
+            if (notable(event.index())) was_read = true;
+            return event;
+        }
         // A page already decoded answers without a look at the page table.
         for (const Cached& slot : cache) {
             if (slot.valid && position >= slot.first_position
@@ -2792,7 +2823,8 @@ struct WorkingRequestCore::JournalStore {
         return load(page_no, page).at(static_cast<std::size_t>(position - page.first_position));
     }
     uint64_t ordinal_at(uint64_t position) {
-        if (!codec) return event_ordinal(at(position));
+        if (!codec && position + 1 == end) return digest.newest;
+        if (!codec) return position >= first ? number_at(position) : event_ordinal(at(position));
         detail::ScratchRecordInfo info;
         check(detail::journal_codec::find(*codec, position, info));
         const detail::journal_codec::StoreSource source(*codec, info.handle, info.value_bytes);
@@ -2817,12 +2849,14 @@ struct WorkingRequestCore::JournalStore {
             }
             return low;
         }
-        if (first < end && ordinal >= event_ordinal(resident_at(first))) {
+        // A window that closes lets everything go, and a turn looks for its newest event.
+        if (first < end && ordinal >= digest.newest) return end;
+        if (first < end && ordinal >= number_at(first)) {
             uint64_t lo = first;
             uint64_t hi = end;
             while (lo < hi) {
                 const uint64_t middle = lo + (hi - lo) / 2;
-                if (event_ordinal(resident_at(middle)) <= ordinal) lo = middle + 1;
+                if (number_at(middle) <= ordinal) lo = middle + 1;
                 else hi = middle;
             }
             return lo;
@@ -2855,6 +2889,8 @@ ReadStatus WorkingRequestCore::visit_journal_payload(std::size_t absolute, std::
     if (!visitor) return ReadStatus::programming_error;
     check_history_available();
     if (absolute < history_base() || absolute >= history_end()) return ReadStatus::not_found;
+    if (journal_->is_note(absolute)) make_events();
+    journal_->was_read = true;
     return journal_->visit_payload(absolute, {bytes, context, visitor});
 }
 
@@ -2871,13 +2907,12 @@ void WorkingRequestCore::set_journal_cache_bytes(std::size_t bytes) noexcept {
     }
     journal_->limit = JournalStore::kChunk * std::clamp<std::size_t>(
         chunks, 1, JournalStore::kMaxResident / JournalStore::kChunk);
+    journal_->fits = 0;
 }
 
 void bind_journal_codec(WorkingRequestCore& core, detail::CommandScratchStore& store) {
     if (!core.journal_) throw std::invalid_argument("journal codec requires a bound run");
     core.journal_->bind(store);
-    if (core.journal_->managed_history)
-        core.journal_->managed_history->note_codec(store.stats().resident_bytes);
     core.prepare_codec_frames();
 }
 
@@ -2904,9 +2939,6 @@ ReadStatus append_journal_record(WorkingRequestCore& core,
     if (status == ReadStatus::ok) {
         ++journal.end;
         core.last_ordinal_ = ordinal;
-        // Raw codec import has no native prepare/install/issued fold. Expose
-        // that coverage gap; do not call this log a complete raw-codec owner.
-        if (journal.managed_history) journal.managed_history->note_raw_codec_append();
     }
     return status;
 }
@@ -2953,6 +2985,18 @@ struct WorkingRequestCore::ChainSegments {
     }
 };
 
+// Whoever hands out a row or an event says so here. Behind the run's end, where several threads
+// can read it, the number stands there already (EntryExitGuard) and nobody writes.
+void WorkingRequestCore::shows() const noexcept {
+    if (journal_ && journal_->shown != last_incarnation_) journal_->shown = last_incarnation_;
+}
+uint64_t WorkingRequestCore::shown() const noexcept {
+    return journal_ ? journal_->shown : 0;
+}
+void WorkingRequestCore::shown(uint64_t newest) const noexcept {
+    if (journal_) journal_->shown = newest;
+}
+
 #include "native_order_book.hpp"
 
 // What the stores know about the core. The core keeps no copy of
@@ -2968,6 +3012,11 @@ std::size_t WorkingRequestCore::live_size() const noexcept {
 
 std::size_t WorkingRequestCore::history_end() const noexcept {
     return journal_ ? static_cast<std::size_t>(journal_->end) : 0;
+}
+
+const WorkingRequestCore::EventDigest& WorkingRequestCore::event_digest() const noexcept {
+    static constexpr EventDigest none{};
+    return journal_ ? journal_->digest : none;
 }
 
 std::size_t WorkingRequestCore::group_effect_receipt_base() const noexcept {
@@ -2993,28 +3042,18 @@ void WorkingRequestCore::check_history_available() const {
     if (journal_ && journal_->released) throw detail::ReleasedNativeJournalRead();
 }
 
-// ---- the working book's resident and spilled tiers ------------------------
-
-void WorkingRequestCore::forget_repriced(uint64_t incarnation) noexcept {
-    const auto it = std::lower_bound(
-            repriced_.begin(), repriced_.end(), incarnation,
-            [](const std::pair<uint64_t, uint64_t>& row, uint64_t value) {
-                return row.first < value;
-            });
-    if (it != repriced_.end() && it->first == incarnation) repriced_.erase(it);
-}
-
-// Room for one more resident row: spills the newest resident rows, one by one,
-// until live_ is below its bound. Every spill writes before it drops, and
-// everything that can throw comes before the row leaves live_, so a refusal
-// leaves the book intact; a re-priced row's priority moves to incarnation links.
-// Rows leaving live_ shift what a prepared token indexed, so a spill raises
-// the epoch: a token prepared before it installs as stale.
+// Room for one more resident row: spills resident rows, one by one, until live_
+// is below its bound. Every spill writes before it drops, and everything that
+// can throw comes before the row leaves live_, so a refusal leaves the book
+// intact; a re-priced row's priority moves to incarnation links. Whoever holds a
+// row in memory holds it until the next command only, so any of them can leave.
+// A spill moves rows in live_, so it raises the epoch.
 void WorkingRequestCore::make_book_room() {
     if (live_.size() < kBookMax) return;
+    if (journal_->noted) make_events();
     if (book_spill_) book_spill_->check();
     if (!book_spill_) {
-        auto created = std::make_shared<BookSpill>(live_, instance_->order_transfer_bytes);
+        auto created = std::make_shared<BookSpill>(instance_->order_transfer_bytes);
         const std::string& directory = scratch_directory();
         if (!directory.empty()) created->set_directory(directory);
         book_spill_ = std::move(created);
@@ -3022,15 +3061,11 @@ void WorkingRequestCore::make_book_room() {
     BookSpill& spill = *book_spill_;
     if (spill.worth_compacting()) spill.compact();
     while (live_.size() >= kBookMax) {
-        const std::size_t at = spill.spill_index(*this);
-        assert((spill.middle_spill || at + 1 == live_.size()) && "native retained candidates require back-only spills");
-        const LiveRequest& row = live_[at];
-        const uint64_t incarnation = row.handle().incarnation;
-        spill.spill(row, spill.resident[at]);
-        if (row.priority() != incarnation) forget_repriced(incarnation);
-        spill.drop_spilled(*this, at);
+        const std::size_t at = BookSpill::leaves(*this);
+        spill.spill(live_[at]);
+        live_.erase(at);
+        ++spill.alive;
         bump_epoch();
-        spill.assert_aligned(*this);
     }
 }
 
@@ -3042,7 +3077,7 @@ void WorkingRequestCore::make_book_room() {
 // them. Everything that can throw -- the rebuild, the room, the read, the
 // reservations, the entry's tombstone -- comes before live_ changes; the
 // insert and the counters after it cannot. The epoch rises: rows move in
-// live_, so a token prepared before indexes stale places.
+// live_.
 bool WorkingRequestCore::promote_book_row(uint64_t incarnation, std::size_t* index) {
     BookSpill& spill = *book_spill_;
     spill.check();
@@ -3058,18 +3093,13 @@ bool WorkingRequestCore::promote_book_row(uint64_t incarnation, std::size_t* ind
             throw std::logic_error("native live book lost a spilled row");
         }
     }
-    LiveRequest row = spill.read(*this, at, slot);
-    reserve_n(live_, 1);
-    if (priority != incarnation) reserve_n(repriced_, 1);
+    LiveRequest row = spill.read(*this, slot);
+    live_.room(incarnation);
     spill.retire_row(at, slot);
     spill.retired(slot, priority);
     --spill.alive;
-    const auto place = std::lower_bound(
-            live_.begin(), live_.end(), priority,
-            [](const LiveRequest& resident, uint64_t value) { return resident.priority() < value; });
-    const std::size_t where = static_cast<std::size_t>(place - live_.begin());
-    live_.insert(place, std::move(row)); spill.promoted(*this, slot, where);
-    if (priority != incarnation) note_repriced(incarnation, priority);
+    const std::size_t where = live_.place(priority);
+    live_.insert(where, std::move(row));
     bump_epoch();
     *index = where;
     return true;
@@ -3090,13 +3120,12 @@ std::shared_ptr<LiveRequest> WorkingRequestCore::spilled_held(uint64_t incarnati
     uint64_t at = 0;
     if (!spill.find(priority, &slot, &at) || slot.incarnation != incarnation) return nullptr;
     ++spill.lookup_rows;
-    return spill.keep(spill.read(*this, at, slot));
+    return spill.keep(spill.read(*this, slot));
 }
 
 const LiveRequest* WorkingRequestCore::find_resident(const RequestHandle& handle) const noexcept {
-    if (!repriced_.empty()) return find_repriced(handle.incarnation);
-    const std::size_t index = book_position<false>(live_, handle.incarnation);
-    return index != live_.size() ? &live_[index] : nullptr;
+    shows();
+    return live_.find(handle.incarnation);
 }
 
 namespace {
@@ -3115,30 +3144,15 @@ std::shared_ptr<const LiveRequest> WorkingRequestCore::hold_live(
     return spilled_held(handle.incarnation);
 }
 
-uint64_t WorkingRequestCore::book_generation() const noexcept {
-    return book_spill_ ? book_spill_->generation : 0;
-}
-
-// Table offsets stay put until compact rebuilds the table, and an entry keeps
-// its offset when its row comes back and is spilled again; so while the
-// generation is the walk's, the entry at `at` is the row's whenever it names
-// the request's incarnation and still holds it spilled. One entry read and one
-// row read, whatever the size of the book.
-std::shared_ptr<const LiveRequest> WorkingRequestCore::hold_scanned(
-        const RequestHandle& handle, uint64_t at, uint64_t generation) const {
-    if (at == 0 || spilled_count() == 0 || generation != book_spill_->generation
-        || !names_run(handle, identity_)) {
-        return hold_live(handle);
-    }
-    BookSpill& spill = *book_spill_;
-    spill.check();
-    BookSlot slot = spill.rows.get(at);
-    if (slot.state != 0 || slot.incarnation != handle.incarnation) return hold_live(handle);
-    return spill.keep(spill.read(*this, at, slot));
+std::shared_ptr<const LiveRequest> WorkingRequestCore::look_up_held(const RequestHandle& handle) const {
+    const uint64_t known = shown();
+    auto row = hold_live(handle);
+    shown(known);
+    return row;
 }
 
 bool WorkingRequestCore::carry_book_read_failure(std::exception_ptr failure) const noexcept {
-    if (!book_spill_ || !book_spill_->carries_read_failure() || !failure) return false;
+    if (!book_spill_ || !failure) return false;
     if (!book_spill_->failure) book_spill_->failure = std::move(failure);
     return true;
 }
@@ -3147,13 +3161,63 @@ void WorkingRequestCore::rethrow_book_read_failure() const {
     if (instance_ && instance_->resident_read_failure) std::rethrow_exception(instance_->resident_read_failure);
     if (book_spill_) book_spill_->check();
 }
+
+bool WorkingRequestCore::book_whole() const noexcept {
+    return !(instance_ && instance_->resident_read_failure) && !book_failed() && spilled_count() == 0;
+}
+
+bool WorkingRequestCore::book_failed() const noexcept { return book_spill_ && book_spill_->failure; }
+
+void WorkingRequestCore::keep_spilled_rows(PointReader read, const void* reader) const noexcept {
+    book_spill_->keep_point(read, reader);
+}
+
+void WorkingRequestCore::let_spilled_rows_go() const noexcept {
+    if (book_spill_) book_spill_->let_point_go();
+}
+
+std::uint64_t WorkingRequestCore::left_rows_bytes() noexcept {
+    return BookSpill::kMostGone * sizeof(BookSpill::Gone);
+}
+
+WorkingRequestCore::PastCursor WorkingRequestCore::past_rows() const {
+    book_spill_->check();
+    PastCursor cursor;
+    cursor.at = book_spill_->first_alive();
+    book_spill_->find_past(cursor);
+    return cursor;
+}
+
+LiveRequest WorkingRequestCore::next_past_row(PastCursor& cursor) const {
+    const auto& spill = *book_spill_;
+    auto row = spill.read_written(cursor.has_left ? spill.point.gone[cursor.gone].slot
+                                                  : spill.rows.get(cursor.at));
+    if (cursor.has_left) ++cursor.gone;
+    else cursor.at = spill.next_alive(cursor.at);
+    spill.find_past(cursor);
+    return row;
+}
+
 WorkingRequestCore::BookLookupReads WorkingRequestCore::book_lookup_reads() const noexcept {
     BookLookupReads reads;
+    reads.moved = live_.moved();
     if (book_spill_) {
         reads.rows = book_spill_->lookup_rows;
         reads.steps = book_spill_->lookup_steps;
     }
     return reads;
+}
+
+WorkingRequestCore::CallWork WorkingRequestCore::call_work() const noexcept {
+    CallWork work;
+    if (journal_) work = journal_->work;
+    if (journal_ && journal_->definitions) {
+        work.collected = journal_->definitions->collected();
+        work.places = journal_->definitions->taken();
+    }
+    work.carried += live_.carried();
+    work.searched = live_.searched();
+    return work;
 }
 
 WorkingRequestCore::BookCursor WorkingRequestCore::book_begin() const {
@@ -3186,16 +3250,19 @@ void WorkingRequestCore::book_step(BookCursor& cursor) const {
 
 template <class Visit>
 void WorkingRequestCore::visit_book(Visit&& visit) const {
+    auto* const work = order_action::TradeWork::active;
     if (spilled_count() == 0) {
-        for (const LiveRequest& row : live_) {
-            if (!visit(row)) return;
+        for (std::size_t i = 0; i < live_.size(); ++i) {
+            if (work) ++work->book_rows;
+            if (!visit(live_[i])) return;
         }
         return;
     }
     BookCursor cursor = book_begin();
     while (!book_done(cursor)) {
+        if (work) ++work->book_rows;
         if (book_next_spilled(cursor)) {
-            const LiveRequest row = book_spill_->read(*this, cursor.at);
+            LiveRequest row = book_spill_->read(*this, cursor.at);
             if (!visit(row)) return;
         } else if (!visit(live_[cursor.r])) {
             return;
@@ -3206,6 +3273,7 @@ void WorkingRequestCore::visit_book(Visit&& visit) const {
 
 const LiveRequest& WorkingRequestCore::live_at(std::size_t rank) const {
     if (rank >= live_size()) throw std::out_of_range("native live book rank is not live");
+    shows();
     if (spilled_count() == 0) return live_[rank];
     BookCursor cursor = book_begin();
     for (std::size_t skipped = 0; skipped != rank; ++skipped) {
@@ -3220,6 +3288,7 @@ const LiveRequest& WorkingRequestCore::live_at(std::size_t rank) const {
 }
 
 const LiveRequest& WorkingRequestCore::live_back() const {
+    shows();
     if (spilled_count() == 0) {
         if (live_.empty()) throw std::out_of_range("native live book is empty");
         return live_.back();
@@ -3244,6 +3313,7 @@ WorkingRequestCore::LiveView WorkingRequestCore::live() const noexcept {
 void WorkingRequestCore::LiveView::const_iterator::settle() {
     held_.reset();
     if (core_->book_done(cursor_)) return;
+    if (auto* const work = order_action::TradeWork::active) ++work->book_rows;
     if (core_->book_next_spilled(cursor_)) {
         // Through the ring, so a reference the view handed out stays valid
         // for the next few spilled rows it reads, as the header promises.
@@ -3252,10 +3322,12 @@ void WorkingRequestCore::LiveView::const_iterator::settle() {
 }
 
 const LiveRequest& WorkingRequestCore::LiveView::const_iterator::operator*() const {
+    core_->shows();
     return held_ ? *held_ : core_->live_[cursor_.r];
 }
 
 std::shared_ptr<const LiveRequest> WorkingRequestCore::LiveView::const_iterator::hold() const {
+    core_->shows();
     if (held_) return held_;
     return unowned_live(core_->live_[cursor_.r]);
 }
@@ -3282,235 +3354,65 @@ WorkingRequestCore::LiveView::const_iterator WorkingRequestCore::LiveView::end()
 WorkingRequestCore::LiveView::operator std::vector<LiveRequest>() const {
     std::vector<LiveRequest> rows;
     rows.reserve(core_->live_size());
-    core_->visit_book([&rows](const LiveRequest& row) {
+    core_->shows();
+    core_->visit_book([&](const LiveRequest& row) {
         rows.push_back(row);
         return true;
     });
     return rows;
 }
 
-// A request stands at its own incarnation until a re-price keeps its handle;
-// those, and only those, are named in repriced_. With none named the book is
-// in incarnation order, and classify / find_live search it by handles alone
-// (book_position<false>); otherwise they search it here, by priority.
-std::size_t WorkingRequestCore::repriced_position(uint64_t incarnation) const noexcept {
-    uint64_t priority = incarnation;
-    const auto it = std::lower_bound(
-            repriced_.begin(), repriced_.end(), incarnation,
-            [](const std::pair<uint64_t, uint64_t>& row, uint64_t value) {
-                return row.first < value;
-            });
-    if (it != repriced_.end() && it->first == incarnation) priority = it->second;
-    const std::size_t index = book_position<true>(live_, priority);
-    // The row found must be the request asked for. A re-price takes a number
-    // no handle is issued under, so the row at a handle's own incarnation is
-    // that handle's -- except when the "handle" names such a number itself,
-    // which is no request's handle and must answer NotWorking.
-    if (index != live_.size() && live_[index].handle().incarnation != incarnation) {
-        return live_.size();
-    }
-    return index;
+WorkingRequestCore::JournalView::operator std::vector<CommandEvent>() const {
+    std::vector<CommandEvent> rows;
+    rows.reserve(size());
+    visit([&](const auto& event) { rows.push_back(event); return true; });
+    return rows;
 }
 
-void WorkingRequestCore::note_repriced(uint64_t incarnation, uint64_t priority) noexcept {
-    const auto it = std::lower_bound(
-            repriced_.begin(), repriced_.end(), incarnation,
-            [](const std::pair<uint64_t, uint64_t>& row, uint64_t value) {
-                return row.first < value;
-            });
-    if (it != repriced_.end() && it->first == incarnation) {
-        it->second = priority;
-        return;
-    }
-    repriced_.insert(it, {incarnation, priority});
-    // Prune the entries of requests that have left the book, once they
-    // outnumber the rows: amortized one lookup per re-price, and the table
-    // never holds more than twice the book.
-    if (repriced_.size() > 2 * live_.size() + 8) {
-        repriced_.erase(std::remove_if(repriced_.begin(), repriced_.end(),
-                                       [&](const std::pair<uint64_t, uint64_t>& row) {
-                                           const std::size_t at = book_position<true>(live_, row.second);
-                                           return at == live_.size()
-                                               || live_[at].handle().incarnation != row.first;
-                                       }),
-                        repriced_.end());
-    }
+// The throws stand apart. Every change of the journal asks these questions, and without a
+// throw in it each of them is a few comparisons in its caller and no call.
+[[noreturn, gnu::cold, gnu::noinline]] static void refuse_argument(const char* why) {
+    throw std::invalid_argument(why);
 }
 
-struct PreparedSubmit::Impl {
-    WorkingRequestCore::MutationPlan plan;
-    SubmitResult result;
-
-    static void* operator new(std::size_t size) {
-        return PreparedImplStorage<PreparedSubmitStorageTag>::allocate(size);
-    }
-    static void operator delete(void* block) noexcept {
-        PreparedImplStorage<PreparedSubmitStorageTag>::deallocate(block);
-    }
-    static void operator delete(void* block, std::size_t) noexcept {
-        PreparedImplStorage<PreparedSubmitStorageTag>::deallocate(block);
-    }
-};
-PreparedSubmit::PreparedSubmit() noexcept = default;
-PreparedSubmit::PreparedSubmit(PreparedSubmit&&) noexcept = default;
-PreparedSubmit& PreparedSubmit::operator=(PreparedSubmit&&) noexcept = default;
-PreparedSubmit::PreparedSubmit(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
-PreparedSubmit::~PreparedSubmit() = default;
-PreparedSubmit::operator bool() const noexcept { return static_cast<bool>(impl_); }
-const SubmitResult& PreparedSubmit::predicted() const {
-    if (!impl_) throw std::logic_error("empty prepared submit");
-    return impl_->result;
-}
-EventId PreparedSubmit::predicted_event_id() const {
-    if (!impl_) throw std::logic_error("empty prepared submit");
-    return EventId{impl_->plan.run, impl_->result.event_ordinal};
+[[noreturn, gnu::cold, gnu::noinline]] static void refuse_number(uint64_t next, const char* name) {
+    const std::string number(name);
+    if (next == 0) throw std::invalid_argument(number + " must be nonzero");
+    if (next == std::numeric_limits<uint64_t>::max()) throw std::overflow_error(number + " exhausted");
+    throw std::invalid_argument(number + " reused or regressed");
 }
 
-struct PreparedReplace::Impl {
-    WorkingRequestCore::MutationPlan plan;
-    ReplaceResult result;
-
-    static void* operator new(std::size_t size) {
-        return PreparedImplStorage<PreparedReplaceStorageTag>::allocate(size);
-    }
-    static void operator delete(void* block) noexcept {
-        PreparedImplStorage<PreparedReplaceStorageTag>::deallocate(block);
-    }
-    static void operator delete(void* block, std::size_t) noexcept {
-        PreparedImplStorage<PreparedReplaceStorageTag>::deallocate(block);
-    }
-};
-PreparedReplace::PreparedReplace() noexcept = default;
-PreparedReplace::PreparedReplace(PreparedReplace&&) noexcept = default;
-PreparedReplace& PreparedReplace::operator=(PreparedReplace&&) noexcept = default;
-PreparedReplace::PreparedReplace(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
-PreparedReplace::~PreparedReplace() = default;
-PreparedReplace::operator bool() const noexcept { return static_cast<bool>(impl_); }
-const ReplaceResult& PreparedReplace::predicted() const {
-    if (!impl_) throw std::logic_error("empty prepared replace");
-    return impl_->result;
-}
-EventId PreparedReplace::predicted_event_id() const {
-    if (!impl_) throw std::logic_error("empty prepared replace");
-    return EventId{impl_->plan.run, impl_->result.event_ordinal};
+[[noreturn, gnu::cold, gnu::noinline]] static void refuse_epoch() {
+    throw std::overflow_error("native working-request epoch exhausted");
 }
 
-struct PreparedCancel::Impl {
-    WorkingRequestCore::MutationPlan plan;
-    CancelResult result;
-
-    static void* operator new(std::size_t size) {
-        return PreparedImplStorage<PreparedCancelStorageTag>::allocate(size);
-    }
-    static void operator delete(void* block) noexcept {
-        PreparedImplStorage<PreparedCancelStorageTag>::deallocate(block);
-    }
-    static void operator delete(void* block, std::size_t) noexcept {
-        PreparedImplStorage<PreparedCancelStorageTag>::deallocate(block);
-    }
-};
-PreparedCancel::PreparedCancel() noexcept = default;
-PreparedCancel::PreparedCancel(PreparedCancel&&) noexcept = default;
-PreparedCancel& PreparedCancel::operator=(PreparedCancel&&) noexcept = default;
-PreparedCancel::PreparedCancel(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
-PreparedCancel::~PreparedCancel() = default;
-PreparedCancel::operator bool() const noexcept { return static_cast<bool>(impl_); }
-const CancelResult& PreparedCancel::predicted() const {
-    if (!impl_) throw std::logic_error("empty prepared cancel");
-    return impl_->result;
-}
-EventId PreparedCancel::predicted_event_id() const {
-    if (!impl_) throw std::logic_error("empty prepared cancel");
-    return EventId{impl_->plan.run, impl_->result.event_ordinal};
-}
-
-struct PreparedMutation::Impl {
-    WorkingRequestCore::MutationPlan plan;
-
-    static void* operator new(std::size_t size) {
-        return PreparedImplStorage<PreparedMutationStorageTag>::allocate(size);
-    }
-    static void operator delete(void* block) noexcept {
-        PreparedImplStorage<PreparedMutationStorageTag>::deallocate(block);
-    }
-    static void operator delete(void* block, std::size_t) noexcept {
-        PreparedImplStorage<PreparedMutationStorageTag>::deallocate(block);
-    }
-};
-PreparedMutation::PreparedMutation() noexcept = default;
-PreparedMutation::PreparedMutation(PreparedMutation&&) noexcept = default;
-PreparedMutation& PreparedMutation::operator=(PreparedMutation&&) noexcept = default;
-PreparedMutation::PreparedMutation(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
-PreparedMutation::~PreparedMutation() = default;
-PreparedMutation::operator bool() const noexcept { return static_cast<bool>(impl_); }
-
-struct PreparedExecution::Impl {
-    WorkingRequestCore::MutationPlan terminal;
-    std::optional<OpeningsClose> openings_close;
-    ExecutionProposal proposal{};
-
-    static void* operator new(std::size_t size) {
-        return PreparedImplStorage<PreparedExecutionStorageTag>::allocate(size);
-    }
-    static void operator delete(void* block) noexcept {
-        PreparedImplStorage<PreparedExecutionStorageTag>::deallocate(block);
-    }
-    static void operator delete(void* block, std::size_t) noexcept {
-        PreparedImplStorage<PreparedExecutionStorageTag>::deallocate(block);
-    }
-};
-PreparedExecution::PreparedExecution() noexcept = default;
-PreparedExecution::PreparedExecution(PreparedExecution&&) noexcept = default;
-PreparedExecution& PreparedExecution::operator=(PreparedExecution&&) noexcept = default;
-PreparedExecution::PreparedExecution(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
-PreparedExecution::~PreparedExecution() = default;
-PreparedExecution::operator bool() const noexcept { return static_cast<bool>(impl_); }
-
-void WorkingRequestCore::require_identity(const RunIdentity& identity) {
-    if (identity.session_key.empty() || identity.run_number == 0) {
-        throw std::invalid_argument(
-                "native run identity requires a nonempty session key and positive run number");
-    }
+[[gnu::always_inline]] inline void WorkingRequestCore::require_identity(const RunIdentity& identity) {
+    if (identity.session_key.empty() || identity.run_number == 0)
+        refuse_argument("native run identity requires a nonempty session key and positive run number");
 }
 
 void WorkingRequestCore::require_distinct_counters(uint64_t& next_order_incarnation,
                                                    uint64_t& next_timeline_ordinal) {
-    if (&next_order_incarnation == &next_timeline_ordinal) {
-        throw std::invalid_argument(
-                "native order incarnation and timeline counters must be distinct");
-    }
+    if (&next_order_incarnation == &next_timeline_ordinal)
+        refuse_argument("native order incarnation and timeline counters must be distinct");
 }
 
-void WorkingRequestCore::require_grid(std::optional<double> quantity_grid) {
+[[gnu::always_inline]] inline void WorkingRequestCore::require_grid(std::optional<double> quantity_grid) {
     if (!quantity_grid) return;
-    if (!std::isfinite(*quantity_grid) || *quantity_grid <= 0.0) {
-        throw std::invalid_argument("quantity grid requires a finite positive step");
-    }
+    if (!std::isfinite(*quantity_grid) || *quantity_grid <= 0.0)
+        refuse_argument("quantity grid requires a finite positive step");
 }
 
+// The next number is above the last one, so it is not 0 either.
 uint64_t WorkingRequestCore::usable_ordinal(uint64_t next) const {
-    if (next == 0) {
-        throw std::invalid_argument("native timeline ordinal must be nonzero");
-    }
-    if (next == std::numeric_limits<uint64_t>::max()) {
-        throw std::overflow_error("native timeline ordinal exhausted");
-    }
-    if (next <= last_ordinal_) {
-        throw std::invalid_argument("native timeline ordinal reused or regressed");
-    }
+    if (next <= last_ordinal_ || next == std::numeric_limits<uint64_t>::max())
+        refuse_number(next, "native timeline ordinal");
     return next;
 }
 
 uint64_t WorkingRequestCore::usable_incarnation(uint64_t next) const {
-    if (next == 0) {
-        throw std::invalid_argument("native order incarnation must be nonzero");
-    }
-    if (next == std::numeric_limits<uint64_t>::max()) {
-        throw std::overflow_error("native order incarnation exhausted");
-    }
-    if (next <= last_incarnation_) {
-        throw std::invalid_argument("native order incarnation reused or regressed");
-    }
+    if (next <= last_incarnation_ || next == std::numeric_limits<uint64_t>::max())
+        refuse_number(next, "native order incarnation");
     return next;
 }
 
@@ -3521,9 +3423,7 @@ bool WorkingRequestCore::bump_epoch() noexcept {
 }
 
 void WorkingRequestCore::require_epoch_room() const {
-    if (epoch_ >= std::numeric_limits<uint64_t>::max() - 1) {
-        throw std::overflow_error("native working-request epoch exhausted");
-    }
+    if (epoch_ >= std::numeric_limits<uint64_t>::max() - 1) refuse_epoch();
 }
 
 void WorkingRequestCore::clear_unbound() noexcept {
@@ -3542,45 +3442,13 @@ void WorkingRequestCore::clear_unbound() noexcept {
     issued_open_ = {};
     issued_count_ = 0;
     successor_roots_.reset();
-    repriced_.clear();
     receipt_store_.reset();
     next_cohort_handle_ = 1;
     cohorts_.clear();
     cohort_receipts_.clear();
     cohort_receipts_base_ = 0;
     epoch_ = 0;
-    if (instance_) instance_->expired = true;
     instance_.reset();
-}
-void WorkingRequestCore::bind_plan(MutationPlan& plan) const {
-    plan.instance = instance_;
-    plan.generation = instance_ ? instance_->generation : 0;
-}
-
-WorkingRequestCore::MutationPlan WorkingRequestCore::begin_plan() const {
-    require_identity(identity_);
-    if (!instance_ || instance_->expired) {
-        throw std::invalid_argument(
-                "native run identity requires a nonempty session key and positive run number");
-    }
-    require_epoch_room();
-    MutationPlan plan;
-    plan.run = identity_;
-    plan.history_size = history_end();
-    plan.last_ordinal = last_ordinal_;
-    bind_plan(plan);
-    plan.epoch = epoch_ + 1;
-    return plan;
-}
-
-void WorkingRequestCore::seal_plan(MutationPlan& plan) {
-    require_epoch_room();
-    reserve_plan(plan);
-    if (!bump_epoch()) {
-        throw std::overflow_error("native working-request epoch exhausted");
-    }
-    plan.epoch = epoch_;
-    bind_plan(plan);
 }
 
 // The journal is no longer one vector a caller can presize: its resident part
@@ -3600,41 +3468,39 @@ void WorkingRequestCore::reserve(std::size_t expected_events) {
             const auto incoming = std::min<std::size_t>(
                 expected_events - (static_cast<std::size_t>(journal_->end) - history_base_),
                 available);
+            if (journal_->noted) make_events();
             journal_->make_room(incoming);
         }
     }
     if (live_.capacity() < 8) live_.reserve(8);
 }
 
-PreparedMutation WorkingRequestCore::finish_mutation(MutationPlan plan) {
-    seal_plan(plan);
-    auto impl = std::make_unique<PreparedMutation::Impl>();
-    impl->plan = std::move(plan);
-    return PreparedMutation(std::move(impl));
-}
-
-// The direct forms do what a plan's prepare and install do, in
-// the order they do it, without the plan: begin_plan's checks where the
-// prepare_* makes them, then seal_plan's reservation and epoch, then commit's
-// appends, row change, receipt and counters, then commit's epoch. Every event
-// is built before the seal, so whatever can throw has thrown before anything
-// is written, exactly as a prepare that throws leaves the core untouched.
-void WorkingRequestCore::begin_direct() const {
-    require_identity(identity_);
-    if (!instance_ || instance_->expired) {
-        throw std::invalid_argument(
-                "native run identity requires a nonempty session key and positive run number");
-    }
+// The checks of a step come first, then its event is built, then seal_direct
+// sets the room aside and raises the epoch, then the event is appended and the
+// row, the receipt and the counters move, then the epoch rises again. Whatever
+// can throw has thrown before anything is written, so a step that throws
+// leaves the core as it was.
+[[gnu::always_inline]] inline void WorkingRequestCore::begin_direct() const {
+    // A core has its state as long as it has its identity.
+    if (!instance_)
+        refuse_argument("native run identity requires a nonempty session key and positive run number");
     require_epoch_room();
 }
 
 // The one place an event enters the journal. Storage was set aside by
-// reserve_plan or seal_direct. A bound codec publishes through its borrowed store.
-void WorkingRequestCore::append_event(CommandEvent&& event) {
-    journal_->push(std::move(event));
+// seal_direct. A bound codec publishes through its borrowed store.
+template <class Event, class Words>
+void WorkingRequestCore::append_event(Words&& words) {
+    // A fill that comes finished has been written elsewhere before.
+    if constexpr (std::is_same_v<Words, ExecutionAppliedEvent>) ++instance_->execution_moves;
+    if constexpr (std::is_same_v<Words, AcceptedEvent> || std::is_same_v<Words, ReplacedEvent>)
+        ++journal_->work.carried;
+    order_action::count_work(&order_action::TradeWork::events_made);
+    journal_->push<Event>(std::forward<Words>(words));
     if (!journal_->codec)
         instance_->peaks.journal.observe(journal_->resident_count(), sizeof(std::optional<CommandEvent>));
-    note_chain_birth(journal_->resident_at(journal_->end - 1));
+    if constexpr (std::is_same_v<Event, CommandEvent> || std::is_same_v<Event, DeferredGroupAdjustmentEvent>)
+        note_chain_birth(journal_->resident_at(journal_->end - 1));
 }
 
 WorkingRequestCore::EventBatch::EventBatch(WorkingRequestCore& core, std::size_t expected)
@@ -3646,9 +3512,11 @@ WorkingRequestCore::EventBatch::EventBatch(WorkingRequestCore& core, std::size_t
     auto& journal = *core.journal_;
     // Evict the old prefix before taking the checkpoint. A batch larger
     // than the cache starts at a page boundary so no page straddles it.
+    if (journal.noted && !journal.has_room(expected)) core.make_events();
     journal.make_room(std::min(expected, journal.limit));
     pages_ = journal.pages.size();
     extent_ = journal.data.size();
+    digest_ = journal.digest;
     if (journal.codec) journal.check(journal.codec->begin());
 }
 
@@ -3656,12 +3524,14 @@ WorkingRequestCore::EventBatch::~EventBatch() noexcept {
     if (committed_) return;
     auto& journal = *core_.journal_;
     core_.chain_floor_ = chain_floor_;
+    journal.digest = digest_;
     if (journal.codec) {
         if (journal.codec->transaction_active()) journal.codec->rollback();
         return;
     }
     if (journal.first > first_) {
         journal.chunks.clear();
+        journal.fits = 0;
         journal.first = journal.chunk0_base = first_;
         journal.commit_payload = 0;
     } else {
@@ -3688,6 +3558,7 @@ void WorkingRequestCore::EventBatch::push(CommandEvent event) {
         const detail::journal_codec::WordSource key(first_ + count_);
         const auto source = encode_journal_record(event);
         journal.check(journal.codec->put(key, source, handle));
+        journal.take(event);
         core_.note_chain_birth(event);
     } else {
         // The reservation already fits the entire batch by count, or
@@ -3704,7 +3575,7 @@ void WorkingRequestCore::EventBatch::push(CommandEvent event) {
             }
         }
         journal.make_room(1);
-        core_.append_event(std::move(event));
+        core_.append_event<CommandEvent>(std::move(event));
     }
     ++count_;
 }
@@ -3739,21 +3610,159 @@ void WorkingRequestCore::note_chain_loss(const LiveRequest& row) noexcept {
     if (std::holds_alternative<PendingDeferred>(row.pending)) chain_floor_exact_ = false;
 }
 
+// The event that ends the order is there already and keeps its definition, where make_events
+// finds it.
 void WorkingRequestCore::erase_live(std::size_t index) noexcept {
-    note_chain_loss(live_[index]); if (book_spill_) book_spill_->erasing(index);
-    live_.erase(live_.begin() + static_cast<std::ptrdiff_t>(index));
+    erase_live(index, live_[index].handle().incarnation);
+}
+
+// For an order whose definition may have gone into that event.
+void WorkingRequestCore::erase_live(std::size_t index, uint64_t incarnation) noexcept {
+    note_chain_loss(live_[index]);
+    live_.erase(index, incarnation);
 }
 
 template <class Event>
 void WorkingRequestCore::append_direct(Event&& event, bool consume_incarnation) {
     static_assert(!std::is_lvalue_reference_v<Event>, "an event is appended by move");
     const uint64_t ordinal = event.ordinal;
-    append_event(CommandEvent(std::forward<Event>(event)));
-    if (consume_incarnation) index_committed(journal_->resident_at(journal_->end - 1));
+    const RequestDefinition* issued = nullptr;
+    if constexpr (std::is_same_v<Event, AcceptedEvent>) issued = event.definition.get();
+    if constexpr (std::is_same_v<Event, ReplacedEvent>) issued = event.successor_definition.get();
+    append_event<Event>(std::forward<Event>(event));
+    if (consume_incarnation) index_committed(*issued);
     last_ordinal_ = ordinal;
 }
 
-EventRange WorkingRequestCore::finish_direct(std::size_t first) noexcept {
+// A large event is written once: `make` gives it where it stays.
+template <class Event, class Make>
+void WorkingRequestCore::append_made(uint64_t ordinal, const Make& make) {
+    struct Words {
+        const Make& make;
+        operator Event() const { return make(); }
+    };
+    append_event<Event>(Words{make});
+    last_ordinal_ = ordinal;
+}
+
+// append_made() for a row that waits for a reader (JournalStore::Note). This stands in its
+// callers: each knows the kind, and mostly there was no order before.
+[[gnu::always_inline]] inline void WorkingRequestCore::append_note(
+        std::size_t kind, uint64_t ordinal, uint64_t order,
+        DefinitionRef&& before, CommandSurface surface) noexcept {
+    journal_->note(kind, ordinal, order, std::move(before), surface);
+    instance_->peaks.journal.observe(journal_->resident_count(), sizeof(std::optional<CommandEvent>));
+    last_ordinal_ = ordinal;
+}
+
+// The row of a replaced order takes over the definition that the order had. Mostly it is only
+// noted, so that way stands in the caller.
+[[gnu::always_inline]] inline void WorkingRequestCore::append_replaced(
+        LiveRequest& live, const NewDefinition& next, uint64_t ordinal, CommandSurface surface) {
+    if (!journal_->takes_notes(1)) return write_replaced(live, next, ordinal, surface);
+    journal_->take_root(*next);
+    append_note(kind_of<ReplacedEvent>(), ordinal, next->handle.incarnation,
+                std::move(live.definition), surface);
+}
+
+// The same for a row that somebody reads.
+[[gnu::noinline]] void WorkingRequestCore::write_replaced(
+        LiveRequest& live, const NewDefinition& next, uint64_t ordinal, CommandSurface surface) {
+    assert(!journal_->noted && "a note can name the definition that goes");
+    append_made<ReplacedEvent>(ordinal, [&] {
+        return ReplacedEvent{ordinal, std::move(live.definition), next, surface};
+    });
+}
+
+// What a child may close once the fill of its parent has armed it: the position that this fill
+// left, bound at its cursor, or only what it opened.
+static Authority armed_authority(const ExecutionAppliedEvent& fill, const Request& child,
+                                 const EventId& armed) noexcept {
+    const Side side = side_from_opened(fill.opened_units);
+    const auto* const waits = std::get_if<WaitForApplied>(&child.owner);
+    if (waits && waits->scope == NativeArmScope::Book)
+        return BookClose{fill.cycle_after, side, armed, fill.cursor};
+    return OpeningClose{fill.handle(), fill.cycle_after, side,
+                        EnrollmentFromApplied{EventId{armed.run, fill.ordinal}, fill.cursor}};
+}
+
+// Its two rows: how many units that are, if the fill says it, and right behind it the arming.
+static QuantityBoundEvent bound_quantity(uint64_t ordinal, const DefinitionRef& child, const EventId& fill,
+                                         double units, double held) {
+    return {ordinal, child, fill, units, {}, 0.0, 0.0, RemainingProjectionUnits{held}};
+}
+static ArmedEvent armed_child(const EventId& armed, const DefinitionRef& child, const Authority& before,
+                              const ExecutionAppliedEvent& fill, bool counted) {
+    return {armed.ordinal, child, before, armed_authority(fill, child->request, armed),
+            EnrollmentFromApplied{EventId{armed.run, fill.ordinal}, fill.cursor},
+            counted ? std::optional<EventId>(EventId{armed.run, armed.ordinal - 1}) : std::nullopt};
+}
+
+// The events of all rows that are only noted, each at its place, the newest first.
+void WorkingRequestCore::make_events() const {
+    auto& journal = *journal_;
+    auto* const notes = journal.notes.data();
+    const auto* const end = notes + journal.noted;
+    // What the order was behind a note: what the next note took from it, what it is now, or what
+    // the event has that ended it.
+    const auto definition = [&](const JournalStore::Note& note) -> const DefinitionRef& {
+        const auto* const next = std::find_if(&note + 1, end, [&](const auto& later) {
+            return later.before && later.before->handle.incarnation == note.order;
+        });
+        if (next != end) return next->before;
+        if (const LiveRequest* const live = live_.find(note.order)) return live->definition;
+        for (auto position = journal.end; --position > note.position;) {
+            const auto& event = journal.slot_at(position);
+            const auto* const last = event ? kept_definition(*event) : nullptr;
+            if (last && (*last)->handle.incarnation == note.order) return *last;
+        }
+        std::terminate(); // no order ends without such an event
+    };
+    // A definition that a call has written over is put together again. That can fail, so it
+    // comes before the first row.
+    for (auto* note = notes + journal.noted; note != notes;)
+        if ((--note)->kind == kind_of<ReplacedEvent>() && !note->before)
+            note->before = journal.as_before(*definition(*note), note->said);
+    journal.named = true;
+    for (const auto* note = end; note != notes;) {
+        const DefinitionRef& order = definition(*--note);
+        auto& row = journal.slot_at(note->position);
+        order_action::count_work(&order_action::TradeWork::events_made);
+        if (note->kind == kind_of<AcceptedEvent>()) {
+            row.emplace(std::in_place_type<AcceptedEvent>, AcceptedEvent{note->ordinal, order, note->surface});
+        } else if (note->kind == kind_of<ReplacedEvent>()) {
+            row.emplace(std::in_place_type<ReplacedEvent>,
+                        ReplacedEvent{note->ordinal, note->before, order, note->surface});
+        } else if (note->kind == kind_of<CloseBoundEvent>()) {
+            const auto& book = journal.opening;
+            row.emplace(std::in_place_type<CloseBoundEvent>,
+                        CloseBoundEvent{note->ordinal, order, book.cycle, book.side, journal.bound_at,
+                                        UnboundBookClose{},
+                                        BookClose{book.cycle, book.side, EventId{identity_, note->ordinal},
+                                                  journal.bound_at}});
+        } else {
+            const auto& fill = std::get<ExecutionAppliedEvent>(*journal.slot_at(note->cause));
+            if (note->kind == kind_of<QuantityBoundEvent>()) {
+                const double units = std::abs(fill.opened_units);
+                const auto counted = balance_after(units, 0.0, instance_->quantity_step);
+                row.emplace(std::in_place_type<QuantityBoundEvent>,
+                            bound_quantity(note->ordinal, note->before ? note->before : order,
+                                           EventId{identity_, fill.ordinal}, units, counted->left));
+            } else {
+                const bool counted = note != notes && note[-1].order == note->order
+                    && note[-1].kind == kind_of<QuantityBoundEvent>();
+                row.emplace(std::in_place_type<ArmedEvent>,
+                            armed_child(EventId{identity_, note->ordinal}, order,
+                                        Wait{std::get<WaitForApplied>(order->request.owner).parent},
+                                        fill, counted));
+            }
+        }
+    }
+    journal.forget_notes();
+}
+
+[[gnu::always_inline]] inline EventRange WorkingRequestCore::finish_direct(std::size_t first) noexcept {
+    order_action::count_work(&order_action::TradeWork::journal_steps);
     bump_epoch();
     return EventRange{first, history_end() - first};
 }
@@ -3761,6 +3770,7 @@ EventRange WorkingRequestCore::finish_direct(std::size_t first) noexcept {
 // One event that ends a live request: sealed, appended, the row erased.
 template <class Event>
 Installed WorkingRequestCore::end_direct(std::size_t live_index, Event&& event) {
+    static_assert(ends_order<Event>);
     seal_direct(1, false, false);
     const std::size_t first = history_end();
     append_direct(std::forward<Event>(event), false);
@@ -3768,27 +3778,22 @@ Installed WorkingRequestCore::end_direct(std::size_t live_index, Event&& event) 
     return Installed{finish_direct(first)};
 }
 
-WorkingRequestCore::TargetKind WorkingRequestCore::classify_resident(
+// Each call finds its order this way, so this and the next one stand in their callers.
+[[gnu::always_inline]] inline WorkingRequestCore::TargetKind WorkingRequestCore::classify_resident(
         const RequestHandle& handle, std::size_t* live_index) const {
-    if (!repriced_.empty()) return classify_repriced(handle.incarnation, live_index);
     const std::size_t index = book_position<false>(live_, handle.incarnation);
     if (index == live_.size()) return TargetKind::NotWorking;
     if (live_index) *live_index = index;
     return TargetKind::Live;
 }
 
-// Every targeted resident row wakes before a command reads or changes it.
-// Promotion retains its existing epoch/token invalidation contract.
-WorkingRequestCore::TargetKind WorkingRequestCore::classify(
+[[gnu::always_inline]] inline WorkingRequestCore::TargetKind WorkingRequestCore::classify(
         const RequestHandle& handle, std::size_t* live_index) {
     if (!names_run(handle, identity_)) return TargetKind::InvalidHandle;
+    const TargetKind resident = classify_resident(handle, live_index);
+    if (resident == TargetKind::Live || spilled_count() == 0) return resident;
     std::size_t index = 0;
-    const TargetKind resident = classify_resident(handle, &index);
-    if (resident == TargetKind::Live) {
-        if (book_spill_) book_spill_->wake_on_classify(*this, index);
-    } else if (spilled_count() != 0) {
-        if (!promote_book_row(handle.incarnation, &index)) return TargetKind::NotWorking;
-    } else return resident;
+    if (!promote_book_row(handle.incarnation, &index)) return TargetKind::NotWorking;
     if (live_index) *live_index = index;
     return TargetKind::Live;
 }
@@ -3798,35 +3803,33 @@ WorkingRequestCore::TargetKind WorkingRequestCore::working_target(
     return due(handle) ? TargetKind::NotWorking : classify(handle, live_index);
 }
 
-// classify and find_live once a re-priced request is live (repriced_position).
-WorkingRequestCore::TargetKind WorkingRequestCore::classify_repriced(
-        uint64_t incarnation, std::size_t* live_index) const noexcept {
-    const std::size_t index = repriced_position(incarnation);
-    if (index == live_.size()) return TargetKind::NotWorking;
-    if (live_index) *live_index = index;
-    return TargetKind::Live;
-}
-
-const LiveRequest* WorkingRequestCore::find_repriced(uint64_t incarnation) const noexcept {
-    const std::size_t index = repriced_position(incarnation);
-    return index == live_.size() ? nullptr : &live_[index];
-}
-
 // classify's lookup without the call to classify: every lookup the consumer
 // makes passes through here.
 const LiveRequest* WorkingRequestCore::find_live(const RequestHandle& handle) const {
-    PF_COHORT_WORK(FindLive); if (!names_run(handle, identity_)) return nullptr;
-    const LiveRequest* resident = nullptr;
-    if (!repriced_.empty()) {
-        resident = find_repriced(handle.incarnation);
-    } else {
-        const std::size_t index = book_position<false>(live_, handle.incarnation);
-        if (index != live_.size()) resident = &live_[index];
-    }
+    if (!names_run(handle, identity_)) return nullptr;
+    const LiveRequest* resident = find_resident(handle);
     if (resident || spilled_count() == 0) return resident;
     // A read cannot bring a row back: a copy of the spilled row is kept for
     // the caller (see BookSpill::stash).
     return spilled_row(handle.incarnation);
+}
+
+const LiveRequest* WorkingRequestCore::look_up(const RequestHandle& handle) const {
+    const uint64_t known = shown();
+    const LiveRequest* const row = find_live(handle);
+    shown(known);
+    return row;
+}
+
+uint64_t WorkingRequestCore::place_in_book(const RequestHandle& handle) const {
+    if (!names_run(handle, identity_)) return 0;
+    if (const LiveRequest* resident = live_.find(handle.incarnation)) return resident->priority();
+    if (spilled_count() == 0) return 0;
+    book_spill_->check();
+    const uint64_t priority = book_spill_->priority_of(handle.incarnation);
+    BookSlot slot;
+    uint64_t at = 0;
+    return book_spill_->find(priority, &slot, &at) && slot.incarnation == handle.incarnation ? priority : 0;
 }
 
 // The journal's ordinals ascend with its positions, so the lookup is a bisection
@@ -3837,6 +3840,8 @@ const CommandEvent* WorkingRequestCore::event_at(const EventId& id) const {
     if (id.run != identity_ || id.ordinal == 0 || !journal_) return nullptr;
     const auto position = journal_->find_ordinal(id.ordinal, history_base_);
     if (!position) return nullptr;
+    if (journal_->is_note(*position)) make_events();
+    shows();
     return &journal_->at(*position);
 }
 
@@ -3850,6 +3855,8 @@ const CommandEvent& WorkingRequestCore::history_row(
     if (!journal_ || absolute < history_base_ || absolute >= history_end())
         throw coded<std::out_of_range>(RunFailureCode::engine_invariant, {},
                                        "native journal position is not retained");
+    if (journal_->is_note(absolute)) make_events();
+    shows();
     return journal_->at(absolute, transfer);
 }
 
@@ -3901,11 +3908,27 @@ std::optional<uint64_t> WorkingRequestCore::pending_chain_floor() const {
 // this time (the window stays longer, no evidence is dropped).
 std::size_t WorkingRequestCore::retire_history(uint64_t through_ordinal) {
     if (!journal_ || journal_->released || history_base_ == history_end()) return 0;
+    const bool chained = !chain_floor_exact_ || chain_floor_ != kNoChainFloor;
+    // Mostly nobody needs a row, and there is no page and no receipt to give back.
+    if (through_ordinal >= journal_->digest.newest && !chained && journal_->at_hand(history_base_)
+        && group_effect_receipt_base() == group_effect_receipt_count()) {
+        const std::size_t count = history_end() - history_base_;
+        journal_->drop_window();
+        retired_through_ = journal_->digest.newest;
+        history_base_ = history_end();
+        return count;
+    }
     try {
         uint64_t limit = through_ordinal;
-        if (const auto floor = pending_chain_floor()) {
-            if (*floor == 0) return 0;
-            limit = std::min(limit, *floor - 1);
+        if (chained)
+            if (const auto floor = pending_chain_floor()) {
+                if (*floor == 0) return 0;
+                limit = std::min(limit, *floor - 1);
+            }
+        // The rows that stay are for somebody.
+        if (limit < journal_->digest.newest) {
+            if (journal_->noted) make_events();
+            journal_->unread = false;
         }
         const uint64_t cut = journal_->upper_bound_position(limit, history_base_);
         const std::size_t count = static_cast<std::size_t>(cut - history_base_);
@@ -3920,6 +3943,7 @@ std::size_t WorkingRequestCore::retire_history(uint64_t through_ordinal) {
         // Nothing below can throw.
         retired_through_ = newest;
         if (cut >= journal_->first && journal_->pages.size() != 0) journal_->release_pages();
+        if (cut == journal_->end) journal_->window_closed();
         history_base_ = static_cast<std::size_t>(cut);
         apply_receipt_base(receipts_base);
         return count;
@@ -3956,11 +3980,6 @@ void WorkingRequestCore::ensure_receipt_store() {
 void WorkingRequestCore::prepare_codec_frames() {
     // Fixed construction frames for ordinary commands and their bounded tails.
     // Larger working books continue through the existing book spill path.
-    PreparedImplStorage<PreparedSubmitStorageTag>::prepare(sizeof(PreparedSubmit::Impl));
-    PreparedImplStorage<PreparedReplaceStorageTag>::prepare(sizeof(PreparedReplace::Impl));
-    PreparedImplStorage<PreparedCancelStorageTag>::prepare(sizeof(PreparedCancel::Impl));
-    PreparedImplStorage<PreparedMutationStorageTag>::prepare(sizeof(PreparedMutation::Impl));
-    PreparedImplStorage<PreparedExecutionStorageTag>::prepare(sizeof(PreparedExecution::Impl));
     live_.reserve(4);
     ensure_receipt_store();
     ensure_chain_segments();
@@ -3995,10 +4014,13 @@ WorkingRequestCore::IssuedView::operator[](std::size_t index) const {
     return {row[0], row[1]};
 }
 
-// Make room before commit only when a new handle ends the open range.
-// A discarded preparation can spill older rows but cannot publish a range.
+// Make room before the event is written, only when a new handle ends the open
+// range. This can spill older rows but cannot publish a range.
 void WorkingRequestCore::reserve_issued(uint64_t incarnation) {
-    if (!issued_count_ || issued_open_.second + 1 == incarnation) return;
+    if (issued_count_ && issued_open_.second + 1 != incarnation) make_issued_room();
+}
+
+void WorkingRequestCore::make_issued_room() {
     if (!journal_->issued) {
         auto log = std::make_unique<JournalStore::IssuedLog>();
         if (!scratch_directory().empty()) log->set_directory(scratch_directory());
@@ -4007,37 +4029,26 @@ void WorkingRequestCore::reserve_issued(uint64_t incarnation) {
     journal_->issued->make_room();
 }
 
-void WorkingRequestCore::index_committed(const CommandEvent& event) noexcept {
-    const RequestDefinition* definition = nullptr;
-    if (const auto* accepted = std::get_if<AcceptedEvent>(&event)) {
-        definition = accepted->definition.get();
-    } else if (const auto* replaced = std::get_if<ReplacedEvent>(&event)) {
-        // A re-price that kept its handle issued none: the number it took is
-        // its priority, and the chain it belongs to is unchanged.
-        if (replaced->kept_handle()) return;
-        definition = replaced->successor_definition.get();
-    }
-    if (!definition) return;
-    const uint64_t incarnation = definition->handle.incarnation;
-    if (!issued_count_ || issued_open_.second + 1 != incarnation) {
-        if (issued_count_) journal_->issued->push({issued_open_.first, issued_open_.second});
+// This and the small ones that write an order's row stand in their callers.
+[[gnu::always_inline]] inline void WorkingRequestCore::index_committed(
+        const RequestDefinition& issued) noexcept {
+    const uint64_t incarnation = issued.handle.incarnation, newest = issued_open_.second;
+    if (!issued_count_ || newest + 1 != incarnation) {
+        if (issued_count_) journal_->issued->push({issued_open_.first, newest});
         issued_open_.first = incarnation;
         ++issued_count_;
     }
     issued_open_.second = incarnation;
-    if (journal_->managed_history)
-        journal_->managed_history->publish(detail::NativeHistoryRecordKind::issued);
-    if (definition->root) append_successor_root(incarnation, definition->root->incarnation);
+    index_successor_root(issued, newest);
 }
 
 bool WorkingRequestCore::issued(const RequestHandle& handle) const {
-    PF_COHORT_WORK(Issued); if (handle.incarnation == 0 || handle.run != identity_) return false;
+    if (handle.incarnation == 0 || handle.run != identity_) return false;
     const auto ranges = issued_incarnations();
     std::size_t low = 0, high = ranges.size();
     while (low < high) {
         const auto mid = low + (high - low) / 2;
         const auto range = ranges[mid];
-        PF_COHORT_WORK(IssuedComparison);
         if (handle.incarnation < range.first) high = mid;
         else if (handle.incarnation > range.second) low = mid + 1;
         else return true;
@@ -4051,8 +4062,8 @@ bool WorkingRequestCore::issued(const RequestHandle& handle) const {
 // nothing is its own root. Rosters hold roots only (cohort_add inserts this
 // answer), so a membership test needs nothing but it.
 std::optional<RequestHandle> WorkingRequestCore::canonical_cohort_origin(
-        const RequestHandle& origin, uint64_t* next_row) const {
-    PF_COHORT_WORK(Canonical); if (!issued(origin)) return std::nullopt;
+        const RequestHandle& origin) const {
+    if (!issued(origin)) return std::nullopt;
     if (const auto* live = find_live(origin)) {
         const auto& root = live->definition->root;
         return root ? *root : live->handle();
@@ -4061,7 +4072,7 @@ std::optional<RequestHandle> WorkingRequestCore::canonical_cohort_origin(
     // before the sorted file's pread search; no caller reads a file cursor.
     // The consumer hashes roots at commit, independently of their storage.
     // I/O errors propagate rather than treating a successor as its own root.
-    const auto root = successor_root(origin.incarnation, next_row);
+    const auto root = successor_root(origin.incarnation);
     if (!root) return origin;
     return RequestHandle{identity_, *root};
 }
@@ -4169,12 +4180,6 @@ CohortHandle WorkingRequestCore::cohort_open() {
         throw std::overflow_error("native cohort handle exhausted");
     }
     const CohortHandle handle{next_cohort_handle_};
-    if (journal_->managed_history) {
-        const CoreHistoryRecord source(handle.value, 0, handle.value, {});
-        auto candidate = journal_->managed_history->stage(detail::NativeHistoryRecordKind::cohort_open, source);
-        candidate.accept();
-        journal_->managed_history->publish(detail::NativeHistoryRecordKind::cohort_open);
-    }
     ++next_cohort_handle_;
     if (!bump_epoch()) throw std::overflow_error("native working-request epoch exhausted");
     return handle;
@@ -4341,29 +4346,16 @@ void WorkingRequestCore::commit_cohort_receipt(
             prefix.prepare(cohort_receipts_, bytes);
         }
     }
-    std::optional<detail::NativeHistoryOwner::Candidate> history_candidate;
-    if (journal_->managed_history) {
-        const CoreHistoryRecord source(static_cast<std::uint64_t>(receipt.operation),
-            static_cast<std::uint64_t>(receipt.status), receipt.cohort.value, receipt.origin, canonical);
-        history_candidate.emplace(journal_->managed_history->stage(
-            detail::NativeHistoryRecordKind::cohort_receipt, source));
-    }
     if (canonical) edit_cohort(receipt.cohort, *canonical, receipt.operation);
     cohort_receipts_.push_back(receipt);
-    if (history_candidate) {
-        history_candidate->accept();
-        journal_->managed_history->publish(detail::NativeHistoryRecordKind::cohort_receipt);
-    }
     if (!bump_epoch()) throw std::overflow_error("native working-request epoch exhausted");
 }
 
 bool WorkingRequestCore::cohort_contains(
         CohortHandle cohort, const RequestHandle& opening) const {
-    PF_COHORT_WORK(Contains); if (!cohort_exists(cohort)) return false;
+    if (!cohort_exists(cohort)) return false;
     const auto root = canonical_cohort_origin(opening);
     if (!root) return false;
-    if (journal_->managed_history)
-        return detail::NativeCohortSource(*journal_->managed_history).contains(cohort.value, *root);
     if (const auto& table = journal_->cohort_index) {
         const auto at = table->find(cohort_key(cohort.value, root->incarnation));
         return at && table->get(*at) != 0;
@@ -4413,34 +4405,6 @@ std::size_t WorkingRequestCore::retire_cohort_receipts(std::size_t through) noex
     if (cohort_receipts_.empty() && cohort_receipts_.capacity() > tail_window_config().receipt_rows)
         std::vector<CohortReceipt>().swap(cohort_receipts_);
     return count;
-}
-
-bool WorkingRequestCore::authenticate_receipt_outcome(const CommandEvent& event,
-                                                      const EventId& cause,
-                                                      const RequestHandle& recipient,
-                                                      GroupEffect effect,
-                                                      const ExecutionAppliedEvent* fill,
-                                                      std::optional<Side> closed) const {
-    if (const auto* reduced = std::get_if<ReservationReducedEvent>(&event)) {
-        return effect == GroupEffect::Reduce && reduced->cause == cause
-            && reduced->recipient == recipient && reduced->effect == GroupEffect::Reduce
-            && reduced->definition && reduced->definition->handle == recipient;
-    }
-    if (const auto* deferred = std::get_if<DeferredGroupAdjustmentEvent>(&event)) {
-        return effect == GroupEffect::Reduce && deferred->cause == cause
-            && deferred->recipient == recipient && deferred->effect == GroupEffect::Reduce
-            && deferred->definition && deferred->definition->handle == recipient;
-    }
-    if (const auto* cancelled = std::get_if<CancelledEvent>(&event)) {
-        if (cancelled->reason != CancelReason::Group || cancelled->cause != cause
-            || !cancelled->definition || cancelled->handle() != recipient) return false;
-        if (effect == GroupEffect::Cancel) return true;
-        if (effect != GroupEffect::Reduce) return false;
-        if (std::holds_alternative<RemainingProjectionFlattenAll>(cancelled->unexecuted))
-            return as_flatten(cancelled->request().intent) != nullptr;
-        return fill && opposite_group_sides(*fill, closed, cancelled->request(), cancelled->prior_authority);
-    }
-    return false;
 }
 
 // The chain walk of a request that resolves its units. Two passes and
@@ -4627,130 +4591,17 @@ GroupEffectReceipt WorkingRequestCore::group_effect_receipt(std::size_t index) c
                               static_cast<GroupEffect>(key.effect), key.outcome};
 }
 
-// Bisect by cause, then walk its recipients in drain/queue order (K-OCA-KEEP).
-// The keys are a resident tail over an external log; the bisection reads the
-// log by position, and both handles of a key are the core's own run.
-WorkingRequestCore::ReceiptLookup WorkingRequestCore::receipt_lookup(
-        const EventId& cause, const RequestHandle& recipient, GroupEffect effect,
-        const ExecutionAppliedEvent* fill, std::optional<Side> closed) const {
-    assert(cause.ordinal > retired_through_ && "native group receipt lookup is below the window");
-    const uint64_t base = group_effect_receipt_base();
-    const uint64_t count = group_effect_receipt_count();
-    if (base == count) return ReceiptLookup::Absent;
-    const auto& log = receipt_store_->log;
-    uint64_t low = base;
-    uint64_t high = count;
-    while (low < high) {
-        const uint64_t middle = low + (high - low) / 2;
-        if (log.get(middle).cause < cause.ordinal) low = middle + 1;
-        else high = middle;
-    }
-    ReceiptRec found{};
-    uint64_t index = low;
-    while (index < count) {
-        found = log.get(index);
-        if (found.cause != cause.ordinal
-            || (found.recipient == recipient.incarnation
-                && static_cast<GroupEffect>(found.effect) == effect)) {
-            break;
-        }
-        ++index;
-    }
-    if (index >= count) return ReceiptLookup::Absent;
-    if (EventId{identity_, found.cause} != cause
-        || RequestHandle{identity_, found.recipient} != recipient
-        || static_cast<GroupEffect>(found.effect) != effect) {
-        return ReceiptLookup::Absent;
-    }
-    // Outcomes were authenticated at commit; retained ones are checked again.
-    // A retired cause never reaches this lookup or keeps a key.
-    if (found.outcome > retired_through_) {
-        const CommandEvent* event = event_at(EventId{identity_, found.outcome});
-        if (!event || !authenticate_receipt_outcome(*event, cause, recipient, effect, fill, closed)) {
-            return ReceiptLookup::Conflict;
-        }
-    }
-    return ReceiptLookup::Present;
-}
-
-std::optional<InstallError> WorkingRequestCore::validate_plan(const MutationPlan& plan) const noexcept {
-    if (plan.consumed) return InstallError::AlreadyConsumed;
-    const auto locked = plan.instance.lock();
-    if (!locked || locked != instance_ || !instance_ || instance_->expired
-        || plan.generation != instance_->generation || plan.run != identity_) {
-        return InstallError::WrongCoreOrRun;
-    }
-    if (plan.epoch != epoch_ || plan.history_size != history_end()
-        || plan.last_ordinal != last_ordinal_
-        || (plan.add_receipt && plan.receipt_cause.ordinal <= retired_through_)
-        || epoch_ == std::numeric_limits<uint64_t>::max()) {
-        return InstallError::StalePreparation;
-    }
-    return std::nullopt;
-}
-
 bool WorkingRequestCore::trail_level_ok(double best, double offset, bool is_buy,
-                                        double* stop, internal::PriceGrid grid) const noexcept {
-    if (!valid_trail_offset(offset) || !std::isfinite(best)) return false;
-    // Revalidate the same working tick the matcher used.
+                                        double* stop, double ladder_tick) const noexcept {
+    if (!finite_non_negative(offset) || !std::isfinite(best)) return false;
+    // Shared with the matcher: finite, and a whole tick count from a best on
+    // the run's ladder names that ladder point.
     double level = 0.0;
-    if (!native_matching::checked_trail_stop(best, offset, is_buy, &level, grid)) {
+    if (!native_matching::checked_trail_stop(best, offset, is_buy, &level, ladder_tick)) {
         return false;
     }
     if (stop) *stop = level;
     return true;
-}
-
-InstallResult WorkingRequestCore::commit(MutationPlan& plan) noexcept {
-    if (const auto error = validate_plan(plan)) return *error;
-    const std::size_t first = history_end();
-    const std::size_t count = plan.events.size();
-    for (std::size_t i = 0; i < plan.events.size(); ++i) {
-        auto& event = plan.events[i];
-        const uint64_t ordinal = event_ordinal(event);
-        append_event(std::move(event));
-        if (plan.consume_incarnation) index_committed(journal_->resident_at(journal_->end - 1));
-        last_ordinal_ = ordinal;
-    }
-    if (plan.live_change == kLivePush) {
-        live_.push_back(std::move(plan.live_row));
-        if (book_spill_) book_spill_->pushed(*this);
-    } else if (plan.live_change == kLiveErase) {
-        erase_live(plan.live_index);
-    } else if (plan.live_change == kLiveUpdate) {
-        if (!std::holds_alternative<PendingDeferred>(plan.live_row.pending)) note_chain_loss(live_[plan.live_index]);
-        live_[plan.live_index] = std::move(plan.live_row);
-    } else if (plan.live_change == kLiveErasePush) {
-        note_chain_loss(live_[plan.live_index]);
-        const uint64_t pushed_incarnation = plan.live_row.handle().incarnation;
-        const uint64_t pushed_priority = plan.live_row.priority();
-        if (book_spill_) book_spill_->replacing(plan.live_index, pushed_priority);
-        if (plan.live_index + 1 == live_.size()) {
-            live_.back() = std::move(plan.live_row);
-        } else {
-            std::rotate(live_.begin() + static_cast<std::ptrdiff_t>(plan.live_index),
-                        live_.begin() + static_cast<std::ptrdiff_t>(plan.live_index + 1),
-                        live_.end());
-            live_.back() = std::move(plan.live_row);
-        }
-        if (pushed_priority != pushed_incarnation) note_repriced(pushed_incarnation, pushed_priority);
-    }
-    if (plan.add_receipt) {
-        receipt_store_->log.push(ReceiptRec{plan.receipt_cause.ordinal,
-                                            plan.receipt_recipient.incarnation,
-                                            plan.receipt_outcome,
-                                            static_cast<uint64_t>(plan.receipt_effect)});
-    }
-    if (plan.chain_segment) {
-        note_chain_segment(plan.chain_event_ordinal, plan.chain_offset, plan.chain_count);
-    }
-    if (plan.consume_incarnation) last_incarnation_ = plan.incarnation_used;
-    // A kept binding took the ordinal its CloseBoundEvent would have; the
-    // plan carries it with no event (prepare_evaluation).
-    if (plan.skipped_ordinal != 0) last_ordinal_ = plan.skipped_ordinal;
-    plan.consumed = true;
-    bump_epoch();
-    return Installed{EventRange{first, count}};
 }
 
 WorkingRequestCore::WorkingRequestCore(RunIdentity identity)
@@ -4761,10 +4612,6 @@ WorkingRequestCore::WorkingRequestCore(RunIdentity identity, TailWindowConfig wi
     identity_ = std::move(identity);
     instance_ = std::make_shared<InstanceBinding>();
     journal_ = std::make_shared<JournalStore>(identity_);
-    // Invoked by direct cores, the consumer's initial core, and each actual
-    // run-begin replacement. Snapshot before codec bind or first issuance.
-    journal_->managed_history = detail::acquire_native_history(identity_);
-    journal_->core_registration.bind(identity_, journal_->managed_history.get());
     journal_->tail_windows = windows;
 }
 
@@ -4826,20 +4673,12 @@ WorkingRequestCore& WorkingRequestCore::operator=(WorkingRequestCore&& other) no
     issued_open_ = std::exchange(other.issued_open_, {});
     issued_count_ = std::exchange(other.issued_count_, 0);
     successor_roots_ = std::move(other.successor_roots_);
-    repriced_ = std::move(other.repriced_);
     receipt_store_ = std::move(other.receipt_store_);
     next_cohort_handle_ = other.next_cohort_handle_;
     cohorts_ = std::move(other.cohorts_);
     cohort_receipts_ = std::move(other.cohort_receipts_);
     cohort_receipts_base_ = other.cohort_receipts_base_;
     instance_ = std::move(other.instance_);
-    if (instance_) {
-        if (instance_->generation != std::numeric_limits<uint64_t>::max()) {
-            ++instance_->generation;
-        } else {
-            instance_->expired = true;
-        }
-    }
     other.identity_.session_key.clear();
     other.identity_.run_number = 0;
     other.live_.clear();
@@ -4850,7 +4689,6 @@ WorkingRequestCore& WorkingRequestCore::operator=(WorkingRequestCore&& other) no
     other.chain_floor_ = kNoChainFloor;
     other.chain_floor_exact_ = true;
     other.successor_roots_.reset();
-    other.repriced_.clear();
     other.next_cohort_handle_ = 1;
     other.cohorts_.clear();
     other.cohort_receipts_.clear();
@@ -4863,13 +4701,13 @@ void WorkingRequestCore::reset(RunIdentity identity) {
     require_identity(identity);
     if (journal_ && journal_->codec) {
         auto instance = std::make_shared<InstanceBinding>();
-        auto history = detail::acquire_native_history(identity);
         journal_->check(detail::journal_codec::clear(*journal_->codec));
         auto journal = std::move(journal_);
         for (auto& value : journal->codec_values) value.reset();
         journal->reload_excess = {};
         journal->charge();
         journal->first = journal->end = 0;
+        journal->digest = {};
         journal->issued.reset();
         journal->codec_next = 0;
         journal->session = identity.session_key;
@@ -4884,10 +4722,6 @@ void WorkingRequestCore::reset(RunIdentity identity) {
         identity_ = std::move(identity);
         instance_ = std::move(instance);
         journal_ = std::move(journal);
-        journal_->managed_history = std::move(history);
-        journal_->core_registration.bind(identity_, journal_->managed_history.get());
-        if (journal_->managed_history)
-            journal_->managed_history->note_codec(journal_->codec->stats().resident_bytes);
         prepare_codec_frames();
         return;
     }
@@ -4896,39 +4730,43 @@ void WorkingRequestCore::reset(RunIdentity identity) {
     *this = std::move(next);
 }
 
-const detail::NativeHistoryOwner* WorkingRequestCore::managed_history_owner() const noexcept {
-    return journal_ ? journal_->managed_history.get() : nullptr;
-}
-
 bool WorkingRequestCore::valid_size_basis(const SizeBasis& basis) noexcept {
     if (const auto* cash = std::get_if<CashValue>(&basis)) return finite_positive(cash->cash);
     return basis_fraction_ok(std::get<EquityFraction>(basis).fraction);
 }
 
+// The machine of a run has counted the units. A journal on its own does it here.
+[[gnu::cold, gnu::noinline]] static std::optional<double> count_alone(
+        double units, const std::optional<double>& declared, order_action::Arithmetic how) noexcept {
+    return order_machine::named_units(units, declared, 0, how);
+}
+
 std::optional<RequestRejectReason> WorkingRequestCore::validate_request(
         Request& request,
         const CommandContext& context,
-        const RequestDefinition* replace_target, double tolerance) const {
+        const RequestDefinition* replace_target) const {
     require_grid(context.quantity_grid);
+    const auto counted = [&](double& units) {
+        const auto whole = context.sizing_units ? context.sizing_units
+            : count_alone(units, context.quantity_grid, instance_->quantity_step.arithmetic());
+        if (whole) units = std::copysign(*whole, units);
+        return whole.has_value();
+    };
     auto* reverse_to = std::get_if<ReverseTo>(&request.intent);
     const auto* host_sized = as_host_sized(request.intent);
     const auto* sized = as_sized(request.intent);
     const auto* scope_fraction = deferred_reduction(request.intent);
-    // Only a close can attach a trailing stop to a lot.
+    // Only a close can attach a trailing stop to a lot. With one, an order that
+    // names units is a close too (native_matching::closes_only).
     if (std::holds_alternative<Trail>(request.trigger)
-        && (as_transact(request.intent) || reverse_to || sized
-            || (host_sized && host_sized->kind == HostSizedKind::Open)))
+        && (reverse_to || sized || (host_sized && host_sized->kind == HostSizedKind::Open)))
         return RequestRejectReason::InvalidTrigger;
     if (as_flatten(request.intent)) {
     } else if (auto* reduce = std::get_if<Reduce>(&request.intent)) {
         if (auto* units = std::get_if<ExplicitUnits>(&reduce->size)) {
-            const bool measured = !context.quantity_grid && context.sizing_units.has_value();
-            if (measured) units->units = std::copysign(*context.sizing_units, units->units);
-            const bool on_grid = measured || admit_units(units->units, context.quantity_grid, tolerance);
+            const bool whole = counted(units->units);
             if (!finite_positive(units->units)) return RequestRejectReason::InvalidQuantity;
-            if (!on_grid && !context.units_are_scope_boundary) {
-                return RequestRejectReason::OffGrid;
-            }
+            if (!whole) return RequestRejectReason::OffGrid;
         } else if (const auto* fraction = fraction_size(*reduce)) {
             if (fraction->claim != ScopeClaim::Gross
                 && fraction->claim != ScopeClaim::NetOfSiblings) {
@@ -4955,13 +4793,13 @@ std::optional<RequestRejectReason> WorkingRequestCore::validate_request(
             return RequestRejectReason::InvalidQuantityBasis;
         }
     } else if (auto* transact = std::get_if<Transact>(&request.intent)) {
-        const bool on_grid = admit_units(transact->signed_units, context.quantity_grid, tolerance);
+        const bool whole = counted(transact->signed_units);
         if (!finite_nonzero(transact->signed_units)) return RequestRejectReason::InvalidQuantity;
-        if (!on_grid) return RequestRejectReason::OffGrid;
+        if (!whole) return RequestRejectReason::OffGrid;
     } else if (reverse_to) {
-        const bool on_grid = admit_units(reverse_to->signed_units, context.quantity_grid, tolerance);
+        const bool whole = counted(reverse_to->signed_units);
         if (!finite_nonzero(reverse_to->signed_units)) return RequestRejectReason::InvalidQuantity;
-        if (!on_grid) return RequestRejectReason::OffGrid;
+        if (!whole) return RequestRejectReason::OffGrid;
     } else if (host_sized) {
         if ((host_sized->kind != HostSizedKind::Open && host_sized->kind != HostSizedKind::Close)
             || (host_sized->kind == HostSizedKind::Open && !host_sized->side)
@@ -5009,14 +4847,33 @@ std::optional<RequestRejectReason> WorkingRequestCore::validate_request(
 
     const bool owner_opened =
             as_reduce(request.intent) && is_owner_opened(*as_reduce(request.intent));
+    // An order that hangs on no other and stands in no group has nothing more to be asked.
+    if (!owner_opened && std::holds_alternative<Independent>(request.owner)
+        && std::holds_alternative<NoGroup>(request.group)) return std::nullopt;
+    return validate_ties(request, context, replace_target);
+}
+
+// It needs a large frame, so it stands apart from what every order is asked.
+[[gnu::noinline]] std::optional<RequestRejectReason> WorkingRequestCore::validate_ties(
+        const Request& request,
+        const CommandContext& context,
+        const RequestDefinition* replace_target) const {
+    const auto* reverse_to = as_reverse_to(request.intent);
+    const auto* host_sized = as_host_sized(request.intent);
+    const auto* sized = as_sized(request.intent);
+    const bool owner_opened =
+            as_reduce(request.intent) && is_owner_opened(*as_reduce(request.intent));
+    const bool market_only = context.surface == CommandSurface::MarketOnly;
+    const auto* waits = std::get_if<WaitForApplied>(&request.owner);
     // Openings are ordinary calls, including those submitted in an applied callback.
+    // A trail that names units only closes, so it can wait for its owner.
     if ((as_transact(request.intent) || reverse_to || sized)
-        && !std::holds_alternative<Independent>(request.owner)) {
+        && !std::holds_alternative<Independent>(request.owner)
+        && !(waits && native_matching::closes_only(request))) {
         return RequestRejectReason::InvalidOwner;
     }
     // A HostSized close may wait for its owner only as a book close: the
     // owner-lot relation has no host-sized quantity.
-    const auto* waits = std::get_if<WaitForApplied>(&request.owner);
     if (host_sized
         && ((host_sized->kind == HostSizedKind::Open
              && !std::holds_alternative<Independent>(request.owner))
@@ -5033,7 +4890,9 @@ std::optional<RequestRejectReason> WorkingRequestCore::validate_request(
         if (replace_target && wait->parent == replace_target->handle) {
             return RequestRejectReason::InvalidOwner;
         }
-        if (!find_live(wait->parent)) return RequestRejectReason::InvalidOwner;
+        // The machine of a run has said it. A journal on its own looks into its list.
+        if (!(context.parent_stands ? *context.parent_stands : place_in_book(wait->parent) != 0))
+            return RequestRejectReason::InvalidOwner;
         // An unknown visibility is refused rather than read as Working.
         if (wait->visibility != NativeArmVisibility::Working
             && wait->visibility != NativeArmVisibility::PendingUntilArmed) {
@@ -5122,11 +4981,6 @@ std::optional<RequestRejectReason> WorkingRequestCore::validate_request(
             return RequestRejectReason::InvalidGroup;
         }
     }
-    if (replace_target) {
-        const auto standing = declared_side(replace_target->request.intent);
-        const auto requested = declared_side(request.intent);
-        if (standing && requested && standing != requested) return RequestRejectReason::PlacementAdmission;
-    }
     return std::nullopt;
 }
 
@@ -5142,9 +4996,9 @@ std::optional<RequestRejectReason> WorkingRequestCore::resolve_tick_spellings(
     double trail_offset = 0.0;
     double anchor_offset = 0.0;
     if (trail_ticks) {
-        // Only whole ticks count towards a trailing offset.
-        trail_offset = std::trunc(trail->ticks->ticks) * tick;
-        if (!valid_trail_offset(trail_offset)) return RequestRejectReason::InvalidTrigger;
+        // A part of a tick counts, as in an offset written as a price.
+        trail_offset = trail->ticks->ticks * tick;
+        if (!finite_non_negative(trail_offset)) return RequestRejectReason::InvalidTrigger;
     }
     if (anchor_ticks) {
         anchor_offset = anchor->offset * tick;
@@ -5163,24 +5017,18 @@ std::optional<RequestRejectReason> WorkingRequestCore::resolve_tick_spellings(
 }
 
 namespace {
-// Whether a request starts as an unbound book close (make_live's Independent
+// Whether a request starts as an unbound book close (begin_live's Independent
 // branch): the only authority a carried binding can be given to. A
-// keep_binding replace of any other request carries nothing, and takes the
-// plain path.
+// keep_binding replace of any other request carries nothing.
 bool starts_unbound_close(const Request& request) noexcept {
-    if (!std::holds_alternative<Independent>(request.owner)) return false;
-    if (as_transact(request.intent) || as_reverse_to(request.intent)) return false;
-    if (const auto* sized = as_host_sized(request.intent)) return sized->kind != HostSizedKind::Open;
-    return as_sized(request.intent) == nullptr;
+    return std::holds_alternative<Independent>(request.owner) && native_matching::closes_only(request.intent);
 }
 
-// The binding a keep_binding replace carries (ReplaceOptions::keep_binding):
-// the predecessor's book binding, or the one it still carries itself while it
-// is unbound, when the successor starts unbound -- the only authority a book
-// binding can later be given to. Nothing otherwise.
-std::optional<PositionNonflat> carried_binding(const LiveRequest& predecessor,
-                                               const LiveRequest& successor) noexcept {
-    if (!std::holds_alternative<UnboundBookClose>(successor.authority)) return std::nullopt;
+// The binding a keep_binding replace (ReplaceOptions::keep_binding) carries to a
+// successor that starts unbound, the only authority a book binding can later be
+// given to: the predecessor's book binding, or the one it still carries itself
+// while it is unbound. Nothing otherwise.
+std::optional<PositionNonflat> carried_binding(const LiveRequest& predecessor) noexcept {
     if (const auto* close = std::get_if<BookClose>(&predecessor.authority)) {
         return PositionNonflat{close->cycle, close->side};
     }
@@ -5202,719 +5050,326 @@ bool binds_kept(const LiveRequest& live, const PositionNonflat& book) noexcept {
     return kept && kept->cycle == book.cycle && kept->side == book.side;
 }
 
-BookClose kept_book_close(const PositionNonflat& book, const EvaluationContext& context,
+BookClose kept_book_close(const PositionNonflat& book, const MatchCursor& at,
                           const RunIdentity& run, uint64_t ordinal) {
-    BookClose bound;
-    bound.cycle = book.cycle;
-    bound.side = book.side;
-    bound.binding_event = EventId{run, ordinal};
-    bound.binding_cursor = context.cursor;
-    return bound;
+    return BookClose{book.cycle, book.side, EventId{run, ordinal}, at};
+}
+
+// Who an order is stands beside what it asks for. The words there were another one's, so all of
+// it is written. This is an order that replaces none:
+void name_first(RequestDefinition& next, RequestHandle issued, Birth birth,
+                RequestOrigin origin) noexcept {
+    next.handle = std::move(issued);
+    next.birth = birth;
+    next.predecessor.reset();
+    next.origin = origin;
+    next.root.reset();
+    next.priority = 0;
+    next.kept_binding.reset();
+}
+// And this is one that takes the place of a living order. If it keeps the handle, it stands in
+// the queue under a number no handle is issued for. Any other is a request of its own, and a
+// cohort names the chain it belongs to by the chain's first handle.
+[[gnu::always_inline]] inline void name_successor(
+        RequestDefinition& next, const LiveRequest& before, RequestHandle issued, Birth birth,
+        ReplaceOptions options) {
+    const RequestDefinition& old = *before.definition;
+    next.birth = birth;
+    next.origin = RequestOrigin::Host;
+    if (options.keep_handle) {
+        next.handle = old.handle;
+        next.predecessor = old.predecessor;
+        next.root = old.root;
+        next.priority = issued.incarnation;
+    } else {
+        next.root = old.root ? *old.root : old.handle;
+        next.predecessor = old.handle;
+        next.handle = std::move(issued);
+        next.priority = 0;
+    }
+    if (options.keep_binding && starts_unbound_close(next.request))
+        next.kept_binding = carried_binding(before);
+    else
+        next.kept_binding.reset();
+}
+
+// The ride of a trigger that a replace retains. A successor has armed nothing of its own,
+// which is what its ordinal of the arming says; one that kept the handle is the same request.
+void retain_ride(LiveRequest& live, const TriggerState& ridden, bool same_request) noexcept {
+    live.trigger_state = ridden;
+    if (same_request) return;
+    if (auto* track = std::get_if<TrailTrack>(&live.trigger_state)) track->activation_ordinal = 0;
+    if (auto* active = std::get_if<TrailActive>(&live.trigger_state)) active->activation_ordinal = 0;
+}
+
+// The lots a close of several names. Reading them can fail, so they are asked for before
+// anything is written.
+OpeningsClose lots_of(const BindOpenings& group, const CommandContext& context, const EventId& accepted) {
+    OpeningObservation first;
+    if (context.external_openings) {
+        if (context.external_openings->observation_at(0, first) != ReadStatus::ok)
+            throw detail::ScratchIoError(EIO, "native opening observation");
+    } else {
+        first = context.openings.front();
+    }
+    const auto& nonflat = std::get<PositionNonflat>(first.current_position);
+    return OpeningsClose{group.openings, group.cycle, nonflat.side,
+                         EnrollmentFromCommand{accepted}, group.external_openings};
+}
+
+// They stand here until the order has its row. Any other order has none: for it no more is
+// written than that, while an empty std::optional would be cleared whole.
+class SeveralLots {
+    union {
+        OpeningsClose lots_;
+    };
+    bool any_;
+public:
+    SeveralLots(const Request& request, const CommandContext& context, const EventId& accepted) {
+        const auto* group = std::get_if<BindOpenings>(&request.owner);
+        if (group) ::new (static_cast<void*>(&lots_)) OpeningsClose(lots_of(*group, context, accepted));
+        any_ = group != nullptr;
+    }
+    SeveralLots(const SeveralLots&) = delete;
+    SeveralLots& operator=(const SeveralLots&) = delete;
+    ~SeveralLots() {
+        if (any_) lots_.~OpeningsClose();
+    }
+    OpeningsClose* get() noexcept { return any_ ? &lots_ : nullptr; }
+};
+
+// Ends a value whose place is written next. Of all that an order can trade against, only lots
+// of its own have something to give back, so nothing else needs a call.
+template <class T>
+[[gnu::always_inline]] inline void end_at(T& place) noexcept { std::destroy_at(&place); }
+template <class... Kinds>
+constexpr bool only_lots_give_back(const std::variant<Kinds...>*) noexcept {
+    return ((std::is_same_v<Kinds, OpeningsClose> || std::is_trivially_destructible_v<Kinds>) && ...);
+}
+[[gnu::always_inline]] inline void end_at(Authority& place) noexcept {
+    static_assert(only_lots_give_back(static_cast<const Authority*>(nullptr)));
+    if (std::holds_alternative<OpeningsClose>(place)) std::destroy_at(&place);
+}
+
+// Makes a value where it stays. Put together elsewhere and then copied whole, it would wait
+// for its own parts.
+template <class T, class Make>
+[[gnu::always_inline]] inline void make_at(T& place, const Make& make) noexcept {
+    end_at(place);
+    ::new (static_cast<void*>(&place)) T(make());
+}
+
+// A request that has just been accepted begins with what its own words and the measurements of
+// its call say. What is left of it to trade:
+[[gnu::always_inline]] inline Remaining first_remaining(const Request& request) noexcept {
+    const auto cut = [](const Reduce& reduce) -> Remaining {
+        if (fraction_size(reduce)) return RemainingDeferred{};
+        return RemainingUnits{explicit_size(reduce)->units};
+    };
+    if (std::holds_alternative<Independent>(request.owner)) {
+        if (const auto* transact = as_transact(request.intent))
+            return RemainingUnits{std::abs(transact->signed_units),
+                transact->signed_units < 0.0 ? -transact->roundoff : transact->roundoff};
+        if (const auto* reverse_to = as_reverse_to(request.intent))
+            return RemainingUnits{std::abs(reverse_to->signed_units)};
+        // Units frozen at the call wait in sizing_units. The host answers
+        // at the fill whenever they were worked out.
+        if (as_host_sized(request.intent) || as_sized(request.intent)) return RemainingDeferred{};
+        if (const auto* reduce = as_reduce(request.intent)) return cut(*reduce);
+        return RemainingFlattenAll{};
+    }
+    if (std::holds_alternative<WaitForApplied>(request.owner)) {
+        if (const auto* reduce = as_reduce(request.intent)) {
+            if (is_owner_opened(*reduce)) return RemainingUnbound{};
+            return cut(*reduce);
+        }
+        if (const auto* transact = as_transact(request.intent))
+            return RemainingUnits{std::abs(transact->signed_units)};
+        // Validated as a Book-scoped close: deferred to the host's terms
+        // exactly like an Independent HostSized close.
+        if (as_host_sized(request.intent)) return RemainingDeferred{};
+        return RemainingFlattenAll{};
+    }
+    if (std::holds_alternative<BindCohort>(request.owner)) return NoTarget{};
+    if (const auto* sized = as_host_sized(request.intent)) {
+        if (sized->kind == HostSizedKind::Close) return RemainingDeferred{};
+        return RemainingUnbound{};
+    }
+    if (const auto* reduce = as_reduce(request.intent)) return cut(*reduce);
+    return RemainingFlattenAll{};
+}
+
+// What it may trade against. One that waits for no other and names no lot has the book:
+Authority authority_on_book(const OrderIntent& intent) noexcept {
+    if (native_matching::closes_only(intent)) return UnboundBookClose{};
+    return BookTransaction{};
+}
+// Any other has what it waits for or names:
+[[gnu::always_inline]] inline Authority first_authority(
+        const Request& request, const CommandContext& context, const EventId& accepted,
+        OpeningsClose* lots) noexcept {
+    if (std::holds_alternative<Independent>(request.owner)) return authority_on_book(request.intent);
+    if (const auto* wait = std::get_if<WaitForApplied>(&request.owner)) return Wait{wait->parent};
+    if (const auto* cohort = std::get_if<BindCohort>(&request.owner)) return CohortClose{cohort->cohort};
+    if (const auto* bind = std::get_if<BindOpening>(&request.owner)) {
+        const auto& nonflat = std::get<PositionNonflat>(context.opening->current_position);
+        return OpeningClose{bind->opening, bind->cycle, nonflat.side, EnrollmentFromCommand{accepted}};
+    }
+    return std::move(*lots);
+}
+
+// And the size worked out at its call, with the price it was worked out at. The number alone
+// is handed on: an optional made in two halves waits for both when it is copied whole.
+std::optional<double> first_units(const Request& request, const CommandContext& context) noexcept {
+    const auto* sized = as_sized(request.intent);
+    if (!sized || sized->time != SizeTime::AtAcceptance || !context.sizing_units) return {};
+    return *context.sizing_units;
+}
+std::optional<double> first_price(const Request& request, const CommandContext& context) noexcept {
+    const auto* sized = as_sized(request.intent);
+    if (!sized || sized->price == SizePrice::Resolved || !context.sizing_price) return {};
+    return *context.sizing_price;
+}
+
+// For an empty constant between its braces the compiler clears the whole row first.
+PendingAdjustments first_pending() noexcept { return PendingNone{}; }
+
+// Its row, made of all this where it stays.
+LiveRequest first_row(DefinitionRef&& definition, const CommandContext& context,
+                      const EventId& accepted, OpeningsClose* lots) noexcept {
+    const RequestDefinition& words = *definition;
+    const Request& request = words.request;
+    return LiveRequest{std::move(definition), first_remaining(request),
+                       first_authority(request, context, accepted, lots),
+                       trigger_state_from(request.trigger), first_pending(),
+                       first_units(request, context), context.sizing_scope,
+                       first_price(request, context), context.asked_units,
+                       native_matching::order_traits(words)};
+}
+
+// The same in the row of its predecessor. First what trading can have changed there:
+[[gnu::always_inline]] inline void begin_row(LiveRequest& live, double asked_units) noexcept {
+    const Request& request = live.request();
+    make_at(live.remaining, [&]() __attribute__((always_inline)) { return first_remaining(request); });
+    make_at(live.trigger_state, [&]() __attribute__((always_inline)) { return trigger_state_from(request.trigger); });
+    live.pending = PendingNone{};
+    live.asked_units = asked_units;
+}
+// Then what another order has of its own, with the measurements of its own call.
+void begin_live(LiveRequest& live, const CommandContext& context, const EventId& accepted,
+                OpeningsClose* lots) noexcept {
+    const Request& request = live.request();
+    begin_row(live, context.asked_units);
+    make_at(live.authority, [&] { return first_authority(request, context, accepted, lots); });
+    live.traits = native_matching::order_traits(*live.definition);
+    live.sizing_units = first_units(request, context);
+    live.sizing_scope = context.sizing_scope;
+    live.sizing_price = first_price(request, context);
 }
 }  // namespace
 
-LiveRequest WorkingRequestCore::make_live(const std::shared_ptr<RequestDefinition>& definition,
-                                          const CommandContext& context, EventId accepted) const {
-    LiveRequest live;
-    live.definition = definition;
-    const Request& request = live.request();
-    live.trigger_state = trigger_state_from(request.trigger);
-    live.allowance = AllowanceUnset{};
-    live.pending = PendingNone{};
-    // A replacement gets the measurements of its own call.
-    live.sizing_scope = context.sizing_scope;
-    live.opening_fx = context.opening_fx;
-    if (const auto* native_sized = as_sized(request.intent)) {
-        if (native_sized->time == SizeTime::AtAcceptance) {
-            live.sizing_units = context.sizing_units;
-        }
-        if (native_sized->price != SizePrice::Resolved) {
-            live.sizing_price = context.sizing_price;
-        }
-    }
-    if (std::holds_alternative<Independent>(request.owner)) {
-        if (const auto* transact = as_transact(request.intent)) {
-            live.remaining = RemainingUnits{std::abs(transact->signed_units),
-                transact->signed_units < 0.0 ? -transact->roundoff : transact->roundoff};
-            live.authority = BookTransaction{};
-        } else if (const auto* reverse_to = as_reverse_to(request.intent)) {
-            live.remaining = RemainingUnits{std::abs(reverse_to->signed_units)};
-            live.authority = BookTransaction{};
-        } else if (const auto* sized = as_host_sized(request.intent)) {
-            live.remaining = RemainingDeferred{};
-            live.authority = sized->kind == HostSizedKind::Open
-                ? Authority{BookTransaction{}}
-                : Authority{UnboundBookClose{}};
-        } else if (as_sized(request.intent)) {
-            live.remaining = live.sizing_units ? Remaining{RemainingUnits{*live.sizing_units}}
-                                               : Remaining{RemainingDeferred{}};
-            live.authority = BookTransaction{};
-        } else if (const auto* reduce = as_reduce(request.intent)) {
-            live.remaining = fraction_size(*reduce)
-                ? Remaining{RemainingDeferred{}}
-                : Remaining{RemainingUnits{explicit_size(*reduce)->units}};
-            live.authority = UnboundBookClose{};
-        } else {
-            live.remaining = RemainingFlattenAll{};
-            live.authority = UnboundBookClose{};
-        }
-    } else if (const auto* wait = std::get_if<WaitForApplied>(&request.owner)) {
-        live.authority = Wait{wait->parent};
-        if (const auto* reduce = as_reduce(request.intent)) {
-            if (is_owner_opened(*reduce)) live.remaining = RemainingUnbound{};
-            else if (fraction_size(*reduce)) live.remaining = RemainingDeferred{};
-            else live.remaining = RemainingUnits{explicit_size(*reduce)->units};
-        } else if (as_host_sized(request.intent)) {
-            // Validated as a Book-scoped close: deferred to the host's terms
-            // exactly like an Independent HostSized close.
-            live.remaining = RemainingDeferred{};
-        } else {
-            live.remaining = RemainingFlattenAll{};
-        }
-    } else if (const auto* cohort = std::get_if<BindCohort>(&request.owner)) {
-        live.authority = CohortClose{cohort->cohort};
-        live.remaining = NoTarget{};
-    } else {
-        if (const auto* bind = std::get_if<BindOpening>(&request.owner)) {
-            const auto& nonflat = std::get<PositionNonflat>(context.opening->current_position);
-            live.authority = OpeningClose{bind->opening, bind->cycle, nonflat.side,
-                                          EnrollmentFromCommand{accepted}};
-        } else {
-            const auto& group = std::get<BindOpenings>(request.owner);
-            OpeningObservation first;
-            if (context.external_openings) {
-                if (context.external_openings->observation_at(0, first) != ReadStatus::ok)
-                    throw detail::ScratchIoError(EIO, "native opening observation");
-            } else {
-                first = context.openings.front();
-            }
-            const auto& nonflat = std::get<PositionNonflat>(first.current_position);
-            live.authority = OpeningsClose{group.openings, group.cycle, nonflat.side,
-                                           EnrollmentFromCommand{accepted}, group.external_openings};
-        }
-        if (const auto* sized = as_host_sized(request.intent)) {
-            live.remaining = sized->kind == HostSizedKind::Close
-                ? Remaining{RemainingDeferred{}}
-                : Remaining{RemainingUnbound{}};
-        } else if (const auto* reduce = as_reduce(request.intent)) {
-            live.remaining = fraction_size(*reduce)
-                ? Remaining{RemainingDeferred{}}
-                : Remaining{RemainingUnits{explicit_size(*reduce)->units}};
-        } else {
-            live.remaining = RemainingFlattenAll{};
-        }
-    }
-    return live;
-}
-
-namespace {
-bool permits_driver(const Trigger& trigger, const TriggerState& state,
-                    DriverEligibilityClass driver_class, bool existing_matching_bit,
-                    RequestOrigin) noexcept {
-    const bool market = std::holds_alternative<Market>(trigger);
-    switch (driver_class) {
-        case DriverEligibilityClass::CarriedOpen:
-            if (market) return existing_matching_bit;
-            return std::holds_alternative<Limit>(trigger);
-        case DriverEligibilityClass::ObservedPrint:
-        case DriverEligibilityClass::TickAfterCalculation:
-        case DriverEligibilityClass::ConfirmedOpen:
-        case DriverEligibilityClass::ConfirmedExcursion:
-            return !market || existing_matching_bit;
-        case DriverEligibilityClass::ConfirmedAfterCalculationClose:
-            // A closing fill can start a trail on the new lot. Record that
-            // arm now; the tracking stop still needs a later price crossing.
-            return (market && existing_matching_bit)
-                || (std::holds_alternative<Trail>(trigger)
-                    && std::holds_alternative<TrailWaitArm>(state));
-        case DriverEligibilityClass::CurrentExecution:
-            // Only the consumer's guarded target command supplies this bit.
-            if (std::holds_alternative<StopLimit>(trigger)
-                && std::holds_alternative<StopLimitPending>(state))
-                return existing_matching_bit;
-            return std::holds_alternative<Market>(trigger)
-                && std::holds_alternative<MarketReady>(state) && existing_matching_bit;
-    }
-    return false;
-}
-
-bool permits_driver(const LiveRequest& live, DriverEligibilityClass driver_class,
-                    bool existing_matching_bit) noexcept {
-    return permits_driver(live.request().trigger, live.trigger_state, driver_class,
-                          existing_matching_bit, live.definition->origin);
-}
-} // namespace
-
-bool WorkingRequestCore::trigger_permits_driver(const Trigger& trigger,
-                                                const TriggerState& state,
-                                                DriverEligibilityClass driver_class,
-                                                bool existing_matching_bit) const noexcept {
-    return permits_driver(trigger, state, driver_class, existing_matching_bit, RequestOrigin::Host);
-}
-
-bool WorkingRequestCore::working_is_buy(const LiveRequest& live,
-                                        std::optional<Side> cohort_side) const noexcept {
-    return working_is_buy_on(live.request().intent, live.authority, cohort_side).value_or(false);
-}
-
-EligibilityFacts WorkingRequestCore::eligibility_facts(
-        const LiveRequest& live, const EvaluationContext& context) const noexcept {
-    return eligibility_facts(live, context, false);
-}
-
-EligibilityFacts WorkingRequestCore::eligibility_facts(
-        const LiveRequest& live, const EvaluationContext& context,
-        bool open_activation_grant) const noexcept {
-    EligibilityFacts facts;
-    facts.trigger = &live.request().trigger;
-    facts.trigger_state = &live.trigger_state;
-    facts.remaining = &live.remaining;
-    facts.allowance = &live.allowance;
-    facts.authority = &live.authority;
-    facts.waiting = std::holds_alternative<Wait>(live.authority);
-    facts.needs_close_bind = std::holds_alternative<UnboundBookClose>(live.authority);
-    facts.birth_ok = cursor_birth_eligible(live, context.cursor, open_activation_grant,
-                                           context.pre_open_birth_eligible);
-    if (facts.waiting) {
-        facts.driver_ok = false;
-        facts.ready_to_match = false;
-        facts.is_buy = working_is_buy(live);
-        return facts;
-    }
-    facts.driver_ok = permits_driver(live, context.driver_class, context.existing_matching_bit);
-    if (context.driver_class == DriverEligibilityClass::CurrentExecution
-        || context.cursor.point.provenance == NativePriceProvenance::CurrentExecution) {
-        facts.driver_ok = facts.driver_ok && current_shape(live)
-            && driver_class_matches_cursor(context.driver_class, context.cursor);
-    }
-    facts.is_buy = working_is_buy(live, context.cohort_side);
-    if (const auto* close = std::get_if<BookClose>(&live.authority)) {
-        facts.position_side = close->side;
-    } else if (const auto* close = std::get_if<OpeningClose>(&live.authority)) {
-        facts.position_side = close->side;
-    } else if (const auto* close = std::get_if<OpeningsClose>(&live.authority)) {
-        facts.position_side = close->side;
-    } else if (std::holds_alternative<CohortClose>(live.authority) && context.cohort_side) {
-        facts.position_side = *context.cohort_side;
-    }
-    facts.ready_to_match = facts.birth_ok && facts.driver_ok && !facts.waiting;
-    return facts;
-}
-
-bool WorkingRequestCore::evaluation_eligible(const LiveRequest& live,
-                                             const EvaluationContext& context) const noexcept {
-    return evaluation_eligible(live, context, false);
-}
-
-bool WorkingRequestCore::evaluation_eligible(const LiveRequest& live,
-                                             const EvaluationContext& context,
-                                             bool open_activation_grant) const noexcept {
-    const EligibilityFacts facts = eligibility_facts(live, context, open_activation_grant);
-    return facts.ready_to_match;
-}
-
-std::vector<RequestHandle> WorkingRequestCore::waiting_children(const RequestHandle& parent) const {
-    std::vector<RequestHandle> handles;
-    waiting_children(parent, handles);
-    return handles;
-}
-
-void WorkingRequestCore::waiting_children(const RequestHandle& parent,
-                                          std::vector<RequestHandle>& handles) const {
-    handles.clear();
-    visit_waiting_children(parent, &handles, [](void* context, const RequestHandle& handle) {
-        static_cast<std::vector<RequestHandle>*>(context)->push_back(handle);
-    });
-}
-
-void WorkingRequestCore::visit_waiting_children(
-        const RequestHandle& parent, void* context, HandleVisitor visitor) const {
-    if (!visitor) throw std::invalid_argument("null native handle visitor");
-    // The book is in queue order (live()), so the children come out oldest
-    // first by priority -- incarnation order, until a re-price keeps a handle.
-    // A spilled row is read back for its visit (visit_book).
-    visit_book([&](const LiveRequest& live) {
-        if (const auto* wait = std::get_if<Wait>(&live.authority)) {
-            if (wait->parent == parent) visitor(context, live.handle());
-        }
-        return true;
-    });
-}
-
-bool WorkingRequestCore::has_waiting_children(const RequestHandle& parent) const {
-    bool found = false;
-    visit_book([&](const LiveRequest& live) {
-        if (const auto* wait = std::get_if<Wait>(&live.authority)) {
-            if (wait->parent == parent) {
-                found = true;
-                return false;
-            }
-        }
-        return true;
-    });
-    return found;
-}
-
-std::vector<RequestHandle> WorkingRequestCore::bound_close_handles() const {
-    std::vector<RequestHandle> handles;
-    bound_close_handles(handles);
-    return handles;
-}
-
-void WorkingRequestCore::bound_close_handles(std::vector<RequestHandle>& handles) const {
-    handles.clear();
-    visit_bound_close_handles(&handles, [](void* context, const RequestHandle& handle) {
-        static_cast<std::vector<RequestHandle>*>(context)->push_back(handle);
-    });
-}
-
-void WorkingRequestCore::visit_bound_close_handles(void* context, HandleVisitor visitor) const {
-    if (!visitor) throw std::invalid_argument("null native handle visitor");
-    // In queue order, as the book holds them (waiting_children).
-    visit_book([&](const LiveRequest& live) {
-        if (std::holds_alternative<BookClose>(live.authority)
-            || std::holds_alternative<OpeningClose>(live.authority)
-            || std::holds_alternative<OpeningsClose>(live.authority)) {
-            visitor(context, live.handle());
-        }
-        return true;
-    });
-}
-
-std::vector<RequestHandle> WorkingRequestCore::group_recipients(const EventId& applied) const {
-    std::vector<RequestHandle> handles;
-    group_recipients(applied, handles);
-    return handles;
-}
-
-void WorkingRequestCore::group_recipients(const EventId& applied,
-                                          std::vector<RequestHandle>& handles) const {
-    handles.clear();
-    visit_group_recipients(applied, &handles, [](void* context, const RequestHandle& handle) {
-        static_cast<std::vector<RequestHandle>*>(context)->push_back(handle);
-    });
-}
-
-void WorkingRequestCore::visit_group_recipients(
-        const EventId& applied, void* context, HandleVisitor visitor) const {
-    if (!visitor) throw std::invalid_argument("null native handle visitor");
-    // What the walk compares is copied first: a paged or codec event lives in
-    // a small cache that a visitor reading the journal lets go.
-    Member member;
-    RequestHandle source;
-    uint64_t source_ordinal = 0;
-    {
-        const CommandEvent* event = event_at(applied);
-        const auto payload = event ? group_cause(*event) : std::nullopt;
-        if (!payload || !payload->definition) return;
-        const auto* found = payload->definition->request.group_member();
-        if (!found) return;
-        if (found->effect == GroupEffect::Cancel && payload->fill && !payload->fill->terminal) return;
-        if (found->effect == GroupEffect::Reduce && !(payload->fill->filled_working > 0.0)) return;
-        member = *found;
-        source = payload->handle();
-        source_ordinal = payload->ordinal;
-    }
-    visit_book([&](const LiveRequest& live) {
-        if (!group_recipient(member, live)) return true;
-        if (live.handle() == source) return true;
-        if (live.birth().acceptance_ordinal >= source_ordinal) return true;
-        // In queue order, as the book holds them (waiting_children).
-        visitor(context, live.handle());
-        return true;
-    });
+// A close trades against the position that it is bound to. Before that, and on a roster,
+// only the order machine can tell its side.
+std::optional<Side> WorkingRequestCore::known_side(const LiveRequest& live) noexcept {
+    if (const auto side = declared_side(live.request().intent)) return side;
+    const auto against = [](Side held) { return held == Side::Short ? Side::Long : Side::Short; };
+    if (const auto* close = std::get_if<BookClose>(&live.authority)) return against(close->side);
+    if (const auto* close = std::get_if<OpeningClose>(&live.authority)) return against(close->side);
+    if (const auto* close = std::get_if<OpeningsClose>(&live.authority)) return against(close->side);
+    return std::nullopt;
 }
 
 static void require_command_surface(CommandSurface surface) {
-    if (surface != CommandSurface::General && surface != CommandSurface::MarketOnly) {
-        throw std::invalid_argument("invalid native command surface");
-    }
+    if (surface != CommandSurface::General && surface != CommandSurface::MarketOnly)
+        refuse_argument("invalid native command surface");
 }
 
 static void require_request_origin(RequestOrigin origin) {
     if (origin != RequestOrigin::Host && origin != RequestOrigin::KernelLiquidation
-        && origin != RequestOrigin::KernelRisk) {
-        throw std::invalid_argument("invalid native request origin");
-    }
+        && origin != RequestOrigin::KernelRisk)
+        refuse_argument("invalid native request origin");
 }
 
-PreparedSubmit WorkingRequestCore::prepare_submit(const Request& request,
-                                                  const CommandContext& context,
-                                                  uint64_t& next_order_incarnation,
-                                                  uint64_t& next_timeline_ordinal,
-                                                  RequestOrigin origin) {
-    return prepare_submit_at(request, context, next_order_incarnation, next_timeline_ordinal, 0.0, origin);
-}
-
-PreparedSubmit WorkingRequestCore::prepare_submit_at(
-        const Request& request, const CommandContext& context,
-        uint64_t& next_order_incarnation, uint64_t& next_timeline_ordinal,
-        double tolerance, RequestOrigin origin) {
-    require_identity(identity_);
-    require_distinct_counters(next_order_incarnation, next_timeline_ordinal);
-    require_command_surface(context.surface);
-    require_request_origin(origin);
-    Request staged = request;
-    MutationPlan plan = begin_plan();
-    auto reason = validate_request(staged, context, nullptr, tolerance);
-    if (!reason) reason = resolve_tick_spellings(staged, context);
-    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-    auto impl = std::make_unique<PreparedSubmit::Impl>();
-    if (reason) {
-        impl->result = SubmitResult{SubmitStatus::Rejected, ordinal, std::nullopt, reason};
-        snapshot_refused_openings(staged, request);
-        RejectedEvent rejected;
-        rejected.ordinal = ordinal;
-        rejected.request = std::move(staged);
-        rejected.reason = *reason;
-        rejected.surface = context.surface;
-        rejected.decision_bar_index = context.decision_bar_index;
-        rejected.decision_time_ms =
-                context.decision_event_time_ms.value_or(context.decision_time_ms);
-        plan.events.emplace_back(std::move(rejected));
-        seal_plan(plan);
-        impl->plan = std::move(plan);
-        impl->result.event_ordinal = ordinal;
-        return PreparedSubmit(std::move(impl));
-    }
-    canonicalize_owner(staged, identity_, scratch_directory());
-    const uint64_t incarnation = usable_incarnation(next_order_incarnation);
-    RequestHandle handle{identity_, incarnation};
-    Birth birth{ordinal, context.decision_time_ms};
-    auto definition = std::make_shared<RequestDefinition>(
-            RequestDefinition{handle, std::move(staged), birth, std::nullopt, origin});
-    LiveRequest live = make_live(definition, context, EventId{identity_, ordinal});
-    AcceptedEvent accepted;
-    accepted.ordinal = ordinal;
-    accepted.definition = definition;
-    accepted.surface = context.surface;
-    plan.events.emplace_back(std::move(accepted));
-    plan.live_change = kLivePush;
-    plan.live_row = std::move(live);
-    plan.consume_incarnation = true;
-    plan.incarnation_used = incarnation;
-    seal_plan(plan);
-    impl->plan = std::move(plan);
-    impl->result = SubmitResult{SubmitStatus::Accepted, ordinal, handle, std::nullopt};
-    return PreparedSubmit(std::move(impl));
-}
-
-PreparedReplace WorkingRequestCore::prepare_replace(const RequestHandle& target,
-                                                    const Request& request,
-                                                    const CommandContext& context,
-                                                    uint64_t& next_order_incarnation,
-                                                    uint64_t& next_timeline_ordinal,
-                                                    ReplaceOptions options) {
-    return prepare_replace_at(target, request, context, next_order_incarnation,
-                              next_timeline_ordinal, 0.0, options);
-}
-
-PreparedReplace WorkingRequestCore::prepare_replace_at(
-        const RequestHandle& target, const Request& request, const CommandContext& context,
-        uint64_t& next_order_incarnation, uint64_t& next_timeline_ordinal,
-        double tolerance, ReplaceOptions options) {
-    require_identity(identity_);
-    require_distinct_counters(next_order_incarnation, next_timeline_ordinal);
-    require_command_surface(context.surface);
-    RequestHandle staged_target = target;
-    Request staged = request;
-    std::size_t live_index = 0;
-    const TargetKind kind = working_target(staged_target, &live_index);
-    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-    MutationPlan plan = begin_plan();
-    auto impl = std::make_unique<PreparedReplace::Impl>();
-    if (kind != TargetKind::Live) {
-        const ReplaceStatus status = kind == TargetKind::InvalidHandle
-                ? ReplaceStatus::InvalidHandle
-                : ReplaceStatus::NotWorking;
-        impl->result = ReplaceResult{status, ordinal, std::nullopt, std::nullopt};
-        snapshot_refused_openings(staged, request);
-        if (kind == TargetKind::InvalidHandle) {
-            plan.events.emplace_back(InvalidHandleEvent{ordinal, std::move(staged_target),
-                                                        std::move(staged), context.surface});
-        } else {
-            plan.events.emplace_back(NotWorkingEvent{ordinal, std::move(staged_target),
-                                                     std::move(staged), context.surface});
-        }
-        seal_plan(plan);
-        impl->plan = std::move(plan);
-        return PreparedReplace(std::move(impl));
-    }
-    auto reason = validate_request(staged, context, live_[live_index].definition.get(), tolerance);
-    if (!reason) reason = resolve_tick_spellings(staged, context);
-    // A retained trigger state only describes the trigger alternative it came
-    // from, and a retained trail best must still produce a representable
-    // level for the successor's offset on either side.
-    if (!reason && options.retain_trigger_state) {
-        const LiveRequest& predecessor = live_[live_index];
-        if (predecessor.request().trigger.index() != staged.trigger.index()) {
-            reason = RequestRejectReason::InvalidTrigger;
-        } else {
-            std::optional<double> best;
-            if (const auto* track = std::get_if<TrailTrack>(&predecessor.trigger_state)) {
-                best = track->best;
-            } else if (const auto* active = std::get_if<TrailActive>(&predecessor.trigger_state)) {
-                best = active->best_at_trigger;
-            }
-            const auto* trail = std::get_if<Trail>(&staged.trigger);
-            // Check both sides on the same grid that will place the replacement.
-            if (best && (!trail || !trail_level_ok(*best, trail->offset, true, nullptr, instance_->prices)
-                         || !trail_level_ok(*best, trail->offset, false, nullptr, instance_->prices))) {
-                reason = RequestRejectReason::InvalidTrigger;
-            }
-        }
-    }
-    if (reason) {
-        impl->result = ReplaceResult{ReplaceStatus::ReplaceRejected, ordinal, std::nullopt, reason};
-        snapshot_refused_openings(staged, request);
-        ReplaceRejectedEvent rejected;
-        rejected.ordinal = ordinal;
-        rejected.live_definition = live_[live_index].definition;
-        rejected.attempted = std::move(staged);
-        rejected.reason = *reason;
-        rejected.surface = context.surface;
-        rejected.decision_bar_index = context.decision_bar_index;
-        rejected.decision_time_ms =
-                context.decision_event_time_ms.value_or(context.decision_time_ms);
-        plan.events.emplace_back(std::move(rejected));
-        seal_plan(plan);
-        impl->plan = std::move(plan);
-        return PreparedReplace(std::move(impl));
-    }
-    canonicalize_owner(staged, identity_, scratch_directory());
-    const TriggerState retained = live_[live_index].trigger_state;
-    const uint64_t incarnation = usable_incarnation(next_order_incarnation);
-    // A replace that keeps the handle or carries a binding
-    // takes its own path; a plain one is the path below, unchanged -- as is
-    // a keep_binding replace of a request that cannot carry one.
-    if (options.keep_handle || (options.keep_binding && starts_unbound_close(staged))) {
-        return prepare_replace_kept(live_index, staged_target, std::move(staged), ordinal,
-                                    incarnation, context, options, std::move(plan));
-    }
-    RequestHandle successor{identity_, incarnation};
-    Birth birth{ordinal, context.decision_time_ms};
-    auto definition = std::make_shared<RequestDefinition>(
-            RequestDefinition{successor, std::move(staged), birth, staged_target});
-    // The successor inherits its predecessor's chain root, so a cohort names
-    // the whole chain by its first handle without walking back through it.
-    {
-        const RequestDefinition& predecessor = *live_[live_index].definition;
-        definition->root = predecessor.root ? *predecessor.root : predecessor.handle;
-    }
-    LiveRequest live = make_live(definition, context, EventId{identity_, ordinal});
-    if (options.retain_trigger_state) {
-        live.trigger_state = retained;
-        // The retained ride is the predecessor's; the successor has armed
-        // nothing of its own, which is what its TrailArm ordinal says.
-        if (auto* track = std::get_if<TrailTrack>(&live.trigger_state)) track->activation_ordinal = 0;
-        if (auto* active = std::get_if<TrailActive>(&live.trigger_state)) active->activation_ordinal = 0;
-    }
-    ReplacedEvent replaced;
-    replaced.ordinal = ordinal;
-    replaced.predecessor_definition = live_[live_index].definition;
-    replaced.successor_definition = definition;
-    replaced.surface = context.surface;
-    plan.events.emplace_back(std::move(replaced));
-    plan.live_change = kLiveErasePush;
-    plan.live_index = live_index;
-    plan.live_row = std::move(live);
-    plan.consume_incarnation = true;
-    plan.incarnation_used = incarnation;
-    seal_plan(plan);
-    impl->plan = std::move(plan);
-    impl->result = ReplaceResult{ReplaceStatus::Replaced, ordinal, successor, std::nullopt};
-    return PreparedReplace(std::move(impl));
-}
-
-// prepare_replace for a replace that keeps the handle or carries a binding
-// (ReplaceOptions::keep_handle / keep_binding), from the point
-// the checks have passed: the successor definition, its live row and the
-// ReplacedEvent. A re-price that keeps the handle keeps the request's
-// lineage and takes the number a successor would have been issued as its
-// priority; a successor is issued the number and roots its chain at its
-// predecessor's root, so a cohort names the whole chain by its first handle.
-// Kept out of line, like apply_replace_kept and kept_successor: a plain
-// replace compiles to the code it had before the options existed.
-[[gnu::noinline]] PreparedReplace WorkingRequestCore::prepare_replace_kept(
-        std::size_t live_index, const RequestHandle& staged_target, Request&& staged,
-        uint64_t ordinal, uint64_t incarnation, const CommandContext& context,
-        ReplaceOptions options, MutationPlan&& plan) {
-    auto impl = std::make_unique<PreparedReplace::Impl>();
-    LiveRequest live = kept_successor(live_index, staged_target, std::move(staged), ordinal,
-                                      incarnation, context, options);
-    const RequestHandle successor = live.handle();
-    ReplacedEvent replaced;
-    replaced.ordinal = ordinal;
-    replaced.predecessor_definition = live_[live_index].definition;
-    replaced.successor_definition = live.definition;
-    replaced.surface = context.surface;
-    plan.events.emplace_back(std::move(replaced));
-    plan.live_change = kLiveErasePush;
-    plan.live_index = live_index;
-    plan.live_row = std::move(live);
-    plan.consume_incarnation = true;
-    plan.incarnation_used = incarnation;
-    seal_plan(plan);
-    impl->plan = std::move(plan);
-    impl->result = ReplaceResult{ReplaceStatus::Replaced, ordinal, successor, std::nullopt};
-    return PreparedReplace(std::move(impl));
-}
-
-// The successor row of a replace that keeps the handle or carries a binding,
-// shared by prepare_replace_kept and apply_replace_kept.
-[[gnu::noinline]] LiveRequest WorkingRequestCore::kept_successor(
-        std::size_t live_index, const RequestHandle& staged_target, Request&& staged,
-        uint64_t ordinal, uint64_t incarnation, const CommandContext& context,
-        ReplaceOptions options) const {
-    const RequestDefinition& predecessor = *live_[live_index].definition;
-    Birth birth{ordinal, context.decision_time_ms};
-    std::shared_ptr<RequestDefinition> definition;
-    if (options.keep_handle) {
-        definition = std::make_shared<RequestDefinition>(RequestDefinition{
-                predecessor.handle, std::move(staged), birth, predecessor.predecessor});
-        definition->root = predecessor.root;
-        definition->priority = incarnation;
-    } else {
-        definition = std::make_shared<RequestDefinition>(RequestDefinition{
-                RequestHandle{identity_, incarnation}, std::move(staged), birth, staged_target});
-        definition->root = predecessor.root ? *predecessor.root : predecessor.handle;
-    }
-    LiveRequest live = make_live(definition, context, EventId{identity_, ordinal});
-    if (options.retain_trigger_state) {
-        live.trigger_state = live_[live_index].trigger_state;
-        // The retained ride is the predecessor's; a successor has armed
-        // nothing of its own, which is what its TrailArm ordinal says. A
-        // re-price that kept the handle is the request that armed.
-        if (!options.keep_handle) {
-            if (auto* track = std::get_if<TrailTrack>(&live.trigger_state)) track->activation_ordinal = 0;
-            if (auto* active = std::get_if<TrailActive>(&live.trigger_state)) active->activation_ordinal = 0;
-        }
-    }
-    if (options.keep_binding) definition->kept_binding = carried_binding(live_[live_index], live);
-    return live;
-}
-
-PreparedCancel WorkingRequestCore::prepare_cancel(const RequestHandle& target,
-                                                  uint64_t& next_timeline_ordinal,
-                                                  CancelReason reason,
-                                                  int64_t decision_time_ms,
-                                                  int decision_bar_index) {
-    require_identity(identity_);
-    RequestHandle staged_target = target;
-    std::size_t live_index = 0;
-    const TargetKind kind = working_target(staged_target, &live_index);
-    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-    MutationPlan plan = begin_plan();
-    auto impl = std::make_unique<PreparedCancel::Impl>();
-    if (kind != TargetKind::Live) {
-        const CancelStatus status = kind == TargetKind::InvalidHandle
-                ? CancelStatus::InvalidHandle
-                : CancelStatus::NotWorking;
-        impl->result = CancelResult{status, ordinal};
-        if (kind == TargetKind::InvalidHandle) {
-            plan.events.emplace_back(
-                    InvalidHandleEvent{ordinal, std::move(staged_target), std::nullopt});
-        } else {
-            plan.events.emplace_back(
-                    NotWorkingEvent{ordinal, std::move(staged_target), std::nullopt});
-        }
-        seal_plan(plan);
-        impl->plan = std::move(plan);
-        return PreparedCancel(std::move(impl));
-    }
-    impl->result = CancelResult{CancelStatus::Cancelled, ordinal};
-    plan.events.emplace_back(make_cancelled(ordinal, live_[live_index], reason,
-                                            EventId{identity_, ordinal},
-                                            decision_time_ms, decision_bar_index));
-    plan.live_change = kLiveErase;
-    plan.live_index = live_index;
-    seal_plan(plan);
-    impl->plan = std::move(plan);
-    return PreparedCancel(std::move(impl));
-}
-
-// The direct forms of the three commands: prepare_submit, prepare_replace and
-// prepare_cancel with their installs, check for check.
 CommandInstalled<SubmitResult> WorkingRequestCore::apply_submit(
         const Request& request, const CommandContext& context,
         uint64_t& next_order_incarnation, uint64_t& next_timeline_ordinal,
         RequestOrigin origin) {
-    return apply_submit_at(request, context, next_order_incarnation, next_timeline_ordinal, 0.0, origin);
-}
-
-CommandInstalled<SubmitResult> WorkingRequestCore::apply_submit_at(
-        const Request& request, const CommandContext& context,
-        uint64_t& next_order_incarnation, uint64_t& next_timeline_ordinal,
-        double tolerance, RequestOrigin origin) {
     require_identity(identity_);
     require_distinct_counters(next_order_incarnation, next_timeline_ordinal);
     require_command_surface(context.surface);
     require_request_origin(origin);
-    Request staged = request;
     begin_direct();
-    auto reason = validate_request(staged, context, nullptr, tolerance);
+    auto definition = journal_->define(next_order_incarnation, request);
+    RequestDefinition& words = *definition;
+    Request& staged = words.request;
+    auto reason = validate_request(staged, context, nullptr);
     if (!reason) reason = resolve_tick_spellings(staged, context);
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-    if (reason) {
-        snapshot_refused_openings(staged, request);
-        RejectedEvent rejected;
-        rejected.ordinal = ordinal;
-        rejected.request = std::move(staged);
-        rejected.reason = *reason;
-        rejected.surface = context.surface;
-        rejected.decision_bar_index = context.decision_bar_index;
-        rejected.decision_time_ms =
-                context.decision_event_time_ms.value_or(context.decision_time_ms);
-        seal_direct(1, false, false);
-        const std::size_t first = history_end();
-        append_direct(std::move(rejected), false);
-        return CommandInstalled<SubmitResult>{
-                SubmitResult{SubmitStatus::Rejected, ordinal, std::nullopt, reason},
-                finish_direct(first)};
-    }
-    canonicalize_owner(staged, identity_, scratch_directory());
+    if (reason) return refuse_submit(staged, request, context, ordinal, *reason);
+    // Only a close of several lots has a list to put in order.
+    const bool several = std::holds_alternative<BindOpenings>(staged.owner);
+    if (several) canonicalize_owner(staged, identity_, scratch_directory());
     const uint64_t incarnation = usable_incarnation(next_order_incarnation);
-    RequestHandle handle{identity_, incarnation};
-    Birth birth{ordinal, context.decision_time_ms};
-    auto definition = std::make_shared<RequestDefinition>(
-            RequestDefinition{handle, std::move(staged), birth, std::nullopt, origin});
-    LiveRequest live = make_live(definition, context, EventId{identity_, ordinal});
-    AcceptedEvent accepted; accepted.ordinal = ordinal;
-    accepted.definition = std::move(definition);
-    accepted.surface = context.surface;
-    std::optional<detail::NativeHistoryOwner::Candidate> history_candidate;
-    if (journal_->managed_history) {
-        const CoreHistoryRecord source(incarnation, 0, 0, accepted.definition->handle,
-                                       accepted.definition->root);
-        history_candidate.emplace(journal_->managed_history->stage(
-            detail::NativeHistoryRecordKind::issued, source));
-    }
+    const EventId accepted{identity_, ordinal};
+    name_first(words, RequestHandle{identity_, incarnation},
+               Birth{ordinal, context.decision_time_ms}, origin);
+    SeveralLots lots(staged, context, accepted);
     seal_direct(1, true, false, incarnation);
-    if (history_candidate) history_candidate->accept();
     const std::size_t first = history_end();
-    append_direct(std::move(accepted), true);
-    live_.push_back(std::move(live));
-    if (book_spill_) book_spill_->pushed(*this);
+    if (journal_->takes_notes(1)) {
+        append_note(kind_of<AcceptedEvent>(), ordinal, incarnation, {}, context.surface);
+    } else {
+        append_made<AcceptedEvent>(ordinal, [&] {
+            return AcceptedEvent{ordinal, definition, context.surface};
+        });
+    }
+    index_committed(words);
+    live_.push_back(incarnation, incarnation, [&] {
+        return first_row(std::move(definition), context, accepted, lots.get());
+    });
     last_incarnation_ = incarnation;
     return CommandInstalled<SubmitResult>{
-            SubmitResult{SubmitStatus::Accepted, ordinal, std::move(handle), std::nullopt},
+            SubmitResult{SubmitStatus::Accepted, ordinal, words.handle, std::nullopt},
             finish_direct(first)};
 }
 
-template <bool Kept>
-CommandInstalled<ReplaceResult> WorkingRequestCore::apply_replace_as(
+// The call leaves everything as it was. Only its refusal goes into the journal.
+[[gnu::cold, gnu::noinline]] CommandInstalled<SubmitResult> WorkingRequestCore::refuse_submit(
+        Request& staged, const Request& request, const CommandContext& context,
+        uint64_t ordinal, RequestRejectReason reason) {
+    snapshot_refused_openings(staged, request);
+    RejectedEvent rejected;
+    rejected.ordinal = ordinal;
+    rejected.request = std::move(staged);
+    rejected.reason = reason;
+    rejected.surface = context.surface;
+    rejected.decision_bar_index = context.decision_bar_index;
+    rejected.decision_time_ms =
+            context.decision_event_time_ms.value_or(context.decision_time_ms);
+    seal_direct(1, false, false);
+    const std::size_t first = history_end();
+    append_direct(std::move(rejected), false);
+    return CommandInstalled<SubmitResult>{
+            SubmitResult{SubmitStatus::Rejected, ordinal, std::nullopt, reason},
+            finish_direct(first)};
+}
+
+CommandInstalled<ReplaceResult> WorkingRequestCore::apply_replace(
         const RequestHandle& target, const Request& request, const CommandContext& context,
         uint64_t& next_order_incarnation, uint64_t& next_timeline_ordinal,
-        double tolerance, ReplaceOptions options) {
+        ReplaceOptions options, const std::optional<TriggerState>& retained) {
     require_identity(identity_);
     require_distinct_counters(next_order_incarnation, next_timeline_ordinal);
     require_command_surface(context.surface);
     RequestHandle staged_target = target;
-    Request staged = request;
     std::size_t live_index = 0;
     const TargetKind kind = working_target(staged_target, &live_index);
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
     begin_direct();
+    auto definition = journal_->define(
+            kind == TargetKind::Live ? first_number(*live_[live_index].definition)
+                                     : next_order_incarnation, request);
+    Request& staged = definition->request;
     if (kind != TargetKind::Live) {
         const ReplaceStatus status = kind == TargetKind::InvalidHandle
                 ? ReplaceStatus::InvalidHandle
@@ -5936,7 +5391,7 @@ CommandInstalled<ReplaceResult> WorkingRequestCore::apply_replace_as(
         return CommandInstalled<ReplaceResult>{
                 ReplaceResult{status, ordinal, std::nullopt, std::nullopt}, finish_direct(first)};
     }
-    auto reason = validate_request(staged, context, live_[live_index].definition.get(), tolerance);
+    auto reason = validate_request(staged, context, live_[live_index].definition.get());
     if (!reason) reason = resolve_tick_spellings(staged, context);
     // A retained trigger state only describes the trigger alternative it came
     // from, and a retained trail best must still produce a representable
@@ -5946,156 +5401,235 @@ CommandInstalled<ReplaceResult> WorkingRequestCore::apply_replace_as(
         if (predecessor.request().trigger.index() != staged.trigger.index()) {
             reason = RequestRejectReason::InvalidTrigger;
         } else {
+            const TriggerState& state = retained ? *retained : predecessor.trigger_state;
             std::optional<double> best;
-            if (const auto* track = std::get_if<TrailTrack>(&predecessor.trigger_state)) {
+            if (const auto* track = std::get_if<TrailTrack>(&state)) {
                 best = track->best;
-            } else if (const auto* active = std::get_if<TrailActive>(&predecessor.trigger_state)) {
+            } else if (const auto* active = std::get_if<TrailActive>(&state)) {
                 best = active->best_at_trigger;
             }
             const auto* trail = std::get_if<Trail>(&staged.trigger);
-            if (best && (!trail || !trail_level_ok(*best, trail->offset, true, nullptr, instance_->prices)
-                         || !trail_level_ok(*best, trail->offset, false, nullptr, instance_->prices))) {
+            if (best && (!trail || !trail_level_ok(*best, trail->offset, true, nullptr)
+                         || !trail_level_ok(*best, trail->offset, false, nullptr))) {
                 reason = RequestRejectReason::InvalidTrigger;
             }
         }
     }
     if (reason) {
         snapshot_refused_openings(staged, request);
-        ReplaceRejectedEvent rejected;
-        rejected.ordinal = ordinal;
-        rejected.live_definition = live_[live_index].definition;
-        rejected.attempted = std::move(staged);
-        rejected.reason = *reason;
-        rejected.surface = context.surface;
-        rejected.decision_bar_index = context.decision_bar_index;
-        rejected.decision_time_ms =
-                context.decision_event_time_ms.value_or(context.decision_time_ms);
-        seal_direct(1, false, false);
-        const std::size_t first = history_end();
-        append_direct(std::move(rejected), false);
-        return CommandInstalled<ReplaceResult>{
-                ReplaceResult{ReplaceStatus::ReplaceRejected, ordinal, std::nullopt, reason},
-                finish_direct(first)};
+        return refuse_replace(live_index, std::move(staged), context, ordinal, *reason);
     }
     canonicalize_owner(staged, identity_, scratch_directory());
+    const EventId accepted{identity_, ordinal};
+    SeveralLots lots(staged, context, accepted);
+    const EventRange events = succeed(live_[live_index], live_index, std::move(definition),
+                                      context.surface, context.decision_time_ms, ordinal,
+                                      next_order_incarnation, options, [&](LiveRequest& live) {
+        const TriggerState ridden = retained ? *retained : live.trigger_state;
+        begin_live(live, context, accepted, lots.get());
+        if (options.retain_trigger_state) retain_ride(live, ridden, options.keep_handle);
+    });
+    return CommandInstalled<ReplaceResult>{
+            ReplaceResult{ReplaceStatus::Replaced, ordinal, live_.back().handle(), std::nullopt}, events};
+}
+
+// The order works on as it is. Only the refusal goes into the journal.
+[[gnu::cold, gnu::noinline]] CommandInstalled<ReplaceResult> WorkingRequestCore::refuse_replace(
+        std::size_t live_index, Request&& attempted, const CommandContext& context,
+        uint64_t ordinal, RequestRejectReason reason) {
+    ReplaceRejectedEvent rejected;
+    rejected.ordinal = ordinal;
+    rejected.live_definition = live_[live_index].definition;
+    rejected.attempted = std::move(attempted);
+    rejected.reason = reason;
+    rejected.surface = context.surface;
+    rejected.decision_bar_index = context.decision_bar_index;
+    rejected.decision_time_ms =
+            context.decision_event_time_ms.value_or(context.decision_time_ms);
+    seal_direct(1, false, false);
+    const std::size_t first = history_end();
+    append_direct(std::move(rejected), false);
+    return CommandInstalled<ReplaceResult>{
+            ReplaceResult{ReplaceStatus::ReplaceRejected, ordinal, std::nullopt, reason},
+            finish_direct(first)};
+}
+
+// An order for itself: a close of everything or of so many units, or a trade in units of its
+// own. No other order and no lot has a say in whether it's a good one.
+static bool stands_alone(const Request& request) noexcept {
+    return (as_flatten(request.intent) || native_matching::named_units(request.intent))
+        && std::holds_alternative<Independent>(request.owner)
+        && std::holds_alternative<Absolute>(request.anchor);
+}
+
+// Do two such orders differ in nothing the queue knows but the price? Labels and the
+// numbers for the report are the journal's alone.
+static bool differ_in_price(const Request& a, const Request& b) noexcept {
+    if (a.trigger.index() != b.trigger.index() || a.intent.index() != b.intent.index()
+        || a.group.index() != b.group.index() || a.batch != b.batch
+        || a.fill_priority.open != b.fill_priority.open
+        || a.fill_priority.path != b.fill_priority.path) return false;
+    const auto* limit = std::get_if<Limit>(&a.trigger);
+    const auto* other = std::get_if<Limit>(&b.trigger);
+    if (limit && (limit->fill_through != other->fill_through
+                  || limit->ignore_penetration != other->ignore_penetration)) return false;
+    const auto* member = a.group_member();
+    const auto* peer = b.group_member();
+    return !member || (member->group == peer->group && member->cohort == peer->cohort
+                       && member->effect == peer->effect);
+}
+
+LiveRequest* WorkingRequestCore::same_but_price(
+        const RequestHandle& target, const Request& request, const ReplaceOptions& options,
+        std::size_t& live_index) {
+    const double* price = own_price(request.trigger);
+    if (!price || !std::isfinite(*price) || !stands_alone(request)
+        || options.retain_trigger_state) return nullptr;
+    assert(!due(target));
+    if (classify(target, &live_index) != TargetKind::Live) return nullptr;
+    LiveRequest& order = live_[live_index];
+    const Request& before = order.request();
+    return stands_alone(before) && differ_in_price(request, before) ? &order : nullptr;
+}
+
+uint64_t WorkingRequestCore::apply_reprice(
+        LiveRequest& order, std::size_t live_index, const Request& request,
+        int64_t decision_time_ms, double asked_units, uint64_t& next_order_incarnation,
+        uint64_t& next_timeline_ordinal, const ReplaceOptions& options) {
+    require_distinct_counters(next_order_incarnation, next_timeline_ordinal);
+    const RequestDefinition& before = *order.definition;
+    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
+    begin_direct();
+    // Mostly the order keeps its definition, and the call is written over it. One that somebody
+    // needs as it is stays until its successor stands, which has the units as they were counted.
+    const Request* const over = journal_->writes_over(before, request, options) ? &request : nullptr;
+    NewDefinition definition;
+    if (!over) {
+        definition = journal_->define_again(before, next_order_incarnation, request);
+        if (const double* units = native_matching::named_units(before.request.intent))
+            *native_matching::named_units(definition->request.intent) = *units;
+    }
+    succeed(order, live_index, std::move(definition), CommandSurface::General, decision_time_ms,
+            ordinal, next_order_incarnation, options, [&](LiveRequest& live) {
+        // At another price it is the same kind of order, so its traits stand. Only an order for
+        // money or for a share of the position has measurements. The lots it had met are gone.
+        assert(live.traits == native_matching::order_traits(*live.definition));
+        assert(!live.sizing_scope && !live.sizing_units && !live.sizing_price);
+        make_at(live.authority, [&] { return authority_on_book(live.request().intent); });
+        begin_row(live, asked_units);
+    }, over);
+    return ordinal;
+}
+
+// It stands in its callers, so nothing is handed over and taken back on the way.
+template <class Begin>
+[[gnu::always_inline]] inline EventRange WorkingRequestCore::succeed(
+        LiveRequest& live, std::size_t live_index, NewDefinition&& definition,
+        CommandSurface surface, int64_t decision_time_ms, uint64_t ordinal,
+        uint64_t& next_order_incarnation, const ReplaceOptions& options, const Begin& begin,
+        const Request* over) {
+    assert(&live == &live_[live_index] && definition.use_count() == (over ? 0 : 1));
     const uint64_t incarnation = usable_incarnation(next_order_incarnation);
-    if constexpr (Kept) {
-        // A replace that keeps the handle or carries a binding uses
-        // the successor row kept_successor makes, and a re-price that
-        // keeps the handle takes a number no handle is issued under.
-        LiveRequest live = kept_successor(live_index, staged_target, std::move(staged), ordinal,
-                                          incarnation, context, options);
-        RequestHandle successor = live.handle();
-        ReplacedEvent replaced;
-        replaced.ordinal = ordinal;
-        replaced.predecessor_definition = live_[live_index].definition;
-        replaced.successor_definition = live.definition;
-        replaced.surface = context.surface;
-        if (options.keep_handle) reserve_n(repriced_, 1);
-        std::optional<detail::NativeHistoryOwner::Candidate> history_candidate;
-        if (!options.keep_handle && journal_->managed_history) {
-            const CoreHistoryRecord source(incarnation, 0, 0,
-                replaced.successor_definition->handle, replaced.successor_definition->root);
-            history_candidate.emplace(journal_->managed_history->stage(
-                detail::NativeHistoryRecordKind::issued, source));
-        }
-        seal_direct(1, false, false, options.keep_handle ? 0 : incarnation);
-        if (history_candidate) history_candidate->accept();
-        const std::size_t first = history_end();
-        append_direct(std::move(replaced), !options.keep_handle);
-        // commit's erase-push: a fresh priority moves the successor to the back.
-        note_chain_loss(live_[live_index]);
-        if (book_spill_) book_spill_->replacing(live_index, live.priority());
-        for (std::size_t index = live_index; index + 1 < live_.size(); ++index) {
-            live_[index] = std::move(live_[index + 1]);
-        }
-        live_.back() = std::move(live);
-        last_incarnation_ = incarnation;
-        if (options.keep_handle) note_repriced(successor.incarnation, incarnation);
-        return CommandInstalled<ReplaceResult>{
-                ReplaceResult{ReplaceStatus::Replaced, ordinal, std::move(successor), std::nullopt},
-                finish_direct(first)};
+    const uint64_t replaced = live.handle().incarnation;
+    const Birth birth{ordinal, decision_time_ms};
+    if (!over) {
+        name_successor(*definition, live, RequestHandle{identity_, incarnation}, birth, options);
+        if (journal_->noted && !journal_->takes_notes(1)) make_events(); // that can fail
+    }
+    seal_direct(1, false, false, options.keep_handle ? 0 : incarnation);
+    const std::size_t first = history_end();
+    if (over) {
+        // Nobody else has this definition, and no definition of a run is a constant.
+        journal_->write_over(const_cast<RequestDefinition&>(*live.definition), *over, incarnation, birth);
+        append_note(kind_of<ReplacedEvent>(), ordinal, incarnation, {}, surface);
     } else {
-        RequestHandle successor{identity_, incarnation};
-        Birth birth{ordinal, context.decision_time_ms};
-        auto definition = std::make_shared<RequestDefinition>(
-                RequestDefinition{successor, std::move(staged), birth, staged_target});
-        // The successor inherits its predecessor's chain root, so a cohort names
-        // the whole chain by its first handle without walking back through it.
-        {
-            const RequestDefinition& predecessor = *live_[live_index].definition;
-            definition->root = predecessor.root ? *predecessor.root : predecessor.handle;
-        }
-        LiveRequest live = make_live(definition, context, EventId{identity_, ordinal});
-        if (options.retain_trigger_state) {
-            live.trigger_state = live_[live_index].trigger_state;
-            // The retained ride is the predecessor's; the successor has armed
-            // nothing of its own, which is what its TrailArm ordinal says.
-            if (auto* track = std::get_if<TrailTrack>(&live.trigger_state)) track->activation_ordinal = 0;
-            if (auto* active = std::get_if<TrailActive>(&live.trigger_state)) active->activation_ordinal = 0;
-        }
-        ReplacedEvent replaced;
-        replaced.ordinal = ordinal;
-        replaced.predecessor_definition = live_[live_index].definition;
-        replaced.successor_definition = std::move(definition);
-        replaced.surface = context.surface;
-        std::optional<detail::NativeHistoryOwner::Candidate> history_candidate;
-        if (journal_->managed_history) {
-            const CoreHistoryRecord source(incarnation, 0, 0,
-                replaced.successor_definition->handle, replaced.successor_definition->root);
-            history_candidate.emplace(journal_->managed_history->stage(
-                detail::NativeHistoryRecordKind::issued, source));
-        }
-        seal_direct(1, false, false, incarnation);
-        if (history_candidate) history_candidate->accept();
-        const std::size_t first = history_end();
-        append_direct(std::move(replaced), true);
-        // commit's erase-push: later rows move down; the successor takes the
-        // back with a fresh priority, keeping the book sorted. Metadata makes
-        // the same move as commit's rotation, without changing row values.
-        note_chain_loss(live_[live_index]);
-        if (book_spill_) book_spill_->replacing(live_index, live.priority());
-        for (std::size_t index = live_index; index + 1 < live_.size(); ++index) {
-            live_[index] = std::move(live_[index + 1]);
-        }
-        live_.back() = std::move(live);
-        last_incarnation_ = incarnation;
+        append_replaced(live, definition, ordinal, surface);
+        live.definition = std::move(definition);
+    }
+    if (!options.keep_handle) index_committed(*live.definition);
+    // The successor is written over its predecessor, and a number later than any
+    // other moves it to the back of the queue.
+    note_chain_loss(live);
+    begin(live);
+    live_.to_back(live_index, replaced);
+    last_incarnation_ = incarnation;
+    return finish_direct(first);
+}
+
+// What an order has seen of its old price counts no more.
+[[gnu::always_inline]] static inline void begin_price(LiveRequest& live) noexcept {
+    make_at(live.trigger_state, [&] { return trigger_state_from(live.request().trigger); });
+}
+
+uint64_t WorkingRequestCore::move_price(
+        TargetKind kind, std::size_t live_index, double price, int64_t decision_time_ms,
+        uint64_t& next_order_incarnation, uint64_t& next_timeline_ordinal) {
+    if (kind != TargetKind::Live || !std::isfinite(price)) return 0;
+    LiveRequest& order = live_[live_index];
+    auto& words = const_cast<RequestDefinition&>(*order.definition); // no definition of a run is a constant
+    if (!own_price(words.request.trigger) || !std::holds_alternative<Absolute>(words.request.anchor)
+        || !journal_->prices_over(words, starts_unbound_close(words.request) ? carried_binding(order)
+                                                                             : std::nullopt)) return 0;
+    require_distinct_counters(next_order_incarnation, next_timeline_ordinal);
+    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
+    const uint64_t number = usable_incarnation(next_order_incarnation);
+    const uint64_t handle = words.handle.incarnation;
+    begin_direct();
+    seal_direct(1, false, false);
+    journal_->write_price(words, price, number, Birth{ordinal, decision_time_ms});
+    append_note(kind_of<ReplacedEvent>(), ordinal, handle, {}, CommandSurface::General);
+    note_chain_loss(order);
+    begin_price(order);
+    live_.to_back(live_index, handle);
+    last_incarnation_ = number;
+    finish_direct(0);
+    return ordinal;
+}
+
+CommandInstalled<ReplaceResult> WorkingRequestCore::apply_price(
+        TargetKind kind, std::size_t live_index, const RequestHandle& target, double price,
+        const CommandContext& context, uint64_t& next_order_incarnation,
+        uint64_t& next_timeline_ordinal) {
+    require_identity(identity_);
+    require_distinct_counters(next_order_incarnation, next_timeline_ordinal);
+    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
+    begin_direct();
+    if (kind != TargetKind::Live) {
+        const ReplaceStatus status = kind == TargetKind::InvalidHandle
+                ? ReplaceStatus::InvalidHandle
+                : ReplaceStatus::NotWorking;
         return CommandInstalled<ReplaceResult>{
-                ReplaceResult{ReplaceStatus::Replaced, ordinal, std::move(successor), std::nullopt},
-                finish_direct(first)};
+                ReplaceResult{status, ordinal, std::nullopt, std::nullopt},
+                refuse_target(kind, RequestHandle(target), ordinal)};
     }
+    const RequestDefinition& before = *live_[live_index].definition;
+    auto definition = journal_->define(first_number(before), before.request);
+    double* const own = own_price(definition->request.trigger);
+    if (own) *own = price;
+    // A level that hangs on another order's fill has no price before that fill.
+    if (!own || !std::isfinite(price) || !std::holds_alternative<Absolute>(before.request.anchor))
+        return refuse_replace(live_index, std::move(definition->request), context, ordinal,
+                              RequestRejectReason::InvalidTrigger);
+    ReplaceOptions options;
+    options.keep_handle = options.keep_binding = true;
+    const EventRange events = succeed(live_[live_index], live_index, std::move(definition),
+                                      context.surface, context.decision_time_ms, ordinal,
+                                      next_order_incarnation, options,
+                                      [](LiveRequest& live) { begin_price(live); });
+    return CommandInstalled<ReplaceResult>{
+            ReplaceResult{ReplaceStatus::Replaced, ordinal, live_.back().handle(), std::nullopt}, events};
 }
 
-// A plain replace compiles to apply_replace_as<false>, the code it had before
-// the options existed; a replace that keeps the handle or carries a binding
-// (ReplaceOptions::keep_handle / keep_binding) to
-// apply_replace_as<true>, kept out of line so it perturbs neither.
-CommandInstalled<ReplaceResult> WorkingRequestCore::apply_replace(
-        const RequestHandle& target, const Request& request, const CommandContext& context,
-        uint64_t& next_order_incarnation, uint64_t& next_timeline_ordinal,
-        ReplaceOptions options) {
-    return apply_replace_at(target, request, context, next_order_incarnation,
-                            next_timeline_ordinal, 0.0, options);
-}
-
-CommandInstalled<ReplaceResult> WorkingRequestCore::apply_replace_at(
-        const RequestHandle& target, const Request& request, const CommandContext& context,
-        uint64_t& next_order_incarnation, uint64_t& next_timeline_ordinal,
-        double tolerance, ReplaceOptions options) {
-    if (options.keep_handle || (options.keep_binding && starts_unbound_close(request))) {
-        return apply_replace_kept(target, request, context, next_order_incarnation,
-                                  next_timeline_ordinal, tolerance, options);
+// The event of a call that names no request of its own and has met no working order.
+EventRange WorkingRequestCore::refuse_target(TargetKind kind, RequestHandle&& target, uint64_t ordinal) {
+    seal_direct(1, false, false);
+    const std::size_t first = history_end();
+    if (kind == TargetKind::InvalidHandle) {
+        append_direct(InvalidHandleEvent{ordinal, std::move(target), std::nullopt}, false);
+    } else {
+        append_direct(NotWorkingEvent{ordinal, std::move(target), std::nullopt}, false);
     }
-    return apply_replace_as<false>(target, request, context, next_order_incarnation,
-                                   next_timeline_ordinal, tolerance, options);
-}
-
-[[gnu::noinline]] CommandInstalled<ReplaceResult> WorkingRequestCore::apply_replace_kept(
-        const RequestHandle& target, const Request& request, const CommandContext& context,
-        uint64_t& next_order_incarnation, uint64_t& next_timeline_ordinal,
-        double tolerance, ReplaceOptions options) {
-    return apply_replace_as<true>(target, request, context, next_order_incarnation,
-                                  next_timeline_ordinal, tolerance, options);
+    return finish_direct(first);
 }
 
 CommandInstalled<CancelResult> WorkingRequestCore::apply_cancel(
@@ -6111,46 +5645,24 @@ CommandInstalled<CancelResult> WorkingRequestCore::apply_cancel(
         const CancelStatus status = kind == TargetKind::InvalidHandle
                 ? CancelStatus::InvalidHandle
                 : CancelStatus::NotWorking;
-        seal_direct(1, false, false);
-        const std::size_t first = history_end();
-        if (kind == TargetKind::InvalidHandle) {
-            append_direct(InvalidHandleEvent{ordinal, std::move(staged_target), std::nullopt},
-                          false);
-        } else {
-            append_direct(NotWorkingEvent{ordinal, std::move(staged_target), std::nullopt}, false);
-        }
-        return CommandInstalled<CancelResult>{CancelResult{status, ordinal}, finish_direct(first)};
+        return CommandInstalled<CancelResult>{
+                CancelResult{status, ordinal},
+                refuse_target(kind, std::move(staged_target), ordinal)};
     }
-    CancelledEvent cancelled =
-            make_cancelled(ordinal, live_[live_index], reason, EventId{identity_, ordinal},
-                           decision_time_ms, decision_bar_index);
-    return CommandInstalled<CancelResult>{
-            CancelResult{CancelStatus::Cancelled, ordinal},
-            end_direct(live_index, std::move(cancelled)).events};
-}
-
-InstalledCommand<SubmitResult> WorkingRequestCore::install_submit(PreparedSubmit&& prepared) noexcept {
-    if (!prepared.impl_) return InstallError::StalePreparation;
-    auto installed = commit(prepared.impl_->plan);
-    if (const auto* error = std::get_if<InstallError>(&installed)) return *error;
-    return CommandInstalled<SubmitResult>{std::move(prepared.impl_->result),
-                                          std::get<Installed>(installed).events};
-}
-
-InstalledCommand<ReplaceResult> WorkingRequestCore::install_replace(PreparedReplace&& prepared) noexcept {
-    if (!prepared.impl_) return InstallError::StalePreparation;
-    auto installed = commit(prepared.impl_->plan);
-    if (const auto* error = std::get_if<InstallError>(&installed)) return *error;
-    return CommandInstalled<ReplaceResult>{std::move(prepared.impl_->result),
-                                           std::get<Installed>(installed).events};
-}
-
-InstalledCommand<CancelResult> WorkingRequestCore::install_cancel(PreparedCancel&& prepared) noexcept {
-    if (!prepared.impl_) return InstallError::StalePreparation;
-    auto installed = commit(prepared.impl_->plan);
-    if (const auto* error = std::get_if<InstallError>(&installed)) return *error;
-    return CommandInstalled<CancelResult>{std::move(prepared.impl_->result),
-                                          std::get<Installed>(installed).events};
+    LiveRequest& live = live_[live_index];
+    const uint64_t number = live.handle().incarnation;
+    seal_direct(1, false, false);
+    const std::size_t first = history_end();
+    // The event is made where it stays, of what the order had. Only a bound codec can still
+    // refuse it, so there the order keeps its own.
+    append_made<CancelledEvent>(ordinal, [&] {
+        const EventId cause{identity_, ordinal};
+        return journal_->codec
+                ? make_cancelled(ordinal, live, reason, cause, decision_time_ms, decision_bar_index)
+                : make_cancelled(ordinal, std::move(live), reason, cause, decision_time_ms, decision_bar_index);
+    });
+    erase_live(live_index, number);
+    return CommandInstalled<CancelResult>{CancelResult{CancelStatus::Cancelled, ordinal}, finish_direct(first)};
 }
 
 SubmitResult WorkingRequestCore::submit(const Request& request,
@@ -6158,17 +5670,12 @@ SubmitResult WorkingRequestCore::submit(const Request& request,
                                         uint64_t& next_order_incarnation,
                                         uint64_t& next_timeline_ordinal,
                                         std::optional<double> quantity_grid) {
-    auto prepared = prepare_submit(request, CommandContext{decision_time_ms, quantity_grid,
-                                                           std::nullopt, CommandSurface::General, {}},
-                                   next_order_incarnation, next_timeline_ordinal);
-    auto installed = install_submit(std::move(prepared));
-    if (std::holds_alternative<InstallError>(installed)) {
-        throw std::logic_error("native submit install failed");
-    }
-    auto& ok = std::get<CommandInstalled<SubmitResult>>(installed);
+    auto done = apply_submit(request, CommandContext{decision_time_ms, quantity_grid,
+                                                     std::nullopt, CommandSurface::General, {}},
+                             next_order_incarnation, next_timeline_ordinal);
     ++next_timeline_ordinal;
-    if (ok.result.status == SubmitStatus::Accepted) ++next_order_incarnation;
-    return std::move(ok.result);
+    if (done.result.status == SubmitStatus::Accepted) ++next_order_incarnation;
+    return std::move(done.result);
 }
 
 ReplaceResult WorkingRequestCore::replace(const RequestHandle& target,
@@ -6178,466 +5685,196 @@ ReplaceResult WorkingRequestCore::replace(const RequestHandle& target,
                                           uint64_t& next_timeline_ordinal,
                                           std::optional<double> quantity_grid,
                                           ReplaceOptions options) {
-    auto prepared = prepare_replace(target, request,
-                                    CommandContext{decision_time_ms, quantity_grid, std::nullopt,
-                                                    CommandSurface::General, {}},
-                                    next_order_incarnation, next_timeline_ordinal, options);
-    auto installed = install_replace(std::move(prepared));
-    if (std::holds_alternative<InstallError>(installed)) {
-        throw std::logic_error("native replace install failed");
-    }
-    auto& ok = std::get<CommandInstalled<ReplaceResult>>(installed);
+    auto done = apply_replace(target, request,
+                              CommandContext{decision_time_ms, quantity_grid, std::nullopt,
+                                             CommandSurface::General, {}},
+                              next_order_incarnation, next_timeline_ordinal, options);
     ++next_timeline_ordinal;
-    if (ok.result.status == ReplaceStatus::Replaced) ++next_order_incarnation;
-    return std::move(ok.result);
+    if (done.result.status == ReplaceStatus::Replaced) ++next_order_incarnation;
+    return std::move(done.result);
 }
 
 CancelResult WorkingRequestCore::cancel(const RequestHandle& target,
                                         uint64_t& next_timeline_ordinal) {
-    auto prepared = prepare_cancel(target, next_timeline_ordinal);
-    auto installed = install_cancel(std::move(prepared));
-    if (std::holds_alternative<InstallError>(installed)) {
-        throw std::logic_error("native cancel install failed");
-    }
-    auto& ok = std::get<CommandInstalled<CancelResult>>(installed);
+    auto done = apply_cancel(target, next_timeline_ordinal);
     ++next_timeline_ordinal;
-    return std::move(ok.result);
+    return std::move(done.result);
 }
-
-InstallResult WorkingRequestCore::install_mutation(PreparedMutation&& prepared) noexcept {
-    if (!prepared.impl_) return InstallError::StalePreparation;
-    return commit(prepared.impl_->plan);
-}
-
-namespace {
-
-Allowance initialize_allowance(const Remaining& remaining, uint64_t point) {
-    if (std::holds_alternative<RemainingFlattenAll>(remaining)) return AllowanceAllScope{point};
-    if (std::holds_alternative<RemainingUnbound>(remaining)) return AllowanceUnset{};
-    if (std::holds_alternative<RemainingDeferred>(remaining)) return AllowanceDeferred{point};
-    if (std::holds_alternative<NoTarget>(remaining)) return AllowanceDeferred{point};
-    const double q = working_units(remaining);
-    return AllowanceUnits{point, q, q};
-}
-
-bool same_point_allowance(const Allowance& allowance, uint64_t point) noexcept {
-    if (const auto* units = std::get_if<AllowanceUnits>(&allowance)) {
-        return units->point_ordinal == point;
-    }
-    if (const auto* all = std::get_if<AllowanceAllScope>(&allowance)) {
-        return all->point_ordinal == point;
-    }
-    if (const auto* deferred = std::get_if<AllowanceDeferred>(&allowance)) {
-        return deferred->point_ordinal == point;
-    }
-    return false;
-}
-
-}  // namespace
 
 Allowance WorkingRequestCore::evaluated_allowance(const LiveRequest& live,
                                                   uint64_t point) noexcept {
-    return initialize_allowance(live.remaining, point);
+    const auto& remaining = live.remaining;
+    if (const auto* units = std::get_if<RemainingUnits>(&remaining))
+        return AllowanceUnits{point, units->q, units->q};
+    if (std::holds_alternative<RemainingFlattenAll>(remaining)) return AllowanceAllScope{point};
+    if (std::holds_alternative<RemainingUnbound>(remaining)) return AllowanceUnset{};
+    return AllowanceDeferred{point}; // its size comes with its lots, or at its turn
 }
 
-bool WorkingRequestCore::refresh_allowance(
-        const RequestHandle& target, const EvaluationContext& context,
-        const TargetObservation& observation) {
-    return refresh_allowance(target, context, observation, nullptr, false);
-}
-
-bool WorkingRequestCore::refresh_allowance(
-        const RequestHandle& target, const EvaluationContext& context,
-        const TargetObservation& observation, bool open_activation_grant) {
-    return refresh_allowance(target, context, observation, nullptr, open_activation_grant);
-}
-
-bool WorkingRequestCore::refresh_allowance(
-        const RequestHandle& target, const EvaluationContext& context,
-        const TargetObservation& observation, uint64_t& next_timeline_ordinal) {
-    return refresh_allowance(target, context, observation, &next_timeline_ordinal, false);
-}
-
-bool WorkingRequestCore::refresh_allowance(
-        const RequestHandle& target, const EvaluationContext& context,
-        const TargetObservation& observation, uint64_t& next_timeline_ordinal,
-        bool open_activation_grant) {
-    return refresh_allowance(target, context, observation, &next_timeline_ordinal,
-                             open_activation_grant);
-}
-
-bool WorkingRequestCore::refresh_allowance(
-        const RequestHandle& target, const EvaluationContext& context,
-        const TargetObservation& observation, uint64_t* next_timeline_ordinal,
-        bool open_activation_grant) {
-    require_identity(identity_);
+// A working order where it stands in the book, to be changed. A spilled one comes
+// back to the book first.
+LiveRequest* WorkingRequestCore::change_live(const RequestHandle& target) {
     std::size_t live_index = 0;
-    if (classify(target, &live_index) != TargetKind::Live) return false;
-    LiveRequest& live = live_[live_index];
-    if (std::holds_alternative<Wait>(live.authority)) return false;
-    const EligibilityFacts facts = eligibility_facts(live, context, open_activation_grant);
-    if (!facts.birth_ok || !facts.driver_ok) return false;
-    if (std::holds_alternative<CohortClose>(live.authority)) {
-        if (!context.cohort_side) return false;
-        bool has_live_member = false;
-        for (const auto& opening : ObservationRows{observation})
-            has_live_member = has_live_member || opening.has_live_matching_lot;
-        if (!has_live_member) return false;
-    } else if (std::holds_alternative<UnboundBookClose>(live.authority)) {
-        // An unbound close binds here only when it carried a binding the
-        // book still has (ReplaceOptions::keep_binding) and the caller hands
-        // the timeline its binding takes: with no event, exactly as
-        // prepare_evaluation binds it. Every other unbound close is left to
-        // the evaluation, which binds it with a CloseBoundEvent or ends it.
-        if (!next_timeline_ordinal || !live.definition->kept_binding) return false;
-        return refresh_kept_binding(live, context, observation, *next_timeline_ordinal);
-    } else {
-        const auto scope = bound_scope_empty(live.authority, observation);
-        if (std::holds_alternative<CoreFailure>(scope) || std::get<bool>(scope)) return false;
-    }
-    if (same_point_allowance(live.allowance, context.cursor.point.ordinal)) {
-        return false;
-    }
-    if (epoch_ > std::numeric_limits<uint64_t>::max() - 2U) {
-        throw std::overflow_error("native working-request epoch exhausted");
-    }
-    live.allowance = evaluated_allowance(live, context.cursor.point.ordinal);
-    if (!bump_epoch() || !bump_epoch()) {
-        throw std::overflow_error("native working-request epoch exhausted");
-    }
-    return true;
+    return classify(target, &live_index) == TargetKind::Live ? &live_[live_index] : nullptr;
 }
 
-// refresh_allowance's bind for an unbound close that carried a binding the
-// book still has: the same steps as its allowance refresh, the kept BookClose
-// installed, and the ordinal its CloseBoundEvent would take taken, unrecorded.
-bool WorkingRequestCore::refresh_kept_binding(LiveRequest& live, const EvaluationContext& context,
-                                              const TargetObservation& observation,
-                                              uint64_t& next_timeline_ordinal) {
-    const auto* book = std::get_if<PositionNonflat>(&observation.current_position);
-    if (!book || book->cycle <= 0 || !binds_kept(live, *book)) return false;
-    if (same_point_allowance(live.allowance, context.cursor.point.ordinal)) {
-        return false;
-    }
-    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-    if (epoch_ > std::numeric_limits<uint64_t>::max() - 2U) {
-        throw std::overflow_error("native working-request epoch exhausted");
-    }
-    live.allowance = evaluated_allowance(live, context.cursor.point.ordinal);
-    live.authority = kept_book_close(*book, context, identity_, ordinal);
-    last_ordinal_ = ordinal;
-    if (!bump_epoch() || !bump_epoch()) {
-        throw std::overflow_error("native working-request epoch exhausted");
-    }
-    return true;
+LiveRequest* WorkingRequestCore::change_copied(HeldRow& row) {
+    LiveRequest* const live = change_live(row->handle());
+    if (live) row = unowned_live(*live);
+    return live;
 }
 
-bool WorkingRequestCore::refresh_cohort_allowance(
+Preparation<Installed> WorkingRequestCore::apply_book_binding(
         const RequestHandle& target, const EvaluationContext& context,
-        const TargetObservation& observation) {
-    return refresh_allowance(target, context, observation);
-}
-
-bool WorkingRequestCore::effective_host_units(const PendingAdjustments& pending,
-                                              double resolved_units,
-                                              double* deduction,
-                                              double* after,
-                                              bool* exhausted) noexcept {
-    return effective_host_units_at_step(pending, resolved_units, deduction, after, exhausted, 0.0);
-}
-
-bool WorkingRequestCore::effective_host_units_at_step(const PendingAdjustments& pending,
-                                                      double resolved_units, double* deduction,
-                                                      double* after, bool* exhausted, double step) noexcept {
-    if (!deduction || !after || !exhausted) return false;
-    const auto* deferred = std::get_if<PendingDeferred>(&pending);
-    const auto balance = balance_after(resolved_units, deferred ? deferred->total : 0.0, step);
-    if (!balance) return false;
-    *deduction = balance->deducted;
-    *after = balance->left;
-    *exhausted = balance->left == 0.0;
-    return true;
-}
-
-Preparation<PreparedMutation> WorkingRequestCore::prepare_book_binding(
-        const RequestHandle& target, const EvaluationContext& context,
-        const PositionNonflat& book, uint64_t& next_timeline_ordinal) {
-    std::size_t index = 0;
-    if (classify(target, &index) != TargetKind::Live)
-        return NoChange{NoChangeReason::NotWorking};
-    const auto& live = live_[index];
-    if (!std::holds_alternative<UnboundBookClose>(live.authority))
+        const PositionIdentity& position, uint64_t& next_timeline_ordinal) {
+    LiveRequest* const live = change_live(target);
+    if (!live) return NoChange{NoChangeReason::NotWorking};
+    if (!std::holds_alternative<UnboundBookClose>(live->authority))
         return NoChange{NoChangeReason::NoTransition};
-    const auto ordinal = usable_ordinal(next_timeline_ordinal);
-    MutationPlan plan = begin_plan();
-    const auto bound = kept_book_close(book, context, identity_, ordinal);
-    if (binds_kept(live, book)) {
-        plan.skipped_ordinal = ordinal;
-    } else {
-        CloseBoundEvent event;
-        event.ordinal = ordinal;
-        event.definition = live.definition;
-        event.cycle = book.cycle;
-        event.side = book.side;
-        event.cursor = context.cursor;
-        event.before = live.authority;
-        event.after = bound;
-        plan.events.emplace_back(std::move(event));
-    }
-    LiveRequest updated = live;
-    updated.authority = bound;
-    updated.allowance = evaluated_allowance(live, context.cursor.point.ordinal);
-    plan.live_change = kLiveUpdate;
-    plan.live_index = index;
-    plan.live_row = std::move(updated);
-    return finish_mutation(std::move(plan));
+    return bind_close(*live, context.cursor, position, next_timeline_ordinal);
 }
 
-Preparation<PreparedMutation> WorkingRequestCore::prepare_evaluation(
-        const RequestHandle& target,
-        const EvaluationContext& context,
-        const TargetObservation& observation,
-        uint64_t& next_timeline_ordinal) {
-    return prepare_evaluation(target, context, observation, next_timeline_ordinal, false);
+// Whether a close has lots, and what becomes of it without them, is the order machine's to say.
+Preparation<Installed> WorkingRequestCore::bind_close(
+        LiveRequest& live, const MatchCursor& at, const PositionIdentity& position,
+        uint64_t next_ordinal) {
+    const auto* book = std::get_if<PositionNonflat>(&position);
+    if (!book || book->cycle <= 0)
+        return PreparationError{CoreFailure::MissingObservation, EventId{identity_, 0}, live.handle()};
+    return Installed{bind_row(live, at, *book, next_ordinal)};
 }
 
-Preparation<PreparedMutation> WorkingRequestCore::prepare_evaluation(
-        const RequestHandle& target,
-        const EvaluationContext& context,
-        const TargetObservation& observation,
-        uint64_t& next_timeline_ordinal,
-        bool open_activation_grant) {
-    require_identity(identity_);
-    std::size_t live_index = 0;
-    if (classify(target, &live_index) != TargetKind::Live) {
-        return NoChange{NoChangeReason::NotWorking};
-    }
-    const LiveRequest& live = live_[live_index];
-    if (std::holds_alternative<Wait>(live.authority)) {
-        return NoChange{NoChangeReason::StillWaiting};
-    }
-    const EligibilityFacts facts = eligibility_facts(live, context, open_activation_grant);
-    if (!facts.birth_ok || !facts.driver_ok) return NoChange{NoChangeReason::NotEligible};
-
-    if (std::holds_alternative<CohortClose>(live.authority)) {
-        bool has_live_member = false;
-        for (const auto& opening : ObservationRows{observation}) {
-            has_live_member = has_live_member || opening.has_live_matching_lot;
-        }
-        if (!context.cohort_side || !has_live_member) {
-            // No receipt and no group effect: this is the durable NoTarget
-            // deferral marker, retried at the next match candidate.
-            return NoChange{NoChangeReason::StillWaiting};
-        }
-    }
-
-    if (std::holds_alternative<UnboundBookClose>(live.authority)) {
-        if (std::holds_alternative<PositionFlat>(observation.current_position)) {
-            const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-            MutationPlan plan = begin_plan();
-            NoEffectEvent none;
-            none.ordinal = ordinal;
-            none.definition = live.definition;
-            none.remaining = project_remaining(live.remaining);
-            none.authority = live.authority;
-            none.cursor = context.cursor;
-            plan.events.emplace_back(std::move(none));
-            plan.live_change = kLiveErase;
-            plan.live_index = live_index;
-            return finish_mutation(std::move(plan));
-        }
-        const auto* nonflat = std::get_if<PositionNonflat>(&observation.current_position);
-        if (!nonflat || nonflat->cycle <= 0) {
-            return PreparationError{CoreFailure::MissingObservation, EventId{identity_, 0}, target};
-        }
-        return prepare_book_binding(target, context, *nonflat, next_timeline_ordinal);
-    }
-
-    const auto scope = bound_scope_empty(live.authority, observation);
-    if (const auto* error = std::get_if<CoreFailure>(&scope))
-        return PreparationError{*error, EventId{identity_, 0}, target};
-    if (std::get<bool>(scope)) {
-        const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-        MutationPlan plan = begin_plan();
-        plan.events.emplace_back(make_cancelled(
-                ordinal, live, CancelReason::OwnerGone, EventId{identity_, ordinal},
-                context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
-        plan.live_change = kLiveErase;
-        plan.live_index = live_index;
-        return finish_mutation(std::move(plan));
-    }
-
-    if (same_point_allowance(live.allowance, context.cursor.point.ordinal)) {
-        return NoChange{NoChangeReason::NoTransition};
-    }
-    LiveRequest updated = live;
-    updated.allowance = evaluated_allowance(live, context.cursor.point.ordinal);
-    MutationPlan plan = begin_plan();
-    plan.live_change = kLiveUpdate;
-    plan.live_index = live_index;
-    plan.live_row = std::move(updated);
-    return finish_mutation(std::move(plan));
-}
-
-Preparation<Installed> WorkingRequestCore::apply_evaluation(
-        const RequestHandle& target,
-        const EvaluationContext& context,
-        const TargetObservation& observation,
-        uint64_t& next_timeline_ordinal) {
-    return apply_evaluation(target, context, observation, next_timeline_ordinal, false);
-}
-
-Preparation<Installed> WorkingRequestCore::apply_evaluation(
-        const RequestHandle& target,
-        const EvaluationContext& context,
-        const TargetObservation& observation,
-        uint64_t& next_timeline_ordinal,
-        bool open_activation_grant) {
-    require_identity(identity_);
-    std::size_t live_index = 0;
-    if (classify(target, &live_index) != TargetKind::Live) {
-        return NoChange{NoChangeReason::NotWorking};
-    }
-    LiveRequest& live = live_[live_index];
-    if (std::holds_alternative<Wait>(live.authority)) {
-        return NoChange{NoChangeReason::StillWaiting};
-    }
-    const EligibilityFacts facts = eligibility_facts(live, context, open_activation_grant);
-    if (!facts.birth_ok || !facts.driver_ok) return NoChange{NoChangeReason::NotEligible};
-
-    if (std::holds_alternative<CohortClose>(live.authority)) {
-        bool has_live_member = false;
-        for (const auto& opening : ObservationRows{observation}) {
-            has_live_member = has_live_member || opening.has_live_matching_lot;
-        }
-        if (!context.cohort_side || !has_live_member) {
-            return NoChange{NoChangeReason::StillWaiting};
-        }
-    }
-
-    if (std::holds_alternative<UnboundBookClose>(live.authority)) {
-        if (std::holds_alternative<PositionFlat>(observation.current_position)) {
-            const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-            begin_direct();
-            NoEffectEvent none;
-            none.ordinal = ordinal;
-            none.definition = live.definition;
-            none.remaining = project_remaining(live.remaining);
-            none.authority = live.authority;
-            none.cursor = context.cursor;
-            return end_direct(live_index, std::move(none));
-        }
-        const auto* nonflat = std::get_if<PositionNonflat>(&observation.current_position);
-        if (!nonflat || nonflat->cycle <= 0) {
-            return PreparationError{CoreFailure::MissingObservation, EventId{identity_, 0}, target};
-        }
-        // A carried binding the book still has binds to the BookClose the
-        // CloseBoundEvent would install and takes its ordinal, unrecorded
-        // (binds_kept); any other binds with the event.
-        const bool kept = binds_kept(live, *nonflat);
-        const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-        begin_direct();
-        BookClose bound = kept_book_close(*nonflat, context, identity_, ordinal);
-        CloseBoundEvent bound_event;
-        if (!kept) {
-            bound_event.ordinal = ordinal;
-            bound_event.definition = live.definition;
-            bound_event.cycle = bound.cycle;
-            bound_event.side = bound.side;
-            bound_event.cursor = context.cursor;
-            bound_event.before = live.authority;
-            bound_event.after = bound;
-        }
-        const Allowance allowance = evaluated_allowance(live, context.cursor.point.ordinal);
-        seal_direct(kept ? 0 : 1, false, false);
-        const std::size_t first = history_end();
-        if (!kept) append_direct(std::move(bound_event), false);
-        else last_ordinal_ = ordinal;
-        live.authority = std::move(bound);
-        live.allowance = allowance;
-        return Installed{finish_direct(first)};
-    }
-
-    const auto scope = bound_scope_empty(live.authority, observation);
-    if (const auto* error = std::get_if<CoreFailure>(&scope))
-        return PreparationError{*error, EventId{identity_, 0}, target};
-    if (std::get<bool>(scope)) {
-        const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-        begin_direct();
-        return end_direct(live_index, make_cancelled(
-                ordinal, live, CancelReason::OwnerGone, EventId{identity_, ordinal},
-                context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
-    }
-
-    if (same_point_allowance(live.allowance, context.cursor.point.ordinal)) {
-        return NoChange{NoChangeReason::NoTransition};
-    }
-    const Allowance allowance = evaluated_allowance(live, context.cursor.point.ordinal);
+EventRange WorkingRequestCore::bind_row(
+        LiveRequest& live, const MatchCursor& at, const PositionNonflat& book,
+        uint64_t next_ordinal) {
+    const uint64_t ordinal = usable_ordinal(next_ordinal);
     begin_direct();
-    seal_direct(0, false, false);
+    const bool kept = binds_kept(live, book);
+    seal_direct(kept ? 0 : 1, false, false);
     const std::size_t first = history_end();
-    live.allowance = allowance;
-    return Installed{finish_direct(first)};
+    write_binding(live, at, book, ordinal, kept, !kept && journal_->notes_binding(1, book, at));
+    return finish_direct(first);
 }
 
-Preparation<PreparedMutation> WorkingRequestCore::prepare_trigger(
+namespace {
+// What a close is bound to. The event and the row each have it made where it stays.
+struct Bound {
+    const PositionNonflat& book;
+    const MatchCursor& at;
+    const RunIdentity& run;
+    uint64_t ordinal;
+    operator BookClose() const noexcept { return kept_book_close(book, at, run, ordinal); }
+};
+
+// It is made in the row: a copy waits until the words it is made of have been written.
+// What stood there holds nothing that would have to be given back.
+[[gnu::always_inline]] inline void bind_in_place(LiveRequest& live, const Bound& bound) noexcept {
+    assert(std::holds_alternative<UnboundBookClose>(live.authority));
+    static_assert(std::is_trivially_destructible_v<UnboundBookClose>);
+    ::new (&live.authority) Authority(std::in_place_type<BookClose>, bound);
+}
+}  // namespace
+
+// This stands in its callers.
+[[gnu::always_inline]] inline void WorkingRequestCore::write_binding(
+        LiveRequest& live, const MatchCursor& at, const PositionNonflat& book,
+        uint64_t ordinal, bool kept, bool noted) {
+    const Bound bound{book, at, identity_, ordinal};
+    // A carried binding the book still has binds to the BookClose the
+    // CloseBoundEvent would install and takes its ordinal, unrecorded
+    // (binds_kept); any other binds with the event.
+    if (kept) last_ordinal_ = ordinal;
+    else if (noted) append_note(kind_of<CloseBoundEvent>(), ordinal, live.handle().incarnation, {},
+                                CommandSurface::General);
+    else append_made<CloseBoundEvent>(ordinal, [&] {
+        return CloseBoundEvent{ordinal, live.definition, book.cycle, book.side, at,
+                               UnboundBookClose{}, Authority(std::in_place_type<BookClose>, bound)};
+    });
+    bind_in_place(live, bound);
+}
+
+std::optional<EventRange> WorkingRequestCore::bind_held(
+        std::size_t count,
+        const MatchCursor& at,
+        const PositionIdentity& position,
+        uint64_t next_ordinal) {
+    const auto* book = std::get_if<PositionNonflat>(&position);
+    if (!book || book->cycle <= 0
+        || at.point.provenance == NativePriceProvenance::CurrentExecution) return {};
+    const auto waits = [](const LiveRequest& live) {
+        return std::holds_alternative<UnboundBookClose>(live.authority);
+    };
+    // Those that wait were sent last, so the search begins at the back of the queue. As many as
+    // can stay notes are kept at hand in their order, so nobody looks for them again.
+    std::array<LiveRequest*, std::tuple_size_v<decltype(JournalStore::notes)>> found;
+    std::size_t index = live_.size(), events = 0;
+    for (auto left = count; left;) {
+        if (!index) return {};
+        LiveRequest& live = live_[--index];
+        if (!waits(live)) continue;
+        assert(point_eligible(live, at.point.ordinal, at.point.effective_time_ms));
+        events += !binds_kept(live, *book);
+        if (--left < found.size()) found[left] = &live;
+    }
+    const std::size_t first = history_end();
+    // As long as their events stay in memory they are one step of the journal. A number that is
+    // no good is refused on the other way.
+    if (count && !book_spill_ && next_ordinal > last_ordinal_
+        && count < std::numeric_limits<uint64_t>::max() - next_ordinal
+        && (journal_->has_room(events) || journal_->keeps(events))) {
+        begin_direct();
+        seal_direct(events, false, false);
+        const bool noted = events && journal_->notes_binding(events, *book, at);
+        if (noted && events == count) { // mostly: each of them is a note, and at hand
+            journal_->note_closes(count, next_ordinal, [&](std::size_t i, uint64_t ordinal) noexcept {
+                bind_in_place(*found[i], {*book, at, identity_, ordinal});
+                return found[i]->handle().incarnation;
+            });
+            instance_->peaks.journal.observe(journal_->resident_count(), sizeof(std::optional<CommandEvent>));
+            last_ordinal_ = next_ordinal + count - 1;
+            return finish_direct(first);
+        }
+        for (; count; ++index) {
+            LiveRequest& live = live_[index];
+            if (!waits(live)) continue;
+            write_binding(live, at, *book, next_ordinal++, binds_kept(live, *book), noted);
+            --count;
+        }
+        return finish_direct(first);
+    }
+    for (; count; ++index) {
+        if (!waits(live_[index])) continue;
+        bind_row(live_[index], at, *book, next_ordinal++);
+        --count;
+    }
+    return EventRange{first, history_end() - first};
+}
+
+Preparation<Installed> WorkingRequestCore::apply_trigger(
         const RequestHandle& target,
         const TriggerTransition& transition,
-        DriverEligibilityClass driver_class,
         uint64_t& next_timeline_ordinal,
-        std::optional<Side> cohort_side,
+        std::optional<bool> buys,
         const ActivationGrid& activation_grid) {
-    return prepare_trigger(target, transition, driver_class, next_timeline_ordinal,
-                           cohort_side, activation_grid, false);
-}
-
-Preparation<PreparedMutation> WorkingRequestCore::prepare_trigger(
-        const RequestHandle& target,
-        const TriggerTransition& transition,
-        DriverEligibilityClass driver_class,
-        uint64_t& next_timeline_ordinal,
-        std::optional<Side> cohort_side,
-        const ActivationGrid& activation_grid,
-        bool open_activation_grant) {
-    const EvaluationContext context{transition_cursor(transition), driver_class, false, false, cohort_side};
-    return prepare_matched_trigger(target, transition, context, next_timeline_ordinal,
-                                   activation_grid, open_activation_grant);
-}
-
-Preparation<PreparedMutation> WorkingRequestCore::prepare_matched_trigger(
-        const RequestHandle& target, const TriggerTransition& transition,
-        const EvaluationContext& context, uint64_t& next_timeline_ordinal,
-        const ActivationGrid& activation_grid, bool open_activation_grant,
-        std::optional<double> working_level) {
-    const auto driver_class = context.driver_class;
-    const auto cohort_side = context.cohort_side;
     require_identity(identity_);
     std::size_t live_index = 0;
     if (classify(target, &live_index) != TargetKind::Live) {
         return NoChange{NoChangeReason::NotWorking};
     }
-    LiveRequest updated = live_[live_index];
-    if (std::holds_alternative<Wait>(updated.authority)
-        || std::holds_alternative<UnboundBookClose>(updated.authority)) {
+    LiveRequest& live = live_[live_index];
+    // A replacement that kept its trail's state follows no price until a
+    // position has bound it again.
+    if (std::holds_alternative<UnboundBookClose>(live.authority)) {
         return NoChange{NoChangeReason::NotEligible};
     }
-    const MatchCursor& cursor = transition_cursor(transition);
-    if (!cursor_birth_eligible(updated, cursor, open_activation_grant, context.pre_open_birth_eligible)
-        && !same_point_allowance(updated.allowance, cursor.point.ordinal)) {
-        return NoChange{NoChangeReason::NotEligible};
-    }
-    if (!driver_class_matches_cursor(driver_class, cursor)
-        || !permits_driver(updated, driver_class,
-                           driver_class == DriverEligibilityClass::CurrentExecution
-                               && std::holds_alternative<ActivateStopLimit>(transition))) {
-        return NoChange{NoChangeReason::NotEligible};
-    }
-    const bool is_buy = working_is_buy(updated, cohort_side);
+    const auto known = known_side(live);
+    const bool is_buy = known ? *known == Side::Long : buys.value_or(false);
     const native_matching::GridThreshold grid = matcher_grid(activation_grid);
-    MutationPlan plan = begin_plan();
+    begin_direct();
 
-    auto emit_activated = [&](ActivationKind kind, TriggerState after, const MatchCursor& cursor,
-                              double price) {
+    TriggerState before = live.trigger_state;
+    auto emit_activated = [&](ActivationKind kind, TriggerState after, const MatchCursor& at,
+                              double price) -> Preparation<Installed> {
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
         // A trail's arm is the event its tracking state names from then on
         // (NativeTrailState::activation_ordinal), so the state outlives the
@@ -6647,225 +5884,16 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_matched_trigger(
         }
         ActivatedEvent activated;
         activated.ordinal = ordinal;
-        if (kind == ActivationKind::StopLimit) {
-            plan.incarnation_used = usable_incarnation(last_incarnation_ + 1);
-            plan.consume_incarnation = true;
-            updated.definition = activated_definition(updated, plan.incarnation_used);
-        }
-        activated.definition = updated.definition;
+        activated.definition = live.definition;
         activated.kind = kind;
-        activated.before = updated.trigger_state;
-        activated.after = after;
-        activated.reached_price = price;
-        activated.cursor = cursor;
-        updated.trigger_state = after;
-        plan.events.emplace_back(std::move(activated));
-        plan.live_change = kind == ActivationKind::StopLimit ? kLiveErasePush : kLiveUpdate;
-        plan.live_index = live_index;
-        plan.live_row = std::move(updated);
-        return finish_mutation(std::move(plan));
-    };
-
-    if (const auto* begin = std::get_if<BeginTrailTracking>(&transition)) {
-        if (!std::holds_alternative<TrailWaitArm>(updated.trigger_state)) {
-            if (std::holds_alternative<TrailTrack>(updated.trigger_state)) {
-                return NoChange{NoChangeReason::NoTransition};
-            }
-            return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
-                                    target};
-        }
-        if (!std::isfinite(begin->reached_price)) {
-            return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
-                                    target};
-        }
-        const auto* trail = std::get_if<Trail>(&updated.request().trigger);
-        if (!trail || !trail_level_ok(begin->reached_price, trail->offset, is_buy, nullptr, grid)) {
-            return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
-                                    target};
-        }
-        // The arm threshold is reached from the favourable side: a sell trail
-        // arms at or above it, a buy trail at or below (le == is_buy).
-        const auto arm = trail->arm_price
-            ? std::optional<double>{working_level.value_or(grid.directional(*trail->arm_price, !is_buy))}
-            : std::nullopt;
-        if (arm && !stop_price_reached(!is_buy, *arm, begin->reached_price, grid)) {
-            return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
-                                    target};
-        }
-        const double arm_print = native_matching::grid_round_half_up(begin->reached_price, grid.tick);
-        const double best = first_trail_best(is_buy, begin->reached_price, arm, trail->best_seed);
-        if (best != begin->reached_price
-            && !trail_level_ok(best, trail->offset, is_buy, nullptr, grid)) {
-            return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
-                                    target};
-        }
-        return emit_activated(ActivationKind::TrailArm, TrailTrack{best}, begin->cursor, arm_print);
-    }
-    if (const auto* extremum = std::get_if<ObserveTrailExtremum>(&transition)) {
-        auto* track = std::get_if<TrailTrack>(&updated.trigger_state);
-        if (!track) {
-            return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
-                                    target};
-        }
-        const double print = extremum->reached_price;
-        const double next_best = is_buy ? std::min(track->best, print)
-                                        : std::max(track->best, print);
-        if (next_best == track->best) return NoChange{NoChangeReason::NoTransition};
-        const auto* trail = std::get_if<Trail>(&updated.request().trigger);
-        if (!trail || !trail_level_ok(next_best, trail->offset, is_buy, nullptr, grid)) {
-            return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
-                                    target};
-        }
-        track->best = next_best;
-        plan.live_change = kLiveUpdate;
-        plan.live_index = live_index;
-        plan.live_row = std::move(updated);
-        return finish_mutation(std::move(plan));
-    }
-    if (const auto* stop = std::get_if<ActivateStop>(&transition)) {
-        if (!std::holds_alternative<StopIdle>(updated.trigger_state)) {
-            if (std::holds_alternative<StopActive>(updated.trigger_state)) {
-                return NoChange{NoChangeReason::NoTransition};
-            }
-            return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
-                                    target};
-        }
-        const auto* stop_px = std::get_if<Stop>(&updated.request().trigger);
-        if (!stop_px || !stop_price_reached(is_buy, working_level ? *working_level :
-                native_matching::order_level(grid, updated.request(), stop_px->price, is_buy),
-                stop->reached_price, grid)) {
-            return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
-                                    target};
-        }
-        return emit_activated(ActivationKind::Stop, StopActive{}, stop->cursor,
-                              native_matching::grid_round_half_up(stop->reached_price, grid.tick));
-    }
-    if (const auto* stop_limit = std::get_if<ActivateStopLimit>(&transition)) {
-        if (!std::holds_alternative<StopLimitPending>(updated.trigger_state)) {
-            if (std::holds_alternative<StopLimitLive>(updated.trigger_state)) {
-                return NoChange{NoChangeReason::NoTransition};
-            }
-            return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
-                                    target};
-        }
-        const auto* stop_limit_px = std::get_if<StopLimit>(&updated.request().trigger);
-        if (!stop_limit_px
-            || !stop_price_reached(is_buy, working_level ? *working_level :
-                    native_matching::order_level(grid, updated.request(), stop_limit_px->stop, is_buy),
-                    stop_limit->reached_price, grid)) {
-            return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
-                                    target};
-        }
-        return emit_activated(ActivationKind::StopLimit, StopLimitLive{}, stop_limit->cursor,
-                              native_matching::grid_round_half_up(stop_limit->reached_price, grid.tick));
-    }
-    const auto& trail_hit = std::get<ActivateTrail>(transition);
-    const auto* track = std::get_if<TrailTrack>(&updated.trigger_state);
-    if (!track) {
-        if (std::holds_alternative<TrailActive>(updated.trigger_state)) {
-            return NoChange{NoChangeReason::NoTransition};
-        }
-        return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0}, target};
-    }
-    const auto* trail = std::get_if<Trail>(&updated.request().trigger);
-    double level = 0.0;
-    if (!trail || !native_matching::checked_trail_stop(
-            track->best, trail->offset, is_buy, &level, grid, &updated.request().intent)
-        || !stop_price_reached(is_buy, working_level.value_or(level), trail_hit.reached_price, grid)) {
-        return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0}, target};
-    }
-    return emit_activated(ActivationKind::TrailTrigger,
-                          TrailActive{track->best, track->activation_ordinal}, trail_hit.cursor,
-                          native_matching::grid_round_half_up(trail_hit.reached_price, grid.tick));
-}
-
-Preparation<Installed> WorkingRequestCore::apply_trigger(
-        const RequestHandle& target,
-        const TriggerTransition& transition,
-        DriverEligibilityClass driver_class,
-        uint64_t& next_timeline_ordinal,
-        std::optional<Side> cohort_side,
-        const ActivationGrid& activation_grid) {
-    return apply_trigger(target, transition, driver_class, next_timeline_ordinal,
-                         cohort_side, activation_grid, false);
-}
-
-Preparation<Installed> WorkingRequestCore::apply_trigger(
-        const RequestHandle& target,
-        const TriggerTransition& transition,
-        DriverEligibilityClass driver_class,
-        uint64_t& next_timeline_ordinal,
-        std::optional<Side> cohort_side,
-        const ActivationGrid& activation_grid,
-        bool open_activation_grant) {
-    const EvaluationContext context{transition_cursor(transition), driver_class, false, false, cohort_side};
-    return apply_matched_trigger(target, transition, context, next_timeline_ordinal,
-                                 activation_grid, open_activation_grant);
-}
-
-Preparation<Installed> WorkingRequestCore::apply_matched_trigger(
-        const RequestHandle& target, const TriggerTransition& transition,
-        const EvaluationContext& context, uint64_t& next_timeline_ordinal,
-        const ActivationGrid& activation_grid, bool open_activation_grant,
-        std::optional<double> working_level) {
-    const auto driver_class = context.driver_class;
-    const auto cohort_side = context.cohort_side;
-    require_identity(identity_);
-    std::size_t live_index = 0;
-    if (classify(target, &live_index) != TargetKind::Live) {
-        return NoChange{NoChangeReason::NotWorking};
-    }
-    LiveRequest& live = live_[live_index];
-    if (std::holds_alternative<Wait>(live.authority)
-        || std::holds_alternative<UnboundBookClose>(live.authority)) {
-        return NoChange{NoChangeReason::NotEligible};
-    }
-    const MatchCursor& cursor = transition_cursor(transition);
-    if (!cursor_birth_eligible(live, cursor, open_activation_grant, context.pre_open_birth_eligible)
-        && !same_point_allowance(live.allowance, cursor.point.ordinal)) {
-        return NoChange{NoChangeReason::NotEligible};
-    }
-    if (!driver_class_matches_cursor(driver_class, cursor)
-        || !permits_driver(live, driver_class,
-                           driver_class == DriverEligibilityClass::CurrentExecution
-                               && std::holds_alternative<ActivateStopLimit>(transition))) {
-        return NoChange{NoChangeReason::NotEligible};
-    }
-    const bool is_buy = working_is_buy(live, cohort_side);
-    const native_matching::GridThreshold grid = matcher_grid(activation_grid);
-    begin_direct();
-
-    auto emit_activated = [&](ActivationKind kind, TriggerState after, const MatchCursor& at,
-                              double price) -> Preparation<Installed> {
-        const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-        if (kind == ActivationKind::TrailArm) {
-            if (auto* track = std::get_if<TrailTrack>(&after)) track->activation_ordinal = ordinal;
-        }
-        ActivatedEvent activated;
-        activated.ordinal = ordinal;
-        auto definition = live.definition;
-        if (kind == ActivationKind::StopLimit) {
-            definition = activated_definition(live, usable_incarnation(last_incarnation_ + 1));
-            reserve_n(repriced_, 1);
-        }
-        activated.definition = definition;
-        activated.kind = kind;
-        activated.before = live.trigger_state;
+        activated.before = before;
         activated.after = after;
         activated.reached_price = price;
         activated.cursor = at;
         seal_direct(1, false, false);
         const std::size_t first = history_end();
         append_direct(std::move(activated), false);
-        live.definition = std::move(definition);
         live.trigger_state = after;
-        if (kind == ActivationKind::StopLimit) {
-            last_incarnation_ = live.priority();
-            if (book_spill_) book_spill_->replacing(live_index, live.priority());
-            const auto at_row = live_.begin() + static_cast<std::ptrdiff_t>(live_index);
-            std::rotate(at_row, at_row + 1, live_.end());
-            note_repriced(live_.back().handle().incarnation, live_.back().priority());
-        }
         return Installed{finish_direct(first)};
     };
 
@@ -6882,45 +5910,22 @@ Preparation<Installed> WorkingRequestCore::apply_matched_trigger(
                                     target};
         }
         const auto* trail = std::get_if<Trail>(&live.request().trigger);
-        if (!trail || !trail_level_ok(begin->reached_price, trail->offset, is_buy, nullptr, grid)) {
+        if (!trail || !trail_level_ok(begin->reached_price, trail->offset, is_buy, nullptr,
+                                      activation_grid.ladder_tick)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
                                     target};
         }
-        const auto arm = trail->arm_price
-            ? std::optional<double>{working_level.value_or(grid.directional(*trail->arm_price, !is_buy))}
-            : std::nullopt;
-        if (arm && !stop_price_reached(!is_buy, *arm, begin->reached_price, grid)) {
-            return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
-                                    target};
-        }
-        const double arm_print = native_matching::grid_round_half_up(begin->reached_price, grid.tick);
-        const double best = first_trail_best(is_buy, begin->reached_price, arm, trail->best_seed);
+        // The activation reports the print it happened at, not a better seed.
+        const double arm_print =
+            native_matching::trail_start_print(*trail, begin->reached_price, is_buy, grid);
+        const double best = begin->best ? *begin->best
+            : native_matching::first_trail_best(*trail, arm_print, is_buy, grid);
         if (best != begin->reached_price
-            && !trail_level_ok(best, trail->offset, is_buy, nullptr, grid)) {
+            && !trail_level_ok(best, trail->offset, is_buy, nullptr, activation_grid.ladder_tick)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
                                     target};
         }
         return emit_activated(ActivationKind::TrailArm, TrailTrack{best}, begin->cursor, arm_print);
-    }
-    if (const auto* extremum = std::get_if<ObserveTrailExtremum>(&transition)) {
-        auto* track = std::get_if<TrailTrack>(&live.trigger_state);
-        if (!track) {
-            return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
-                                    target};
-        }
-        const double print = extremum->reached_price;
-        const double next_best = is_buy ? std::min(track->best, print)
-                                        : std::max(track->best, print);
-        if (next_best == track->best) return NoChange{NoChangeReason::NoTransition};
-        const auto* trail = std::get_if<Trail>(&live.request().trigger);
-        if (!trail || !trail_level_ok(next_best, trail->offset, is_buy, nullptr, grid)) {
-            return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
-                                    target};
-        }
-        seal_direct(0, false, false);
-        const std::size_t first = history_end();
-        track->best = next_best;
-        return Installed{finish_direct(first)};
     }
     if (const auto* stop = std::get_if<ActivateStop>(&transition)) {
         if (!std::holds_alternative<StopIdle>(live.trigger_state)) {
@@ -6931,14 +5936,13 @@ Preparation<Installed> WorkingRequestCore::apply_matched_trigger(
                                     target};
         }
         const auto* stop_px = std::get_if<Stop>(&live.request().trigger);
-        if (!stop_px || !stop_price_reached(is_buy, working_level ? *working_level :
-                native_matching::order_level(grid, live.request(), stop_px->price, is_buy),
-                stop->reached_price, grid)) {
+        if (!stop_px) {
             return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
                                     target};
         }
         return emit_activated(ActivationKind::Stop, StopActive{}, stop->cursor,
-                              native_matching::grid_round_half_up(stop->reached_price, grid.tick));
+                              native_matching::grid_reached_print(
+                                  stop->reached_price, stop_px->price, /*le=*/!is_buy, grid));
     }
     if (const auto* stop_limit = std::get_if<ActivateStopLimit>(&transition)) {
         if (!std::holds_alternative<StopLimitPending>(live.trigger_state)) {
@@ -6949,125 +5953,34 @@ Preparation<Installed> WorkingRequestCore::apply_matched_trigger(
                                     target};
         }
         const auto* stop_limit_px = std::get_if<StopLimit>(&live.request().trigger);
-        if (!stop_limit_px
-            || !stop_price_reached(is_buy, working_level ? *working_level :
-                    native_matching::order_level(grid, live.request(), stop_limit_px->stop, is_buy),
-                    stop_limit->reached_price, grid)) {
+        if (!stop_limit_px) {
             return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0},
                                     target};
         }
         return emit_activated(ActivationKind::StopLimit, StopLimitLive{}, stop_limit->cursor,
-                              native_matching::grid_round_half_up(stop_limit->reached_price, grid.tick));
+                              native_matching::grid_reached_print(
+                                  stop_limit->reached_price, stop_limit_px->stop, /*le=*/!is_buy, grid));
     }
     const auto& trail_hit = std::get<ActivateTrail>(transition);
-    const auto* track = std::get_if<TrailTrack>(&live.trigger_state);
+    auto* track = std::get_if<TrailTrack>(&before);
     if (!track) {
         if (std::holds_alternative<TrailActive>(live.trigger_state)) {
             return NoChange{NoChangeReason::NoTransition};
         }
         return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0}, target};
     }
+    // The machine has moved the trail since the row was written.
+    if (trail_hit.best) track->best = *trail_hit.best;
     const auto* trail = std::get_if<Trail>(&live.request().trigger);
     double level = 0.0;
     if (!trail || !native_matching::checked_trail_stop(
-            track->best, trail->offset, is_buy, &level, grid, &live.request().intent)
-        || !stop_price_reached(is_buy, working_level.value_or(level), trail_hit.reached_price, grid)) {
+            track->best, trail->offset, is_buy, &level, activation_grid.ladder_tick)) {
         return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0}, target};
     }
     return emit_activated(ActivationKind::TrailTrigger,
                           TrailActive{track->best, track->activation_ordinal}, trail_hit.cursor,
-                          native_matching::grid_round_half_up(trail_hit.reached_price, grid.tick));
-}
-
-Preparation<PreparedMutation> WorkingRequestCore::prepare_no_effect(
-        const RequestHandle& target,
-        const EvaluationContext& context,
-        uint64_t& next_timeline_ordinal) {
-    require_identity(identity_);
-    std::size_t live_index = 0;
-    if (classify(target, &live_index) != TargetKind::Live) {
-        return NoChange{NoChangeReason::NotWorking};
-    }
-    const LiveRequest& live = live_[live_index];
-    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-    MutationPlan plan = begin_plan();
-    NoEffectEvent none;
-    none.ordinal = ordinal;
-    none.definition = live.definition;
-    none.remaining = project_remaining(live.remaining);
-    none.authority = live.authority;
-    none.cursor = context.cursor;
-    plan.events.emplace_back(std::move(none));
-    plan.live_change = kLiveErase;
-    plan.live_index = live_index;
-    return finish_mutation(std::move(plan));
-}
-
-Preparation<PreparedMutation> WorkingRequestCore::prepare_match_rejected(
-        const RequestHandle& target,
-        const EvaluationContext& context,
-        MatchRejectReason reason,
-        uint64_t& next_timeline_ordinal) {
-    return prepare_match_rejected(target, context, reason, std::nullopt,
-                                  next_timeline_ordinal);
-}
-
-Preparation<PreparedMutation> WorkingRequestCore::prepare_match_rejected(
-        const RequestHandle& target,
-        const EvaluationContext& context,
-        MatchRejectReason reason,
-        std::optional<ExecutionTerms> attempted_terms,
-        uint64_t& next_timeline_ordinal) {
-    require_identity(identity_);
-    std::size_t live_index = 0;
-    if (classify(target, &live_index) != TargetKind::Live) {
-        return NoChange{NoChangeReason::NotWorking};
-    }
-    const LiveRequest& live = live_[live_index];
-    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-    MutationPlan plan = begin_plan();
-    MatchRejectedEvent rejected;
-    rejected.ordinal = ordinal;
-    rejected.reason = reason;
-    rejected.definition = live.definition;
-    rejected.remaining = project_remaining(live.remaining);
-    rejected.authority = live.authority;
-    rejected.cursor = context.cursor;
-    rejected.attempted_terms = std::move(attempted_terms);
-    plan.events.emplace_back(std::move(rejected));
-    plan.live_change = kLiveErase;
-    plan.live_index = live_index;
-    return finish_mutation(std::move(plan));
-}
-
-Preparation<PreparedMutation> WorkingRequestCore::prepare_margin_call(
-        const MarginCallReceipt& event, uint64_t& next_timeline_ordinal) {
-    require_identity(identity_);
-    if (!event.definition || event.definition->handle.run != identity_) {
-        return PreparationError{CoreFailure::InvalidProposal, event.applied,
-                                event.definition ? event.definition->handle : RequestHandle{}};
-    }
-    if (event.definition->origin != RequestOrigin::KernelLiquidation) {
-        return PreparationError{CoreFailure::InvalidProposal, event.applied,
-                                event.definition->handle};
-    }
-    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-    MutationPlan plan = begin_plan();
-    MarginCallReceipt receipt = event;
-    receipt.ordinal = ordinal;
-    plan.events.emplace_back(std::move(receipt));
-    return finish_mutation(std::move(plan));
-}
-
-Preparation<PreparedMutation> WorkingRequestCore::prepare_risk_event(
-        const NativeRiskEvent& event, uint64_t& next_timeline_ordinal) {
-    require_identity(identity_);
-    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-    MutationPlan plan = begin_plan();
-    NativeRiskEvent receipt = event;
-    receipt.ordinal = ordinal;
-    plan.events.emplace_back(std::move(receipt));
-    return finish_mutation(std::move(plan));
+                          native_matching::grid_reached_print(
+                              trail_hit.reached_price, level, /*le=*/!is_buy, grid));
 }
 
 Preparation<Installed> WorkingRequestCore::apply_no_effect(
@@ -7117,7 +6030,7 @@ Preparation<Installed> WorkingRequestCore::apply_match_rejected(
 }
 
 Preparation<Installed> WorkingRequestCore::apply_margin_call(
-        const MarginCallReceipt& event, uint64_t& next_timeline_ordinal) {
+        const MarginCallEvent& event, uint64_t& next_timeline_ordinal) {
     require_identity(identity_);
     if (!event.definition || event.definition->handle.run != identity_) {
         return PreparationError{CoreFailure::InvalidProposal, event.applied,
@@ -7127,48 +6040,48 @@ Preparation<Installed> WorkingRequestCore::apply_margin_call(
         return PreparationError{CoreFailure::InvalidProposal, event.applied,
                                 event.definition->handle};
     }
-    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-    begin_direct();
-    MarginCallReceipt receipt = event;
-    receipt.ordinal = ordinal;
-    seal_direct(1, false, false);
-    const std::size_t first = history_end();
-    append_direct(std::move(receipt), false);
-    return Installed{finish_direct(first)};
+    MarginCallEvent receipt = event;
+    receipt.ordinal = usable_ordinal(next_timeline_ordinal);
+    return record(std::move(receipt));
 }
 
 Preparation<Installed> WorkingRequestCore::apply_risk_event(
         const NativeRiskEvent& event, uint64_t& next_timeline_ordinal) {
     require_identity(identity_);
-    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-    begin_direct();
     NativeRiskEvent receipt = event;
-    receipt.ordinal = ordinal;
+    receipt.ordinal = usable_ordinal(next_timeline_ordinal);
+    return record(std::move(receipt));
+}
+
+Installed WorkingRequestCore::record(CommandEvent&& event) {
+    begin_direct();
+    const uint64_t ordinal = event_ordinal(event);
     seal_direct(1, false, false);
     const std::size_t first = history_end();
-    append_direct(std::move(receipt), false);
+    append_event<CommandEvent>(std::move(event));
+    last_ordinal_ = ordinal;
     return Installed{finish_direct(first)};
 }
 
 namespace {
-void bind_terms(LiveRequest& live, double remaining, const Allowance& allowance) {
+void bind_terms(LiveRequest& live, double remaining) {
     live.remaining = RemainingUnits{remaining};
-    live.allowance = allowance;
     live.pending = PendingNone{};
 }
 } // namespace
 
-Preparation<PreparedMutation> WorkingRequestCore::prepare_terms(
+Preparation<Installed> WorkingRequestCore::apply_terms(
         const RequestHandle& target,
         const EvaluationContext& context,
         const TermsResolvedInput& input,
-        uint64_t& next_timeline_ordinal) {
+        uint64_t& next_timeline_ordinal,
+        std::optional<double> lowered) {
     require_identity(identity_);
     std::size_t live_index = 0;
     if (classify(target, &live_index) != TargetKind::Live) {
         return NoChange{NoChangeReason::NotWorking};
     }
-    const LiveRequest& live = live_[live_index];
+    LiveRequest& live = live_[live_index];
     const bool deferred = std::holds_alternative<RemainingDeferred>(live.remaining)
         || std::holds_alternative<NoTarget>(live.remaining);
     const bool has_units = input.terms.units.has_value();
@@ -7181,7 +6094,7 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_terms(
             return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
         }
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-        MutationPlan plan = begin_plan();
+        begin_direct();
         TermsResolvedEvent receipt;
         receipt.ordinal = ordinal;
         receipt.definition = live.definition;
@@ -7189,9 +6102,11 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_terms(
         receipt.input = input;
         receipt.remaining_before = project_remaining(live.remaining);
         receipt.remaining_after = project_remaining(live.remaining);
-        receipt.allowance_after = live.allowance;
-        plan.events.emplace_back(std::move(receipt));
-        return finish_mutation(std::move(plan));
+        receipt.allowance_after = evaluated_allowance(live, context.cursor.point.ordinal);
+        seal_direct(1, false, false);
+        const std::size_t first = history_end();
+        append_direct(std::move(receipt), false);
+        return Installed{finish_direct(first)};
     }
 
     if (!has_units || !std::isfinite(*input.terms.units) || *input.terms.units < 0.0) {
@@ -7219,147 +6134,14 @@ Preparation<PreparedMutation> WorkingRequestCore::prepare_terms(
     if (!collect_pending_chain(live.pending, target, &chain, &pending_total)) {
         return PreparationError{CoreFailure::ConflictingReceipt, EventId{identity_, 0}, target};
     }
+    if (lowered) pending_total = *lowered;
 
-    double deduction = 0.0;
-    double after = 0.0;
-    bool exhausted = false;
-    if (!effective_host_units_at_step(live.pending, *input.terms.units, &deduction, &after,
-                                      &exhausted, instance_->quantity_step)) {
+    const auto open = balance_after(*input.terms.units, pending_total, instance_->quantity_step);
+    if (!open) {
         return PreparationError{CoreFailure::UnrepresentableReservation, EventId{identity_, 0},
                                 target};
     }
-
-    const Allowance bound_allowance = initialize_allowance(RemainingUnits{after}, context.cursor.point.ordinal);
-
-    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-    LiveRequest updated = live;
-    bind_terms(updated, after, bound_allowance);
-
-    TermsResolvedEvent receipt;
-    receipt.ordinal = ordinal;
-    receipt.definition = live.definition;
-    receipt.cursor = context.cursor;
-    receipt.input = input;
-    receipt.prior_adjustment_ids = std::move(chain.inline_ids);
-    receipt.pending_total = pending_total;
-    receipt.effective_deduction = deduction;
-    receipt.remaining_before = project_remaining(live.remaining);
-    receipt.remaining_after = project_remaining(updated.remaining);
-    receipt.allowance_after = updated.allowance;
-
-    MutationPlan plan = begin_plan();
-    plan.events.emplace_back(std::move(receipt));
-    if (chain.external) {
-        plan.chain_segment = true;
-        plan.chain_event_ordinal = ordinal;
-        plan.chain_offset = chain.offset;
-        plan.chain_count = chain.count;
-    }
-    if (*input.terms.units == 0.0) {
-        const uint64_t terminal_ordinal = ordinal + 1;
-        if (terminal_ordinal == 0 || terminal_ordinal == std::numeric_limits<uint64_t>::max()
-            || terminal_ordinal <= last_ordinal_) {
-            throw std::invalid_argument("native timeline ordinal reused or regressed");
-        }
-        NoEffectEvent none;
-        none.ordinal = terminal_ordinal;
-        none.definition = live.definition;
-        none.remaining = project_remaining(updated.remaining);
-        none.authority = updated.authority;
-        none.cursor = context.cursor;
-        plan.events.emplace_back(std::move(none));
-        plan.live_change = kLiveErase;
-        plan.live_index = live_index;
-        return finish_mutation(std::move(plan));
-    }
-    if (after == 0.0 && deduction > 0.0) {
-        const uint64_t terminal_ordinal = ordinal + 1;
-        if (terminal_ordinal == 0 || terminal_ordinal == std::numeric_limits<uint64_t>::max()
-            || terminal_ordinal <= last_ordinal_) {
-            throw std::invalid_argument("native timeline ordinal reused or regressed");
-        }
-        plan.events.emplace_back(make_cancelled(
-                terminal_ordinal, updated, CancelReason::Group, EventId{identity_, ordinal},
-                context.cursor.point.effective_time_ms, context.cursor.point.interval_index));
-        plan.live_change = kLiveErase;
-        plan.live_index = live_index;
-        return finish_mutation(std::move(plan));
-    }
-
-    (void) exhausted;
-    plan.live_change = kLiveUpdate;
-    plan.live_index = live_index;
-    plan.live_row = std::move(updated);
-    return finish_mutation(std::move(plan));
-}
-
-Preparation<Installed> WorkingRequestCore::apply_terms(
-        const RequestHandle& target,
-        const EvaluationContext& context,
-        const TermsResolvedInput& input,
-        uint64_t& next_timeline_ordinal) {
-    require_identity(identity_);
-    std::size_t live_index = 0;
-    if (classify(target, &live_index) != TargetKind::Live) {
-        return NoChange{NoChangeReason::NotWorking};
-    }
-    LiveRequest& live = live_[live_index];
-    const bool deferred = std::holds_alternative<RemainingDeferred>(live.remaining)
-        || std::holds_alternative<NoTarget>(live.remaining);
-    const bool has_units = input.terms.units.has_value();
-
-    if (!deferred) {
-        if (has_units || input.terms.shape != OpeningShape::Transact) {
-            return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-        }
-        const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-        begin_direct();
-        TermsResolvedEvent receipt;
-        receipt.ordinal = ordinal;
-        receipt.definition = live.definition;
-        receipt.cursor = context.cursor;
-        receipt.input = input;
-        receipt.remaining_before = project_remaining(live.remaining);
-        receipt.remaining_after = project_remaining(live.remaining);
-        receipt.allowance_after = live.allowance;
-        seal_direct(1, false, false);
-        const std::size_t first = history_end();
-        append_direct(std::move(receipt), false);
-        return Installed{finish_direct(first)};
-    }
-
-    if (!has_units || !std::isfinite(*input.terms.units) || *input.terms.units < 0.0) {
-        return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-    }
-    const auto* sized = as_host_sized(live.request().intent);
-    const auto* native_sized = as_sized(live.request().intent);
-    const auto* scope_fraction = deferred_reduction(live.request().intent);
-    const bool opening_shapes = (sized && sized->kind == HostSizedKind::Open)
-        || native_sized != nullptr;
-    if ((!sized && !native_sized && !scope_fraction)
-        || (input.terms.shape != OpeningShape::Transact
-            && input.terms.shape != OpeningShape::ReverseTo
-            && input.terms.shape != OpeningShape::CloseOpposite)
-        || (!opening_shapes && input.terms.shape != OpeningShape::Transact)) {
-        return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-    }
-
-    ChainIds chain;
-    double pending_total = 0.0;
-    if (!collect_pending_chain(live.pending, target, &chain, &pending_total)) {
-        return PreparationError{CoreFailure::ConflictingReceipt, EventId{identity_, 0}, target};
-    }
-
-    double deduction = 0.0;
-    double after = 0.0;
-    bool exhausted = false;
-    if (!effective_host_units_at_step(live.pending, *input.terms.units, &deduction, &after,
-                                      &exhausted, instance_->quantity_step)) {
-        return PreparationError{CoreFailure::UnrepresentableReservation, EventId{identity_, 0},
-                                target};
-    }
-
-    const Allowance bound_allowance = initialize_allowance(RemainingUnits{after}, context.cursor.point.ordinal);
+    const double after = open->left;
 
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
     TermsResolvedEvent receipt;
@@ -7369,22 +6151,22 @@ Preparation<Installed> WorkingRequestCore::apply_terms(
     receipt.input = input;
     receipt.prior_adjustment_ids = std::move(chain.inline_ids);
     receipt.pending_total = pending_total;
-    receipt.effective_deduction = deduction;
+    receipt.effective_deduction = open->deducted;
     receipt.remaining_before = project_remaining(live.remaining);
     receipt.remaining_after = project_remaining(Remaining{RemainingUnits{after}});
-    receipt.allowance_after = bound_allowance;
+    receipt.allowance_after = AllowanceUnits{context.cursor.point.ordinal, after, after};
     begin_direct();
 
-    if (*input.terms.units == 0.0 || (after == 0.0 && deduction > 0.0)) {
+    if (after == 0.0) {
         const uint64_t terminal_ordinal = ordinal + 1;
         if (terminal_ordinal == 0 || terminal_ordinal == std::numeric_limits<uint64_t>::max()
             || terminal_ordinal <= last_ordinal_) {
             throw std::invalid_argument("native timeline ordinal reused or regressed");
         }
         // The terminal reads the row as the receipt left it: bound to `after`
-        // units, the pending chain spent. Built from that copy, as the plan does.
+        // units, the pending chain spent.
         LiveRequest updated = live;
-        bind_terms(updated, after, bound_allowance);
+        bind_terms(updated, after);
         std::optional<NoEffectEvent> none;
         std::optional<CancelledEvent> cancelled;
         if (*input.terms.units == 0.0) {
@@ -7412,678 +6194,146 @@ Preparation<Installed> WorkingRequestCore::apply_terms(
         return Installed{finish_direct(first)};
     }
 
-    (void) exhausted;
     seal_direct(1, false, false, 0, chain.external);
     const std::size_t first = history_end();
     append_direct(std::move(receipt), false);
     if (chain.external) note_chain_segment(ordinal, chain.offset, chain.count);
     note_chain_loss(live);
-    bind_terms(live, after, bound_allowance);
+    bind_terms(live, after);
     return Installed{finish_direct(first)};
 }
 
-ExecutionScope WorkingRequestCore::cohort_fill_scope(SelectedExposure&& covered) const {
-    if (instance_->close_order == CloseOrder::OldestFirst) return execution::Book{};
-    return std::move(covered);
-}
-
-// The next turn belongs only to the openings whose claims slept through
-// this one. Binding them also ends the request if another order takes them.
-static std::optional<LiveRequest> remaining_close(const LiveRequest& live,
-        const ExecutionProposal& proposal, ExecutionAppliedEvent& event, bool by_lot) {
-    if (proposal.sleeping_openings.empty()) return {};
-    const auto& book = std::get<PositionNonflat>(proposal.pre_fill);
-    auto next = live;
-    if (const auto* units = std::get_if<RemainingProjectionUnits>(&event.remaining_after); units && !by_lot) {
-        if (!(units->q > 0)) return {};
-        next.remaining = RemainingUnits{units->q, units->roundoff};
-    }
-    next.authority = OpeningsClose{proposal.sleeping_openings, book.cycle, book.side,
-        EnrollmentFromApplied{{live.handle().run, event.ordinal}, proposal.cursor}, {}};
-    next.allowance = initialize_allowance(next.remaining, proposal.cursor.point.ordinal);
-    event.remaining_after = project_remaining(next.remaining);
-    event.allowance_after = next.allowance;
-    event.terminal = false;
-    event.terminal_reason.reset();
-    return next;
-}
-
-Preparation<PreparedExecution> WorkingRequestCore::prepare_execution(
+InstallResult WorkingRequestCore::apply_execution(
         const RequestHandle& target,
         const ExecutionProposal& proposal,
+        const CommittedExecutionFacts& facts,
         uint64_t& next_timeline_ordinal) {
-    return prepare_execution(target, proposal, next_timeline_ordinal, false);
-}
-
-Preparation<PreparedExecution> WorkingRequestCore::prepare_execution(
-        const RequestHandle& target,
-        const ExecutionProposal& proposal,
-        uint64_t& next_timeline_ordinal,
-        bool open_activation_grant) {
     require_identity(identity_);
-    // The plan form's event is final only inside install_execution, after
-    // settlement, and that install cannot throw: a journal codec's store
-    // write there would have no phase to fail in. So with a codec bound the
-    // plan form is refused before anything moves -- not even a
-    // spilled target is brought back; check_execution and apply_execution,
-    // which write before they publish, serve such a core.
-    if (journal_ && journal_->codec) {
-        return PreparationError{CoreFailure::UnsupportedTransition, EventId{identity_, 0}, target};
-    }
-    auto computed = execution_values(target, proposal, next_timeline_ordinal, open_activation_grant);
-    if (const auto* none = std::get_if<NoChange>(&computed)) return *none;
-    if (const auto* error = std::get_if<PreparationError>(&computed)) return *error;
-    auto& values = std::get<ExecutionValues>(computed);
-    const auto live_index = values.live_index;
-    const LiveRequest& live = live_[live_index];
-    const auto* selected_auth = std::get_if<OpeningsClose>(&live.authority);
-
-    ExecutionAppliedEvent base;
-    base.ordinal = values.ordinal;
-    base.definition = live.definition;
-    base.raw_price = proposal.raw_price;
-    base.resolved_price = proposal.resolved_price;
-    base.current_ticket = proposal.inspected_current_ticket;
-    base.closed_units = proposal.inspected_closed_units;
-    base.opened_units = proposal.inspected_opened_units;
-    base.filled_working = values.filled;
-    base.remaining_before = project_remaining(live.remaining);
-    base.allowance_before = live.allowance;
-    base.allowance_after = values.allowance_after;
-    base.scope = std::move(values.scope);
-    fill_applied_cursor(base, proposal.cursor);
-
-    base.remaining_after = values.remaining_after;
-    base.terminal_reason = values.reason;
-
-    MutationPlan plan = begin_plan();
-    auto next = remaining_close(live, proposal, base, closes_by_lot(live));
-    plan.live_change = next ? kLiveUpdate : kLiveErase;
-    if (next) plan.live_row = std::move(*next);
-    plan.events.emplace_back(std::move(base));
-    plan.live_index = live_index;
-    seal_plan(plan);
-
-    auto impl = std::make_unique<PreparedExecution::Impl>();
-    impl->terminal = std::move(plan);
-    if (selected_auth) impl->openings_close = *selected_auth;
-    impl->proposal = proposal;
-    return PreparedExecution(std::move(impl));
+    const LiveRequest* const live = change_live(target);
+    if (!live) return InstallError::StalePreparation;
+    HeldRow row = unowned_live(*live);
+    make_room_for_fill(row);
+    ExecutionScope scope = proposal.scope;
+    const FillProposal parts{proposal.cursor, proposal.physical_action, scope, proposal.raw_price,
+                             proposal.resolved_price, proposal.inspected_closed_units,
+                             proposal.inspected_opened_units, proposal.inspected_current_ticket,
+                             proposal.inspected_book_steps.has_value(), proposal.request_left == 0,
+                             proposal.request_left.value_or(0)};
+    return book_fill(row, parts, facts, next_timeline_ordinal);
 }
 
-InstallResult WorkingRequestCore::install_execution(PreparedExecution&& prepared,
-                                                    const CommittedExecutionFacts& facts) noexcept {
-    if (!prepared.impl_) return InstallError::StalePreparation;
-    auto& impl = *prepared.impl_;
-    if (const auto error = validate_plan(impl.terminal)) return *error;
-    if (facts.result.status != execution::Status::Applied) return InstallError::WrongCoreOrRun;
-    if (facts.result.closed_units != impl.proposal.inspected_closed_units
-        || facts.result.opened_units != impl.proposal.inspected_opened_units
-        || !internal::same_quote(facts.result.current_ticket, impl.proposal.inspected_current_ticket)) {
-        return InstallError::WrongCoreOrRun;
-    }
-
-    auto stamp = [&](ExecutionAppliedEvent& event) {
-        event.current_ticket = impl.proposal.inspected_current_ticket;
-        event.first_trade_index = facts.result.first_trade_index;
-        event.closed_trade_count = facts.result.closed_trade_count;
-        event.opened_lot_incarnation = facts.result.opened_lot_incarnation;
-        event.cycle_before = facts.cycle_before;
-        event.cycle_after = facts.cycle_after;
-    };
-
-    if (impl.openings_close) {
-        std::size_t live_count = 0;
-        if (observe_openings(facts.post_target, *impl.openings_close, &live_count)) {
-            return InstallError::WrongCoreOrRun;
-        }
-    }
-
-    auto* event = std::get_if<ExecutionAppliedEvent>(&impl.terminal.events.front());
-    if (!event) return InstallError::WrongCoreOrRun;
-    stamp(*event);
-    return commit(impl.terminal);
-}
-
-// Both kinds of install use the same inspection, grant and working balance.
-Preparation<WorkingRequestCore::ExecutionValues> WorkingRequestCore::execution_values(
-        const RequestHandle& target,
-        const ExecutionProposal& proposal,
-        uint64_t& next_timeline_ordinal,
-        bool open_activation_grant) {
-    require_identity(identity_);
-    std::size_t live_index = 0;
-    if (classify(target, &live_index) != TargetKind::Live) {
-        return NoChange{NoChangeReason::NotWorking};
-    }
-    const LiveRequest& live = live_[live_index];
-    if (std::holds_alternative<RemainingDeferred>(live.remaining)
-        || std::holds_alternative<NoTarget>(live.remaining)
-        || std::holds_alternative<AllowanceDeferred>(live.allowance)) {
-        return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-    }
-    if (std::holds_alternative<Wait>(live.authority)
-        || std::holds_alternative<UnboundBookClose>(live.authority)) {
-        return NoChange{NoChangeReason::NotEligible};
-    }
-    if (!cursor_birth_eligible(live, proposal.cursor, open_activation_grant,
-                               proposal.pre_open_birth_eligible)) {
-        return NoChange{NoChangeReason::NotEligible};
-    }
-    if (!fillable_state(live.trigger_state)) return NoChange{NoChangeReason::NotEligible};
-    const bool current = proposal.cursor.point.provenance == NativePriceProvenance::CurrentExecution;
-    if (current && !current_shape(live)) return NoChange{NoChangeReason::NotEligible};
-
-    const uint64_t point = proposal.cursor.point.ordinal;
-    double allowance_left = 0.0;
-    const bool has_units_allowance = std::holds_alternative<AllowanceUnits>(live.allowance);
-    const bool has_all_allowance = std::holds_alternative<AllowanceAllScope>(live.allowance);
-    if (has_units_allowance) {
-        const auto& units = std::get<AllowanceUnits>(live.allowance);
-        if (units.point_ordinal != point) return NoChange{NoChangeReason::NotEligible};
-        allowance_left = units.left;
-        if (!(allowance_left > 0.0)) return NoChange{NoChangeReason::NotEligible};
-    } else if (has_all_allowance) {
-        if (std::get<AllowanceAllScope>(live.allowance).point_ordinal != point) {
-            return NoChange{NoChangeReason::NotEligible};
-        }
-    } else {
-        return NoChange{NoChangeReason::NotEligible};
-    }
-
-    const bool flatten = as_flatten(live.request().intent) != nullptr;
-    const bool reduce = as_reduce(live.request().intent) != nullptr;
-    const auto* transact = as_transact(live.request().intent);
-    const auto* reverse_to = as_reverse_to(live.request().intent);
-    const auto* host_sized = as_host_sized(live.request().intent);
-    const auto* native_sized = as_sized(live.request().intent);
-    const bool sized_open = native_sized || (host_sized && host_sized->kind == HostSizedKind::Open);
-    const bool plan_flatten = std::holds_alternative<execution::Flatten>(proposal.physical_action);
-    const auto* plan_reduce = std::get_if<order_action::Reduce>(&proposal.physical_action);
-    const auto* plan_transact = std::get_if<order_action::Transact>(&proposal.physical_action);
-    const auto* plan_reverse = std::get_if<execution::ReverseTo>(&proposal.physical_action);
-    const double cap = flatten ? 0.0 : working_units(live.remaining);
-    const double step = instance_->quantity_step;
-    const auto compare = [step](double a, double b) {
-        return order_action::compare_quantity(a, b, step);
-    };
-
-    if (flatten) {
-        if (!plan_flatten) {
-            return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-        }
-    } else if (reduce || (host_sized && host_sized->kind == HostSizedKind::Close)) {
-        if (!plan_reduce || !finite_positive(plan_reduce->units) || compare(plan_reduce->units, cap) > 0) {
-            return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-        }
-    } else if (transact) {
-        if (!plan_transact || !finite_nonzero(plan_transact->signed_units)
-            || ((plan_transact->signed_units > 0.0) != (transact->signed_units > 0.0))
-            || compare(std::abs(plan_transact->signed_units), cap) != 0) {
-            return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-        }
-    } else if (reverse_to) {
-        if (!plan_reverse || !finite_nonzero(plan_reverse->signed_units)
-            || plan_reverse->signed_units != reverse_to->signed_units) {
-            return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-        }
-    } else if (sized_open) {
-        const auto side = declared_side(live.request().intent);
-        if (!side) return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-        const bool long_side = *side == Side::Long;
-        if (plan_transact) {
-            if (!finite_nonzero(plan_transact->signed_units)
-                || ((plan_transact->signed_units > 0.0) != long_side)
-                || compare(std::abs(plan_transact->signed_units), cap) != 0) {
-                return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-            }
-        } else if (plan_reverse) {
-            if (!finite_nonzero(plan_reverse->signed_units)
-                || ((plan_reverse->signed_units > 0.0) != long_side)
-                || !has_units_allowance
-                || compare(std::abs(plan_reverse->signed_units), cap) != 0
-                || compare(std::abs(plan_reverse->signed_units), allowance_left) != 0) {
-                return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-            }
-        } else if (plan_reduce) {
-            if (!finite_positive(plan_reduce->units) || !has_units_allowance
-                || compare(plan_reduce->units, cap) != 0
-                || compare(plan_reduce->units, allowance_left) != 0) {
-                return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-            }
-        } else if (plan_flatten) {
-            if (!has_units_allowance || compare(cap, allowance_left) != 0) {
-                return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-            }
-        } else {
-            return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-        }
-    } else {
-        return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-    }
-
-    const bool opening_auth = std::holds_alternative<OpeningClose>(live.authority);
-    const auto* selected_auth = std::get_if<OpeningsClose>(&live.authority);
-    const auto* cohort_auth = std::get_if<CohortClose>(&live.authority);
-    ExecutionScope canonical_scope = proposal.scope;
-    if (opening_auth) {
-        const auto& close = std::get<OpeningClose>(live.authority);
-        const auto* scope = std::get_if<execution::OpeningExposure>(&proposal.scope);
-        if (!scope || scope->incarnation != close.opening.incarnation || scope->cycle != close.cycle) {
-            return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-        }
-    } else if (selected_auth) {
-        std::size_t live_count = 0;
-        if (const auto error = observe_openings_checked(proposal.pre_target, *selected_auth, &live_count)) {
-            return PreparationError{*error, EventId{identity_, 0}, target};
-        }
-        if (!same_position(proposal.pre_fill, proposal.pre_target.current_position)) {
-            return PreparationError{CoreFailure::ObservationMismatch, EventId{identity_, 0}, target};
-        }
-        auto* scope = std::get_if<SelectedExposure>(&canonical_scope);
-        if (!scope || scope->cycle != selected_auth->cycle || live_count == 0
-            || scope->incarnations.size() != live_count) {
-            return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-        }
-        std::sort(scope->incarnations.begin(), scope->incarnations.end());
-        if (std::adjacent_find(scope->incarnations.begin(), scope->incarnations.end())
-            != scope->incarnations.end()) {
-            return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-        }
-        for (const auto& observation : ObservationRows{proposal.pre_target}) {
-            if (observation.has_live_matching_lot
-                && !std::binary_search(scope->incarnations.begin(), scope->incarnations.end(),
-                                        observation.queried_opening.incarnation)) {
-                return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-            }
-        }
-        if (proposal.inspected_opened_units != 0.0) {
-            return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-        }
-    } else if (cohort_auth) {
-        const auto* position = std::get_if<PositionNonflat>(&proposal.pre_target.current_position);
-        auto* scope = std::get_if<SelectedExposure>(&canonical_scope);
-        if (!position || position->cycle <= 0 || !scope || scope->cycle != position->cycle
-            || !same_position(proposal.pre_fill, proposal.pre_target.current_position)
-            || scope->incarnations.empty()) {
-            return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-        }
-        std::sort(scope->incarnations.begin(), scope->incarnations.end());
-        if (std::adjacent_find(scope->incarnations.begin(), scope->incarnations.end())
-            != scope->incarnations.end()) {
-            return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-        }
-        std::size_t live_count = 0;
-        for (const auto& observation : ObservationRows{proposal.pre_target}) {
-            if (!cohort_contains(cohort_auth->cohort, observation.queried_opening)) {
-                return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-            }
-            if (!same_position(observation.current_position, proposal.pre_target.current_position)) {
-                return PreparationError{CoreFailure::ObservationMismatch, EventId{identity_, 0}, target};
-            }
-            if (observation.has_live_matching_lot) {
-                ++live_count;
-                if (!std::binary_search(scope->incarnations.begin(), scope->incarnations.end(),
-                                        observation.queried_opening.incarnation)) {
-                    return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-                }
-            }
-        }
-        if (live_count == 0 || scope->incarnations.size() != live_count
-            || proposal.inspected_opened_units != 0.0) {
-            return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-        }
-        canonical_scope = cohort_fill_scope(std::move(*scope));
-    } else if (std::holds_alternative<BookTransaction>(live.authority)
-               || std::holds_alternative<BookClose>(live.authority)) {
-        if (!std::holds_alternative<execution::Book>(proposal.scope)) {
-            return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-        }
-    } else {
-        return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-    }
-
-    const bool reversal_plan = plan_reverse != nullptr;
-    if ((reversal_plan || (sized_open && !plan_transact))
-        && (!std::holds_alternative<BookTransaction>(live.authority)
-            || !std::holds_alternative<execution::Book>(canonical_scope))) {
-        return PreparationError{CoreFailure::InvalidScope, EventId{identity_, 0}, target};
-    }
-
-    if (!std::isfinite(proposal.inspected_closed_units) || proposal.inspected_closed_units < 0.0
-        || !std::isfinite(proposal.inspected_opened_units)
-        || (proposal.resolved_price <= 0.0 && proposal.inspected_opened_units != 0.0
-            && !has_explicit_units(live.request().intent))) {
-        return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-    }
-
-    if (reversal_plan) {
-        if (!has_units_allowance || !finite_nonzero(plan_reverse->signed_units)
-            || ((proposal.inspected_opened_units > 0.0) != (plan_reverse->signed_units > 0.0))
-            || compare(std::abs(proposal.inspected_opened_units), std::abs(plan_reverse->signed_units)) != 0
-            || compare(std::abs(proposal.inspected_opened_units), cap) != 0
-            || compare(std::abs(proposal.inspected_opened_units), allowance_left) != 0) {
-            return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-        }
-    }
-    if (sized_open && plan_reduce
-        && (proposal.inspected_opened_units != 0.0
-            || compare(proposal.inspected_closed_units, plan_reduce->units) != 0)) {
-        return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-    }
-    if (plan_flatten && proposal.inspected_opened_units != 0.0
-        && (current || sized_open || !std::holds_alternative<PositionNonflat>(proposal.pre_fill))) {
-        return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-    }
-
-    double filled = 0.0;
-    if (plan_transact) {
-        if (!transact_filled_units(*plan_transact, proposal, step, &filled)) {
-            return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
-                                    target};
-        }
-    } else {
-        // A collected close keeps its size through an earlier cut. The
-        // machine spends the whole turn, including any new lot it opens.
-        filled = proposal.inspected_closed_units + std::abs(proposal.inspected_opened_units);
-        if (!std::isfinite(filled)) {
-            return PreparationError{CoreFailure::NonrepresentableQuantity, EventId{identity_, 0},
-                                    target};
-        }
-    }
-    if (!(filled > 0.0) || !std::isfinite(filled)) {
-        return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-    }
-    // A close consumes its order even when the selected lots supply less
-    // than requested. Report the shortfall, never re-enrol it on another lot.
-    const double spent = plan_reverse ? std::abs(plan_reverse->signed_units)
-        : plan_reduce && closes_by_lot(live) ? std::min(plan_reduce->units, filled) : filled;
-    RemainingProjection remaining_after = RemainingProjectionFlattenAll{};
-    // The grant records the working request. The physical plan and
-    // filled_working carry the collected slice when the target is smaller.
-    Allowance allowance_after = live.allowance;
-    auto reason = AppliedTerminalReason::Flattened;
-    if (!flatten) {
-        const int used = compare(spent, cap);
-        if (!has_units_allowance || used > 0) {
-            return PreparationError{CoreFailure::InvalidProposal, EventId{identity_, 0}, target};
-        }
-        std::get<AllowanceUnits>(allowance_after).left = 0;
-        reason = used == 0 ? AppliedTerminalReason::WorkingUnitsSatisfied
-                              : AppliedTerminalReason::TargetExhausted;
-        // The grant is consumed. The terminal receipt still reports the
-        // unfilled tail of the request, including its rounding remainder.
-        const double unit = step == 0.0 ? order_action::quantity_unit : step;
-        const double left = internal::working_remainder(cap, spent, unit);
-        remaining_after = project_remaining(remaining_tail(live.remaining, left, spent, unit));
-    }
-
-    ExecutionValues values;
-    values.live_index = live_index;
-    values.ordinal = usable_ordinal(next_timeline_ordinal);
-    values.filled = filled;
-    values.reason = reason;
-    values.remaining_after = std::move(remaining_after);
-    values.allowance_after = std::move(allowance_after);
-    values.scope = std::move(canonical_scope);
-    return values;
-}
-
-Preparation<std::monostate> WorkingRequestCore::check_execution(
-        const RequestHandle& target,
-        const ExecutionProposal& proposal,
-        uint64_t& next_timeline_ordinal) {
-    return check_execution(target, proposal, next_timeline_ordinal, false);
-}
-
-Preparation<std::monostate> WorkingRequestCore::check_execution(
-        const RequestHandle& target,
-        const ExecutionProposal& proposal,
-        uint64_t& next_timeline_ordinal,
-        bool open_activation_grant) {
-    auto values = execution_values(target, proposal, next_timeline_ordinal,
-                                   open_activation_grant);
-    if (const auto* none = std::get_if<NoChange>(&values)) return *none;
-    if (const auto* error = std::get_if<PreparationError>(&values)) return *error;
-    // prepare_execution's plan: begin_plan's checks, then seal_plan for the
-    // one event the install appends and no row push.
-    begin_direct();
+void WorkingRequestCore::make_room_for_fill(HeldRow& row) {
+    change_held(row);
     seal_direct(1, false, false);
-    return std::monostate{};
 }
 
-InstallResult WorkingRequestCore::apply_execution(
-        const RequestHandle& target,
-        const ExecutionProposal& proposal,
-        const CommittedExecutionFacts& facts,
-        uint64_t& next_timeline_ordinal) {
-    return apply_execution(target, proposal, facts, next_timeline_ordinal, false);
+// What an order could not spend, with its rounding remainder. Few orders find less than
+// they ask for.
+[[gnu::cold, gnu::noinline]] static RemainingUnits unspent_tail(
+        const Remaining& before, double spent, const order_action::SizeStep& step) {
+    const double units = working_units(before);
+    const auto unit = internal::counted_step(step, units, spent);
+    const double left = internal::working_remainder(units, spent, unit);
+    return remaining_tail(before, left, spent, unit);
 }
 
-InstallResult WorkingRequestCore::apply_execution(
-        const RequestHandle& target,
-        const ExecutionProposal& proposal,
+InstallResult WorkingRequestCore::book_fill(
+        HeldRow& row,
+        const FillProposal& proposal,
         const CommittedExecutionFacts& facts,
-        uint64_t& next_timeline_ordinal,
-        bool open_activation_grant) {
-    auto computed = execution_values(target, proposal, next_timeline_ordinal,
-                                     open_activation_grant);
-    auto* values = std::get_if<ExecutionValues>(&computed);
-    if (!values || epoch_ == std::numeric_limits<uint64_t>::max()) {
-        return InstallError::StalePreparation;
-    }
-    // install_execution's checks, in its order.
+        uint64_t next_timeline_ordinal) {
+    // The settlement has to have booked what was proposed.
     if (facts.result.status != execution::Status::Applied) return InstallError::WrongCoreOrRun;
     if (facts.result.closed_units != proposal.inspected_closed_units
         || facts.result.opened_units != proposal.inspected_opened_units
         || !internal::same_quote(facts.result.current_ticket, proposal.inspected_current_ticket)) {
         return InstallError::WrongCoreOrRun;
     }
-    LiveRequest& live = live_[values->live_index];
-    if (const auto* selected = std::get_if<OpeningsClose>(&live.authority)) {
-        std::size_t live_count = 0;
-        if (observe_openings_checked(facts.post_target, *selected, &live_count)) {
-            return InstallError::WrongCoreOrRun;
+    LiveRequest* const order = change_held(row);
+    if (!order) return InstallError::StalePreparation;
+    LiveRequest& live = *order;
+    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
+    const auto& step = instance_->quantity_step;
+    ++instance_->execution_checks;
+
+    // A collected close keeps its size through an earlier cut. The machine
+    // spends the whole turn, including any new lot it opens. Two parts are added as counts.
+    // One alone is the size that it is.
+    const auto* plan_transact = std::get_if<order_action::Transact>(&proposal.physical_action);
+    const auto* plan_reverse = std::get_if<execution::ReverseTo>(&proposal.physical_action);
+    const double closed = proposal.inspected_closed_units;
+    const double opened = std::abs(proposal.inspected_opened_units);
+    const double filled = plan_transact ? transact_filled_units(*plan_transact, proposal, step)
+        : closed == 0.0 || opened == 0.0 ? closed + opened
+        : order_action::StepBalance::sum(closed, opened, internal::counted_step(step));
+
+    // The machine says whether the order goes on: only a close on a roster waits with what
+    // its lots did not give, for the next one. Every other order is over with its fill.
+    const bool goes_on = proposal.waits != 0;
+    const bool flatten = as_flatten(live.request().intent) != nullptr;
+    RemainingUnits left;
+    auto reason = flatten ? AppliedTerminalReason::Flattened
+                          : AppliedTerminalReason::WorkingUnitsSatisfied;
+    // An order that ended at a lot can have spent a unit more or less.
+    if (!flatten && !proposal.spent) {
+        const double spent = plan_reverse ? std::abs(plan_reverse->signed_units) : filled;
+        if (order_action::compare_quantity(spent, working_units(live.remaining)) < 0) {
+            // The receipt tells what is left of the request, with its rounding remainder.
+            reason = AppliedTerminalReason::TargetExhausted;
+            left = unspent_tail(live.remaining, spent, step);
         }
     }
 
-    // The event the token would have held, stamped with the committed facts.
-    ExecutionAppliedEvent event;
-    event.ordinal = values->ordinal;
-    event.definition = live.definition;
-    event.raw_price = proposal.raw_price;
-    event.resolved_price = proposal.resolved_price;
-    event.current_ticket = proposal.inspected_current_ticket;
-    event.first_trade_index = facts.result.first_trade_index;
-    event.closed_trade_count = facts.result.closed_trade_count;
-    event.opened_lot_incarnation = facts.result.opened_lot_incarnation;
-    event.closed_units = proposal.inspected_closed_units;
-    event.opened_units = proposal.inspected_opened_units;
-    event.filled_working = values->filled;
-    event.remaining_before = project_remaining(live.remaining);
-    event.allowance_before = live.allowance;
-    event.allowance_after = values->allowance_after;
-    event.cycle_before = facts.cycle_before;
-    event.cycle_after = facts.cycle_after;
-    event.scope = std::move(values->scope);
-    fill_applied_cursor(event, proposal.cursor);
-    event.remaining_after = values->remaining_after;
-    event.terminal_reason = values->reason;
-    auto next = remaining_close(live, proposal, event, closes_by_lot(live));
-    // check_execution sealed the reservation; this is commit's half.
+    const std::size_t place = live_.at_priority(live.priority());
+    const uint64_t number = live.handle().incarnation;
+    // The allowance counts the working request: the plan and filled_working have the collected
+    // slice when the target is smaller.
+    const Allowance allowance = evaluated_allowance(live, proposal.cursor.point.ordinal);
+    // The receipt is written where it stays. An order that ends here leaves it its definition.
     const std::size_t first = history_end();
-    append_direct(std::move(event), false);
-    if (next) live = std::move(*next);
-    else erase_live(values->live_index);
+    append_made<ExecutionAppliedEvent>(ordinal, [&] {
+        ExecutionAppliedEvent event{
+            ordinal, goes_on ? live.definition : std::move(live.definition),
+            proposal.raw_price, proposal.resolved_price,
+            proposal.inspected_current_ticket, facts.result.first_trade_index,
+            facts.result.closed_trade_count, facts.result.opened_lot_incarnation,
+            proposal.inspected_closed_units, proposal.inspected_opened_units, filled,
+            project_remaining(live.remaining), RemainingProjectionUnits{left.q, left.roundoff},
+            allowance, allowance, !goes_on,
+            goes_on ? std::nullopt : std::optional<AppliedTerminalReason>(reason),
+            facts.cycle_before, facts.cycle_after, std::move(proposal.scope), proposal.cursor};
+        if (flatten) event.remaining_after = RemainingProjectionFlattenAll{};
+        else if (auto* units = std::get_if<AllowanceUnits>(&event.allowance_after))
+            units->left = goes_on ? left.q : 0.0;
+        // The receipt lists the selected lots by their number.
+        if (auto* scope = std::get_if<SelectedExposure>(&event.scope))
+            std::sort(scope->incarnations.begin(), scope->incarnations.end());
+        return event;
+    });
+    if (goes_on) live.remaining = left;
+    else erase_live(place, number);
     return Installed{finish_direct(first)};
 }
 
-static void record_reduction(LiveRequest& live, RemainingUnits tail) {
-    live.remaining = tail;
-    if (std::holds_alternative<StopLimitLive>(live.trigger_state))
-        live.trigger_state = StopLimitPending{};
-}
-
-Preparation<PreparedMutation> WorkingRequestCore::prepare_group_effect(
-        const EventId& applied,
-        const RequestHandle& recipient,
-        uint64_t& next_timeline_ordinal) {
-    return prepare_group_receipt(applied, recipient, next_timeline_ordinal, false);
-}
-
-Preparation<PreparedMutation> WorkingRequestCore::prepare_group_receipt(
-        const EventId& applied, const RequestHandle& recipient,
-        uint64_t& next_timeline_ordinal, Chosen chosen) {
-    require_identity(identity_);
-    // The cause is copied: the receipt lookup below reads journal pages and
-    // may evict the cached page this event would otherwise be read from.
-    std::optional<CommandEvent> cause;
-    if (const CommandEvent* found = event_at(applied)) cause = *found;
-    const auto payload = cause ? group_cause(*cause, chosen.by_machine) : std::nullopt;
-    if (!payload || !payload->definition) {
-        return PreparationError{CoreFailure::InvalidCause, applied, recipient};
-    }
-    const auto* member = payload->definition->request.group_member();
-    if (!member) return NoChange{NoChangeReason::NoTransition};
-    if (member->effect == GroupEffect::Cancel && payload->fill && !payload->fill->terminal) {
-        return NoChange{NoChangeReason::NoTransition};
-    }
-    if (member->effect == GroupEffect::Reduce && !(payload->fill->filled_working > 0.0)) {
-        return NoChange{NoChangeReason::NoTransition};
-    }
-    const ReceiptLookup lookup =
-        receipt_lookup(applied, recipient, member->effect, payload->fill, chosen.closed);
-    if (lookup == ReceiptLookup::Present) return NoChange{NoChangeReason::AlreadyApplied};
-    if (lookup == ReceiptLookup::Conflict) {
-        return PreparationError{CoreFailure::ConflictingReceipt, applied, recipient};
-    }
-    // Receipts commit in cause order; one cause's in the order they are
-    // applied, whatever the recipients' incarnations (receipt_lookup).
-    const std::size_t receipt_count = group_effect_receipt_count();
-    if (receipt_count > group_effect_receipt_base()
-        && applied.ordinal < receipt_store_->log.get(receipt_count - 1).cause) {
-        return PreparationError{CoreFailure::InvalidCause, applied, recipient};
-    }
-    std::size_t live_index = 0;
-    if (classify(recipient, &live_index) != TargetKind::Live) {
-        return NoChange{NoChangeReason::NotWorking};
-    }
-    const LiveRequest& live = live_[live_index];
-    if ((!chosen.by_machine && !group_recipient(*member, live))
-        || live.birth().acceptance_ordinal >= payload->ordinal) {
-        return PreparationError{CoreFailure::InvalidCause, applied, recipient};
-    }
-
-    MutationPlan plan = begin_plan();
-    plan.add_receipt = true;
-    plan.receipt_cause = applied;
-    plan.receipt_recipient = recipient;
-    plan.receipt_effect = member->effect;
-
-    if (member->effect == GroupEffect::Cancel
-        || std::holds_alternative<RemainingFlattenAll>(live.remaining)
-        || opposite_group_sides(*payload->fill, chosen.closed, live.request(), live.authority)) {
-        const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-        plan.events.emplace_back(make_cancelled(
-                ordinal, live, CancelReason::Group, applied,
-                payload->time, payload->bar));
-        plan.live_change = kLiveErase;
-        plan.live_index = live_index;
-        plan.receipt_outcome = ordinal;
-        return finish_mutation(std::move(plan));
-    }
-
-    if (std::holds_alternative<RemainingUnbound>(live.remaining)
-        || std::holds_alternative<RemainingDeferred>(live.remaining)
-        || std::holds_alternative<NoTarget>(live.remaining)) {
-        const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-        auto event = deferred_reduction_event(live, applied, ordinal, payload->fill->filled_working,
-                                              instance_->quantity_step);
-        if (!event) return PreparationError{CoreFailure::UnrepresentableReservation, applied, recipient};
-        LiveRequest updated = live;
-        updated.pending = event->pending_after;
-        plan.live_change = kLiveUpdate;
-        plan.live_index = live_index;
-        plan.live_row = std::move(updated);
-        plan.events.emplace_back(std::move(*event));
-        plan.receipt_outcome = ordinal;
-        return finish_mutation(std::move(plan));
-    }
-
-    const double before_q = working_units(live.remaining);
-    const auto balance = balance_after(before_q, payload->fill->filled_working, instance_->quantity_step);
-    if (!balance) {
-        return PreparationError{CoreFailure::UnrepresentableReservation, applied, recipient};
-    }
-    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-    ReservationReducedEvent reduced;
-    reduced.ordinal = ordinal;
-    reduced.definition = live.definition;
-    reduced.cause = applied;
-    reduced.recipient = recipient;
-    reduced.effect = GroupEffect::Reduce;
-    reduced.requested_delta = payload->fill->filled_working;
-    reduced.actual_deduction = balance->deducted;
-    reduced.before = remaining_tail(live.remaining, before_q);
-    const auto tail = remaining_tail(live.remaining, balance->left, balance->deducted, instance_->quantity_step);
-    reduced.after = project_remaining(tail);
-    plan.events.emplace_back(std::move(reduced));
-    plan.receipt_outcome = ordinal;
-    if (balance->left == 0.0) {
-        uint64_t cancel_ord = ordinal + 1;
-        if (cancel_ord == 0 || cancel_ord == std::numeric_limits<uint64_t>::max()
-            || cancel_ord <= last_ordinal_) {
-            throw std::invalid_argument("native timeline ordinal reused or regressed");
-        }
-        LiveRequest snapshot = live;
-        snapshot.remaining = remaining_tail(live.remaining, before_q);
-        plan.events.emplace_back(make_cancelled(
-                cancel_ord, snapshot, CancelReason::Group, applied,
-                payload->time, payload->bar));
-        plan.live_change = kLiveErase;
-        plan.live_index = live_index;
-    } else {
-        LiveRequest updated = live;
-        record_reduction(updated, tail);
-        plan.live_change = kLiveUpdate;
-        plan.live_index = live_index;
-        plan.live_row = std::move(updated);
-    }
-    return finish_mutation(std::move(plan));
+bool WorkingRequestCore::nothing_to_lower(const LiveRequest& live, GroupEffect effect) noexcept {
+    return effect == GroupEffect::Reduce && std::holds_alternative<RemainingFlattenAll>(live.remaining);
 }
 
 Preparation<Installed> WorkingRequestCore::apply_group_effect(
         const EventId& applied,
         const RequestHandle& recipient,
-        uint64_t& next_timeline_ordinal) {
-    return apply_group_receipt(applied, recipient, next_timeline_ordinal, false);
-}
-
-Preparation<Installed> WorkingRequestCore::apply_group_receipt(
-        const EventId& applied, const RequestHandle& recipient,
-        uint64_t& next_timeline_ordinal, Chosen chosen) {
+        uint64_t& next_timeline_ordinal, bool whole, bool ends) {
     require_identity(identity_);
-    // Copied for the same reason as in prepare_group_effect.
-    std::optional<CommandEvent> cause;
-    if (const CommandEvent* found = event_at(applied)) cause = *found;
-    const auto payload = cause ? group_cause(*cause, chosen.by_machine) : std::nullopt;
+    // Nothing below reads an old page of the journal, so the event stands until the seal.
+    const CommandEvent* cause = event_at(applied);
+    const auto* payload = cause ? as_applied(*cause) : nullptr;
     if (!payload || !payload->definition) {
         return PreparationError{CoreFailure::InvalidCause, applied, recipient};
     }
     const auto* member = payload->definition->request.group_member();
     if (!member) return NoChange{NoChangeReason::NoTransition};
-    if (member->effect == GroupEffect::Cancel && payload->fill && !payload->fill->terminal) {
-        return NoChange{NoChangeReason::NoTransition};
-    }
-    if (member->effect == GroupEffect::Reduce && !(payload->fill->filled_working > 0.0)) {
-        return NoChange{NoChangeReason::NoTransition};
-    }
-    const ReceiptLookup lookup =
-        receipt_lookup(applied, recipient, member->effect, payload->fill, chosen.closed);
-    if (lookup == ReceiptLookup::Present) return NoChange{NoChangeReason::AlreadyApplied};
-    if (lookup == ReceiptLookup::Conflict) {
-        return PreparationError{CoreFailure::ConflictingReceipt, applied, recipient};
-    }
+    // Receipts commit in cause order, and retire_history finds its place by it;
+    // one cause's in the order they are applied, whatever the recipients' incarnations.
     const std::size_t receipt_count = group_effect_receipt_count();
     if (receipt_count > group_effect_receipt_base()
         && applied.ordinal < receipt_store_->log.get(receipt_count - 1).cause) {
@@ -8094,14 +6344,11 @@ Preparation<Installed> WorkingRequestCore::apply_group_receipt(
         return NoChange{NoChangeReason::NotWorking};
     }
     LiveRequest& live = live_[live_index];
-    if ((!chosen.by_machine && !group_recipient(*member, live))
-        || live.birth().acceptance_ordinal >= payload->ordinal) {
-        return PreparationError{CoreFailure::InvalidCause, applied, recipient};
-    }
+    const GroupEffect effect = ends ? GroupEffect::Cancel : member->effect;
+    if (nothing_to_lower(live, effect)) return NoChange{NoChangeReason::NoTransition};
     begin_direct();
-    const GroupEffect effect = member->effect;
-    const double filled_working = payload->fill ? payload->fill->filled_working : 0.0;
-    // commit's receipt, after the events and the row change.
+    const double filled_working = payload->filled_working;
+    // The receipt comes after the events and the row change.
     auto receipt = [&](uint64_t outcome) {
         receipt_store_->log.push(ReceiptRec{applied.ordinal, recipient.incarnation, outcome,
                                             static_cast<uint64_t>(effect)});
@@ -8116,13 +6363,11 @@ Preparation<Installed> WorkingRequestCore::apply_group_receipt(
         return Installed{finish_direct(first)};
     };
 
-    if (effect == GroupEffect::Cancel
-        || std::holds_alternative<RemainingFlattenAll>(live.remaining)
-        || opposite_group_sides(*payload->fill, chosen.closed, live.request(), live.authority)) {
+    if (effect == GroupEffect::Cancel) {
         const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
         return end_with_receipt(make_cancelled(
                 ordinal, live, CancelReason::Group, applied,
-                payload->time, payload->bar),
+                payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index),
                                 ordinal);
     }
 
@@ -8147,6 +6392,8 @@ Preparation<Installed> WorkingRequestCore::apply_group_receipt(
     if (!balance) {
         return PreparationError{CoreFailure::UnrepresentableReservation, applied, recipient};
     }
+    // The book has counted. The difference of two sizes can lie beside it.
+    const double left = whole ? 0.0 : balance->left;
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
     ReservationReducedEvent reduced;
     reduced.ordinal = ordinal;
@@ -8157,9 +6404,9 @@ Preparation<Installed> WorkingRequestCore::apply_group_receipt(
     reduced.requested_delta = filled_working;
     reduced.actual_deduction = balance->deducted;
     reduced.before = remaining_tail(live.remaining, before_q);
-    const auto tail = remaining_tail(live.remaining, balance->left, balance->deducted, instance_->quantity_step);
+    const auto tail = remaining_tail(live.remaining, left, balance->deducted, instance_->quantity_step);
     reduced.after = project_remaining(tail);
-    if (balance->left == 0.0) {
+    if (left == 0.0) {
         uint64_t cancel_ord = ordinal + 1;
         if (cancel_ord == 0 || cancel_ord == std::numeric_limits<uint64_t>::max()
             || cancel_ord <= last_ordinal_) {
@@ -8169,7 +6416,7 @@ Preparation<Installed> WorkingRequestCore::apply_group_receipt(
         snapshot.remaining = remaining_tail(live.remaining, before_q);
         CancelledEvent cancelled = make_cancelled(
                 cancel_ord, snapshot, CancelReason::Group, applied,
-                payload->time, payload->bar);
+                payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index);
         seal_direct(2, false, true);
         const std::size_t first = history_end();
         append_direct(std::move(reduced), false);
@@ -8181,478 +6428,97 @@ Preparation<Installed> WorkingRequestCore::apply_group_receipt(
     seal_direct(1, false, true);
     const std::size_t first = history_end();
     append_direct(std::move(reduced), false);
-    record_reduction(live, tail);
+    live.remaining = tail;
     receipt(ordinal);
     return Installed{finish_direct(first)};
 }
 
-Preparation<PreparedMutation> WorkingRequestCore::prepare_owner_applied(
-        const EventId& applied,
-        const RequestHandle& child,
-        const std::optional<OpeningObservation>& observation,
-        uint64_t& next_timeline_ordinal,
-        const ArmContext& arm) {
+Preparation<Installed> WorkingRequestCore::arm_child(
+        const ExecutionAppliedEvent& given, const RequestHandle& child,
+        std::optional<double> units, std::optional<double> level,
+        uint64_t& next_timeline_ordinal) {
     require_identity(identity_);
-    // The cause is copied: the chain walk below reads many journal pages and
-    // may evict the cached page this event would otherwise be read from.
-    std::optional<CommandEvent> cause;
-    if (const CommandEvent* found = event_at(applied)) cause = *found;
-    const auto* payload = cause ? as_applied(*cause) : nullptr;
-    if (!payload) return PreparationError{CoreFailure::InvalidCause, applied, child};
-    std::size_t live_index = 0;
-    if (classify(child, &live_index) != TargetKind::Live) {
-        return NoChange{NoChangeReason::NotWorking};
-    }
-    const LiveRequest& live = live_[live_index];
-    const auto* wait = std::get_if<Wait>(&live.authority);
-    if (!wait || wait->parent != payload->handle()) {
-        return NoChange{NoChangeReason::NoTransition};
-    }
-    if (payload->ordinal <= live.birth().acceptance_ordinal) {
-        return NoChange{NoChangeReason::NoTransition};
-    }
-    const bool opened = payload->opened_units != 0.0;
-    if (!opened && !payload->terminal) {
-        return NoChange{NoChangeReason::StillWaiting};
-    }
-    if (!opened) {
-        const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-        MutationPlan plan = begin_plan();
-        plan.events.emplace_back(make_cancelled(
-                ordinal, live, CancelReason::UnsupportedRelation, applied,
-                payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index));
-        plan.live_change = kLiveErase;
-        plan.live_index = live_index;
-        return finish_mutation(std::move(plan));
-    }
-
-    MutationPlan plan = begin_plan();
-    LiveRequest updated = live;
-    // The live book and ArmedEvent share the same absolute request price.
-    DefinitionRef armed_definition = live.definition;
-    if (std::holds_alternative<FromOwnerFill>(live.request().anchor)) {
-        const bool leg_is_buy = payload->opened_units < 0.0;
-        armed_definition = anchored_definition(live, *payload, leg_is_buy, instance_->prices, arm);
-        if (!armed_definition) {
-            return PreparationError{CoreFailure::NonrepresentableQuantity, applied, child};
-        }
-        updated.definition = armed_definition;
-    }
-    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-    if (!observation) {
-        return PreparationError{CoreFailure::MissingObservation, applied, child};
-    }
-    const int64_t cycle = payload->cycle_after;
-    const Side side = side_from_opened(payload->opened_units);
-    if (!opening_alive(*observation, payload->handle(), cycle, &side)) {
-        return PreparationError{CoreFailure::ObservationMismatch, applied, child};
-    }
-
-    Remaining remaining = live.remaining;
-    std::optional<EventId> quantity_resolution;
-    const bool owner_opened =
-            as_reduce(live.request().intent) && is_owner_opened(*as_reduce(live.request().intent));
-    if (owner_opened) {
-        const double source = std::abs(payload->opened_units);
-        if (!finite_positive(source)) {
-            return PreparationError{CoreFailure::NonrepresentableQuantity, applied, child};
-        }
-        ChainIds chain;
-        double pending_total = 0.0;
-        if (!collect_pending_chain(live.pending, child, &chain, &pending_total)) {
-            return PreparationError{CoreFailure::ConflictingReceipt, applied, child};
-        }
-        const auto balance = balance_after(source, pending_total, instance_->quantity_step);
-        if (!balance) return PreparationError{CoreFailure::UnrepresentableReservation, applied, child};
-        QuantityBoundEvent bound;
-        bound.ordinal = ordinal;
-        bound.definition = live.definition;
-        bound.source = applied;
-        bound.source_units = source;
-        bound.prior_adjustment_ids = std::move(chain.inline_ids);
-        bound.pending_total = pending_total;
-        bound.effective_deduction = balance->deducted;
-        bound.remaining = RemainingProjectionUnits{balance->left};
-        plan.events.emplace_back(std::move(bound));
-        if (chain.external) {
-            plan.chain_segment = true;
-            plan.chain_event_ordinal = ordinal;
-            plan.chain_offset = chain.offset;
-            plan.chain_count = chain.count;
-        }
-        quantity_resolution = EventId{identity_, ordinal};
-        updated.pending = PendingNone{};
-        if (balance->left == 0.0) {
-            uint64_t cancel_ord = ordinal + 1;
-            if (cancel_ord <= last_ordinal_ || cancel_ord == 0) {
-                throw std::invalid_argument("native timeline ordinal reused or regressed");
-            }
-            plan.events.emplace_back(make_cancelled(
-                    cancel_ord, live, CancelReason::Group, applied,
-                    payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index));
-            plan.live_change = kLiveErase;
-            plan.live_index = live_index;
-            return finish_mutation(std::move(plan));
-        }
-        remaining = RemainingUnits{balance->left};
-        updated.remaining = remaining;
-    }
-
-    const uint64_t arm_ord = owner_opened ? ordinal + 1 : ordinal;
-    if (owner_opened) {
-        if (arm_ord <= last_ordinal_ || arm_ord == 0) {
-            throw std::invalid_argument("native timeline ordinal reused or regressed");
-        }
-    }
-    const EnrollmentFromApplied enrollment{applied, payload->cursor};
-    Authority armed_authority;
-    const auto* waits = std::get_if<WaitForApplied>(&live.request().owner);
-    if (waits && waits->scope == NativeArmScope::Book) {
-        // The arm is the binding: the position this fill left, at its cursor.
-        BookClose book;
-        book.cycle = cycle;
-        book.side = side;
-        book.binding_event = EventId{identity_, arm_ord};
-        book.binding_cursor = payload->cursor;
-        armed_authority = book;
-    } else {
-        OpeningClose close;
-        close.opening = payload->handle();
-        close.cycle = cycle;
-        close.side = side;
-        close.enrollment = enrollment;
-        armed_authority = close;
-    }
-    ArmedEvent armed_event;
-    armed_event.ordinal = arm_ord;
-    armed_event.definition = armed_definition;
-    armed_event.before = live.authority;
-    armed_event.after = armed_authority;
-    armed_event.enrollment = enrollment;
-    armed_event.quantity_resolution = quantity_resolution;
-    updated.authority = armed_authority;
-    if (!owner_opened) {
-        plan.events.emplace_back(std::move(armed_event));
-    } else {
-        plan.events.emplace_back(std::move(armed_event));
-    }
-    plan.live_change = kLiveUpdate;
-    plan.live_index = live_index;
-    plan.live_row = std::move(updated);
-    return finish_mutation(std::move(plan));
-}
-
-Preparation<Installed> WorkingRequestCore::apply_owner_applied(
-        const EventId& applied,
-        const RequestHandle& child,
-        const std::optional<OpeningObservation>& observation,
-        uint64_t& next_timeline_ordinal,
-        const ArmContext& arm) {
-    require_identity(identity_);
-    // Copied for the same reason as in prepare_owner_applied.
-    std::optional<CommandEvent> cause;
-    if (const CommandEvent* found = event_at(applied)) cause = *found;
-    const auto* payload = cause ? as_applied(*cause) : nullptr;
-    if (!payload) return PreparationError{CoreFailure::InvalidCause, applied, child};
+    // The fill can be a row of the journal. While that has a place for the two rows of this
+    // child, no row leaves its own. Otherwise the fill is copied before anything can move it.
+    const bool stays = journal_ && journal_->takes_notes(2) && journal_->has_room(2);
+    detail::Room<ExecutionAppliedEvent> copy;
+    const ExecutionAppliedEvent& fill = stays ? given : copy.emplace(given);
+    const EventId applied{identity_, fill.ordinal};
     std::size_t live_index = 0;
     if (classify(child, &live_index) != TargetKind::Live) {
         return NoChange{NoChangeReason::NotWorking};
     }
     LiveRequest& live = live_[live_index];
-    const auto* wait = std::get_if<Wait>(&live.authority);
-    if (!wait || wait->parent != payload->handle()) {
-        return NoChange{NoChangeReason::NoTransition};
-    }
-    if (payload->ordinal <= live.birth().acceptance_ordinal) {
-        return NoChange{NoChangeReason::NoTransition};
-    }
-    const bool opened = payload->opened_units != 0.0;
-    if (!opened && !payload->terminal) {
-        return NoChange{NoChangeReason::StillWaiting};
-    }
-    if (!opened) {
-        const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-        begin_direct();
-        return end_direct(live_index, make_cancelled(
-                ordinal, live, CancelReason::UnsupportedRelation, applied,
-                payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index));
-    }
-
     begin_direct();
-    // An anchored leg receives its level from this fill, once, at the arm
-    // that binds it to the owner (prepare_owner_applied, step for step,
-    // the host's restatement included).
-    DefinitionRef armed_definition = live.definition;
-    const bool anchored = std::holds_alternative<FromOwnerFill>(live.request().anchor);
-    if (anchored) {
-        const bool leg_is_buy = payload->opened_units < 0.0;
-        armed_definition = anchored_definition(live, *payload, leg_is_buy, instance_->prices, arm);
-        if (!armed_definition) {
+    // The event, the live request and the match read one price.
+    DefinitionRef priced;
+    if (level) {
+        auto words = journal_->room().take(first_number(*live.definition));
+        *words = *live.definition;
+        if (!install_anchored_level(words->request, *level)) {
             return PreparationError{CoreFailure::NonrepresentableQuantity, applied, child};
         }
+        priced = std::move(words);
     }
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-    if (!observation) {
-        return PreparationError{CoreFailure::MissingObservation, applied, child};
-    }
-    const int64_t cycle = payload->cycle_after;
-    const Side side = side_from_opened(payload->opened_units);
-    if (!opening_alive(*observation, payload->handle(), cycle, &side)) {
-        return PreparationError{CoreFailure::ObservationMismatch, applied, child};
-    }
-
-    Remaining remaining = live.remaining;
-    std::optional<EventId> quantity_resolution;
-    std::optional<QuantityBoundEvent> bound;
-    ChainIds chain;
-    const bool owner_opened =
-            as_reduce(live.request().intent) && is_owner_opened(*as_reduce(live.request().intent));
-    if (owner_opened) {
-        const double source = std::abs(payload->opened_units);
-        if (!finite_positive(source)) {
-            return PreparationError{CoreFailure::NonrepresentableQuantity, applied, child};
-        }
-        double pending_total = 0.0;
-        if (!collect_pending_chain(live.pending, child, &chain, &pending_total)) {
-            return PreparationError{CoreFailure::ConflictingReceipt, applied, child};
-        }
-        const auto balance = balance_after(source, pending_total, instance_->quantity_step);
-        if (!balance) return PreparationError{CoreFailure::UnrepresentableReservation, applied, child};
-        bound.emplace();
-        bound->ordinal = ordinal;
-        bound->definition = live.definition;
-        bound->source = applied;
-        bound->source_units = source;
-        bound->prior_adjustment_ids = std::move(chain.inline_ids);
-        bound->pending_total = pending_total;
-        bound->effective_deduction = balance->deducted;
-        bound->remaining = RemainingProjectionUnits{balance->left};
-        quantity_resolution = EventId{identity_, ordinal};
-        if (balance->left == 0.0) {
-            uint64_t cancel_ord = ordinal + 1;
-            if (cancel_ord <= last_ordinal_ || cancel_ord == 0) {
-                throw std::invalid_argument("native timeline ordinal reused or regressed");
-            }
-            CancelledEvent cancelled = make_cancelled(
-                    cancel_ord, live, CancelReason::Group, applied,
-                    payload->cursor.point.effective_time_ms, payload->cursor.point.interval_index);
-            seal_direct(2, false, false, 0, chain.external);
-            const std::size_t first = history_end();
-            append_direct(std::move(*bound), false);
-            if (chain.external) note_chain_segment(ordinal, chain.offset, chain.count);
-            append_direct(std::move(cancelled), false);
-            erase_live(live_index);
-            return Installed{finish_direct(first)};
-        }
-        remaining = RemainingUnits{balance->left};
+    double held = 0.0;
+    if (units) {
+        // The book counts whole steps, and so does the child.
+        const auto counted = balance_after(*units, 0.0, instance_->quantity_step);
+        if (!counted) return PreparationError{CoreFailure::UnrepresentableReservation, applied, child};
+        held = counted->left;
     }
 
-    const uint64_t arm_ord = owner_opened ? ordinal + 1 : ordinal;
-    if (owner_opened) {
-        if (arm_ord <= last_ordinal_ || arm_ord == 0) {
-            throw std::invalid_argument("native timeline ordinal reused or regressed");
-        }
-    }
-    const EnrollmentFromApplied enrollment{applied, payload->cursor};
-    Authority armed_authority;
-    const auto* waits = std::get_if<WaitForApplied>(&live.request().owner);
-    if (waits && waits->scope == NativeArmScope::Book) {
-        // The arm is the binding: the position this fill left, at its cursor.
-        BookClose book;
-        book.cycle = cycle;
-        book.side = side;
-        book.binding_event = EventId{identity_, arm_ord};
-        book.binding_cursor = payload->cursor;
-        armed_authority = book;
-    } else {
-        OpeningClose close;
-        close.opening = payload->handle();
-        close.cycle = cycle;
-        close.side = side;
-        close.enrollment = enrollment;
-        armed_authority = close;
-    }
-    ArmedEvent armed_event;
-    armed_event.ordinal = arm_ord;
-    armed_event.definition = armed_definition;
-    armed_event.before = live.authority;
-    armed_event.after = armed_authority;
-    armed_event.enrollment = enrollment;
-    armed_event.quantity_resolution = quantity_resolution;
-    seal_direct(owner_opened ? 2 : 1, false, false, 0, chain.external);
+    // Its rows are only noted where the row of the fill says all that they do. Otherwise a
+    // noted row can name the definition that goes, so it is made before anything changes.
+    std::optional<uint64_t> cause;
+    const auto* const waits = std::get_if<WaitForApplied>(&live.request().owner);
+    const auto* const waiting = std::get_if<Wait>(&live.authority);
+    if (stays && waits && waiting && waiting->parent == waits->parent
+        && (!units || *units == std::abs(fill.opened_units)) && journal_->takes_notes(2))
+        cause = journal_->fill_row(fill.ordinal);
+    if (priced && !cause && journal_->noted) make_events();
+    seal_direct(units ? 2 : 1, false, false);
     const std::size_t first = history_end();
-    if (bound) {
-        append_direct(std::move(*bound), false);
-        if (chain.external) note_chain_segment(ordinal, chain.offset, chain.count);
+    DefinitionRef before; // the one without the price
+    if (priced) before = std::exchange(live.definition, std::move(priced));
+    const EventId armed{identity_, units ? ordinal + 1 : ordinal};
+    if (cause) {
+        const auto note = [&](std::size_t kind, uint64_t number) {
+            append_note(kind, number, child.incarnation, std::move(before), CommandSurface::General);
+            journal_->notes[journal_->noted - 1].cause = *cause;
+        };
+        if (units) note(kind_of<QuantityBoundEvent>(), ordinal);
+        note(kind_of<ArmedEvent>(), armed.ordinal);
+    } else {
+        if (units)
+            append_made<QuantityBoundEvent>(ordinal, [&] {
+                return bound_quantity(ordinal, before ? before : live.definition, applied, *units, held);
+            });
+        append_made<ArmedEvent>(armed.ordinal, [&] {
+            return armed_child(armed, live.definition, live.authority, fill, units.has_value());
+        });
     }
-    append_direct(std::move(armed_event), false);
-    if (anchored) live.definition = std::move(armed_definition);
-    if (owner_opened) {
-        note_chain_loss(live);
-        live.pending = PendingNone{};
-        live.remaining = std::move(remaining);
-    }
-    live.authority = std::move(armed_authority);
+    if (units) live.remaining = RemainingUnits{held};
+    make_at(live.authority, [&] { return armed_authority(fill, live.request(), armed); });
     return Installed{finish_direct(first)};
 }
 
-Preparation<PreparedMutation> WorkingRequestCore::prepare_bound_expiry(
-        const EventId& physical_cause,
-        const RequestHandle& child,
-        const TargetObservation& observation,
-        uint64_t& next_timeline_ordinal) {
+Preparation<Installed> WorkingRequestCore::end_child(
+        const RequestHandle& child, CancelReason reason, const EventId& cause,
+        uint64_t& next_timeline_ordinal, int64_t decision_time_ms, int decision_bar_index) {
     require_identity(identity_);
     std::size_t live_index = 0;
     if (classify(child, &live_index) != TargetKind::Live) {
         return NoChange{NoChangeReason::NotWorking};
-    }
-    const LiveRequest& live = live_[live_index];
-    const auto scope = bound_scope_empty(live.authority, observation);
-    if (const auto* error = std::get_if<CoreFailure>(&scope))
-        return PreparationError{*error, physical_cause, child};
-    if (!std::get<bool>(scope)) return NoChange{NoChangeReason::NoTransition};
-    int64_t decision_time_ms = 0;
-    int decision_bar_index = -1;
-    if (const CommandEvent* cause_event = event_at(physical_cause)) {
-        event_decision_coords(*cause_event, decision_time_ms, decision_bar_index);
-    }
-    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-    MutationPlan plan = begin_plan();
-    plan.events.emplace_back(make_cancelled(ordinal, live, CancelReason::OwnerGone, physical_cause,
-                                            decision_time_ms, decision_bar_index));
-    plan.live_change = kLiveErase;
-    plan.live_index = live_index;
-    return finish_mutation(std::move(plan));
-}
-
-Preparation<PreparedMutation> WorkingRequestCore::prepare_parent_terminal(
-        const EventId& terminal_or_replaced,
-        const RequestHandle& child,
-        uint64_t& next_timeline_ordinal,
-        int64_t fallback_decision_time_ms,
-        int fallback_decision_bar_index) {
-    require_identity(identity_);
-    const auto* borrowed = event_at(terminal_or_replaced);
-    if (!borrowed) {
-        return PreparationError{CoreFailure::InvalidCause, terminal_or_replaced, child};
-    }
-    // Classifying a spilled child can consult another journal row.
-    std::optional<CommandEvent> parent;
-    const auto* event = journal_->extra_frames.limited() ? &parent.emplace(*borrowed) : borrowed;
-    std::size_t live_index = 0;
-    if (classify(child, &live_index) != TargetKind::Live) {
-        return NoChange{NoChangeReason::NotWorking};
-    }
-    const LiveRequest& live = live_[live_index];
-    const auto* wait = std::get_if<Wait>(&live.authority);
-    if (!wait) return NoChange{NoChangeReason::NoTransition};
-
-    bool parent_ended = false;
-    if (const auto* cancelled = std::get_if<CancelledEvent>(event)) {
-        parent_ended = cancelled->handle() == wait->parent;
-    } else if (const auto* replaced = std::get_if<ReplacedEvent>(event)) {
-        // A re-price that kept the handle leaves the parent working.
-        parent_ended = replaced->predecessor() == wait->parent && !replaced->kept_handle();
-    } else if (const auto* none = std::get_if<NoEffectEvent>(event)) {
-        parent_ended = none->handle() == wait->parent;
-    } else if (const auto* rejected = std::get_if<MatchRejectedEvent>(event)) {
-        parent_ended = rejected->handle() == wait->parent;
-    } else if (const auto* applied = as_applied(*event)) {
-        parent_ended = applied->handle() == wait->parent && applied->terminal;
-    }
-    if (!parent_ended) return NoChange{NoChangeReason::NoTransition};
-
-    int64_t decision_time_ms = fallback_decision_time_ms;
-    int decision_bar_index = fallback_decision_bar_index;
-    event_decision_coords(*event, decision_time_ms, decision_bar_index);
-    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-    MutationPlan plan = begin_plan();
-    plan.events.emplace_back(
-            make_cancelled(ordinal, live, CancelReason::OwnerGone, terminal_or_replaced,
-                           decision_time_ms, decision_bar_index));
-    plan.live_change = kLiveErase;
-    plan.live_index = live_index;
-    return finish_mutation(std::move(plan));
-}
-
-Preparation<Installed> WorkingRequestCore::apply_bound_expiry(
-        const EventId& physical_cause,
-        const RequestHandle& child,
-        const TargetObservation& observation,
-        uint64_t& next_timeline_ordinal) {
-    require_identity(identity_);
-    std::size_t live_index = 0;
-    if (classify(child, &live_index) != TargetKind::Live) {
-        return NoChange{NoChangeReason::NotWorking};
-    }
-    const LiveRequest& live = live_[live_index];
-    const auto scope = bound_scope_empty(live.authority, observation);
-    if (const auto* error = std::get_if<CoreFailure>(&scope))
-        return PreparationError{*error, physical_cause, child};
-    if (!std::get<bool>(scope)) return NoChange{NoChangeReason::NoTransition};
-    int64_t decision_time_ms = 0;
-    int decision_bar_index = -1;
-    if (const CommandEvent* cause_event = event_at(physical_cause)) {
-        event_decision_coords(*cause_event, decision_time_ms, decision_bar_index);
     }
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
     begin_direct();
     return end_direct(live_index,
-                      make_cancelled(ordinal, live, CancelReason::OwnerGone, physical_cause,
+                      make_cancelled(ordinal, live_[live_index], reason, cause,
                                      decision_time_ms, decision_bar_index));
 }
 
-Preparation<Installed> WorkingRequestCore::apply_parent_terminal(
-        const EventId& terminal_or_replaced,
-        const RequestHandle& child,
-        uint64_t& next_timeline_ordinal,
-        int64_t fallback_decision_time_ms,
-        int fallback_decision_bar_index) {
-    require_identity(identity_);
-    const auto* borrowed = event_at(terminal_or_replaced);
-    if (!borrowed) {
-        return PreparationError{CoreFailure::InvalidCause, terminal_or_replaced, child};
-    }
-    std::optional<CommandEvent> parent;
-    const auto* event = journal_->extra_frames.limited() ? &parent.emplace(*borrowed) : borrowed;
-    std::size_t live_index = 0;
-    if (classify(child, &live_index) != TargetKind::Live) {
-        return NoChange{NoChangeReason::NotWorking};
-    }
-    const LiveRequest& live = live_[live_index];
-    const auto* wait = std::get_if<Wait>(&live.authority);
-    if (!wait) return NoChange{NoChangeReason::NoTransition};
-
-    bool parent_ended = false;
-    if (const auto* cancelled = std::get_if<CancelledEvent>(event)) {
-        parent_ended = cancelled->handle() == wait->parent;
-    } else if (const auto* replaced = std::get_if<ReplacedEvent>(event)) {
-        // A re-price that kept the handle leaves the parent working.
-        parent_ended = replaced->predecessor() == wait->parent && !replaced->kept_handle();
-    } else if (const auto* none = std::get_if<NoEffectEvent>(event)) {
-        parent_ended = none->handle() == wait->parent;
-    } else if (const auto* rejected = std::get_if<MatchRejectedEvent>(event)) {
-        parent_ended = rejected->handle() == wait->parent;
-    } else if (const auto* applied = as_applied(*event)) {
-        parent_ended = applied->handle() == wait->parent && applied->terminal;
-    }
-    if (!parent_ended) return NoChange{NoChangeReason::NoTransition};
-
-    int64_t decision_time_ms = fallback_decision_time_ms;
-    int decision_bar_index = fallback_decision_bar_index;
-    event_decision_coords(*event, decision_time_ms, decision_bar_index);
-    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
-    begin_direct();
-    return end_direct(live_index,
-                      make_cancelled(ordinal, live, CancelReason::OwnerGone, terminal_or_replaced,
-                                     decision_time_ms, decision_bar_index));
-}
-
-static_assert(std::is_nothrow_move_constructible_v<PreparedSubmit>);
-static_assert(std::is_nothrow_move_constructible_v<PreparedReplace>);
-static_assert(std::is_nothrow_move_constructible_v<PreparedCancel>);
-static_assert(std::is_nothrow_move_constructible_v<PreparedMutation>);
-static_assert(std::is_nothrow_move_constructible_v<PreparedExecution>);
 // Authority/scope classification above must be reviewed when an alternative
 // is introduced; an unhandled value must never acquire Book authority.
 static_assert(std::variant_size_v<Owner> == 5);
@@ -8662,9 +6528,12 @@ static_assert(std::variant_size_v<ExecutionScope> == 3);
 // This helper stays in the core's owning epoch and translation
 // unit. Its shared_ptr permits an incomplete private type in the public
 // header; WorkingRequestCore is noncopyable, so the file has one owner.
-// Only physical storage changes: note_committed_events still folds every
-// (successor, root) pair and its total into chain_roots_, in the same order.
+// Only physical storage changes: the journal adds every (successor, root) pair
+// and its total to the run's digest as it is written, in the same order.
 struct WorkingRequestCore::SuccessorRootIndex {
+    // A pair: the root is the older order, so it is the smaller number. In a file a larger
+    // `root` makes the row a count: the pairs before it, `root - successor` of them, came
+    // again in the same turn, without a gap between the orders, up to `successor`.
     struct Row {
         uint64_t successor = 0;
         uint64_t root = 0;
@@ -8673,10 +6542,16 @@ struct WorkingRequestCore::SuccessorRootIndex {
     static constexpr std::size_t kTailRows = 64;
 
     // These are storage metadata, not additional broker state: the prefix
-    // and tail partition the root sequence already in chain_roots_. The slab,
+    // and tail partition the root sequence that the journal has added up. The slab,
     // backing, directory and partition boundary do not enter its digest.
     detail::TailWindowStorage<Row> tail;
     std::size_t tail_size = 0;
+    // The newest turn in the tail: where it begins, and how many pairs it has, 0 as long as it
+    // has not come again. From then on it lies open: it reaches to the newest number that was
+    // issued, and an order that takes the place of the one `turn` numbers before it leaves
+    // nothing to write. The count is written down when somebody reads (settle) and when an
+    // order comes that doesn't go on with the turn.
+    std::size_t turn_begin = 0, turn = 0;
     uint64_t disk_rows = 0;
     detail::ScratchFile file{detail::ScratchFile::IoRaiser::auxiliary};
     std::string directory;
@@ -8717,7 +6592,10 @@ struct WorkingRequestCore::SuccessorRootIndex {
         }
     }
 
-    void prepare_append() {
+    // Does one more row fit in as it is? Then prepare_append has nothing to do.
+    bool has_room() const noexcept { return !slab && tail_size < tail.size(); }
+
+    void prepare_append(uint64_t newest) {
         if (slab) {
             const bool adds_root = next_adds_root;
             next_adds_root = true; // Also reset before a refused ticket throws.
@@ -8735,6 +6613,7 @@ struct WorkingRequestCore::SuccessorRootIndex {
             slab->require_extend(detail::ScratchResource::successor_roots, rows * sizeof(Row));
         }
         if (tail_size < tail.size()) return;
+        settle(newest);
         const std::size_t length = tail_size * sizeof(Row);
         cache.invalidate();
         if (slab) {
@@ -8756,18 +6635,77 @@ struct WorkingRequestCore::SuccessorRootIndex {
         // Publish only a complete batch. A short/error write leaves the
         // authoritative tail intact; retry overwrites the same file offset.
         disk_rows += tail_size;
-        tail_size = 0;
+        tail_size = turn_begin = turn = 0;
     }
 
-    void append(uint64_t successor, uint64_t root) noexcept {
+    // An order takes the place of `replaced`, whose first one was `root`. `newest` is the last
+    // number that was issued before.
+    void append(uint64_t successor, uint64_t replaced, uint64_t root, uint64_t newest) noexcept {
+        assert(root != 0 && root <= replaced && replaced < successor);
+        // The turn has a pair for `replaced`, and so it has the same one for this order.
+        if (successor - replaced == turn) {
+            assert(newest + 1 == successor && pair_of(successor).root == root);
+            return;
+        }
+        write(successor, root, newest);
+    }
+
+    void write(uint64_t successor, uint64_t root, uint64_t newest) noexcept {
         assert(tail_size < tail.size());
-        assert(root != 0 && root < successor);
+        settle(newest);
         assert(tail_size == 0 || tail[tail_size - 1].successor < successor);
+        // The first batch stays as it is: a short run has nothing to save. A slab was
+        // sized for one row each, so it keeps them.
+        if (disk_rows != 0 && !slab && comes_again(successor, root)) return;
         tail[tail_size++] = Row{successor, root};
     }
 
+    // The open turn has gone as far as this number.
+    void settle(uint64_t newest) noexcept {
+        if (turn != 0) tail[tail_size - 1] = Row{newest, newest + turn};
+    }
+
+    // And no further: an order comes that has no part in it.
+    void end_turn(uint64_t newest) noexcept {
+        if (turn == 0) return;
+        settle(newest);
+        turn_begin = tail_size;
+        turn = 0;
+    }
+
+    // Which pair of the open turn is this order's?
+    const Row& pair_of(uint64_t successor) const noexcept {
+        return tail[turn_begin + (successor - tail[turn_begin].successor) % turn];
+    }
+
+    // Does this order go on with the newest turn? Then only the turn's count moves on. No turn
+    // begins so far up that its count could run out of numbers.
+    bool comes_again(uint64_t successor, uint64_t root) noexcept {
+        const bool no_gap = tail_size > turn_begin && tail[tail_size - 1].successor + 1 == successor;
+        if (no_gap && (turn != 0 ? pair_of(successor) : tail[turn_begin]).root == root
+            && successor < std::numeric_limits<uint64_t>::max() / 2) {
+            if (turn == 0) turn = tail_size++ - turn_begin;
+            settle(successor);
+            return true;
+        }
+        if (!no_gap || turn != 0) {
+            turn_begin = tail_size;
+            turn = 0;
+        }
+        return false;
+    }
+
+    // A turn and its count stand in one batch.
+    bool valid(const Row& row) const noexcept {
+        if (row.root < row.successor) return row.root != 0;
+        return !slab && row.root != row.successor && row.root - row.successor < tail.size();
+    }
+
+    [[noreturn]] static void refuse_row() {
+        throw detail::AuxiliaryScratchIoError(EIO, "native successor roots invalid row");
+    }
+
     void read_uncached(uint64_t offset, void* out, std::size_t bytes) const {
-        PF_COHORT_WORK(RootDiskRead);
         assert((slab || file.opened()) && offset + bytes <= disk_rows * sizeof(Row));
         ++reads;
         if (slab) {
@@ -8786,8 +6724,7 @@ struct WorkingRequestCore::SuccessorRootIndex {
         for (std::size_t at = 0; at < bytes; at += sizeof(Row)) {
             Row row;
             std::memcpy(&row, static_cast<const std::byte*>(out) + at, sizeof(row));
-            if (row.root == 0 || row.root >= row.successor)
-                throw detail::AuxiliaryScratchIoError(EIO, "native successor roots invalid row");
+            if (!valid(row)) refuse_row();
         }
     }
 
@@ -8799,31 +6736,40 @@ struct WorkingRequestCore::SuccessorRootIndex {
         return read_tail_row<Row>(cache, index, disk_rows);
     }
 
-    std::optional<uint64_t> find(uint64_t successor, uint64_t* next_row) const {
-        if (tail_size != 0 && successor >= tail[0].successor) {
-            const auto end = tail.begin() + static_cast<std::ptrdiff_t>(tail_size);
-            const auto where = std::lower_bound(tail.begin(), end, successor,
-                    [](const Row& row, uint64_t key) { PF_COHORT_WORK(RootTailComparison); return row.successor < key; });
-            return where != end && where->successor == successor
-                    ? std::optional<uint64_t>{where->root} : std::nullopt;
-        }
+    std::optional<uint64_t> find(uint64_t successor) const {
+        if (tail_size != 0 && successor >= tail[0].successor)
+            return find(successor, tail_size, [&](uint64_t index) { return tail[index]; });
+        return find(successor, disk_rows, [&](uint64_t index) { return read(index); });
+    }
+
+    // The first row that is not before `successor` is its pair, or counts its turn, or the
+    // order replaced none.
+    template <class At>
+    static std::optional<uint64_t> find(uint64_t successor, uint64_t rows, const At& at) {
         uint64_t first = 0;
-        uint64_t last = disk_rows;
-        // Consecutive openings often occupy adjacent rows. Use the next
-        // row as the first pivot only; the key still decides which half to search.
-        uint64_t middle = next_row && *next_row < last ? *next_row : last / 2;
+        uint64_t last = rows;
+        Row found;
         while (first < last) {
-            const Row row = read(middle);
-            if (row.successor == successor) {
-                if (next_row) *next_row = middle + 1;
-                return row.root;
+            const uint64_t middle = first + (last - first) / 2;
+            const Row row = at(middle);
+            if (row.successor < successor) {
+                first = middle + 1;
+                continue;
             }
-            if (row.successor < successor) first = middle + 1;
-            else last = middle;
-            middle = first + (last - first) / 2;
+            found = row;
+            last = middle;
+            if (row.successor == successor) break;
         }
-        if (next_row) *next_row = first;
-        return std::nullopt;
+        if (last == rows) return std::nullopt;
+        if (found.root < found.successor)
+            return found.successor == successor ? std::optional<uint64_t>{found.root} : std::nullopt;
+        // The turn's pairs stand right before its count, the newest of them last.
+        const uint64_t pairs = found.root - found.successor;
+        if (pairs > last) refuse_row();
+        const uint64_t since = successor - at(last - 1).successor - 1;
+        const Row pair = at(last - pairs + since % pairs);
+        if (pair.root >= pair.successor) refuse_row();
+        return pair.root;
     }
 };
 
@@ -8868,60 +6814,19 @@ detail::ReadThroughCacheStats WorkingRequestCore::tail_read_cache_stats(
     return {};
 }
 
-// These reservations need the complete private helper to stage its transient ticket.
-void WorkingRequestCore::reserve_plan(const MutationPlan& plan) {
-    std::optional<detail::NativeHistoryOwner::Candidate> history_candidate;
+// Mostly there is room already. This stands in its callers, so what a change doesn't need
+// costs it nothing.
+[[gnu::always_inline]] inline void WorkingRequestCore::seal_direct(
+        std::size_t events, bool push_live, bool add_receipt,
+        uint64_t issued_incarnation, bool chain_segment) {
+    require_epoch_room();
     // The journal's room first: it may write its oldest resident events to an
     // external page, which is a logical no-op, so a later refusal below leaves
-    // the core as it was.
-    journal_->make_room(plan.events.size());
-    if (plan.add_receipt) {
-        ensure_receipt_store();
-        receipt_store_->log.make_room();
+    // the core as it was. Mostly there is room for everything already.
+    if (!journal_->has_room(events)) {
+        if (journal_->noted) make_events();
+        journal_->make_room(events);
     }
-    if (plan.chain_segment) {
-        ensure_chain_segments();
-        chain_segments_->index.make_room();
-    }
-    // index_committed's two rows: an incarnation opens at most one issued
-    // range and names at most one successor root.
-    if (plan.consume_incarnation) {
-        const bool issues_handle = plan.live_row.definition
-            && plan.live_row.handle().incarnation == plan.incarnation_used;
-        if (issues_handle) reserve_issued(plan.incarnation_used);
-        if (journal_->managed_history && issues_handle) {
-            const auto& definition = *plan.live_row.definition;
-            const CoreHistoryRecord source(plan.incarnation_used, 0, 0,
-                                           definition.handle, definition.root);
-            history_candidate.emplace(journal_->managed_history->stage(
-                detail::NativeHistoryRecordKind::issued, source));
-        }
-        if (successor_roots_ && successor_roots_->slab) {
-            successor_roots_->next_adds_root = issues_handle && plan.live_row.definition->root;
-        }
-        reserve_successor_root();
-    }
-    // A re-price that kept its handle moves its row in the queue, which
-    // repriced_ records (note_repriced).
-    if (plan.live_change == kLiveErasePush && plan.live_row.definition
-        && plan.live_row.priority() != plan.live_row.handle().incarnation) {
-        reserve_n(repriced_, 1);
-    }
-    // The book's own room, last: when live_ is at its bound the newest
-    // resident rows move to the external table, which shifts what a token
-    // prepared earlier indexed (the epoch rises), so a refusal above leaves
-    // the book and the epoch as they were.
-    if (plan.live_change == kLivePush) {
-        make_book_room();
-        reserve_n(live_, 1);
-    }
-    if (history_candidate) history_candidate->accept();
-}
-
-void WorkingRequestCore::seal_direct(std::size_t events, bool push_live, bool add_receipt,
-                                     uint64_t issued_incarnation, bool chain_segment) {
-    require_epoch_room();
-    journal_->make_room(events);
     if (add_receipt) {
         ensure_receipt_store();
         receipt_store_->log.make_room();
@@ -8930,22 +6835,26 @@ void WorkingRequestCore::seal_direct(std::size_t events, bool push_live, bool ad
         ensure_chain_segments();
         chain_segments_->index.make_room();
     }
+    // index_committed's two rows: an incarnation opens at most one issued
+    // range and names at most one successor root.
     if (issued_incarnation) {
-        reserve_issued(issued_incarnation);
+        if (issued_open_.second + 1 != issued_incarnation) reserve_issued(issued_incarnation);
         if (successor_roots_ && successor_roots_->slab) {
             // Only replacements root a newly issued incarnation.
             successor_roots_->next_adds_root = !push_live;
         }
-        reserve_successor_root();
+        if (!successor_roots_ || !successor_roots_->has_room()) reserve_successor_root();
     }
-    // The book's room last (see reserve_plan).
+    // The book's own room, last: when live_ is at its bound resident rows
+    // move to the external table, so a refusal above leaves the book and the
+    // epoch as they were.
     if (push_live) {
-        make_book_room();
-        reserve_n(live_, 1);
+        if (live_.size() >= kBookMax) make_book_room();
+        live_.room(issued_incarnation);
+    } else if (issued_incarnation) {
+        live_.room_to_renumber(issued_incarnation);
     }
-    if (!bump_epoch()) {
-        throw std::overflow_error("native working-request epoch exhausted");
-    }
+    if (!bump_epoch()) refuse_epoch();
 }
 
 // Called after reset and before the first callback. Construct the fixed tail
@@ -8995,18 +6904,23 @@ void WorkingRequestCore::reserve_successor_root() {
         successor_roots_ = std::make_shared<SuccessorRootIndex>(
             tail_window_config().successor_root_rows,
             tail_cache_capacity(TailWindowKind::successor_roots));
-    successor_roots_->prepare_append();
+    successor_roots_->prepare_append(issued_open_.second);
 }
 
-void WorkingRequestCore::append_successor_root(uint64_t incarnation, uint64_t root) noexcept {
-    assert(successor_roots_);
-    successor_roots_->append(incarnation, root);
+[[gnu::always_inline]] inline void WorkingRequestCore::index_successor_root(
+        const RequestDefinition& issued, uint64_t newest) noexcept {
+    assert(successor_roots_ && "seal_direct makes it before a number is issued");
+    auto& roots = *successor_roots_;
+    const uint64_t incarnation = issued.handle.incarnation;
+    if (!issued.root || newest + 1 != incarnation) roots.end_turn(newest);
+    if (issued.root)
+        roots.append(incarnation, issued.predecessor->incarnation, issued.root->incarnation, newest);
 }
 
-std::optional<uint64_t> WorkingRequestCore::successor_root(
-        uint64_t incarnation, uint64_t* next_row) const {
-    PF_COHORT_WORK(Successor);
-    return successor_roots_ ? successor_roots_->find(incarnation, next_row) : std::nullopt;
+std::optional<uint64_t> WorkingRequestCore::successor_root(uint64_t incarnation) const {
+    if (!successor_roots_) return std::nullopt;
+    successor_roots_->settle(issued_open_.second);
+    return successor_roots_->find(incarnation);
 }
 
 // The consumer folds at commit and pins every queued cause before retiring the
@@ -9032,195 +6946,13 @@ void WorkingRequestCore::carry_live_read_failure(std::exception_ptr failure) con
     if (!instance_->resident_read_failure) instance_->resident_read_failure = std::move(failure);
 }
 
+// One call for both, because a host asks at the end of every bar.
+bool WorkingRequestCore::history_exceeds(std::size_t rows) const noexcept {
+    return journal_ && (journal_->end - history_base_ > rows || journal_->pages.size() != 0);
+}
+
 }  // inline namespace native_order_v9
 }  // namespace pineforge::native_order
-
-namespace pineforge::detail {
-namespace {
-ScratchStatus payload_word(const PayloadField& field, PayloadType type,
-                           std::uint64_t& out) noexcept {
-    if (field.type != type || field.bytes.size() != 8) return ScratchStatus::corrupt;
-    std::array<std::byte, 8> bytes{};
-    const auto status = field.bytes.read(0, {bytes.data(), bytes.size()});
-    if (status == ScratchStatus::ok) out = payload_decode(bytes.data());
-    return status;
-}
-}
-ScratchStatus PayloadField::unsigned_value(std::uint64_t& out) const noexcept {
-    return payload_word(*this, PayloadType::unsigned_integer, out);
-}
-ScratchStatus PayloadField::signed_value(std::int64_t& out) const noexcept {
-    std::uint64_t bits = 0;
-    const auto status = payload_word(*this, PayloadType::signed_integer, bits);
-    if (status == ScratchStatus::ok) std::memcpy(&out, &bits, sizeof(out));
-    return status;
-}
-ScratchStatus PayloadField::real_value(double& out) const noexcept {
-    static_assert(sizeof(double) == sizeof(std::uint64_t));
-    std::uint64_t bits = 0;
-    const auto status = payload_word(*this, PayloadType::real, bits);
-    if (status == ScratchStatus::ok) std::memcpy(&out, &bits, sizeof(out));
-    return status;
-}
-ScratchStatus PayloadField::boolean_value(bool& out) const noexcept {
-    std::uint64_t value = 0;
-    const auto status = payload_word(*this, PayloadType::boolean, value);
-    if (status != ScratchStatus::ok) return status;
-    if (value > 1) return ScratchStatus::corrupt;
-    out = value != 0;
-    return ScratchStatus::ok;
-}
-
-ScratchStatus PayloadReadback::root(std::array<std::uint64_t, 3>& out) const noexcept {
-    if (!store_) return ScratchStatus::programming_error;
-    ScratchRecordInfo info;
-    auto status = store_->point(version_, info);
-    if (status != ScratchStatus::ok) return status;
-    if (info.key_bytes != 32 || info.value_bytes != 24) return ScratchStatus::corrupt;
-    std::array<std::uint64_t, 4> key{};
-    status = store_->read(version_, ScratchField::key, 0,
-        {reinterpret_cast<std::byte*>(key.data()), sizeof(key)});
-    if (status != ScratchStatus::ok) return status;
-    if (key[1] != payload_root_kind || key[2] != 0) return ScratchStatus::corrupt;
-    std::array<std::byte, 24> bytes{};
-    status = store_->read(version_, ScratchField::value, 0, {bytes.data(), bytes.size()});
-    if (status != ScratchStatus::ok) return status;
-    std::array<std::uint64_t, 3> value{};
-    for (unsigned i = 0; i != 3; ++i) value[i] = payload_decode(bytes.data() + i * 8);
-    if (value[0] != static_cast<std::uint64_t>(schema_) || value[1] != key[0])
-        return ScratchStatus::corrupt;
-    out = value;
-    return ScratchStatus::ok;
-}
-ScratchStatus PayloadReadback::field_count(std::uint64_t& out) const noexcept {
-    std::array<std::uint64_t, 3> value{};
-    const auto status = root(value);
-    if (status != ScratchStatus::ok) return status;
-    if (first_ > value[2]) return ScratchStatus::corrupt;
-    const auto remaining = value[2] - first_;
-    if (limit_ != std::numeric_limits<std::uint64_t>::max() && limit_ > remaining)
-        return ScratchStatus::corrupt;
-    out = std::min(remaining, limit_);
-    return ScratchStatus::ok;
-}
-ScratchStatus PayloadReadback::field(std::uint64_t index, PayloadField& out) const noexcept {
-    std::array<std::uint64_t, 3> value{};
-    auto status = root(value);
-    if (status != ScratchStatus::ok) return status;
-    if (first_ > value[2]) return ScratchStatus::corrupt;
-    const auto remaining = value[2] - first_;
-    if (limit_ != std::numeric_limits<std::uint64_t>::max() && limit_ > remaining)
-        return ScratchStatus::corrupt;
-    if (index >= std::min(remaining, limit_)) return ScratchStatus::not_found;
-    const std::array<std::uint64_t, 4> key{value[1], payload_field_kind, version_, first_ + index};
-    ScratchSpanSource probe({reinterpret_cast<const std::byte*>(key.data()), sizeof(key)});
-    ScratchHandle handle = 0;
-    status = store_->lower_bound(probe, handle);
-    if (status != ScratchStatus::ok) return status;
-    ScratchRecordInfo info;
-    status = store_->point(handle, info);
-    if (status != ScratchStatus::ok) return status;
-    if (info.key_bytes != sizeof(key) || info.value_bytes < 16) return ScratchStatus::corrupt;
-    std::array<std::uint64_t, 4> actual{};
-    status = store_->read(handle, ScratchField::key, 0,
-        {reinterpret_cast<std::byte*>(actual.data()), sizeof(actual)});
-    if (status != ScratchStatus::ok) return status;
-    if (actual != key) return ScratchStatus::corrupt;
-    std::array<std::byte, 16> header{};
-    status = store_->read(handle, ScratchField::value, 0, {header.data(), header.size()});
-    if (status != ScratchStatus::ok) return status;
-    const auto type = payload_decode(header.data());
-    const auto name_size = payload_decode(header.data() + 8);
-    if (type > static_cast<std::uint64_t>(PayloadType::object_end)
-        || name_size > info.value_bytes - 16) return ScratchStatus::corrupt;
-    PayloadField field;
-    field.type = static_cast<PayloadType>(type);
-    field.name = PayloadBytes(*store_, handle, 16, name_size);
-    field.bytes = PayloadBytes(*store_, handle, 16 + name_size,
-                              info.value_bytes - 16 - name_size);
-    out = field;
-    return ScratchStatus::ok;
-}
-ScratchStatus PayloadReadback::find(std::string_view name, PayloadField& out) const noexcept {
-    std::uint64_t count = 0, depth = 0;
-    auto status = field_count(count);
-    if (status != ScratchStatus::ok) return status;
-    for (std::uint64_t i = 0; i != count; ++i) {
-        PayloadField field;
-        status = this->field(i, field);
-        if (status != ScratchStatus::ok) return status;
-        if (depth == 0 && field.name.size() == name.size()) {
-            bool equal = true;
-            std::array<std::byte, 64> bytes{};
-            for (std::size_t offset = 0; offset < name.size();) {
-                const auto n = std::min(bytes.size(), name.size() - offset);
-                status = field.name.read(offset, {bytes.data(), n});
-                if (status != ScratchStatus::ok) return status;
-                if (std::memcmp(bytes.data(), name.data() + offset, n)) equal = false;
-                offset += n;
-            }
-            if (equal) { out = field; return ScratchStatus::ok; }
-        }
-        if (field.type == PayloadType::object_begin) ++depth;
-        if (field.type == PayloadType::object_end) {
-            if (!depth) return ScratchStatus::corrupt;
-            --depth;
-        }
-    }
-    return depth ? ScratchStatus::corrupt : ScratchStatus::not_found;
-}
-ScratchStatus PayloadReadback::subobject(
-        std::string_view name, PayloadReadback& out) const noexcept {
-    std::uint64_t count = 0, depth = 0, first = 0;
-    bool found = false;
-    auto status = field_count(count);
-    if (status != ScratchStatus::ok) return status;
-    for (std::uint64_t i = 0; i != count; ++i) {
-        PayloadField field;
-        status = this->field(i, field);
-        if (status != ScratchStatus::ok) return status;
-        if (depth == 0 && field.type == PayloadType::object_begin && field.name.size() == name.size()) {
-            bool equal = true;
-            std::array<std::byte, 64> bytes{};
-            for (std::size_t offset = 0; offset < name.size();) {
-                const auto n = std::min(bytes.size(), name.size() - offset);
-                status = field.name.read(offset, {bytes.data(), n});
-                if (status != ScratchStatus::ok) return status;
-                if (std::memcmp(bytes.data(), name.data() + offset, n)) equal = false;
-                offset += n;
-            }
-            if (equal) { found = true; first = i + 1; }
-        }
-        if (field.type == PayloadType::object_begin) ++depth;
-        if (field.type == PayloadType::object_end) {
-            if (!depth) return ScratchStatus::corrupt;
-            --depth;
-            if (found && !depth) {
-                auto view = *this;
-                view.first_ += first;
-                view.limit_ = i - first;
-                out = view;
-                return ScratchStatus::ok;
-            }
-        }
-    }
-    return depth ? ScratchStatus::corrupt : ScratchStatus::not_found;
-}
-ScratchStatus PayloadReadback::visit(
-        void* context, bool (*visitor)(void*, const PayloadField&)) const {
-    if (!visitor) return ScratchStatus::programming_error;
-    std::uint64_t count = 0;
-    auto status = field_count(count);
-    if (status != ScratchStatus::ok) return status;
-    for (std::uint64_t i = 0; i != count; ++i) {
-        PayloadField field;
-        status = this->field(i, field);
-        if (status != ScratchStatus::ok) return status;
-        if (!visitor(context, field)) return ScratchStatus::cancelled;
-    }
-    return ScratchStatus::ok;
-}
-} // namespace pineforge::detail
 
 namespace pineforge {
 inline namespace engine_script_run_v23 {
@@ -9230,8 +6962,9 @@ bool reader_visible(const native_order::LiveRequest& live) noexcept {
     return !wait || wait->visibility != native_order::NativeArmVisibility::PendingUntilArmed
         || !std::holds_alternative<native_order::Wait>(live.authority);
 }
-NativeWorkingRequest reader_working_row(const native_order::LiveRequest& live) {
-    return {live.definition, native_order::project_remaining(live.remaining), live.trigger_state};
+NativeWorkingRequest reader_working_row(const native_order::LiveRequest& live,
+                                        native_order::TriggerState now) {
+    return {live.definition, native_order::project_remaining(live.remaining), std::move(now)};
 }
 }
 
@@ -9241,13 +6974,27 @@ detail::ScratchStatus NativeStrategyHost::visit_native_working_requests(
     // A fresh host has no book. Do not instantiate its lazy consumer merely
     // to answer an empty read.
     if (!execution_consumer_slot_.ptr) return detail::ScratchStatus::ok;
-    const auto& core = as_native_consumer(*execution_consumer_slot_.ptr).request_core();
-    for (const auto& live : core.live()) {
+    const auto& consumer = as_native_consumer(*execution_consumer_slot_.ptr);
+    std::size_t queued = 0;
+    // What stands beside the requests in their queue comes in between, by its number.
+    std::vector<NativeWorkingRequest> others;
+    consumer.list_others(others);
+    auto next = others.cbegin();
+    const auto visit_others = [&](std::uint64_t before) {
+        while (next != others.cend() && next->definition->handle.incarnation < before)
+            if (!visitor(context, *next++)) return false;
+        return true;
+    };
+    for (const auto& live : consumer.request_core().live()) {
+        const auto ahead = queued;
+        queued += NativeExecutionConsumer::in_queue(live);
         if (!reader_visible(live)) continue;
-        const auto row = reader_working_row(live);
+        if (!visit_others(live.priority())) return detail::ScratchStatus::cancelled;
+        const auto row = reader_working_row(live, consumer.trail_now(live, ahead));
         if (!visitor(context, row)) return detail::ScratchStatus::cancelled;
     }
-    return detail::ScratchStatus::ok;
+    return visit_others(std::numeric_limits<std::uint64_t>::max()) ? detail::ScratchStatus::ok
+                                                                   : detail::ScratchStatus::cancelled;
 }
 
 void NativeStrategyHost::native_visit_working_requests(
@@ -9265,15 +7012,24 @@ void NativeStrategyHost::native_visit_working_requests(
 std::optional<NativeWorkingRequest> NativeStrategyHost::native_working_request(
         const native_order::RequestHandle& handle) const {
     if (!execution_consumer_slot_.ptr) return std::nullopt;
-    const auto* live = as_native_consumer(*execution_consumer_slot_.ptr).request_core().find_live(handle);
-    if (!live || !reader_visible(*live)) return std::nullopt;
-    return reader_working_row(*live);
+    const auto& consumer = as_native_consumer(*execution_consumer_slot_.ptr);
+    const auto live = consumer.request_core().hold_live(handle);
+    if (live) {
+        if (!reader_visible(*live)) return std::nullopt;
+        return reader_working_row(*live, consumer.trail_now(*live));
+    }
+    std::vector<NativeWorkingRequest> others;
+    consumer.list_others(others);
+    for (auto& row : others)
+        if (row.definition->handle == handle) return std::move(row);
+    return std::nullopt;
 }
 
 detail::ScratchStatus NativeStrategyHost::visit_native_open_lots(
         double mark, void* context, bool (*visitor)(void*, const NativeOpenLotView&)) const {
     if (!visitor) return detail::ScratchStatus::programming_error;
     if (pyramid_entries_.empty()) return detail::ScratchStatus::ok;
+    NativeExecutionConsumer::note_question(*this);
     mark = position_mark(mark);
     const bool is_long = position_side_ != PositionSide::SHORT;
     const double point_value = syminfo_.pointvalue;
@@ -9325,7 +7081,7 @@ detail::ScratchStatus NativeStrategyHost::visit_native_open_lot_values(
         void* context, bool (*visitor)(void*, std::uint64_t, double, double)) const {
     if (!visitor) return detail::ScratchStatus::programming_error;
     const bool is_long = position_side_ != PositionSide::SHORT;
-    for (const auto& lot : pyramid_entries_) {
+    for (const auto& lot : pyramid_entries_.raw()) {
         if (!visitor(context, lot.entry_incarnation, lot.price, is_long ? lot.qty : -lot.qty))
             return detail::ScratchStatus::cancelled;
     }
@@ -9334,147 +7090,5 @@ detail::ScratchStatus NativeStrategyHost::visit_native_open_lot_values(
 } // inline namespace engine_script_run_v23
 } // namespace pineforge
 
-// The consumer reads BookSpill through these internal bridges; its archive
-// helpers stay private to this translation unit, preserving the public ABI.
-namespace pineforge {
-inline namespace engine_script_run_v23 {
-
-bool NativeExecutionConsumer::match_book_fast_path_ok(
-        const native_order::EvaluationContext& context) const noexcept {
-    if (match_book_setup_failed_) return false;
-    return !requests_.book_spill_
-        || requests_.book_spill_->fast_path_ok(requests_, context);
-}
-
-NativeExecutionConsumer::MatchDormantResident
-NativeExecutionConsumer::match_book_resident() const noexcept {
-    MatchDormantResident view;
-    view.active = requests_.live_.size();
-    if (const auto* book = requests_.book_spill_.get()) {
-        book->assert_aligned(requests_);
-        view.active -= static_cast<std::size_t>(book->resident_dormant);
-        view.stride = sizeof(native_order::WorkingRequestCore::BookSpill::ResidentMeta);
-        if (!book->resident.empty()) view.flags = &book->resident.front().dormant;
-    }
-    return view;
-}
-
-std::uint64_t NativeExecutionConsumer::match_book_projected_reads() const noexcept {
-    return requests_.book_spill_ ? requests_.book_spill_->projected_reads : 0;
-}
-
-std::uint64_t NativeExecutionConsumer::match_book_class_guard_failures() const noexcept {
-    return requests_.book_spill_ ? requests_.book_spill_->class_guard_failures : 0;
-}
-
-std::uint64_t NativeExecutionConsumer::dormant_watermark_for_test() const noexcept {
-    return requests_.book_spill_ ? requests_.book_spill_->watermark_for_test() : 0;
-}
-
-std::uint64_t NativeExecutionConsumer::match_book_index_poisonings() const noexcept {
-    return requests_.book_spill_ ? requests_.book_spill_->poison_events : 0;
-}
-
-void NativeExecutionConsumer::match_book_note_class_guard_failure(
-        const native_order::EvaluationContext& context) noexcept {
-    if (auto* book = requests_.book_spill_.get())
-        if (!book->class_guards_ok(requests_, context)) ++book->class_guard_failures;
-}
-
-detail::ScratchKeyOrder NativeExecutionConsumer::match_book_scratch_order() noexcept {
-    return native_order::WorkingRequestCore::BookSpill::index_order();
-}
-
-void NativeExecutionConsumer::match_book_rebind_scratch() noexcept {
-    if (requests_.journal_) {
-        requests_.journal_->decision_rate = [this](int64_t floor) { return decision_rate(floor); };
-    }
-    // Rebind after provisioning and after release has nulled the borrowed
-    // slot. Projection needs no store after release; a later wake sees nullptr
-    // rather than the destroyed store. A moved core carries its pimpl intact.
-    if (requests_.book_spill_) requests_.book_spill_->bind_index(match_book_scratch_);
-}
-
-void NativeExecutionConsumer::match_book_allocation_failure() noexcept {
-    if (requests_.book_spill_) requests_.book_spill_->index_failed();
-    else match_book_setup_failed_ = true;
-}
-
-bool NativeExecutionConsumer::match_book_spill_scope(bool enabled) noexcept {
-    const bool previous = match_book_middle_spill_;
-    match_book_middle_spill_ = enabled;
-    if (requests_.book_spill_) requests_.book_spill_->middle_spill = enabled;
-    return previous;
-}
-
-bool NativeExecutionConsumer::match_book_join(
-        const native_order::RequestHandle& handle,
-        const native_order::EvaluationContext& context,
-        const DormantReach& reachable) {
-    using Book = native_order::WorkingRequestCore::BookSpill;
-    if (!match_book_scratch_ || match_book_setup_failed_) return false;
-    const auto* row = requests_.find_resident(handle);
-    Book::DormantSpec spec;
-    // Avoid constructing the dormant pimpl for ordinary active/market rows,
-    // or for a row the current path can reach.
-    if (!row || !Book::dormant_class(requests_, *row, spec)
-        || Book::reached(reachable, spec.ge, spec.level,
-                         requests_.instance_->prices)) return false;
-    try {
-        auto& book = Book::ensure(requests_);
-        if (book.level_index != match_book_scratch_) book.bind_index(match_book_scratch_);
-        book.middle_spill = match_book_middle_spill_;
-        // The real empty store exists at begin; its backing/cache is opened
-        // only for an actual dormant admission. Setup failure is cache-only.
-        try { prepare_match_book_scratch(); }
-        catch (...) { book.index_failed(); return false; }
-        return Book::join(requests_, handle, context, spec);
-    } catch (const std::bad_alloc&) {
-        match_book_allocation_failure();
-        return false;
-    }
-}
-
-bool NativeExecutionConsumer::dormant_wake_reachable(
-        bool ge, double level, const DormantReach& reachable) noexcept {
-    using Book = native_order::WorkingRequestCore::BookSpill;
-    Book::DormantSpec spec;
-    spec.ge = ge;
-    spec.level = level;
-    return Book::reached_key(reachable, Book::level_key(spec, 0));
-}
-
-std::uint64_t NativeExecutionConsumer::match_book_wake_by_price(
-        const native_order::EvaluationContext& context,
-        const DormantReach& reachable) {
-    // Called before the first candidate/held winner of this point exists.
-    MatchBookSpillScope candidate_free(*this, true);
-    if (!requests_.book_spill_) return 0;
-    return requests_.book_spill_->wake_by_price(requests_, context, reachable,
-        requests_.instance_->prices);
-}
-
-void NativeExecutionConsumer::match_book_begin(const native_order::EvaluationContext& context) {
-    try {
-        if (requests_.book_spill_) requests_.book_spill_->begin(requests_, context);
-    } catch (const std::bad_alloc&) {
-        match_book_allocation_failure();
-    }
-}
-
-void NativeExecutionConsumer::match_book_advance(std::uint64_t priority) {
-    if (requests_.book_spill_) requests_.book_spill_->advance(requests_, priority);
-}
-
-void NativeExecutionConsumer::match_book_complete(bool finish_sweep) {
-    if (requests_.book_spill_) requests_.book_spill_->complete(requests_, finish_sweep);
-}
-
-bool NativeExecutionConsumer::dormant_driver_permitted(
-        const native_order::EvaluationContext& context, bool limit) const noexcept {
-    return native_order::WorkingRequestCore::BookSpill::class_permitted(
-        requests_, context, limit ? 0U : 1U);
-}
-
-} // inline namespace engine_script_run_v23
-} // namespace pineforge
+// How the journal of requests is saved: its state is known here only.
+#include "save_journal.hpp"

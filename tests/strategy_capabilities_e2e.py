@@ -38,10 +38,12 @@ try:
         base = [runner, 'run', '--mode', 'bars', '--warmup', str(warmup), '--input-tf', '1',
                 '--script-tf', '1', '--symbol', 'TEST:MOCK', '--feed', str(feed),
                 '--allow-insecure-http', '--webhook-url', f'http://127.0.0.1:{server.server_port}/webhook']
+        # A live run takes these three: they change nothing on closed bars of the market itself.
+        taken = {'magnifier': 'use_bar_magnifier', 'standard': 'fill_orders_on_standard_ohlc',
+                 'history_tick': 'calc_on_every_history_tick'}
         declarations = {'tick': 'calc_on_every_tick', 'fills': 'calc_on_order_fills',
-                        'pooc': 'process_orders_on_close', 'magnifier': 'use_bar_magnifier',
-                        'standard': 'fill_orders_on_standard_ohlc',
-                        'currency': 'currency', 'timeframe': 'timeframe', 'history_tick': 'calc_on_every_history_tick',
+                        'pooc': 'process_orders_on_close',
+                        'currency': 'currency',
                         'unresolved': 'pyramiding', 'varip': 'intrabar_persistence', 'realtime': 'barstate.isrealtime',
                         'unresolved_tick': 'calc_on_every_tick', 'islast': 'barstate.islast',
                         'lastconfirmedhistory': 'barstate.islastconfirmedhistory',
@@ -49,7 +51,7 @@ try:
                         'timenow': 'timenow', 'security': 'request.security', 'lower_tf': 'request.security_lower_tf',
                         'recorded': 'request.earnings', 'unpinned': 'request.security', 'footprint': 'request.footprint',
                         'positional': 'calc_on_every_tick', 'unknown': 'version mismatch'}
-        assert set(libraries) == set(declarations) | {'close', 'clock_flags', 'limits'}
+        assert set(libraries) == set(declarations) | set(taken) | {'close', 'clock_flags', 'limits', 'timeframe'}
         for index, (kind, declaration) in enumerate(declarations.items()):
             library = libraries[kind]
             ledger = root / f'refused-{index}.sqlite'
@@ -109,6 +111,17 @@ try:
         declared = json.loads(limits.stdout)['execution_capabilities']['declarations']
         assert type(declared['backtest_fill_limits_assumption']) is int, declared
         assert declared['backtest_fill_limits_assumption'] > 0, declared
+        for kind, declaration in taken.items():
+            run = subprocess.run(base + ['--strategy', libraries[kind], '--ledger', str(root / f'{kind}.sqlite')],
+                                 capture_output=True, text=True)
+            assert run.returncode == 0, run.stderr
+            assert json.loads(run.stdout)['execution_capabilities']['declarations'][declaration] is True
+        # TradingView's strategy() has no timeframe, and the converter refuses one. A library of an
+        # older converter that names one runs on the chart's bars, as a backtest of it does.
+        named = subprocess.run(base + ['--strategy', libraries['timeframe'], '--ledger', str(root / 'named.sqlite')],
+                               capture_output=True, text=True)
+        assert named.returncode == 0, named.stderr
+        assert json.loads(named.stdout)['execution_capabilities']['declarations']['timeframe'] == '15'
         feed.write_text('')
         old_ledger = root / 'old.sqlite'
         old = subprocess.run(base + ['--strategy', old_library, '--ledger', str(old_ledger)],
@@ -117,7 +130,7 @@ try:
         assert 'warning: compiled strategy lacks execution capabilities' in old.stderr
         assert 'legacy behavior retained' in old.stderr
         assert old_ledger.exists() and json.loads(old.stdout)['execution_capabilities'] is None
-    print('strategy capabilities E2E: 24 generated/ABI refusals and two POOC override refusals before ledger/HTTP, four bar-end builtins, unresolved boolean reason, three admitted classes, changed-receipt resume and legacy warning PASS')
+    print('strategy capabilities E2E: 20 generated/ABI refusals and two POOC override refusals before ledger/HTTP, four bar-end builtins, unresolved boolean reason, seven admitted classes, changed-receipt resume and legacy warning PASS')
 finally:
     server.shutdown()
     server.server_close()

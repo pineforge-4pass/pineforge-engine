@@ -851,7 +851,7 @@ public:
                 [&](const no::TermsResolvedEvent&) {},
                 // The call's fill reaches `out` through the ExecutionAppliedEvent the receipt
                 // names (`applied`); the v1 order-event schema has no margin call record.
-                [&](const no::MarginCallReceipt&) {},
+                [&](const no::MarginCallEvent&) {},
                 [&](const no::NativeRiskEvent&) {},
             }, *m.command);
         }

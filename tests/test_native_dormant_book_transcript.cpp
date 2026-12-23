@@ -1,19 +1,17 @@
-// Record existing eager behaviour through public interfaces for comparison
-// with dormant matching, byte for byte, including callbacks and state hashes.
-// Other test executables define PINEFORGE_DORMANT_BOOK_NO_MAIN when including
-// this translation unit to share exactly the same transcript generator.
+// Whole runs with thousands of waiting orders, written down through public
+// interfaces: callbacks, what each order says at each moment, trades and state
+// hashes. An order that a price only passes stays as it was, in memory and in
+// the file, also between two fills of one price.
 #include "../src/native_execution_consumer.hpp"
 #include "native_match_book_fixture.hpp"
 #include "native_order_full_fold.hpp"
 
 #include <pineforge/native_host.hpp>
 
-#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <cstdio>
 #include <exception>
 #include <limits>
@@ -22,12 +20,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-
-// The dormant-join capability macro marks builds with the required adapters.
-// Enable path-coverage assertions only when those interfaces are available.
-#if defined(PINEFORGE_TEST_DORMANT_JOIN_REACHABLE) && !defined(PINEFORGE_TEST_DORMANT_BOOK_PATCHED)
-#define PINEFORGE_TEST_DORMANT_BOOK_PATCHED 1
-#endif
 
 namespace dormant_test {
 using namespace pineforge;
@@ -49,25 +41,6 @@ struct Trace {
                         static_cast<unsigned long long>(words[i].second));
     }
 };
-
-inline void record_allowance(Trace& trace, std::uint64_t tag,
-                             const no::Allowance& allowance) {
-    trace.add(tag, allowance.index());
-    if (const auto* units = std::get_if<no::AllowanceUnits>(&allowance)) {
-        std::uint64_t initial = 0;
-        std::uint64_t left = 0;
-        std::memcpy(&initial, &units->initial, sizeof(initial));
-        std::memcpy(&left, &units->left, sizeof(left));
-        trace.add(tag + 1, units->point_ordinal);
-        trace.add(tag + 2, initial);
-        trace.add(tag + 3, left);
-    } else if (const auto* all = std::get_if<no::AllowanceAllScope>(&allowance)) {
-        trace.add(tag + 1, all->point_ordinal);
-    } else if (const auto* deferred =
-                   std::get_if<no::AllowanceDeferred>(&allowance)) {
-        trace.add(tag + 1, deferred->point_ordinal);
-    }
-}
 
 template <class Host>
 void snapshot(Host& h, Trace& trace, std::uint64_t tag) {
@@ -139,22 +112,6 @@ void finish(Host& h, Trace& trace) {
     for (int i = 0; i < h.trade_count(); ++i) trace.add(80, trade_word(h.get_trade(i)));
     trace.add(81, full_fold::core_value(core)); // Includes group/cohort receipts.
     for (const auto hash : h.recorded_hashes()) trace.add(82, hash);
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-    const auto& c = h.consumer();
-    // Keep counters on stderr so they do not affect transcript comparisons.
-    // The class-guard count records actual trigger/driver policy rejections.
-    std::fprintf(stderr, "dormant matching counters joined=%llu scanned=%llu fast=%llu eager=%llu "
-                 "projected=%llu woken=%llu grid=%llu class_guards=%llu exits=%llu\n",
-                 static_cast<unsigned long long>(c.dormant_rows()),
-                 static_cast<unsigned long long>(c.scanned_rows()),
-                 static_cast<unsigned long long>(c.fast_points()),
-                 static_cast<unsigned long long>(c.eager_points()),
-                 static_cast<unsigned long long>(c.projected_reads()),
-                 static_cast<unsigned long long>(c.wakes_by_price()),
-                 static_cast<unsigned long long>(c.grid_points()),
-                 static_cast<unsigned long long>(c.class_guard_failures()),
-                 static_cast<unsigned long long>(c.fast_path_exits()));
-#endif
 }
 
 inline no::Request remote(std::size_t i) {
@@ -196,16 +153,9 @@ inline std::vector<Bar> tape() {
 
 class Host : public NativeStrategyHost {
 public:
-    Host(std::uint64_t seed, bool prepared, bool enabled = true,
-         bool callback_failure = false, bool cross_boundary = true)
+    explicit Host(std::uint64_t seed, bool callback_failure = false, bool cross_boundary = true)
         : rng_(seed), callback_failure_(callback_failure), cross_boundary_(cross_boundary) {
         set_broker_state_hash_recording(true);
-        consumer().set_direct_mutation(!prepared);
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-        consumer().set_match_dormant(enabled);
-#else
-        (void)enabled;
-#endif
     }
     Trace trace;
     bool crossed_up = false;
@@ -223,7 +173,7 @@ public:
         ++bar_;
         snapshot(*this, trace, 10);
         if (bar_ == 1) {
-            // No spill before the first resident batch has a chance to join.
+            // As many orders as stay in memory; the next bar's go beyond that.
             for (std::size_t i = 0; i < resident; ++i) {
                 auto r = remote(i);
                 // Two real winners surround victim's priority. They first
@@ -242,10 +192,10 @@ public:
         } else if (bar_ == 3) {
             no::Request skip{no::Transact{1}, "skip", ""};
             skip.trigger = no::Limit{99.5};
-            put(skip); // A refused t=0 match must leave the sweep able to reach later winners.
+            put(skip); // A refused fill at t=0 leaves the turns behind it to the orders there.
             no::Request later{no::Transact{1}, "later", ""};
             later.trigger = no::Limit{97.5};
-            put(later); // First nonzero-t winner completes the sweep.
+            put(later); // The first fill behind t=0: by then the price has passed every order.
         } else if (bar_ == 4 && cross_boundary_) {
             for (std::size_t i = 0; i < 1024; ++i) note(cancel(original_[i]));
             crossed_down = consumer().request_core().live_size() < resident;
@@ -255,19 +205,18 @@ public:
                     "resident boundary: resubmission did not spill the book");
         }
         if (bar_ >= 5 && ring_after) churn();
-        observe_dormancy();
     }
 
     void on_native_applied(const no::ExecutionAppliedEvent& e,
                            const NativeDecisionContext&) override {
         const auto& label = e.definition->request.label;
         if (label == "ring-a") {
-            require(e.cursor.t == 0, "spill watermark: first winner did not fill at t=0");
-            // Mutate rows on both sides of the victim and force a spill
-            // before the second notification reads the fresh allowance.
+            require(e.cursor.t == 0, "between two fills: first winner did not fill at t=0");
+            // Change orders on both sides of the victim and send more, so that
+            // one leaves memory before the second notification reads the victim.
             note(cancel(original_[100]));
             auto changed = remote(4050);
-            changed.trigger = no::Limit{99.25}; // A real wake/reprice into the remaining path.
+            changed.trigger = no::Limit{99.25}; // Re-priced into the rest of the way.
             no::ReplaceOptions opts;
             opts.keep_handle = true;
             note(replace(original_[4050], changed, opts));
@@ -277,28 +226,17 @@ public:
             victim_rank_ = rank_of(victim_);
             read_all_interfaces(victim_rank_);
         } else if (label == "ring-b") {
-            require(ring_before && e.cursor.t == 0, "spill watermark: second winner callback missing or not at t=0");
+            require(ring_before && e.cursor.t == 0, "between two fills: second winner callback missing or not at t=0");
             const auto& core = consumer().request_core();
             const auto lookup_before = core.book_lookup_reads().rows;
             const auto held = core.hold_live(victim_);
-            require(static_cast<bool>(held), "spill watermark: second callback lost the target row");
-            const auto now = std::get<no::AllowanceUnits>(held->allowance);
-            // The second winner follows the victim, so the sweep has now
-            // reached it even if the callback moved it to backing storage.
-            require(now.point_ordinal > before_allowance_.point_ordinal
-                        && now.point_ordinal == e.cursor.point.ordinal,
-                    "spill watermark: fresh decode did not reflect the advanced sweep");
-            require(now.initial == before_allowance_.initial && now.left == before_allowance_.left,
-                    "spill watermark: projected refresh changed initial or remaining units");
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-            if (consumer().eager_points() == 0)
-                require(core.book_lookup_reads().rows > lookup_before,
-                        "spill watermark: second read did not decode a spilled row");
-#else
-            (void)lookup_before;
-#endif
-            trace.add(30, before_allowance_.point_ordinal);
-            trace.add(31, now.point_ordinal);
+            require(static_cast<bool>(held), "between two fills: second callback lost the target row");
+            // The second winner stands behind the victim, so the price has
+            // passed the victim now.
+            require(full_fold::value(*held) == before_, "between two fills: the passing price changed the row");
+            require(core.book_lookup_reads().rows > lookup_before,
+                    "between two fills: the target row was not read from the file");
+            trace.add(30, before_);
             read_all_interfaces(victim_rank_);
             ring_after = true;
             note(cancel(original_[200]));
@@ -311,37 +249,20 @@ public:
         } else {
             snapshot(*this, trace, 24);
         }
-        observe_dormancy();
     }
 
     NativePrecommitVerdict validate_execution_precommit(const NativePrecommitView& view) const override {
-        // The first winner has advanced the sweep up to its own priority.
-        // The second is about to advance it past the intervening row.
-        if (view.definition && view.definition->request.label == "ring-b"
-            && view.phase == NativePrecommitPhase::Fill) {
+        // At the first fill the price came as far as that order.
+        // The second fill takes it past the row between the two.
+        if (view.definition && view.definition->request.label == "ring-b") {
             const auto held = NativeExecutionConsumer::bound(*this).request_core().hold_live(victim_);
-            require(static_cast<bool>(held), "spill watermark: precommit lost the spilled row");
-            before_allowance_ = std::get<no::AllowanceUnits>(held->allowance);
-            require(before_allowance_.point_ordinal < view.cursor.point.ordinal,
-                    "spill watermark: later priority refreshed before the second turn");
+            require(static_cast<bool>(held), "between two fills: precommit lost the target row");
+            before_ = full_fold::value(*held);
             ring_before = true;
         }
         // Definitions are public facts; Refuse is an actual host verdict.
         return view.definition && view.definition->request.label == "skip"
             ? NativePrecommitVerdict::Refuse : NativePrecommitVerdict::Admit;
-    }
-
-    void assert_fast_witness() {
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-        const auto& c = consumer();
-        require(saw_dormant_, "dormant path coverage: no row became dormant");
-        require(c.fast_points() > 0, "dormant path coverage: no fast matching point ran");
-        require(c.projected_reads() > 0, "dormant path coverage: no read projected a dormant row");
-        require(c.wakes_by_price() > 0, "dormant path coverage: no price crossing woke a row");
-        require(c.scanned_rows() > 0, "dormant path coverage: no active row was scanned");
-        require(c.eager_points() == 0, "dormant path coverage: unquantized run used eager matching");
-        require(c.grid_points() == 0, "dormant path coverage: unquantized run used a price grid");
-#endif
     }
 
 private:
@@ -351,7 +272,7 @@ private:
         f.e(answer.status); f.u(answer.event_ordinal);
         full_fold::fold_optional(f, answer.handle);
         trace.add(40, f.h);
-        require(answer.handle.has_value(), "spill watermark setup: valid request submission refused");
+        require(answer.handle.has_value(), "between two fills setup: valid request submission refused");
         return *answer.handle;
     }
     void note(const no::CancelResult& r) {
@@ -371,19 +292,19 @@ private:
             if (row.handle() == handle) return rank;
             ++rank;
         }
-        throw std::runtime_error("spill watermark lookup: target row absent from live view");
+        throw std::runtime_error("between two fills lookup: target row absent from live view");
     }
     void read_all_interfaces(std::size_t rank) {
         const auto& core = consumer().request_core();
         full_fold::Fold f;
         const auto* found = core.find_live(victim_);
-        require(found != nullptr, "spill watermark lookup: find_live missed the target row");
+        require(found != nullptr, "between two fills lookup: find_live missed the target row");
         full_fold::fold(f, *found);
         const auto held = core.hold_live(victim_);
-        require(static_cast<bool>(held), "spill watermark lookup: hold_live missed the target row");
+        require(static_cast<bool>(held), "between two fills lookup: hold_live missed the target row");
         full_fold::fold(f, *held);
         const auto& ranked = core.live_at(rank);
-        require(ranked.handle() == victim_, "spill watermark lookup: live_at returned another row");
+        require(ranked.handle() == victim_, "between two fills lookup: live_at returned another row");
         full_fold::fold(f, ranked);
         // LiveView::back is the public path through private live_back.
         full_fold::fold(f, core.live().back());
@@ -406,54 +327,38 @@ private:
             note(replace(held->handle(), r, opts));
         }
     }
-    void observe_dormancy() {
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-        saw_dormant_ = saw_dormant_ || consumer().dormant_rows() > 0;
-#endif
-    }
     k3_book::Rng rng_;
     bool callback_failure_;
     bool cross_boundary_;
-    bool saw_dormant_ = false;
     int bar_ = 0;
     std::vector<no::RequestHandle> original_;
     no::RequestHandle victim_;
     std::size_t victim_rank_ = 0;
-    mutable no::AllowanceUnits before_allowance_{};
+    mutable std::uint64_t before_ = 0; // the victim's row ahead of the second fill
 };
 
-inline Trace run_fast(std::uint64_t seed, bool prepared, bool enabled = true,
-                      bool fail_callback = false, bool grid = false) {
-    Host h(seed, prepared, enabled, fail_callback);
+inline Trace run_fast(std::uint64_t seed, bool fail_callback = false, bool grid = false) {
+    Host h(seed, fail_callback);
     require(h.configure_native(specification(grid)).status == NativeSetupStatus::Applied,
-            "spill watermark run: native configuration refused");
+            "between two fills run: native configuration refused");
     const auto bars = tape();
     h.run(bars.data(), static_cast<int>(bars.size()));
     require(h.native_state().kind == (fail_callback ? NativeLifecycleKind::Failed
                                                   : NativeLifecycleKind::Completed),
             h.last_error().c_str());
     require(h.crossed_up && h.ring_before && h.ring_after && h.callback_commands > 0,
-            "spill watermark run: spill, both callbacks or callback commands missing");
+            "between two fills run: rows in the file, both callbacks or callback commands missing");
     if (!fail_callback) require(h.crossed_down, "resident boundary: cancellation did not shrink below resident capacity");
-    // derived from the declared-tick rule: the index uses the same tick on both runs.
-    if (enabled) h.assert_fast_witness();
     finish(h, h.trace);
     return std::move(h.trace);
 }
 
-// Compare mixed active paths using the existing xorshift generator: brackets,
-// both OCO effects, trails, BookClose, rosters, gaps and callback submissions.
+// Mixed orders from the existing xorshift generator: brackets, both OCO
+// effects, trails, BookClose, rosters, gaps and callback submissions.
 class MixedHost final : public k3_book::BookHost {
 public:
-    MixedHost(const k3_book::BookConfig& c, bool prepared, bool enabled)
-        : k3_book::BookHost(c) {
+    explicit MixedHost(const k3_book::BookConfig& c) : k3_book::BookHost(c) {
         set_broker_state_hash_recording(true);
-        consumer().set_direct_mutation(!prepared);
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-        consumer().set_match_dormant(enabled);
-#else
-        (void)enabled;
-#endif
     }
     Trace trace;
     NativeExecutionConsumer& consumer() { return as_native_consumer(execution_consumer()); }
@@ -501,24 +406,20 @@ private:
     int bars_ = 0;
 };
 
-inline Trace run_mixed(std::uint64_t seed, bool grid, bool prepared, bool enabled = true) {
+inline Trace run_mixed(std::uint64_t seed, bool grid) {
     k3_book::BookConfig c;
     c.seed = seed; c.live = 32; c.bars = 24; c.quantize = grid;
     c.path = (seed & 1) ? k3_book::Path::Synthesized : k3_book::Path::Lower;
-    MixedHost h(c, prepared, enabled);
+    MixedHost h(c);
     const auto result = k3_book::run_book(h, c);
     require(result.completed, result.error.c_str());
     require(result.accepted > 0 && result.applied > 0, "mixed orders: expected accepted and applied requests");
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-    // derived from the declared-tick rule: the legacy word cannot force a grid scan.
-    require(h.consumer().grid_points() == 0, "mixed orders: unexpected grid scan");
-#endif
     finish(h, h.trace);
     return std::move(h.trace);
 }
-// A gap leaves matching to the real prints on either side.
-inline Trace run_carried(bool prepared, bool enabled = true) {
-    Host h(0x31415926, prepared, enabled, false, false);
+// A quiet interval matches at its opening and keeps the callback order.
+inline Trace run_carried() {
+    Host h(0x31415926, false, false);
     require(h.configure_native(specification()).status == NativeSetupStatus::Applied,
             "carried-open run: native configuration refused");
     const auto bars = tape();
@@ -531,27 +432,18 @@ inline Trace run_carried(bool prepared, bool enabled = true) {
     for (const auto& event : h.native_events(0))
         if (event.driver && event.driver->coordinate.provenance == NativePriceProvenance::CarriedOpen)
             ++carried;
-    // Source: derived: rules :224, one interval without a print contributes zero drivers.
-    require(carried == 0 && h.ring_before && h.ring_after, "unexpected driver or missing watermark callback");
-    if (enabled) h.assert_fast_witness();
+    // Source: this row as version 1.16.0 has it. expectation corrected: no
+    // carried open -> at least one, because the clock makes the bars.
+    require(carried > 0 && h.ring_before && h.ring_after, "carried-open run: carried point or a fill's callback missing");
     finish(h, h.trace);
     return std::move(h.trace);
 }
 
-// Spilled BookClose rows under an open position force eager matching, while
-// a spilled t=0 winner lies between their priorities. Check the per-scan
-// active-spill guard and bulk close refresh without changing callback order.
+// More closes of an open position than memory keeps, and between them in the
+// file an order that fills at an opening gap.
 class ActiveHost final : public NativeStrategyHost {
 public:
-    explicit ActiveHost(bool prepared, bool enabled) {
-        set_broker_state_hash_recording(true);
-        consumer().set_direct_mutation(!prepared);
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-        consumer().set_match_dormant(enabled);
-#else
-        (void)enabled;
-#endif
-    }
+    ActiveHost() { set_broker_state_hash_recording(true); }
     Trace trace;
     bool saw_signal = false;
     bool spilled_closes = false;
@@ -589,38 +481,24 @@ private:
     int bar_ = 0;
 };
 
-inline Trace run_active(bool prepared, bool enabled = true) {
-    ActiveHost h(prepared, enabled);
+inline Trace run_active() {
+    ActiveHost h;
     require(h.configure_native(specification()).status == NativeSetupStatus::Applied,
             "active spill run: native configuration refused");
     const auto bars = tape();
     h.run(bars.data(), 5);
     require(h.native_state().kind == NativeLifecycleKind::Completed, h.last_error().c_str());
     require(h.spilled_closes && h.saw_signal, "active spill run: spilled closes or gap signal missing");
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-    if (enabled)
-        require(h.consumer().eager_points() > 0 && h.consumer().scanned_rows() > 0,
-                "active spill run: expected eager points and scanned rows from the spill guard");
-#endif
     finish(h, h.trace);
     return std::move(h.trace);
 }
 
-// Spill active rows during a fast matching point so eligibility must be
-// checked again on the next scan. The print hook at the first crossing consumes
-// all dormant spill candidates, then spills active grouped rows, including
-// one eligible on that same point's remaining suffix.
+// The print hook at the first crossing sends more orders than memory keeps:
+// first the waiting ones go to the file, then new ones. One of these, in the
+// file by then, fills on the rest of the same way.
 class OverflowHost final : public NativeStrategyHost {
 public:
-    OverflowHost(bool prepared, bool enabled) {
-        set_broker_state_hash_recording(true);
-        consumer().set_direct_mutation(!prepared);
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-        consumer().set_match_dormant(enabled);
-#else
-        (void)enabled;
-#endif
-    }
+    OverflowHost() { set_broker_state_hash_recording(true); }
     Trace trace;
     bool overflowed = false;
     bool target_filled = false;
@@ -663,7 +541,7 @@ public:
             r.trigger = no::Limit{target ? 97.5 : 50.0};
             no::Member member;
             member.group = 100000 + i;
-            r.group = member; // Never dormant, even though most cannot fill.
+            r.group = member;
             require(submit(r).handle.has_value(), "midpoint spill callback: grouped request refused");
         }
         overflowed = consumer().request_core().book_spilled();
@@ -674,8 +552,8 @@ private:
     double parent_t_ = 0;
 };
 
-inline Trace run_overflow(bool prepared, bool enabled = true) {
-    OverflowHost h(prepared, enabled);
+inline Trace run_overflow() {
+    OverflowHost h;
     require(h.configure_native(specification()).status == NativeSetupStatus::Applied,
             "midpoint spill run: native configuration refused");
     const std::array<Bar, 3> bars{{
@@ -685,34 +563,20 @@ inline Trace run_overflow(bool prepared, bool enabled = true) {
     }};
     h.run(bars.data(), static_cast<int>(bars.size()));
     require(h.native_state().kind == NativeLifecycleKind::Completed, h.last_error().c_str());
-    require(h.overflowed && h.target_filled, "midpoint spill run: active overflow or target fill missing");
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-    if (enabled)
-        require(h.consumer().fast_points() > 0 && h.consumer().eager_points() > 0
-                    && h.consumer().fast_path_exits() > 0,
-                "midpoint spill run: expected a fast point followed by eager matching and a fast-path exit");
-#endif
+    require(h.overflowed && h.target_filled, "midpoint spill run: overflow or target fill missing");
     finish(h, h.trace);
     return std::move(h.trace);
 }
 
-// Keep exactly one row spilled so held copies survive a sweep watermark
-// advance without callback commands or a large spilled-tier walk. Between
-// callbacks the eager path scans and holds that row, then promotes it into
-// the first winner's vacancy; the fast path decodes none. Fewer than the
-// keepalive ring's kSide=8 slots are reused, so a weak owner detects an
-// unexpected ring clear before any raw pointer is dereferenced.
+// Keep exactly one row in the file: copies that a reader holds stay as they
+// were read while the price passes that row, and a fresh read says the same.
+// No callback command and no walk over many spilled rows lies between, and the
+// first winner's place in memory stays empty. Fewer than the keepalive ring's
+// kSide=8 slots are reused, so a weak owner detects an unexpected ring clear
+// before any raw pointer is dereferenced.
 class RingWindowHost final : public NativeStrategyHost {
 public:
-    RingWindowHost(bool prepared, bool enabled) {
-        set_broker_state_hash_recording(true);
-        consumer().set_direct_mutation(!prepared);
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-        consumer().set_match_dormant(enabled);
-#else
-        (void)enabled;
-#endif
-    }
+    RingWindowHost() { set_broker_state_hash_recording(true); }
     mutable Trace trace;
     mutable bool before = false;
     bool after = false;
@@ -738,9 +602,9 @@ public:
     }
     NativePrecommitVerdict validate_execution_precommit(const NativePrecommitView& view) const override {
         const auto& core = consumer().request_core();
-        if (view.phase == NativePrecommitPhase::Fill && view.definition->request.label == "ring-second") {
-            // Prime after the first winner and before the second advances
-            // the watermark. No command is issued by the precommit reader.
+        if (view.definition->request.label == "ring-second") {
+            // Prime after the first winner and before the second takes the
+            // price past the row. No command is issued by the precommit reader.
             snapshot(*this, trace, 92); // All whole-book reads precede priming.
             std::size_t rank = 0;
             for (const auto& row : core.live()) {
@@ -759,14 +623,12 @@ public:
             // an already resident row. The hand count is one read per API.
             require(core.book_lookup_reads().rows - reads == 3,
                     "decoded keepalive: expected one spilled decode per lookup interface");
-            saved_ = std::get<no::AllowanceUnits>(held_->allowance);
-            require(saved_.point_ordinal != view.cursor.point.ordinal,
-                    "decoded keepalive: row beyond the watermark refreshed too early");
+            saved_ = full_fold::value(*held_);
             {
                 const auto ring_only = core.hold_live(victim_);
                 lifetime_ = ring_only;
             }
-            trace.add(94, saved_.point_ordinal);
+            trace.add(94, saved_);
             before = true;
         }
         return NativePrecommitVerdict::Admit;
@@ -778,21 +640,14 @@ public:
         } else if (e.request().label == "ring-second") {
             const auto& core = consumer().request_core();
             require(before && e.cursor.t == 0, "decoded keepalive: second winner missing or not at t=0");
-            require(!lifetime_.expired(), "decoded keepalive: watermark advance released the retained decode");
-            for (const auto* copy : {held_.get(), raw_find_, raw_rank_}) {
-                const auto units = std::get<no::AllowanceUnits>(copy->allowance);
-                require(units.point_ordinal == saved_.point_ordinal
-                            && units.initial == saved_.initial && units.left == saved_.left,
-                        "decoded keepalive: watermark advance changed an existing copy");
-                trace.add(95, units.point_ordinal);
-            }
+            require(!lifetime_.expired(), "decoded keepalive: the passing price released the retained decode");
+            for (const auto* copy : {held_.get(), raw_find_, raw_rank_})
+                require(full_fold::value(*copy) == saved_,
+                        "decoded keepalive: the passing price changed an existing copy");
             const auto fresh = core.hold_live(victim_);
             require(static_cast<bool>(fresh), "decoded keepalive: fresh lookup lost the target row");
-            const auto units = std::get<no::AllowanceUnits>(fresh->allowance);
-            require(units.point_ordinal == e.cursor.point.ordinal
-                        && units.initial == saved_.initial && units.left == saved_.left,
-                    "decoded keepalive: fresh lookup disagrees with eager allowance refresh");
-            trace.add(96, units.point_ordinal);
+            require(full_fold::value(*fresh) == saved_,
+                    "decoded keepalive: a fresh lookup says something else than the copies");
             after = true;
             snapshot(*this, trace, 98);
         }
@@ -800,53 +655,31 @@ public:
 private:
     int bar_ = 0;
     no::RequestHandle victim_{};
-    mutable no::AllowanceUnits saved_{};
+    mutable std::uint64_t saved_ = 0;
     mutable std::shared_ptr<const no::LiveRequest> held_;
     mutable std::weak_ptr<const no::LiveRequest> lifetime_;
     mutable const no::LiveRequest* raw_find_ = nullptr;
     mutable const no::LiveRequest* raw_rank_ = nullptr;
 };
 
-inline Trace run_ring_window(bool prepared, bool enabled = true) {
-    RingWindowHost h(prepared, enabled);
+inline Trace run_ring_window() {
+    RingWindowHost h;
     require(h.configure_native(specification()).status == NativeSetupStatus::Applied,
             "decoded keepalive run: native configuration refused");
     const auto bars = tape();
     h.run(bars.data(), 4);
     require(h.native_state().kind == NativeLifecycleKind::Completed, h.last_error().c_str());
-    require(h.before && h.after, "decoded keepalive run: sweep never passed the held row between callbacks");
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-    if (enabled)
-        require(h.consumer().dormant_rows() > 0 && h.consumer().fast_points() > 0
-                    && h.consumer().projected_reads() > 0 && h.consumer().wakes_by_price() > 0
-                    && h.consumer().scanned_rows() > 0 && h.consumer().eager_points() == 0,
-                "decoded keepalive run: missing join, fast point, projection, wake or scan, or eager fallback used");
-#endif
+    require(h.before && h.after, "decoded keepalive run: the price never passed the held row between callbacks");
     finish(h, h.trace);
     return std::move(h.trace);
 }
 
-// Read at the second winner's precommit. The first has advanced the
-// sweep, but later priorities still belong to the preceding point.
-// The reply replaces the same resident row after the sweep.
-struct ResidentWindowTrace {
-    Trace trace;
-    Trace callback_allowance;
-};
-
+// Read a row that stays in memory at the second winner's precommit, when the
+// price has come to the first one. The second winner's callback replaces it.
 class ResidentWindowHost final : public NativeStrategyHost {
 public:
-    ResidentWindowHost(bool prepared, bool enabled) : enabled_(enabled) {
-        set_broker_state_hash_recording(true);
-        consumer().set_direct_mutation(!prepared);
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-        consumer().set_match_dormant(enabled);
-#else
-        (void)enabled;
-#endif
-    }
+    ResidentWindowHost() { set_broker_state_hash_recording(true); }
     Trace trace;
-    Trace callback_allowance;
     bool callback = false;
     NativeExecutionConsumer& consumer() { return as_native_consumer(execution_consumer()); }
     const std::vector<std::uint64_t>& recorded_hashes() const { return broker_state_hashes_; }
@@ -875,10 +708,9 @@ public:
     }
 
     NativePrecommitVerdict validate_execution_precommit(const NativePrecommitView& view) const override {
-        if (view.phase != NativePrecommitPhase::Fill || view.definition->request.label != "resident-window-winner")
+        if (view.definition->request.label != "resident-window-winner")
             return NativePrecommitVerdict::Admit;
-        const auto& run = NativeExecutionConsumer::bound(*this);
-        const auto& core = run.request_core();
+        const auto& core = NativeExecutionConsumer::bound(*this).request_core();
         require(core.book_spilled(), "resident-window callback lost the spilled suffix");
 
         bool public_found = false;
@@ -908,28 +740,9 @@ public:
         require(ranked, "resident-window live view missed the victim");
         const auto& live_at_rank = core.live_at(rank);
         require(&live_at_rank == found, "resident-window live_at did not return the resident row");
-        std::uint64_t watermark = 0;
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-        if (enabled_) {
-            watermark = run.dormant_watermark_for_test();
-            require(watermark > 0, "resident-window sweep did not pass the first winner");
-            require(live_at_rank.priority() > watermark,
-                    "resident-window victim was not beyond the sweep watermark");
-        }
-#endif
-        const auto* units = std::get_if<no::AllowanceUnits>(&live_at_rank.allowance);
-        std::fprintf(stderr,
-                     "resident-window allowance: is_units=%d point_ordinal=%llu cursor_ordinal=%llu initial=%.17g left=%.17g watermark=%llu priority=%llu\n",
-                     units ? 1 : 0,
-                     units ? static_cast<unsigned long long>(units->point_ordinal) : 0ULL,
-                     static_cast<unsigned long long>(view.cursor.point.ordinal),
-                     units ? units->initial : -1.0, units ? units->left : -1.0,
-                     static_cast<unsigned long long>(watermark),
-                     static_cast<unsigned long long>(live_at_rank.priority()));
-        require(units != nullptr, "resident-window callback allowance was not units");
-        require(units->point_ordinal < view.cursor.point.ordinal,
-                "resident-window later allowance already advanced at precommit");
-        observed_ = live_at_rank.allowance;
+        const auto* units = std::get_if<no::RemainingUnits>(&live_at_rank.remaining);
+        require(units != nullptr, "resident-window row has no units left at precommit");
+        observed_ = units->q;
         return NativePrecommitVerdict::Admit;
     }
 
@@ -938,11 +751,8 @@ public:
         if (e.definition->request.label != "resident-window-winner") return;
         require(!callback, "resident-window callback executed twice");
         require(e.cursor.t == 0, "resident-window winner was not consumed at t=0");
-        const auto* units = std::get_if<no::AllowanceUnits>(&observed_);
-        require(units != nullptr, "resident-window precommit was not observed");
-        record_allowance(callback_allowance, 150, observed_);
-        record_allowance(trace, 150, observed_);
-        no::Request replacement{no::Transact{units->left}, "resident-window-replaced", ""};
+        require(observed_ == 1, "resident-window precommit was not observed");
+        no::Request replacement{no::Transact{observed_}, "resident-window-replaced", ""};
         replacement.trigger = no::Limit{50.0};
         const auto result = replace(victim_, replacement);
         require(result.status == no::ReplaceStatus::Replaced && result.successor,
@@ -950,103 +760,60 @@ public:
         trace.add(156, static_cast<std::uint64_t>(result.status));
         const auto successor = consumer().request_core().hold_live(*result.successor);
         require(static_cast<bool>(successor), "resident-window replacement disappeared");
-        require(std::holds_alternative<no::AllowanceUnset>(successor->allowance),
-                "resident-window replacement did not restart allowance");
-        record_allowance(trace, 160, successor->allowance);
         snapshot(*this, trace, 162);
         callback = true;
     }
 
 private:
-    // New rows are active in the bar callback, so dormant matching spills an
-    // old dormant row per submission. The surviving prefix ends at resident -
-    // spill_rows (exclusive); keep winner < victim < that cut for resident reads.
+    // Each order sent beyond what memory keeps puts the newest order of the first
+    // bar into the file. The surviving prefix ends at resident - spill_rows
+    // (exclusive); keep winner < victim < that cut for resident reads.
     static constexpr std::size_t spill_rows = 512;
     static constexpr std::size_t winner_index = resident - spill_rows - 2;
     static constexpr std::size_t victim_index = resident - spill_rows - 1;
-    mutable no::Allowance observed_ = no::AllowanceUnset{};
-    bool enabled_ = true;
+    mutable double observed_ = 0; // the units of that row
     int bar_ = 0;
     no::RequestHandle victim_{};
 };
 
-inline ResidentWindowTrace run_resident_window(bool prepared, bool enabled = true) {
-    ResidentWindowHost h(prepared, enabled);
+inline Trace run_resident_window() {
+    ResidentWindowHost h;
     require(h.configure_native(specification()).status == NativeSetupStatus::Applied,
             "resident-window configure refused");
     const auto bars = tape();
     h.run(bars.data(), 4);
     require(h.native_state().kind == NativeLifecycleKind::Completed, h.last_error().c_str());
     require(h.callback, "resident-window notification callback never executed");
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-    if (enabled) {
-        require(h.consumer().dormant_rows() > 0,
-                "resident-window fixture made no dormant rows");
-        require(h.consumer().fast_points() > 0,
-                "resident-window fixture made no fast points");
-    }
-#endif
     finish(h, h.trace);
-    return {std::move(h.trace), std::move(h.callback_allowance)};
+    return std::move(h.trace);
 }
 
 // Three rows win at the open. Leave one vacancy before the two new
-// submissions: the first occupies it and the second forces make_book_room
-// with the highest-priority dormant row in the middle.
-// Any safe spill choice must preserve retained candidates: the core may
-// spill an active tail row or the dormant middle row at a safe boundary.
+// submissions: the first occupies it and the second forces make_book_room.
+// The row behind the winners, the newest one from before this open, leaves
+// memory for it; the winners, which still wait for their turns, stay.
 // All original fills must keep their identities, order, point and price.
 class MiddleSpillHost final : public NativeStrategyHost {
 public:
-    MiddleSpillHost(bool prepared, bool enabled, bool force_eager)
-        : enabled_(enabled), force_eager_(force_eager) {
-        set_broker_state_hash_recording(true);
-        consumer().set_direct_mutation(!prepared);
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-        consumer().set_match_dormant(enabled);
-#else
-        (void)enabled;
-#endif
-    }
+    MiddleSpillHost() { set_broker_state_hash_recording(true); }
     Trace trace;
     std::size_t filled = 0;
     bool spilled = false;
     bool middle_spilled = false;
-    bool forced_eager = false;
     NativeExecutionConsumer& consumer() { return as_native_consumer(execution_consumer()); }
     const std::vector<std::uint64_t>& recorded_hashes() const { return broker_state_hashes_; }
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         snapshot(*this, trace, 100);
-        ++bar_;
-        if (bar_ == 4 && force_eager_) {
-            // The notification's two new remote rows have now joined on
-            // later points. Two grouped rows occupy the vacancies from the
-            // later fills, leaving those newer dormant rows in the middle.
-            // An eager next point must promote the earlier spilled victim
-            // while these higher-priority dormant rows still remain.
-            for (std::size_t i = 0; i < 2; ++i) {
-                no::Request r{no::Transact{1}, "middle-active-tail", ""};
-                r.trigger = no::Limit{50};
-                no::Member member;
-                member.group = 900000 + i;
-                r.group = member;
-                require(submit(r).handle.has_value(), "middle spill setup: grouped tail request refused");
-            }
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-            consumer().set_match_dormant(false);
-#endif
-            forced_eager = true;
-        }
-        if (bar_ != 1) return;
+        if (++bar_ != 1) return;
         for (std::size_t i = 0; i < resident; ++i) {
-            const bool winner = i == resident - 6 || i >= resident - 2;
+            const bool winner = i == resident - 6 || i == resident - 3 || i == resident - 2;
             no::Request r{no::Transact{winner ? static_cast<double>(i - (resident - 7)) : 1},
                           winner ? "middle-winner" : "middle-rest", ""};
             r.trigger = no::Limit{winner ? 99.0 : 50.0};
             const auto result = submit(r);
             require(result.handle.has_value(), "middle spill setup: initial request refused");
             if (winner) winners_[next_++] = *result.handle;
-            if (i == resident - 3) middle_ = *result.handle;
+            if (i == resident - 1) middle_ = *result.handle;
         }
     }
     void on_native_applied(const no::ExecutionAppliedEvent& e,
@@ -1055,8 +822,8 @@ public:
                 "middle spill: unexpected or extra fill");
         require(e.handle() == winners_[filled] && e.cursor.t == 0 && e.resolved_price == 98,
                 "middle spill: retained candidate changed identity, cursor or price");
-        // Hand arithmetic from population: indices 4090,4094,4095 carry
-        // quantities 1,5,6 respectively; derive it from each accepted request.
+        // Hand arithmetic from population: indices 4090,4093,4094 carry
+        // quantities 1,4,5 respectively; derive it from each accepted request.
         require(e.opened_units == std::get<no::Transact>(e.request().intent).signed_units,
                 "middle spill: fill quantity belongs to another resident row");
         if (filled++ == 0) {
@@ -1066,7 +833,7 @@ public:
                     "middle spill callback: winner had not been consumed before notification");
             const auto before = core.book_lookup_reads().rows;
             require(static_cast<bool>(core.hold_live(middle_)),
-                    "middle spill callback: dormant middle row missing before submissions");
+                    "middle spill callback: middle row missing before submissions");
             require(core.book_lookup_reads().rows == before,
                     "middle spill callback: middle row was spilled before submissions");
             // A completed round has three vacancies instead of one.
@@ -1086,16 +853,12 @@ public:
                 require(submit(r).handle.has_value(), "middle spill callback: new remote request refused");
             }
             spilled = core.book_spilled();
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-            if (enabled_) {
-                const auto reads = core.book_lookup_reads().rows;
-                require(static_cast<bool>(core.hold_live(middle_)),
-                        "middle spill callback: submissions lost the dormant middle row");
-                require(core.book_lookup_reads().rows == reads + 1,
-                        "middle spill callback: submissions did not spill the dormant middle row");
-                middle_spilled = true;
-            }
-#endif
+            const auto reads = core.book_lookup_reads().rows;
+            require(static_cast<bool>(core.hold_live(middle_)),
+                    "middle spill callback: submissions lost the middle row");
+            require(core.book_lookup_reads().rows == reads + 1,
+                    "middle spill callback: submissions did not spill the middle row");
+            middle_spilled = true;
             for (const auto& handle : padding)
                 require(cancel(handle).status == no::CancelStatus::Cancelled,
                         "middle spill: padding cancellation refused");
@@ -1105,123 +868,32 @@ public:
     }
 private:
     int bar_ = 0;
-    bool enabled_;
-    bool force_eager_;
     std::size_t next_ = 0;
     std::uint64_t point_ = 0;
     std::array<no::RequestHandle, 3> winners_{};
     no::RequestHandle middle_{};
 };
 
-inline Trace run_middle_spill(bool prepared, bool enabled = true, bool force_eager = false) {
-    MiddleSpillHost h(prepared, enabled, force_eager);
+inline Trace run_middle_spill() {
+    MiddleSpillHost h;
     require(h.configure_native(specification()).status == NativeSetupStatus::Applied,
             "middle spill run: native configuration refused");
     const auto bars = tape();
-    h.run(bars.data(), force_eager ? 5 : 4);
+    h.run(bars.data(), 4);
     require(h.native_state().kind == NativeLifecycleKind::Completed, h.last_error().c_str());
     require(h.spilled && h.filled == 3, "middle spill run: spill or one of the three expected fills missing");
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-    if (enabled) {
-        require(h.middle_spilled, "middle spill run: callback did not confirm a spilled middle row");
-        require(h.consumer().dormant_rows() > 0 && h.consumer().fast_points() > 0
-                    && h.consumer().scanned_rows() > 0,
-                "middle spill run: missing dormant join, fast point or scanned row");
-        if (force_eager)
-            require(h.forced_eager && h.consumer().eager_points() > 0,
-                    "middle spill followup: eager matching did not exercise retained-candidate promotion");
-    }
-#endif
+    require(h.middle_spilled, "middle spill run: callback did not confirm a spilled middle row");
     finish(h, h.trace);
     return std::move(h.trace);
 }
 
-// The first interior fill has the lowest priority, so stopping the sweep
-// there would leave later-priority dormant allowances stale. Inspect them
-// in its callback before another point can hide an incomplete refresh.
-class CompleteHost final : public NativeStrategyHost {
-public:
-    CompleteHost(bool prepared, bool enabled) {
-        set_broker_state_hash_recording(true);
-        consumer().set_direct_mutation(!prepared);
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-        consumer().set_match_dormant(enabled);
-#else
-        (void)enabled;
-#endif
-    }
-    Trace trace;
-    bool checked = false;
-    NativeExecutionConsumer& consumer() { return as_native_consumer(execution_consumer()); }
-    const std::vector<std::uint64_t>& recorded_hashes() const { return broker_state_hashes_; }
-    void on_native_bar(const Bar&, const NativeDecisionContext&) override {
-        snapshot(*this, trace, 170);
-        if (++bar_ != 1) return;
-        for (std::size_t i = 0; i < 64; ++i) {
-            no::Request r{no::Transact{1}, i == 0 ? "complete-first" : "complete-rest", ""};
-            r.trigger = no::Limit{i == 0 ? 99.0 : 50.0};
-            require(submit(r).handle.has_value(), "interior fill setup: request population refused");
-        }
-    }
-    void on_native_applied(const no::ExecutionAppliedEvent& e,
-                           const NativeDecisionContext&) override {
-        require(e.request().label == "complete-first" && e.cursor.t > 0 && e.cursor.t < 1,
-                "interior fill: expected the first request to fill inside a continuous segment");
-        std::size_t inspected = 0;
-        for (const auto& row : consumer().request_core().live()) {
-            const auto units = std::get<no::AllowanceUnits>(row.allowance);
-            // Hand arithmetic: all 63 remote rows were Evaluate winners at
-            // t=0, before the first interior fill; their units stay one.
-            require(units.point_ordinal == e.cursor.point.ordinal
-                        && units.initial == 1 && units.left == 1,
-                    "interior fill: later-priority dormant row lacks the current allowance");
-            ++inspected;
-        }
-        require(inspected == 63, "interior fill: remote row count changed");
-        checked = true;
-        snapshot(*this, trace, 172);
-    }
-private:
-    int bar_ = 0;
-};
-
-inline Trace run_complete(bool prepared, bool enabled = true) {
-    CompleteHost h(prepared, enabled);
-    require(h.configure_native(specification()).status == NativeSetupStatus::Applied,
-            "interior fill run: native configuration refused");
-    const std::array<Bar, 3> bars{{
-        {100, 101, 100, 100, 1, start},
-        {100, 101, 100, 100, 1, start + 300000},
-        {100, 101, 98, 100, 1, start + 600000}
-    }};
-    h.run(bars.data(), static_cast<int>(bars.size()));
-    require(h.native_state().kind == NativeLifecycleKind::Completed, h.last_error().c_str());
-    require(h.checked, "interior fill run: allowance-inspection callback never ran");
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-    if (enabled)
-        require(h.consumer().dormant_rows() > 0 && h.consumer().fast_points() > 0
-                    && h.consumer().wakes_by_price() > 0 && h.consumer().eager_points() == 0,
-                "interior fill run: expected dormant joins, fast points and price wakes without eager matching");
-#endif
-    finish(h, h.trace);
-    return std::move(h.trace);
-}
-
-// A deterministic trailing-stop path checks observations while other rows sleep.
+// A deterministic trailing-stop path checks observations while other orders wait.
 // Hand oracle: sell trail arms at 100, initial stop is 100-2=98. The third
 // bar reaches 106 without touching 98, raises best to 106, then crosses
-// 106-2=104. Skipping active trail observation leaves stop 98 and misses it.
+// 106-2=104. Skipping the trail's observation leaves stop 98 and misses it.
 class TrailHost final : public NativeStrategyHost {
 public:
-    TrailHost(bool prepared, bool enabled) {
-        set_broker_state_hash_recording(true);
-        consumer().set_direct_mutation(!prepared);
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-        consumer().set_match_dormant(enabled);
-#else
-        (void)enabled;
-#endif
-    }
+    TrailHost() { set_broker_state_hash_recording(true); }
     Trace trace;
     bool tracked = false;
     bool filled = false;
@@ -1275,8 +947,8 @@ private:
     no::RequestHandle trail_{};
 };
 
-inline Trace run_trail(bool prepared, bool enabled = true) {
-    TrailHost h(prepared, enabled);
+inline Trace run_trail() {
+    TrailHost h;
     require(h.configure_native(specification()).status == NativeSetupStatus::Applied,
             "trailing stop run: native configuration refused");
     const std::array<Bar, 3> bars{{
@@ -1288,81 +960,22 @@ inline Trace run_trail(bool prepared, bool enabled = true) {
     require(h.native_state().kind == NativeLifecycleKind::Completed, h.last_error().c_str());
     require(h.tracked && h.filled && h.physical_position().signed_units == 0,
             "trailing stop run: tracking or fill missing, or the book is not empty");
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-    if (enabled)
-        require(h.consumer().dormant_rows() > 0 && h.consumer().fast_points() > 0
-                    && h.consumer().scanned_rows() > 0 && h.consumer().eager_points() == 0,
-                "trailing stop run: expected dormant joins and fast scans without eager matching");
-#endif
     finish(h, h.trace);
     return std::move(h.trace);
 }
 
-using DriverCounts = std::array<std::array<std::uint64_t, 2>, 7>;
-
-// Observed prices, ticks after calculation, confirmed opens and
-// excursions admit all priced orders. A carried open admits limits.
-// A targeted activation can arm a pending stop-limit without making
-// it eligible for ordinary fills.
-inline bool base_priced_permission(no::DriverEligibilityClass driver, bool limit,
-                                  bool current_pending_stop_limit = false) {
-    switch (driver) {
-    case no::DriverEligibilityClass::ObservedPrint:
-    case no::DriverEligibilityClass::TickAfterCalculation:
-    case no::DriverEligibilityClass::ConfirmedOpen:
-    case no::DriverEligibilityClass::ConfirmedExcursion:
-        return true;
-    case no::DriverEligibilityClass::CarriedOpen:
-        return limit;
-    case no::DriverEligibilityClass::ConfirmedAfterCalculationClose:
-        // The confirmed close gives only markets another turn.
-        return false;
-    case no::DriverEligibilityClass::CurrentExecution:
-        return current_pending_stop_limit;
-    }
-    throw std::runtime_error("driver policy oracle: unknown eligibility class");
-}
-
-inline no::DriverEligibilityClass recorded_driver_class(const NativeDriverPoint& point,
-                                                        bool observed_mode) {
-    using C = no::DriverEligibilityClass;
-    switch (point.coordinate.provenance) {
-    case NativePriceProvenance::CurrentExecution: return C::CurrentExecution;
-    case NativePriceProvenance::ObservedPrint: return C::ObservedPrint;
-    case NativePriceProvenance::CarriedOpen: return C::CarriedOpen;
-    case NativePriceProvenance::AfterCalculationClose:
-        return observed_mode ? C::TickAfterCalculation : C::ConfirmedAfterCalculationClose;
-    case NativePriceProvenance::ModeledOHLCOpen: return C::ConfirmedOpen;
-    case NativePriceProvenance::Confirmed:
-        return point.coordinate.path_phase == NativePathPhase::Open
-            ? C::ConfirmedOpen : C::ConfirmedExcursion;
-    case NativePriceProvenance::ModeledOHLCClose:
-        return point.excursion ? C::ConfirmedExcursion : C::ConfirmedAfterCalculationClose;
-    case NativePriceProvenance::Calculation:
-    case NativePriceProvenance::PartialFinalized:
-        return C::ConfirmedAfterCalculationClose;
-    }
-    throw std::runtime_error("driver classification: unknown recorded price provenance");
-}
-
-class DriverMatrixHost final : public NativeStrategyHost {
+// A current execution trades only the order that it names. The orders that wait
+// for a price stay as they were, in a run over bars and in a stream.
+class CurrentExecutionHost final : public NativeStrategyHost {
 public:
-    DriverMatrixHost(bool prepared, bool enabled) : enabled_(enabled) {
-        set_broker_state_hash_recording(true);
-        consumer().set_direct_mutation(!prepared);
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-        consumer().set_match_dormant(enabled);
-#else
-        (void)enabled;
-#endif
-    }
+    CurrentExecutionHost() { set_broker_state_hash_recording(true); }
     Trace trace;
     bool current = false;
     NativeExecutionConsumer& consumer() { return as_native_consumer(execution_consumer()); }
     const std::vector<std::uint64_t>& recorded_hashes() const { return broker_state_hashes_; }
     void on_native_run_begin() override {
         for (std::size_t i = 0; i < rows_.size(); ++i) {
-            no::Request r{no::Transact{1}, "matrix-priced", ""};
+            no::Request r{no::Transact{1}, "current-beside", ""};
             if (i == 0) r.trigger = no::Limit{20};
             else if (i == 1) r.trigger = no::Stop{200};
             else if (i == 2) r.trigger = no::StopLimit{200, 201};
@@ -1370,204 +983,225 @@ public:
             // this real activation yields StopLimitLive, never an execution.
             else r.trigger = no::StopLimit{90, 50};
             const auto result = submit(r);
-            require(result.handle.has_value(), "driver permissions setup: priced request refused");
+            require(result.handle.has_value(), "current execution setup: priced request refused");
             rows_[i] = *result.handle;
         }
     }
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         snapshot(*this, trace, 110);
         if (++bar_ != 2) return;
-        std::array<no::AllowanceUnits, 4> before{};
+        std::array<std::uint64_t, 4> before{};
         for (std::size_t i = 0; i < rows_.size(); ++i) {
             const auto row = consumer().request_core().hold_live(rows_[i]);
-            require(static_cast<bool>(row), "driver permissions: priced row missing before current execution");
-            before[i] = std::get<no::AllowanceUnits>(row->allowance);
+            require(static_cast<bool>(row), "current execution: a priced row was missing before it");
+            before[i] = full_fold::value(*row);
         }
-        const auto result = submit(no::Request{no::Transact{0.125}, "matrix-current", ""});
-        require(result.handle.has_value(), "driver permissions setup: current-execution target refused");
+        const auto result = submit(no::Request{no::Transact{0.125}, "current-target", ""});
+        require(result.handle.has_value(), "current execution setup: its target was refused");
         const auto executed = execute_current(NativeCurrentExecution{*result.handle});
         const auto* applied = std::get_if<no::ExecutionAppliedEvent>(&executed);
         require(applied && applied->cursor.point.provenance == NativePriceProvenance::CurrentExecution,
-                "driver permissions: target did not produce a CurrentExecution event");
+                "current execution: target did not produce a CurrentExecution event");
         current = true;
-        // Hand oracle: CurrentExecution consumes ONLY its named market target.
-        // Unrelated priced rows retain all three allowance words.
         for (std::size_t i = 0; i < rows_.size(); ++i) {
             const auto row = consumer().request_core().hold_live(rows_[i]);
-            require(static_cast<bool>(row), "driver permissions: current execution consumed an unrelated priced row");
-            const auto now = std::get<no::AllowanceUnits>(row->allowance);
-            require(now.point_ordinal == before[i].point_ordinal
-                        && now.initial == before[i].initial && now.left == before[i].left,
-                    "driver permissions: current execution changed an unrelated allowance");
+            require(static_cast<bool>(row), "current execution: it consumed an unrelated priced row");
+            require(full_fold::value(*row) == before[i], "current execution: it changed an unrelated priced row");
         }
         snapshot(*this, trace, 112);
     }
     void on_native_tick(const Bar&, const NativeTickContext&) override {
-        // Captures carried-open/after-calculation changes before the next
-        // observed point can overwrite a wrong allowance.
         snapshot(*this, trace, 114);
     }
     void on_native_applied(const no::ExecutionAppliedEvent&,
                            const NativeDecisionContext&) override {
         snapshot(*this, trace, 116);
     }
-    void inspect_drivers(bool forward, std::uint64_t confirmed_through,
-                         DriverCounts& visits, DriverCounts& refused) {
+    void inspect_rows() {
         const auto& core = consumer().request_core();
         std::array<std::shared_ptr<const no::LiveRequest>, 4> rows;
         for (std::size_t i = 0; i < rows.size(); ++i) {
             rows[i] = core.hold_live(rows_[i]);
-            require(static_cast<bool>(rows[i]), "driver permissions: priced witness missing during event inspection");
+            require(static_cast<bool>(rows[i]), "current execution: a priced row was missing at the end");
         }
         require(std::holds_alternative<no::StopLimitLive>(rows[3]->trigger_state),
-                "driver permissions: stop-limit witness never entered its live state");
-        for (const auto& event : native_events(0)) {
-            if (!event.driver) continue;
-            const auto& point = *event.driver;
-            // The final warmup close and the first tick can share a time.
-            // The recorded event boundary, not its timestamp, distinguishes
-            // ConfirmedAfterCalculationClose from TickAfterCalculation.
-            const bool observed = forward && event.ordinal > confirmed_through;
-            const auto driver = recorded_driver_class(point, observed);
-            no::EvaluationContext context;
-            context.cursor.point = point.coordinate;
-            context.driver_class = driver;
-            context.existing_matching_bit = point.matching;
-            for (const auto& row : rows) {
-                const bool limit = std::holds_alternative<no::Limit>(row->request().trigger);
-                const auto cls = static_cast<std::size_t>(driver);
-                const auto kind = limit ? 0U : 1U;
-                const auto facts = core.eligibility_facts(*row, context);
-                // Raw permission admits a guarded pending activation; ordinary
-                // current evaluation still requires its existing market shape.
-                const bool pending = std::holds_alternative<no::StopLimit>(row->request().trigger)
-                    && std::holds_alternative<no::StopLimitPending>(row->trigger_state);
-                require(core.trigger_permits_driver(row->request().trigger, row->trigger_state,
-                            driver, point.matching)
-                            == base_priced_permission(driver, limit, pending && point.matching),
-                        "driver permissions: raw activation permission disagrees with the trigger table");
-                const bool expected = base_priced_permission(driver, limit);
-                require(facts.driver_ok == expected,
-                        "driver permissions: eager eligibility disagrees with the independent trigger table");
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-                // The base policy above is independent of the derived class
-                // guard. Check that guard on every recorded cell as well:
-                // suppressing a permitted class can otherwise hide behind
-                // successful joins in the other class.
-                require(consumer().dormant_driver_permitted(context, limit) == expected,
-                        "driver permissions: dormant eligibility disagrees with the independent trigger table");
-#endif
-                ++visits[cls][kind];
-                if (!facts.driver_ok) ++refused[cls][kind];
-                trace.add(118 + 2 * cls + kind, facts.driver_ok);
-            }
-        }
-#ifdef PINEFORGE_TEST_DORMANT_BOOK_PATCHED
-        if (enabled_)
-            require(consumer().dormant_rows() > 0 && consumer().fast_points() > 0
-                        && consumer().scanned_rows() > 0 && consumer().eager_points() == 0,
-                    "driver permissions: expected dormant joins and fast scans without eager matching");
-#endif
+                "current execution: the stop-limit beside it never entered its live state");
     }
 private:
     int bar_ = 0;
-    bool enabled_;
     std::array<no::RequestHandle, 4> rows_{};
 };
 
-inline Trace run_driver_matrix(bool prepared, bool enabled = true) {
+inline Trace run_current_execution() {
     Trace result;
-    DriverCounts visits{}, refused{};
     for (const bool forward : {false, true}) {
-        DriverMatrixHost h(prepared, enabled);
+        CurrentExecutionHost h;
         auto spec = specification();
         spec.close_execution = NativeCloseExecution::AfterCalculation;
         require(h.configure_native(spec).status == NativeSetupStatus::Applied,
-                "driver permissions run: native configuration refused");
+                "current execution run: native configuration refused");
         const auto bars = tape();
-        std::uint64_t confirmed_through = 0;
         if (forward) {
-            require(h.stream_begin(bars.data(), 3, "5", "5"), "driver permissions stream: begin failed");
-            for (const auto& event : h.native_events(0))
-                confirmed_through = std::max(confirmed_through, event.ordinal);
-            require(h.stream_push_tick({start + 900000, 1, 100, 1}), "driver permissions stream: first observed tick refused");
-            require(h.stream_advance_time(start + 1500000), "driver permissions stream: quiet interval advance failed");
-            require(h.stream_push_tick({start + 1500001, 2, 100, 1}), "driver permissions stream: later observed tick refused");
-            require(h.stream_end(true), "driver permissions stream: end failed");
+            require(h.stream_begin(bars.data(), 3, "5", "5"), "current execution stream: begin failed");
+            require(h.stream_push_tick({start + 900000, 1, 100, 1}), "current execution stream: first observed tick refused");
+            require(h.stream_advance_time(start + 1500000), "current execution stream: quiet interval advance failed");
+            require(h.stream_push_tick({start + 1500001, 2, 100, 1}), "current execution stream: later observed tick refused");
+            require(h.stream_end(true), "current execution stream: end failed");
         } else {
             h.run(bars.data(), 4);
         }
         require(h.native_state().kind == NativeLifecycleKind::Completed, h.last_error().c_str());
-        require(h.current, "driver permissions run: current-execution witness missing");
-        h.inspect_drivers(forward, confirmed_through, visits, refused);
+        require(h.current, "current execution run: it never took place");
+        h.inspect_rows();
         finish(h, h.trace);
         result.words.insert(result.words.end(), h.trace.words.begin(), h.trace.words.end());
     }
-    for (std::size_t c = 0; c < visits.size(); ++c) {
-        for (std::size_t kind = 0; kind < 2; ++kind) {
-            // Source: derived: rules :224, neither trigger sees a carried open.
-            const bool carried = c == static_cast<std::size_t>(no::DriverEligibilityClass::CarriedOpen);
-            require(carried ? visits[c][kind] == 0 : visits[c][kind] > 0,
-                    "driver permissions coverage: unexpected driver-class/trigger presence");
-            const bool allowed = base_priced_permission(
-                static_cast<no::DriverEligibilityClass>(c), kind == 0);
-            require(allowed ? refused[c][kind] == 0 : refused[c][kind] == visits[c][kind],
-                    "driver permissions coverage: observed refusals disagree with the trigger table");
-            result.add(140 + 2 * c + kind, visits[c][kind]);
-            result.add(160 + 2 * c + kind, refused[c][kind]);
+    return result;
+}
+
+// A close that waits in the file stays bound, between two fills, to the position
+// at the price at which it met its lots. 4095 waiting buys are older than both
+// closes. The first close is the newest order that a price has seen when the
+// signal is sent, so it leaves memory for the signal. The last buy leaves for
+// the second close. The gap reaches only the signal.
+class SpilledCloseHost final : public NativeStrategyHost {
+public:
+    SpilledCloseHost() { set_broker_state_hash_recording(true); }
+    Trace trace;
+    bool saw_signal = false;
+    std::size_t spilled_book_closes = 0;
+    NativeExecutionConsumer& consumer() { return as_native_consumer(execution_consumer()); }
+    const std::vector<std::uint64_t>& recorded_hashes() const { return broker_state_hashes_; }
+
+    void on_native_run_begin() override {
+        put(no::Request{no::Transact{2}, "spilled-close-open", ""});
+    }
+    void on_native_bar(const Bar&, const NativeDecisionContext&) override {
+        if (++bar_ == 1) {
+            for (std::size_t i = 0; i < resident - 1; ++i) {
+                no::Request entry{no::Transact{1.0}, "spilled-close-entry", ""};
+                entry.trigger = no::Limit{97};
+                entries_.push_back(put(entry));
+            }
+            closes_[0] = put(close_request("spilled-close-first"));
+        } else if (bar_ == 2) {
+            const auto& core = consumer().request_core();
+            const auto first = core.hold_live(closes_[0]);
+            require(first && std::holds_alternative<no::BookClose>(first->authority),
+                    "spilled-close first close was not bound before spilling");
+            no::Request signal{no::Transact{1.0}, "spilled-close-signal", ""};
+            signal.trigger = no::Limit{98.5};
+            put(signal);
+            closes_[1] = put(close_request("spilled-close-tail"));
+            require(core.live_size() > resident && core.book_spilled(),
+                    "spilled-close population did not exceed kBookMax");
         }
     }
-    return result;
+    void on_native_applied(const no::ExecutionAppliedEvent& e,
+                           const NativeDecisionContext&) override {
+        if (e.request().label != "spilled-close-signal") return;
+        // "An opening or a print that has reached the limit trades it at that price"
+        // (native_run_spec.hpp, limit_fill_penetration_ticks).
+        require(!saw_signal && e.cursor.t == 0 && e.resolved_price == 98,
+                "spilled-close signal missed the opening gap");
+        require(physical_position().signed_units == 3,
+                "spilled-close signal did not add one unit to two");
+        const auto& core = consumer().request_core();
+        const auto tail = core.hold_live(entries_.back());
+        const auto* remaining = tail ? std::get_if<no::RemainingUnits>(&tail->remaining) : nullptr;
+        require(e.terminal && remaining && remaining->q == 1
+                    && core.live_size() == resident + 1,
+                "spilled-close signal did not leave the expected working orders");
+        std::array<std::uint64_t, 2> met{}; // the points at which the two closes met their lots
+        for (std::size_t i = 0; i < closes_.size(); ++i) {
+            const auto reads = core.book_lookup_reads().rows;
+            const auto held = core.hold_live(closes_[i]);
+            require(held && std::holds_alternative<no::BookClose>(held->authority),
+                    "spilled-close comparison lost a bound close");
+            const auto& bound = std::get<no::BookClose>(held->authority);
+            require(bound.cycle == e.cycle_after && bound.side == no::Side::Long,
+                    "spilled-close comparison bound to the wrong cycle or side");
+            if (core.book_lookup_reads().rows > reads) ++spilled_book_closes;
+            const auto* units = std::get_if<no::RemainingUnits>(&held->remaining);
+            // Neither unreachable sell limit can spend its quarter unit.
+            require(units && units->q == 0.25,
+                    "spilled-close units differ from hand arithmetic");
+            met[i] = bound.binding_cursor.point.ordinal;
+            require(met[i] < e.cursor.point.ordinal,
+                    "spilled-close was bound again before comparison");
+        }
+        // Record both points before cancelling any waiting buy.
+        trace.add(160, e.cursor.point.ordinal);
+        trace.add(161, met[0]);
+        trace.add(162, met[1]);
+        trace.add(170, native_continuation_hash());
+        trace.add(171, broker_state_hash());
+        saw_signal = true;
+        // The other buys still wait for 97.
+        for (const auto& entry : entries_)
+            require(cancel(entry).status == no::CancelStatus::Cancelled,
+                    "spilled-close cancellation answer differs");
+    }
+
+private:
+    static no::Request close_request(const char* label) {
+        no::Request close{no::Reduce{no::ExplicitUnits{0.25}}, label, ""};
+        close.trigger = no::Limit{1000};
+        return close;
+    }
+    no::RequestHandle put(const no::Request& request) {
+        const auto result = submit(request);
+        require(result.status == no::SubmitStatus::Accepted && result.handle.has_value(),
+                "spilled-close request submission refused");
+        return *result.handle;
+    }
+    int bar_ = 0;
+    std::vector<no::RequestHandle> entries_;
+    std::array<no::RequestHandle, 2> closes_{};
+};
+
+inline Trace run_spilled_close() {
+    SpilledCloseHost h;
+    require(h.configure_native(specification()).status == NativeSetupStatus::Applied,
+            "spilled-close run configuration refused");
+    const std::array<Bar, 4> bars{{
+        {100, 101, 100, 100, 1, start},
+        {100, 101, 100, 100, 1, start + 300000},
+        {100, 101, 100, 100, 1, start + 600000},
+        {98, 100, 98, 98, 1, start + 900000}
+    }};
+    h.run(bars.data(), static_cast<int>(bars.size()));
+    require(h.native_state().kind == NativeLifecycleKind::Completed, h.last_error().c_str());
+    require(h.saw_signal, "spilled-close comparison callback did not run");
+    require(h.spilled_book_closes > 0, "spilled-close run had no bound close in the file at comparison");
+    finish(h, h.trace);
+    return std::move(h.trace);
 }
 } // namespace dormant_test
 
-#ifndef PINEFORGE_DORMANT_BOOK_NO_MAIN
-int main(int argc, char** argv) {
+int main() {
     try {
         using namespace dormant_test;
-        if (argc == 2 && std::strcmp(argv[1], "--resident-window") == 0) {
-            for (const bool prepared : {false, true}) {
-                const auto off = run_resident_window(prepared, false);
-                const auto on = run_resident_window(prepared, true);
-                require(off.callback_allowance.words == on.callback_allowance.words,
-                        "resident-window callback allowance differs from eager");
-                require(off.trace.words == on.trace.words,
-                        "resident-window eager/dormant transcript bytes differ");
-                on.trace.print(prepared ? "resident-window-prepared" : "resident-window-direct");
-            }
-            return 0;
-        }
-        if (argc == 2 && std::strcmp(argv[1], "--notification-middle-spill") == 0) {
-            for (const bool prepared : {false, true}) {
-                const auto off = run_middle_spill(prepared, false, true);
-                const auto on = run_middle_spill(prepared, true, true);
-                require(off.words == on.words,
-                        "middle spill comparison: eager and dormant transcript bytes differ");
-                on.print(prepared ? "notification-middle-prepared" : "notification-middle-direct");
-            }
-            return 0;
-        }
-        require(argc == 1, "transcript selection: unknown argument or extra arguments");
-        run_fast(0x12345678, false).print("fast-a");
-        run_fast(0x9abcdef0, false).print("fast-b");
-        run_fast(0x12345678, false, true, false, true).print("spilled-grid");
-        run_fast(0x12345678, false, true, true).print("partial-failure");
+        run_fast(0x12345678).print("fast-a");
+        run_fast(0x9abcdef0).print("fast-b");
+        run_fast(0x12345678, false, true).print("spilled-grid");
+        run_fast(0x12345678, true).print("partial-failure");
         for (const std::uint64_t seed : {7, 18, 43, 70}) {
-            run_mixed(seed, false, false).print("mixed-raw");
-            run_mixed(seed, true, false).print("mixed-grid");
+            run_mixed(seed, false).print("mixed-raw");
+            run_mixed(seed, true).print("mixed-grid");
         }
-        run_carried(false).print("carried");
-        run_active(false).print("active-spill");
-        run_overflow(false).print("mid-point-active-spill");
-        run_ring_window(false).print("ring-keepalive");
-        run_middle_spill(false).print("middle-spill");
-        run_driver_matrix(false).print("driver-matrix");
-        run_complete(false).print("complete-before-interior");
-        run_trail(false).print("active-trail");
+        run_carried().print("carried");
+        run_active().print("active-spill");
+        run_overflow().print("mid-point-active-spill");
+        run_ring_window().print("ring-keepalive");
+        run_middle_spill().print("middle-spill");
+        run_current_execution().print("current-execution");
+        run_trail().print("active-trail");
+        run_resident_window().print("resident-window");
+        run_spilled_close().print("spilled-close");
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "test_native_dormant_book_transcript: %s\n", e.what());
         return 1;
     }
 }
-#endif

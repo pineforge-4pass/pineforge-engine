@@ -9,7 +9,7 @@ using namespace pineforge::order_machine;
 struct Desk final : Host {
     Market market{1, 1};
     Account account{market, {40, 1, 0.05, 0.05, Terms::Percent, 10}};
-    Machine machine{market, [](const auto&, auto, auto) { return 0u; }, &account};
+    Machine machine{market, &account};
     Run run{machine, {false, false, true}, *this};
     int calculations = 0;
     Steps during = 0;

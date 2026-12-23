@@ -5,9 +5,9 @@
 
 #include "../engine_internal.hpp"
 #include "../native_execution_consumer.hpp"
+#include "pine_host_reads.hpp"
 #include <pineforge/run_failure.hpp>
 
-#include <pineforge/source/pine_security_timeframe.hpp>
 #include <pineforge/ta.hpp>
 
 #include <algorithm>
@@ -61,16 +61,19 @@ bool source::PineStrategyHost::install_aux_security_feed(const Bar* bars, int n,
             return false;
         }
     }
-    aux_security_bars_ = {bars, static_cast<std::size_t>(n), input_tf, copy};
+    aux_security_bars_ = {bars, static_cast<std::size_t>(n), copy};
     aux_security_input_tf_ = input_tf;
     clear_aux_security_chart_ranges();
     clear_run_failure(*this);
     return true;
 }
 
-void source::PineStrategyHost::refresh_aux_security_digest() {
-    aux_security_digest_ = ::pineforge::detail::aux_digest(
-        aux_security_bars_, aux_security_chart_begin_, aux_security_chart_end_);
+std::uint64_t source::PineStrategyHost::aux_security_digest() const {
+    if (!aux_security_digest_)
+        aux_security_digest_ = ::pineforge::detail::aux_digest(
+            aux_security_bars_, aux_security_input_tf_,
+            aux_security_chart_begin_, aux_security_chart_end_);
+    return aux_security_digest_;
 }
 
 bool source::PineStrategyHost::source_aux_security_feed_enabled() const {
@@ -86,7 +89,7 @@ void source::PineStrategyHost::source_aux_security_input_view(
 void source::PineStrategyHost::clear_aux_security_chart_ranges() {
     aux_security_chart_begin_.clear();
     aux_security_chart_end_.clear();
-    refresh_aux_security_digest();
+    aux_security_digest_ = 0;
 }
 
 void source::PineStrategyHost::prepare_aux_security_chart_ranges(
@@ -99,10 +102,13 @@ void source::PineStrategyHost::prepare_aux_security_chart_ranges(
             "auxiliary request.security feed requires at least one native chart bar");
     }
 
-    const int chart_seconds = request_clock_seconds(chart_tf);
+    const CalendarPeriod chart_period = calendar_period_for(chart_tf);
+    // A month has no fixed length, but it is made of whole days.
+    const int64_t chart_seconds = chart_period == CalendarPeriod::MONTH
+        ? kSecPerDay : request_clock_seconds(chart_tf);
     const int aux_seconds = request_clock_seconds(aux_security_input_tf_);
     if (chart_seconds <= 0 || aux_seconds <= 0
-        || aux_seconds >= chart_seconds) {
+        || !finer_timeframe(aux_security_input_tf_, chart_tf)) {
         throw coded<std::runtime_error>(
             RunFailureCode::security_feed_refused, {{"reason", "aux_feed_not_finer"}},
             "auxiliary request.security feed input_tf must be fixed and strictly finer than the native chart timeframe");
@@ -126,11 +132,10 @@ void source::PineStrategyHost::prepare_aux_security_chart_ranges(
         report_scratch_directory(), scratch_io_policy_for_run());
     const auto publish = [&] {
         ranges.finish(aux_security_chart_begin_, aux_security_chart_end_);
-        refresh_aux_security_digest();
+        aux_security_digest_ = 0;
     };
     TimeframeAggregator chart_router(chart_tf, aux_security_input_tf_,
-                                     syminfo_.timezone, syminfo_.session);
-    const CalendarPeriod chart_period = calendar_period_for(chart_tf);
+                                     syminfo_.timezone, syminfo_.session, native_calendar::as_written);
     const bool calendar_chart = chart_period != CalendarPeriod::NONE;
     // Calendar chart timestamps are the ACTUAL exchange bar opens and define
     // the authoritative partition.  A native daily bar may begin at a shifted
@@ -170,6 +175,10 @@ void source::PineStrategyHost::prepare_aux_security_chart_ranges(
         if (!i) first_chart_key = key;
         last_chart_key = key;
     }
+    // The last bar of a chart of several days or weeks goes on after the one it opens in.
+    if (calendar_chart) last_chart_key = session_period_open_ms(
+        aux_security_last_period_ms(chart_bars[n_chart - 1].timestamp),
+        syminfo_.timezone, syminfo_.session, chart_period);
     std::size_t chart_index = 0;
     if (calendar_chart) {
         const int64_t first_chart_timestamp = chart_bars[0].timestamp;
@@ -220,19 +229,28 @@ void source::PineStrategyHost::prepare_aux_security_chart_ranges(
     publish();
 }
 
+// An instant in the last day or week of the chart bar that opens at `open`.
+int64_t source::PineStrategyHost::aux_security_last_period_ms(int64_t open) const {
+    const auto first = session_covered_instant_ms(open, syminfo_.timezone, syminfo_.session);
+    if (!chart_clock_.frame || chart_clock_.frame->count() == 1) return first;
+    const auto close = chart_bar_close_ms(open);
+    return is_na(close) ? first : std::max(first, close - 1);
+}
+
 std::optional<int64_t> source::PineStrategyHost::aux_security_calling_close_ms() const {
-    if (script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay && input_tf_ == script_tf_)
-        return current_bar_.timestamp + script_tf_seconds_ * int64_t{1000};
-    const CalendarPeriod chart_period = calendar_period_for(input_tf_);
+    // The engine's own bar can stand at its close already: a chart bar gathered
+    // from smaller ones calculates there.
+    const auto open = scheduler_.current_script_bar()->timestamp;
+    if (script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay)
+        return open + script_tf_seconds_ * int64_t{1000};
+    const CalendarPeriod chart_period = calendar_period_for(script_tf_);
     if (chart_period != CalendarPeriod::NONE) {
-        return session_period_last_traded_close_ms(
-            session_covered_instant_ms(current_bar_.timestamp,
-                                       syminfo_.timezone, syminfo_.session),
+        return session_period_last_traded_close_ms(aux_security_last_period_ms(open),
             syminfo_.timezone, syminfo_.session, chart_period);
     }
-    const int chart_seconds = request_clock_seconds(input_tf_);
+    const int chart_seconds = request_clock_seconds(script_tf_);
     if (chart_seconds <= 0) return std::nullopt;
-    return current_bar_.timestamp + static_cast<int64_t>(chart_seconds) * 1000;
+    return open + static_cast<int64_t>(chart_seconds) * 1000;
 }
 
 void source::PineStrategyHost::feed_aux_history(
@@ -251,7 +269,12 @@ void source::PineStrategyHost::feed_aux_history(
             pine_feed_security_eval_state(state, bars[i], false, next);
             if (!pine.lower_tf_array_requested) continue;
             auto& rows = pine.lower_tf_input_buffer;
-            if (rows.size() >= static_cast<std::size_t>(pine.lower_tf_input_aggregation_ratio)) {
+            // A short trading week can finish before the chart starts.
+            // Read its history once, at the boundary, even with fewer rows.
+            const bool calendar = state.aggregator.calendar_period() != CalendarPeriod::NONE;
+            if (!rows.empty() && (calendar
+                    ? !next || *next >= first_chart_open || state.aggregator.period_changes(rows.back().timestamp, *next)
+                    : rows.size() >= static_cast<std::size_t>(pine.lower_tf_input_aggregation_ratio))) {
                 const auto consumed = publish_lower_tf_rows(state, pine, rows, false);
                 rows.erase(rows.begin(), rows.begin() + static_cast<std::ptrdiff_t>(consumed));
             }
@@ -262,6 +285,72 @@ void source::PineStrategyHost::feed_aux_history(
         if (pine.finer_feed_served == aux_security_finer_feeding_ && pine.lower_tf_array_requested)
             pine.lower_tf_input_buffer.clear();
     }
+}
+
+#ifndef NDEBUG
+thread_local std::uint64_t source::detail::request_rounds_for_test = 0;
+#endif
+
+// An expression runs only in a whole step. So up to the first bar that needs one, a request
+// can take all of its bars before the next request takes its own.
+std::size_t source::PineStrategyHost::feed_settled_inputs(
+        const Bar* bars, std::size_t first, std::size_t last) {
+#ifndef NDEBUG
+    ++detail::request_rounds_for_test;
+#endif
+    using Rest = RequestInputs::Rest;
+    std::size_t count = last - first;
+    // A bar needs none if it opens before `until` and the one after it before `next_until`.
+    auto until = std::numeric_limits<int64_t>::max(), next_until = until;
+    for (std::size_t at = 0; at < security_eval_states_.size() && count; ++at) {
+        const auto& request = request_inputs_[at];
+        if (!request.served) continue;
+        // Behind a bar that is held back the others are held back, too.
+        if (!request.site->deferred_aux.empty()) return first;
+        if (request.rest != Rest::ask) {
+            until = std::min(until, request.settled_until());
+            continue;
+        }
+        if (!request.stepped || request.site->lookahead_on) return first;
+        next_until = std::min(next_until, request.settled_until());
+        count = std::min(count, security_eval_states_[at].aggregator.room(request.periods.merges));
+    }
+    // The bars stand in order, so the last one mostly answers for all of them.
+    const auto opened = [](const Bar* rows, std::size_t size, int64_t time) {
+        if (!size || rows[size - 1].timestamp < time) return size;
+        return static_cast<std::size_t>(std::lower_bound(rows, rows + size, time,
+            [](const Bar& row, int64_t at) { return row.timestamp < at; }) - rows);
+    };
+    bars += first;
+    count = opened(bars, opened(bars + 1, count, next_until), until);
+    if (!count) return first;
+    for (std::size_t at = 0; at < security_eval_states_.size(); ++at) {
+        const auto& request = request_inputs_[at];
+        if (!request.served) continue;
+        auto& state = security_eval_states_[at];
+        switch (request.rest) {
+        case Rest::ask:
+            state.feed_count += static_cast<int64_t>(count);
+            state.current_bar = state.aggregator.merge(bars, count);
+            state.current_sub_bar_count = state.aggregator.merged_bars();
+            // A request with gaps is emptied for each of these bars, as if they came one by one.
+            if (request.site->gaps_on)
+                for (std::size_t i = 0; i < count; ++i) clear_gapped_request(state, *request.site);
+            break;
+        case Rest::count:
+            state.feed_count += static_cast<int64_t>(count);
+            state.current_sub_bar_count += static_cast<int>(count);
+            break;
+        case Rest::collect: {
+            auto& rows = request.site->lower_tf_input_buffer;
+            rows.insert(rows.end(), bars, bars + count);
+            break;
+        }
+        case Rest::nothing:
+            break;
+        }
+    }
+    return first + count;
 }
 
 void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) {
@@ -280,234 +369,92 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             RunFailureCode::engine_invariant, {},
             "auxiliary request.security routing requires a calling chart bar");
     }
-    // Only a chart of days, weeks or months can be a request's own series.
-    const auto chart_timeframe = script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay
-        ? std::nullopt : native_calendar::parse_timeframe(script_tf_);
-    const auto input_timeframe = chart_timeframe ? native_calendar::parse_timeframe(input_tf_) : std::nullopt;
-    const bool native_calendar_input = chart_timeframe && input_timeframe
-        && same_calendar_timeframe(*input_timeframe, *chart_timeframe);
-    const auto uses_native_chart = [&](const auto& state) {
-        if (!native_calendar_input) return false;
-        const auto& pine = pine_security_state(state.sec_id);
-        const auto requested_timeframe = native_calendar::parse_timeframe(state.tf);
-        return requested_timeframe
-            && same_calendar_timeframe(*requested_timeframe, *chart_timeframe)
-            && !pine.heikinashi && !pine.lower_tf_array_requested;
-    };
-    if (idx == 0) feed_aux_history(aux_security_bars_, calling_bar->timestamp);
     const std::size_t missing = std::numeric_limits<std::size_t>::max();
     const bool empty_slice = begin == missing || end == missing;
-    // An empty slice contributes one chart candle, even inside the feed.
-    const bool use_chart_for_empty_slice = empty_slice && !aux_security_bars_.empty();
-    for (std::size_t state_index = 0; state_index < security_eval_states_.size();
-         ++state_index) {
-        auto& state = security_eval_states_[state_index];
-        bool chart_series = uses_native_chart(state);
-        bool chart_bucket_input = false;
-        if (use_chart_for_empty_slice && !chart_series) {
-            const auto& site = pine_security_state(state.sec_id);
-            if (!state.tf.empty() && !site.heikinashi
-                && !site.lower_tf_array_requested) {
-                const int requested_seconds = request_clock_seconds(state.tf);
-                chart_series = requested_seconds == script_tf_seconds_
-                    && calendar_period_for(state.tf) == CalendarPeriod::NONE;
-                // A historical projection needs the first chart input of its period
-                // even when that input has no finer bars. Calendar-only widths are -1.
-                chart_bucket_input = (!site.lookahead_on || !site.historical_projections.empty())
-                    && (requested_seconds == -1 || requested_seconds > script_tf_seconds_);
-            }
-        }
-        if (!chart_series && !chart_bucket_input) {
-            if (!empty_slice) continue;
-            const auto& site = pine_security_state(state.sec_id);
-            if (site.no_loaded_bars || site.uses_native_intrabar_feed()
-                || site.finer_feed_served || site.lower_tf_array_requested) continue;
-            const bool native_clock = pine_native_fixed_security_clock(state);
-            // Lookahead selects at the chart open. Confirmed rows drain at the close.
-            if (site.lookahead_on && (native_clock || reads_request_periods(state.tf, true)))
-                pine_feed_security_eval_state(state, *calling_bar, true, std::nullopt);
-            if (site.gaps_on && !native_clock) clear_security(state.sec_id);
-            continue;
-        }
-        if (request_input_excluded(state, calling_bar->timestamp)) continue;
-        auto& pine = pine_security_state(state.sec_id);
-        if (pine.no_loaded_bars || pine.uses_native_intrabar_feed()
-            || (state.eval_complete_count > 0
-                && state.current_bar.timestamp == calling_bar->timestamp)) {
-            continue;
-        }
-        if (chart_bucket_input) {
-            // The candle covers the whole slice, so its close is the next input boundary.
-            const auto close = aux_security_calling_close_ms();
-            pine_feed_security_eval_state(state, *calling_bar, true, close, close);
-            continue;
-        }
-        state.current_sub_bar_count = 1;  // The calling bar itself is the only input.
-        ++state.feed_count;
-        ++state.eval_complete_count;
-        pine.last_published_label = calling_bar->timestamp;
-        internal::AmbientEmaSeedingScope warmup_scope(
-            NativeExecutionConsumer::bound(*this).pump_ambient(), true);
-        dispatch_pine_request(state, *calling_bar, true,
-                              state.eval_complete_count - 1, true);
-    }
+    // The first chart bar also shows a period that began before it.
+    const auto first_row_ms = empty_slice ? request_chart().rows[idx].timestamp
+                                          : aux_security_bars_.timestamp(begin);
+    for (auto& state : security_eval_states_) begin_request_chart_bar(state, first_row_ms);
+    if (idx == 0) feed_aux_history(aux_security_bars_, calling_bar->timestamp);
+    // When the next chart bar opens. After the last one the symbol's hours say it.
+    const auto next_chart_open = [&]() -> std::optional<int64_t> {
+        const auto chart = request_chart().rows;
+        if (idx + 1 < chart.size()) return chart[idx + 1].timestamp;
+        const auto open = pine_time_offset(calling_bar->timestamp, -1, "", "", "", 0, false);
+        return is_na(open) ? std::nullopt : std::optional<int64_t>(open);
+    };
+    const auto close = aux_security_calling_close_ms();
     if (empty_slice) {
+        // A chart bar without finer bars counts as one bar, for every kind of request. It
+        // covers the whole slice, so the next input lies in the next chart bar. Only a
+        // request finer than the chart has no bar here.
+        const auto next = next_chart_open();
+        for (auto& state : security_eval_states_) {
+            const auto& pine = pine_security_state(state.sec_id);
+            if (pine.no_loaded_bars || pine.uses_native_intrabar_feed() || pine.finer_feed_served
+                || pine.lower_tf_array_requested) continue;
+            if (!finer_timeframe(state.tf, script_tf_))
+                pine_feed_security_eval_state(state, *calling_bar, true, next, close);
+            else if (pine.gaps_on)
+                clear_security(state.sec_id);
+        }
         publish_lower_tf_arrays();
         return;
     }
 
-    const auto close = aux_security_calling_close_ms();
-    // The calling chart bar's time, where TradingView merges a finer
-    // lookahead_on request (calling_open_latches_first).
-    const int64_t calling_open_ms = calling_bar->timestamp;
-
-    // A first-bucket-latched evaluator (calling_open_latches_first) starts
-    // every chart bar's slice live and is deferred once its first bucket of
-    // the slice has been published.
+    const int64_t first_ms = aux_security_bars_.timestamp(begin);
+    const auto calendar = internal::TradingCalendarScope::mark(symbol_calendar_);
+    const bool same_calendar = calendar.generation && calendar == slice_calendar_;
+    slice_calendar_ = calendar;
     for (auto& state : security_eval_states_) {
         PineSecurityEvalState& pine = pine_security_state(state.sec_id);
-        pine.first_bucket_published = false;
-        pine.deferred_aux.clear();
-        pine.slice_open_label = state.aggregator.bucket_open_ms(aux_security_bars_[begin].timestamp);
+        release_held_request_rows(state);
         auto& request = request_inputs(state);
+        // Many chart bars can begin in one bucket. A chart of days has one a day.
+        if (!same_calendar || first_ms >= request.opening_until) {
+            request.opening_until = first_ms;
+            request.opening = script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay
+                ? state.aggregator.bucket_open_ms(first_ms, request.opening_until)
+                : state.aggregator.bucket_open_ms(first_ms);
+        }
+        begin_request_slice(state, request.opening, calling_bar->timestamp);
         request.site = &pine;
-        // A site that the second feed serves takes that feed's bars only.
-        request.served = !pine.finer_feed_served && !uses_native_chart(state);
+        // A site that the second feed serves takes that feed's bars only. One of whole
+        // bars has had its own (publish_native_intrabar_requests), an array of the chart's
+        // own timeframe takes the chart bar itself, and one without any bar takes none.
+        request.served = !pine.finer_feed_served && !pine.no_loaded_bars
+            && !pine.uses_native_intrabar_feed() && !pine.takes_chart_bar();
         request.stepped = false;
+        request.rest = RequestInputs::Rest::ask;
     }
 
     // Keep the native chart slice intact across session and date boundaries.
     for (std::size_t i = begin; i < end; ++i) {
+        // The last one can end a period together with the chart bar, so it goes by itself.
+        i = feed_settled_inputs(aux_security_bars_.data(), i, end - 1);
         const Bar aux_bar = aux_security_bars_[i];  // a copy: a request can read other rows meanwhile
         const bool calling_bar_complete = (i + 1 == end);
         // The next input can belong to the next chart bar.
         std::optional<int64_t> next;
         if (i + 1 < aux_security_bars_.size()) next = aux_security_bars_.timestamp(i + 1);
+        // A chart bar without finer bars gives its own candle, before any later finer bar.
+        if (calling_bar_complete && idx + 1 < aux_security_chart_begin_.size()
+            && aux_security_chart_begin_[idx + 1] == missing) {
+            if (const auto open = next_chart_open()) next = open;
+        }
         for (std::size_t state_index = 0; state_index < security_eval_states_.size();
              ++state_index) {
             auto& state = security_eval_states_[state_index];
             auto& request = request_inputs_[state_index];
             if (!request.served) continue;
             // The calendar stands for the whole chart bar. After the first step
-            // a bar that only merges asks it nothing.
-            if (request.stepped && merge_request_input(state, request, aux_bar, calling_bar_complete, next))
-                continue;
-            PineSecurityEvalState& pine = *request.site;
-            if (!pine.lower_tf_array_requested) {
-                // TradingView merges the requested bar opening at or before
-                // the calling bar's time. When none does -- OANDA stamps its
-                // daily bars at 17:00 ET, inside the break before the 18:00
-                // session they carry -- it reads the one before, the previous
-                // slice's last bucket, so the chart body runs before this
-                // slice is fed (lab tv w8c-ltfon-xau1d: 278/278 daily bars
-                // read the 16:45 ET bucket, or Friday's on the Sunday stamp).
-                // A last bucket no rule completed (the Thanksgiving "3"
-                // singleton) is that bar too (lab tv w8c-ltfon-3m-xau1d, the
-                // Black Friday bar): finalize and publish it first; lookahead_on
-                // evaluated it on its sub-bars, so it rewrites that slot.
-                if (pine.calling_open_latches_first
-                    && !pine.first_bucket_published
-                    && state.aggregator.bucket_open_ms(aux_bar.timestamp)
-                           > calling_open_ms) {
-                    if (state.aggregator.has_pending_partial()) {
-                        AggregatedBar tail = state.aggregator.complete_pending_partial();
-                        if (tail.is_complete) {
-                            state.current_sub_bar_count = tail.sub_bar_count;
-                            substitute_native_security_bar(state, tail.bar);
-                            pine.apply_heikin_ashi(tail.bar, true);
-                            state.eval_complete_count++;
-                            pine.last_published_label = tail.bar.timestamp;
-                            internal::AmbientEmaSeedingScope tail_warmup_scope(
-                                NativeExecutionConsumer::bound(*this).pump_ambient(), true);
-                            const std::uint64_t prior_caller =
-                                pine.last_request_delivery.caller;
-                            PineRequestCallerScope tail_scope(
-                                *this,
-                                prior_caller != 0 ? prior_caller
-                                                  : request_active_caller_,
-                                prior_caller != 0 ? prior_caller
-                                                  : request_active_chart_caller_);
-                            dispatch_pine_request(state, tail.bar, true,
-                                                  state.eval_complete_count - 1,
-                                                  true);
-                        }
-                    }
-                    pine.first_bucket_published = true;
-                }
-                if (pine.calling_open_latches_first
-                    && pine.first_bucket_published) {
-                    // The latch is closed (the slice's first bucket is
-                    // published, or none opens at or before the calling
-                    // bar's time): the rest of the slice follows the chart
-                    // body (feed_deferred_aux_security_for_chart_bar).
-                    pine.deferred_aux.push_back(
-                        {aux_bar, next.value_or(0),
-                         calling_bar_complete, request_active_caller_,
-                         request_active_chart_caller_,
-                         request_active_chart_caller_});
-                    continue;
-                }
-                const int64_t published_before = state.eval_complete_count;
-                pine_feed_security_eval_state(
-                    state, aux_bar, calling_bar_complete, next, close);
-                request.stepped = request.periods.mark.generation != 0;
-                // The slice's first bucket is published: a completion
-                // labelled at or after the slice's first bucket open. An
-                // older label is the previous slice's pending tail emitted
-                // on this boundary (the Thanksgiving 21:57 singleton on
-                // Black Friday's first minute): it precedes this bar's
-                // first bucket in the requested series and does not latch.
-                if (pine.calling_open_latches_first
-                    && state.eval_complete_count > published_before
-                    && pine.last_published_label >= pine.slice_open_label) {
-                    pine.first_bucket_published = true;
-                }
-                continue;
-            }
-            // Array elements belong to the chart slice only.
-            pine_feed_security_eval_state(state, aux_bar, calling_bar_complete, next, close);
+            // most bars ask it nothing.
+            if (feed_settled_input(state, request, aux_bar, calling_bar_complete, next)) continue;
+            feed_request_row(state, aux_bar, calling_bar_complete, next, close);
         }
     }
 
     publish_lower_tf_arrays();
-}
-
-void source::PineStrategyHost::feed_deferred_aux_security_for_chart_bar(int chart_index) {
-    bool any = false;
-    for (const auto& entry : pine_security_states_) {
-        if (entry.second.calling_open_latches_first && !entry.second.deferred_aux.empty()) {
-            any = true;
-            break;
-        }
-    }
-    if (!any) return;
-    const auto close = aux_security_calling_close_ms();
-    const auto end = aux_security_chart_end_[static_cast<std::size_t>(chart_index)];
-    for (auto& state : security_eval_states_) {
-        PineSecurityEvalState& pine = pine_security_state(state.sec_id);
-        if (!pine.calling_open_latches_first || pine.deferred_aux.empty()) {
-            continue;
-        }
-        // Move the slice out first: feeding never re-enters the deferral
-        // (first_bucket_published stays set until the next chart bar's
-        // slice resets it), but the buffer must not be appended to while
-        // it is walked.
-        std::vector<DeferredAuxBar> held;
-        held.swap(pine.deferred_aux);
-        for (const auto& d : held) {
-            // Only the last input of a slice can also be the last input of the feed.
-            std::optional<int64_t> next;
-            if (!d.calling_bar_complete || end < aux_security_bars_.size())
-                next = d.next_input_ms;
-            PineRequestCallerScope caller_scope(
-                *this,
-                d.input_caller != 0 ? d.input_caller : request_active_caller_,
-                d.chart_caller != 0 ? d.chart_caller
-                                    : request_active_chart_caller_);
-            pine_feed_security_eval_state(state, d.bar,
-                                          d.calling_bar_complete, next, close);
-        }
-    }
 }
 
 void source::PineStrategyHost::release_aux_security_chart_ranges() {

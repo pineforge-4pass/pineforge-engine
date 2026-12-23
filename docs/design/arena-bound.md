@@ -160,8 +160,8 @@ The carried declaration fields are visible in `PineStrategyConfig` at
 | Declaration / native fact | Sizing consequence and evidence |
 | --- | --- |
 | pyramiding | Source entry admission policy, including pending/same-point rules. The optional generic cap is `max_open_lots` at `include/pineforge/native_run_spec.hpp:587`; the Pine projection deliberately leaves it unset (the `max_open_lots` setting spelling is at `src/source/pine_adapter.cpp:716`). Do not assume this caps strategy.order or use it as an unconditional H. |
-| calc_on_order_fills | The adapter sets the recalculation budget to zero for `EveryModeledPoint` at `src/source/pine_adapter.cpp:1039-1041` and uses `kCoofLoopGuard` for the fill-triggered branch at `src/source/pine_adapter.cpp:1042-1044`. The link passes `calc_on_order_fills` at `src/source/order_link.cpp:257`; `Run::point` at `src/order_run.cpp:21-32` decides when to calculate. |
-| max_recalculations_per_point | Once the budget runs out, the engine still applies and delivers executions but stops recalculating on those fills. See the cadence comment and `max_recalculations_per_point` declaration at `include/pineforge/native_run_spec.hpp:608-615` and the counter check in `claim_recalculation` at `src/native_execution_consumer.cpp:9227-9240`. |
+| calc_on_order_fills | The adapter sets the recalculation budget to zero for `EachPoint` at `src/source/pine_adapter.cpp:1037-1039` and uses `kCoofLoopGuard` for the fill-triggered branch at `src/source/pine_adapter.cpp:1040-1042`. The link passes `calc_on_order_fills` at `src/source/order_link.cpp:260`; `Run::point` at `src/order_run.cpp:21-32` decides when to calculate. |
+| max_recalculations_per_point | Once the budget runs out, the engine still applies and delivers executions but stops recalculating on those fills. See the cadence comment and `max_recalculations_per_point` declaration at `include/pineforge/native_run_spec.hpp:608-615` and the counter check in `claim_recalculation` at `src/native_execution_consumer.cpp:9175-9188`. |
 | first-open COOF chain | The separate first-open loop guard was removed. `Run::open` at `src/order_run.cpp:34-38` delivers the opening fills before calling the point logic. |
 | process_orders_on_close | The link passes `process_orders_on_close` at `src/source/order_link.cpp:258`; `closing_print` at `src/order_run.cpp:179-189` adds a matching opportunity after calculation. It does not impose an order or trade count. |
 | default_qty, margin, initial capital | Admission/sizing predicates can tighten a separately proved schedule. They provide no universal positive minimum close quantity or minimum loss, hence no universal T. Margin can create additional reductions. |
@@ -337,14 +337,14 @@ indexPeak(k) = 24 * slots(k)                       # k > 32
 ```
 
 Version 2.0.0 removed the adapter tables for cohorts, entry ranks, erased
-minima and consumed cycles. The bound keeps their data, index and ordered
-fold terms, including `ordered_fold_bytes` (`scripts/arena_bound.py:188-201`), so its value did not change.
+minima and consumed cycles, and the file of the position tail. The bound keeps their
+terms, including `ordered_fold_bytes` (`scripts/arena_bound.py:188-201`), so its value did not change.
 These terms are allowances, not storage allocated by the adapter.
 
 | Storage term | Logical peak bytes | Code evidence |
 | --- | --- | --- |
 | Equity writer / selected hold-back / SpillCurve | 24*E | `pf_equity_point_t` size assertion `include/pineforge/metrics_stream.hpp:17`; `src/report_scratch.cpp:238` |
-| Position tail | (30+L)*T | `src/source/pine_position_tail.hpp:28`; footer packing at `src/source/pine_position_tail.cpp:95` |
+| Position tail | (30+L)*T | `scripts/arena_bound.py:194` |
 | Cohort AVL and five-word summary | (96+L)*D + 1[D>0] | `scripts/arena_bound.py:195` |
 | Entry-rank AVL | (60+L)*J + 1[J>0] | `scripts/arena_bound.py:196` |
 | Erased minima data | (40+L)*D + (40+2*L)*Q | `pair_data` at `scripts/arena_bound.py:189-190` |
@@ -353,7 +353,7 @@ These terms are allowances, not storage allocated by the adapter.
 | Consumed partial-cycle index | indexPeak(Q) | `scripts/arena_bound.py:200` |
 | Ordered consumed-cycle fold | 136*leaves + 2088*branches + 2096*savedPath | `scripts/arena_bound.py:201` |
 | Successor-root rows | 16*R | `SuccessorRootIndex` at `src/native_order.cpp:8667`, size assertion for `Row` at `:8668`, 64-row tail bound `kTailRows` at `:8673` |
-| Frozen external openings | **0 in this certified profile** | The bound excludes external owners. `freeze_openings` at `src/source/exit_scratch_versions_production.cpp:1015-1031` uses a vector only when the handles fit the byte budget. |
+| Frozen external openings | **0 in this certified profile** | The bound excludes external owners. A `StoredOpeningRange` (`include/pineforge/native_order.hpp:448`) keeps one handle in memory and writes the rest to scratch. |
 
 Each AVL node used seven uint64 words (56 bytes), its value and the exact
 key bytes. The cohort summary used five words (40 bytes). Rank values used
@@ -374,16 +374,16 @@ There is no sequence-minima store in this tree. `ScratchManifest` reserves
 `compute_layout` rejects a nonzero q (`include/pineforge/detail/scratch_slab.hpp:75`).
 The former `sequenceData` and `sequenceIndex` allowances are removed.
 
-`src/source/pine_position_tail.hpp:28` specifies a 30-byte footer.
-`src/source/pine_position_tail.cpp:97` packs
+A row of the position tail was the bytes of the entry ID and a 30-byte
+footer behind them:
 exit_time (8), qty (8), entry_incarnation (8), side (1), margin flag (1)
-and ID length (4), after the ID bytes. This is not sizeof(Row).
+and ID length (4).
 
 Successor rows are two uint64 values. The WorkingRequestCore method `index_committed`
 defined at `src/native_order.cpp:4010` omits kept-handle replacements and appends a
 root only when a newly issued definition has one. The 64-row RAM tail makes
 charging every issued row conservative. Partial closes create one trade
-row per affected lot: `src/engine_execution.cpp:1169`. Bracket definitions
+row per affected lot: `src/engine_execution.cpp:1126`. Bracket definitions
 have limit, stop and trailing families. The old `submit_per_entry_child` was removed.
 The machine's `open` at `src/order_machine.cpp:2708-2730` attaches matching cover to each new lot.
 A closed-trade count cannot bound
@@ -442,18 +442,10 @@ and its authority. Duplicate input and failed reads publish no new owner.
 The certified **stock-source EngineRecorded** profile excludes external
 `OpeningReadback` owners. Its `per_user_bytes` (`scripts/arena_bound.py:173`)
 sets `openings` to zero (`scripts/arena_bound.py:209`).
-`ExitScratchVersionsProduction::freeze_openings`
-(`src/source/exit_scratch_versions_production.cpp:1015`) uses a vector when
-the handles fit `owner_bytes_` (`src/source/exit_scratch_versions_production.cpp:1027-1031`).
-Larger sets use a `StoredOpeningRange` (`include/pineforge/native_order.hpp:448`)
-in `external_openings` (`src/source/exit_scratch_versions_production.cpp:1040`).
-The C translator also builds a `StoredOpeningRange` (`src/native_c_host.cpp:2501-2502`)
-and passes it to `BindOpenings` (`src/native_c_host.cpp:2505`).
-The zero does not cover either external case. Account for the number of
+The C translator builds a `StoredOpeningRange` (`src/native_c_host.cpp:2571-2572`)
+and passes it to `BindOpenings` (`src/native_c_host.cpp:2575`).
+The zero does not cover that case. Account for the number of
 handles and the lifetimes of their owners separately.
-If a C++ host saves such a request in exit scratch, the writer temporarily
-copies one handle per opening. Both request and pending versions restore those
-handles in the request's own vector.
 Both descriptors of a generic freeze now use `ScratchFile`: a configured
 core directory is honored, standalone freezes use TMPDIR then the common
 fallback, and an attached arena creates no private file.
@@ -484,8 +476,9 @@ even when their real peak times differ. This covers chunk fragmentation, not
 unlisted stores or a missing population proof. Fourteen is not a universal
 file-count ceiling or a proof covering unlisted arena users.
 
-The three command stores (`RunCommandScratch`, `source::CommandScratchRun`,
-and `SourceExitScratchRun`) share that same arena. Each opens a bounded
+The three command stores of a run shared that same arena. Version 2.0.0
+opens none of them, and the bound still
+keeps their shares. Each store opens a bounded
 region of capacity `K = max(C, floor_to_chunk(f*A))`, fixed at open, where
 `A=arenaBytes`, C=1,048,576 bytes and
 `f=kCommandScratchArenaShare=1/16`. The share constants and capacity
@@ -567,7 +560,7 @@ non-command certificates exactly.
 
 These formulas apply to the EngineRecorded streamed invocation. The
 selected recorder appends its anchor and selected observations in one
-writer (`equity_scratch` at `src/engine_report.cpp:1881` and `:2115`),
+writer (`equity_scratch` at `src/engine_report.cpp:1885` and `:2122`),
 and capture transfers that writer as `metric_curve` instead of copying
 its prefix (`src/native_execution_consumer.cpp:15610`).
 HostRecorded array presentation and a second full curve are outside this
@@ -642,26 +635,26 @@ nX = S*tracePerBar + traceFixed            if trace else 0
 nH = S*hashesPerBar + hashesFixed          if hashes else 0
 ```
 
-K is at most one by `src/report_sink_writer.cpp:722`. The compiler can
+K is at most one by `expect_constants` (`src/report_sink_format.hpp:167-169`). The compiler can
 tighten other counts only with a proof; finite E/T does not bound event
 or trace calls made inside an unknown loop.
 
 Safe signed JSON integers use <=17 characters, hash64 is 18 quoted
 characters, and f64 conservatively uses <=64 characters: the formatter
-`f64` at `src/report_sink_writer.cpp:318` (its worker `real` at `src/report_sink_writer.cpp:73`) builds scientific output with a fixed
-buffer then performs bounded exponent relayout. Each input string byte
+`f64` at `src/report_sink_writer.cpp:318` (its worker `real` at `src/report_sink_writer.cpp:73`) builds a number in a fixed buffer of
+40, written out in full or in scientific form. Each input string byte
 becomes at most six JSON bytes, plus two quotes; see
 `src/report_sink_writer.cpp:126`. Counting delimiters and the LF gives:
 
 | Tag | Maximum line bytes, before taking the hard ceiling | Builder |
 | --- | --- | --- |
-| E | 154 | `src/report_sink_writer.cpp:643` |
+| E | 154 | `src/report_sink_writer.cpp:377` |
 | T | 675 + 12*L + 6*commentBytes | `src/report_sink_writer.cpp:664` |
 | O | 60 + 65*seriesSlots | `src/report_sink_writer.cpp:686` |
-| V | 239 + 6*messageBytes | `src/report_sink_writer.cpp:699` |
-| K | 6 + 65*constantSlots | `src/report_sink_writer.cpp:719` |
-| X | 110 + 6*traceNameBytes | `src/report_sink_writer.cpp:728` |
-| H | 25 | `src/report_sink_writer.cpp:857` |
+| V | 239 + 6*messageBytes | `src/report_sink_writer.cpp:432` |
+| K | 6 + 65*constantSlots | `src/report_sink_writer.cpp:551` |
+| X | 110 + 6*traceNameBytes | `src/report_sink_writer.cpp:561` |
+| H | 25 | `src/report_sink_writer.cpp:570` |
 
 For variable-width rows use min(expression,1048576). Missing comment,
 message or trace-name byte proofs use the existing full-line ceiling,
@@ -695,12 +688,8 @@ It spills while an append would exceed the 2,048-event cap and more than 128
 events remain resident. The last spill can leave fewer than 128. Each transfer
 carries up to 32,768 bytes of events plus an 8-byte seal. A larger event
 occupies one page spanning multiple transfers. The decoded cache has four slots.
-A bar exceeding the cap spills before retirement. The short waiting-child
-parent-terminal fixture's 4,096-row book cap and this journal cap give the plateau
-`456*(2048 + (4096/2+2) + (32+1)) + 6720 + 524 = 1890980` bytes on GNU 13.4 x86-64,
-independent of symbols, window and trades.
-The [scratch-store derivation](../scratch-store.md#resident-bound-of-the-parent-terminal-drain-native-order) separates
-the growth-time 6,936-byte fixed term from writer overlap and lists excluded event slots, buffers and arbitrary payloads.
+A bar exceeding the cap spills before retirement.
+The [scratch-store contract](../scratch-store.md#resident-journal-of-the-native-order-core) names the test that measures the cap.
 `scripts/arena_bound.py` has no `kMaxResident` input or native journal-page term;
 the resident-cap change changes no per-user storage term, command share, closed form or hand vector.
 The unbound journal's `ExtFile` uses `ScratchFile`, which can claim arena regions; earlier spill
@@ -716,8 +705,8 @@ For another representable build default C = `kCacheBytes`, the same bound is `K 
 No capacity-sized array lives inline: `std::size_t` cache capacities and 64-bit page ids leave only fixed control under the object-size assertion.
 The former 337,920-byte term counted the smaller private tags and must not
 be used for shared-cache storage.
-The bound still counts five stores. The retained sequence index was removed;
-trade, dependency, exit and dormant book storage still use the cache.
+The bound still counts five stores, and all five were removed: the retained sequence index,
+the dependency store, the index of sleeping orders, the trade store and the exit store.
 Each disk store reuses one optional slab for its resident prefix, then its
 shared read cache; crossing the selected prefix capacity spills once. No shared
 tag is constructed until every prefix page has landed. Attached arenas retain direct mapped admission.
@@ -826,7 +815,7 @@ min(D*D,K) without requiring a representable D*D when K is the tighter
 uint64 value. Deduplicate literal strings by value and count their UTF-8
 bytes, not UTF-16 code units.
 
-For the current three stores and f=1/16, the checked BigInt expressions
+For three shares and f=1/16, the checked BigInt expressions
 are the same as the Python implementation. B is the unchanged sum of
 non-command logical contributions:
 
@@ -890,13 +879,9 @@ For b=3489660930 the minimum is M exactly. For b=3489660931,
 q=268435456 and n=4294967299=M+4; it must return PLATFORM_RANGE
 although b alone still fits the chunk table.
 
-Exit-family consumption is retained independently of member history,
-including percentage exits with NaN requested quantity. Per-origin
-reservation totals use call-scoped `ExitScratchIndex` storage. The existing
-materialized reservation lists still need their allocation bounds reviewed;
-preserving economic rows and using scratch storage do not establish a bound
-on those lists. Both scratch codecs serialize the fresh-origin placement
-flag, and the adapter hash includes it.
+The order link holds a script's exits and what each of them has used. Its
+lists still need their allocation bounds reviewed; storing them in scratch
+does not establish a bound.
 
 ## Lab verification and remaining integration
 

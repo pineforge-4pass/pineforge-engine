@@ -1,0 +1,4 @@
+# Classes that still wait for their line, one name in a row
+# (scripts/check_saved_members.py). No class waits now, and a new class gets its
+# line at once. A header with many classes that joins the gate may put them here
+# for the days until their lines are written.

@@ -178,7 +178,7 @@ public:
         if (flat && phase == 7) pair(true, q_within, "U");
         if (flat && phase == 10) pair(false, q_within, "U");
         if (phase == 3 || phase == 6 || phase == 9 || phase == 0)
-            strategy_close("", "X", kNaN, kNaN, false);
+            strategy_close_all("X");
     }
 };
 

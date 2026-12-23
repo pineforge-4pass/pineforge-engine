@@ -1,15 +1,8 @@
 #include <pineforge/bar.hpp>
-#include <pineforge/detail/scratch_backing.hpp>
-#include <pineforge/source/exit_payload_readback.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
-
-#include "../src/source/exit_scratch_versions_production.hpp"
 
 #include <algorithm>
 #include <array>
-#include <cstddef>
-#include <cstdint>
-#include <exception>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -17,8 +10,6 @@
 
 namespace {
 using namespace pineforge;
-namespace pd = pineforge::detail;
-namespace sd = source::detail;
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
 struct Case {
@@ -113,70 +104,6 @@ int trade_row(const Case& c, bool buy) {
     return 0;
 }
 
-struct MemoryStore {
-    explicit MemoryStore(pd::ScratchKeyOrder order)
-        : bytes(512 * 1024), backing({bytes.data(), bytes.size()}, 512),
-          store({2, 512, 1, 1, order, pd::ScratchOpenMode::create_empty}, &backing) {}
-    std::vector<std::byte> bytes;
-    pd::FixedMemoryScratchBacking backing;
-    pd::CommandScratchStore store;
-};
-
-// A saved pending order has both an owning snapshot and a named-field readback.
-int saved_order_row(bool flagged, std::uint64_t evaluation) {
-    MemoryStore owning{sd::exit_scratch_key_order()};
-    MemoryStore named{sd::exit_payload_key_order()};
-    using Status = pd::ScratchStatus;
-    if (owning.store.status() != Status::ok || named.store.status() != Status::ok) {
-        std::cerr << "NOT COMPARED saved order: expected both stores=" << int(Status::ok)
-                  << "; actual=" << int(owning.store.status()) << ',' << int(named.store.status()) << '\n';
-        return 2;
-    }
-    sd::ExitScratchVersionsProduction versions(owning.store);
-    sd::ExitScratchContext context{named.store, {"saved-order", 1}};
-    source::PlacementSnapshot placed;
-    placed.family = source::PineOrderFamily::Entry;
-    placed.source_id = "stop";
-    placed.coplaced_stop_over_pyramiding = flagged;
-    placed.sizing.placement_evaluation = evaluation;
-    native_order::Request request;
-    request.label = "stop";
-    const std::string key = "stop";
-    const auto version = versions.pending(1, request, placed, key);
-    source::PlacementSnapshot restored;
-    native_order::Request restored_request;
-    std::string restored_key;
-    const auto& reader = versions;
-    reader.pending(version, restored_request, restored, restored_key);
-
-    pd::ScratchHandle payload = 0;
-    auto status = sd::freeze_pending(context, 1, request, placed, sd::exit_scratch_text(key), payload);
-    source::PlacementReadback view;
-    if (status == Status::ok) status = source::PendingReadback(named.store, payload).placement(view);
-    if (status != Status::ok || restored.source_id != placed.source_id
-        || restored_request.label != request.label || restored_key != key) {
-        std::cerr << "NOT COMPARED saved order: expected status=" << int(Status::ok)
-                  << " id=stop label=stop key=stop; actual status=" << int(status)
-                  << " id=" << restored.source_id << " label=" << restored_request.label
-                  << " key=" << restored_key << '\n';
-        return 2;
-    }
-    pd::PayloadField field;
-    bool named_flag = !flagged;
-    status = view.find("coplaced_stop_over_pyramiding", field);
-    if (status == Status::ok) status = field.boolean_value(named_flag);
-    if (restored.coplaced_stop_over_pyramiding != flagged || status != Status::ok
-        || named_flag != flagged || restored.sizing.placement_evaluation != evaluation) {
-        std::cerr << "FAIL saved order: expected flag=" << flagged << " status=" << int(Status::ok)
-                  << " evaluation=" << evaluation << "; actual owning=" << restored.coplaced_stop_over_pyramiding
-                  << " named=" << named_flag << " status=" << int(status)
-                  << " evaluation=" << restored.sizing.placement_evaluation << '\n';
-        return 1;
-    }
-    std::cout << "PASS saved order: owning and named flag=" << flagged
-              << " evaluation=" << evaluation << '\n';
-    return 0;
-}
 } // namespace
 
 int main() {
@@ -193,18 +120,6 @@ int main() {
             if (rc == 2) return rc;
             result |= rc;
         }
-    }
-    try {
-        for (bool flagged : {true, false}) {
-            for (unsigned evaluation : {0U, 7U}) {
-                const int rc = saved_order_row(flagged, evaluation);
-                if (rc == 2) return rc;
-                result |= rc;
-            }
-        }
-    } catch (const std::exception& e) {
-        std::cerr << "NOT COMPARED saved order: expected readable pending order; actual=" << e.what() << '\n';
-        return 2;
     }
     return result;
 }

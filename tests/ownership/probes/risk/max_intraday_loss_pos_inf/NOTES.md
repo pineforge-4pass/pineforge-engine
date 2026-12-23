@@ -1,8 +1,9 @@
 # max_intraday_loss_pos_inf
 
-Pinned before execution from Appendix B's risk setter row and the EN-132
-D1/D2 rulings. The sink is `set_pine_risk_max_intraday_loss`; expected
-failure `strategy_value_invalid`, `field=risk.max_intraday_loss`, `reason=nonfinite`.
+A daily loss limit of plus infinity is no limit: the run completes and the entry
+trades. TradingView does the same, recorded in December 2026 with this value in
+cash and in percent. The sink is `set_pine_risk_max_intraday_loss`. Until then
+this probe expected the failure `strategy_value_invalid`.
 
 The raw value is `math.exp(close * 10.0)`. Every feed close is 100, so
 `close * 10.0` is 1000, above log(DBL_MAX) ~709.783. The documented lowering
@@ -16,9 +17,7 @@ oversized-literal behavior is assumed. Toolchain execution is still pending;
 a compile refusal is a construction/toolchain issue, never runtime coverage.
 The paired native file has the corresponding `MAX_INTRADAY_LOSS-POS_INF` rows.
 
-The setter runs on bar 5 before that bar's entry. Main stores the infinity
-without the typed failure, so the assertion is intended to be red for the
-missing source admission. No observed output was used to pin it.
+The setter runs on bar 5 before that bar's entry.
 
 Feed rule for i=0..39: timestamp=1736121600000+60000*i, O=100, H=101,
 L=99, C=100, volume=1000+10*i. All bars are synthetic and finite. No engine,

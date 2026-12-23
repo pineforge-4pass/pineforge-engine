@@ -15,8 +15,8 @@ struct CommandScratchByteBudget;
 // observer here, including cache hits; an inner observer measures only backing
 // operations and must not charge the logical budget a second time.
 // One optional construction-time slab serves first as a dense resident prefix,
-// then as shared-cache storage after spill. The default bound includes up to
-// five owners: trade, dependency, exit, lazy book and lazy sequence index.
+// then as shared-cache storage after spill. The default bound counts five
+// owners, and no run opens one of them any more.
 // Nothing depends on extent or bars. No I/O operation allocates or throws.
 //
 // Page size is immutable per backing. Direct-mapped keys therefore identify

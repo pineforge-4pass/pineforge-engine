@@ -221,7 +221,7 @@ struct LeanHost : NativeStrategyHost {
         return NativeStrategyHost::validate_execution_precommit(view);
     }
     // retired: the host hooks are gone
-    void on_margin_call(const no::MarginCallEvent& event) override {
+    void on_native_margin_call(const no::MarginCallEvent& event) override {
         observe(MarginCall);
         fold.v(event.units);
     }
@@ -632,13 +632,15 @@ void print_trade_at(const Row& row, const char* run, LeanHost& host,
 
 // P2 canonical: the strategy places a 100.25 buy limit at bar 4's close (101.25).
 // Bar 5 prints 101.50, 100.00 and 100.25 at 0, 20 and 40 seconds.
-// The batch OHLC path crosses 100.25 and fills at the limit. The tick feed
-// jumps through the limit and fills at the first qualifying print's better
-// price of 100.00. Neither path fills worse than the limit.
+// The batch OHLC path crosses 100.25 and fills at the limit. On ticks the print at
+// 101.50 falls short of the limit, and "a later print that jumps over the limit fills
+// it at the limit's own price" (docs/pages/native-engine.md): so does the one at 100.00.
+// expectation corrected: the exit on ticks 100.00 -> 100.25, because the first print of
+// a bar counts like every other.
 Verdict check_canonical_twin(const Row& row, LeanHost& ticks, LeanHost& batch) {
     constexpr std::size_t kLimitTradeIndex = 2;
     constexpr std::int64_t kTicksExitTime = kT0 + 5 * kMinute + 20000;  // p2-run-lines.txt:3
-    constexpr double kTicksExitPrice = 100.0;                         // p2-run-lines.txt:3
+    constexpr double kTicksExitPrice = 100.25;
     constexpr std::int64_t kBatchExitTime = kT0 + 5 * kMinute;         // p2-run-lines.txt:4
     constexpr double kBatchExitPrice = 100.25;                        // p2-run-lines.txt:4
 

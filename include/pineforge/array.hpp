@@ -33,6 +33,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <initializer_list>
 #include <limits>
@@ -111,13 +112,13 @@ public:
 
 inline void read_exact(const o1::Store& store, o1::Id id, std::uint64_t offset,
                        void* destination, std::size_t bytes) {
-    if (store.read(id, offset, destination, bytes) != bytes)
+    if (store.load(id, offset, destination, bytes) != bytes)
         invariant("array store short read");
 }
 
 inline void write_exact(o1::Store& store, o1::Id id, std::uint64_t offset,
                         const void* source, std::size_t bytes) {
-    if (store.write(id, offset, source, bytes) != bytes)
+    if (store.save(id, offset, source, bytes) != bytes)
         invariant("array store short write");
 }
 
@@ -316,6 +317,11 @@ class ScriptArray {
     void write_header(const Header& value) {
         detail::script_array::write_exact(*store_, id_, 0, &value, sizeof value);
     }
+    // The other fields are what they were.
+    void write_size(const Header& value) {
+        detail::script_array::write_exact(*store_, id_, offsetof(Header, size),
+                                          &value.size, sizeof value.size);
+    }
 
     Cell read_cell(std::uint64_t index) const {
         Cell value{};
@@ -331,30 +337,108 @@ class ScriptArray {
 
     void set_at(std::uint64_t index, const T& value) {
         const Cell next = Codec::encode(*store_, value);
-        const Cell previous = read_cell(index);
-        write_cell(index, next);
-        Codec::destroy(*store_, previous);
+        if constexpr (Codec::owns_objects) {
+            const Cell previous = read_cell(index);
+            write_cell(index, next);
+            Codec::destroy(*store_, previous);
+        } else {
+            write_cell(index, next);
+        }
     }
 
-    void grow(std::uint64_t needed) {
-        const auto before = header();
-        if (needed <= before.capacity) return;
+    // Below, `h` is the array's header, and it stays right.
+    void reserve(Header& h, std::uint64_t count) {
+        if (count <= h.capacity) return;
+        const auto next = rounded_capacity(count);
+        if (!store_->resize(id_, offset(next)))
+            detail::script_array::invariant("array store resize failed");
+        h.capacity = next;
+        write_header(h);
+    }
+
+    void grow(Header& h, std::uint64_t needed) {
+        if (needed <= h.capacity) return;
         if (needed > max_elements()) detail::script_array::size_error();
         // Geometric reservation amortizes backing growth; this is never a
         // resident-page or element-count cap. Main's Store keeps ids stable.
-        const auto doubled = before.capacity <= max_elements() / 2
-                           ? before.capacity * 2 : max_elements();
-        reserve(std::max(needed, doubled));
+        const auto doubled = h.capacity <= max_elements() / 2
+                           ? h.capacity * 2 : max_elements();
+        reserve(h, std::max(needed, doubled));
+    }
+
+    // There is room for it.
+    void put_last(Header& h, const Cell& cell) {
+        write_cell(h.size, cell);
+        ++h.size;
+        write_size(h);
     }
 
     void push_cell(const Cell& cell) {
         auto h = header();
         if (h.size == max_elements()) detail::script_array::size_error();
-        grow(h.size + 1);
-        h = header();
-        write_cell(h.size, cell);
-        ++h.size;
-        write_header(h);
+        grow(h, h.size + 1);
+        put_last(h, cell);
+    }
+
+    // Stretches of cells go through a buffer of about 1 KiB, as bytes.
+    static constexpr std::size_t stretch = std::max<std::size_t>(1, 1024 / sizeof(Cell));
+    static std::size_t stretch_of(std::uint64_t count) {
+        return static_cast<std::size_t>(std::min<std::uint64_t>(stretch, count));
+    }
+    void read_cells(std::uint64_t index, unsigned char* cells, std::size_t count) const {
+        detail::script_array::read_exact(*store_, id_, offset(index), cells, count * sizeof(Cell));
+    }
+    void write_cells(std::uint64_t index, const unsigned char* cells, std::size_t count) {
+        detail::script_array::write_exact(*store_, id_, offset(index), cells, count * sizeof(Cell));
+    }
+
+    // Both places may overlap. Toward the end the last cells go first.
+    void move_cells(std::uint64_t from, std::uint64_t to, std::uint64_t count) {
+        unsigned char cells[stretch * sizeof(Cell)];
+        for (std::uint64_t done = 0; done < count;) {
+            const auto n = stretch_of(count - done);
+            const auto at = to < from ? done : count - done - n;
+            read_cells(from + at, cells, n);
+            write_cells(to + at, cells, n);
+            done += n;
+        }
+    }
+
+    void fill_cells(std::uint64_t index, std::uint64_t count, const Cell& cell) {
+        unsigned char cells[stretch * sizeof(Cell)];
+        for (std::size_t i = 0; i < stretch_of(count); ++i)
+            std::memcpy(cells + i * sizeof(Cell), &cell, sizeof(Cell));
+        for (std::uint64_t done = 0; done < count;) {
+            const auto n = stretch_of(count - done);
+            write_cells(index + done, cells, n);
+            done += n;
+        }
+    }
+
+    // Puts clones of another array's cells behind the last one. There is room for
+    // them. Both can be the same array.
+    void append_cells(const ScriptArray& other, std::uint64_t first, std::uint64_t count) {
+        if constexpr (Codec::owns_objects) {
+            for (std::uint64_t i = 0; i < count; ++i)
+                push_cell(Codec::clone(*other.store_, other.read_cell(first + i), *store_));
+        } else if (count != 0) {
+            auto h = header();
+            unsigned char cells[stretch * sizeof(Cell)];
+            for (std::uint64_t done = 0; done < count;) {
+                const auto n = stretch_of(count - done);
+                other.read_cells(first + done, cells, n);
+                write_cells(h.size + done, cells, n);
+                done += n;
+            }
+            h.size += count;
+            write_size(h);
+        }
+    }
+
+    static void turn_around(unsigned char* cells, std::size_t count) {
+        for (std::size_t i = 0; i < count / 2; ++i)
+            std::swap_ranges(cells + i * sizeof(Cell), cells + (i + 1) * sizeof(Cell),
+                             cells + (count - 1 - i) * sizeof(Cell));
     }
 
     T remove_at(std::uint64_t index) {
@@ -363,11 +447,10 @@ class ScriptArray {
         T value = Codec::decode(*store_, removed);
         // Move fixed cells, not decoded values. Each nested subtree keeps
         // precisely one owning parent slot, even across a page boundary.
-        for (std::uint64_t i = index + 1; i < h.size; ++i)
-            write_cell(i - 1, read_cell(i));
+        move_cells(index + 1, index, h.size - index - 1);
         write_cell(h.size - 1, Cell{});
         --h.size;
-        write_header(h);
+        write_size(h);
         Codec::destroy(*store_, removed);
         return value;
     }
@@ -375,21 +458,19 @@ class ScriptArray {
     void insert_at(std::uint64_t index, const T& value) {
         auto h = header();
         if (h.size == max_elements()) detail::script_array::size_error();
-        grow(h.size + 1);
-        h = header();
+        grow(h, h.size + 1);
         const Cell next = Codec::encode(*store_, value);
-        for (auto i = h.size; i > index; --i) write_cell(i, read_cell(i - 1));
+        move_cells(index, index + 1, h.size - index);
         write_cell(index, next);
         ++h.size;
-        write_header(h);
+        write_size(h);
     }
 
     detail::o1::Id clone_into(detail::o1::Store& destination, bool native_owner = false) const {
         ScriptArray result(destination);
-        result.reserve(size());
         const auto n = size();
-        for (std::uint64_t i = 0; i < n; ++i)
-            result.push_cell(Codec::clone(*store_, read_cell(i), destination));
+        result.reserve(n);
+        result.append_cells(*this, 0, n);
         const auto id = result.id_;
         result.owner_ = false;
         if (!native_owner) detail::script_array::ArrayRuns::release(destination);
@@ -427,9 +508,9 @@ class ScriptArray {
         // The root NEVER changes here. A Tx can therefore restore assignment
         // through every existing borrowed alias by restoring only store bytes.
         clear();
-        reserve(other.size());
-        for (std::uint64_t i = 0, n = other.size(); i < n; ++i)
-            push_cell(Codec::clone(*other.store_, other.read_cell(i), *store_));
+        const auto n = other.size();
+        reserve(n);
+        append_cells(other, 0, n);
     }
 
 public:
@@ -451,7 +532,14 @@ public:
     ScriptArray(detail::o1::Store& store, std::uint64_t count, const T& initial = na<T>())
         : ScriptArray(store) {
         reserve(count);
-        for (std::uint64_t i = 0; i < count; ++i) push_back(initial);
+        if constexpr (Codec::owns_objects) {
+            for (std::uint64_t i = 0; i < count; ++i) push_back(initial);
+        } else if (count != 0) {
+            fill_cells(0, count, Codec::encode(store, initial));
+            auto h = header();
+            h.size = count;
+            write_size(h);
+        }
     }
 
     static ScriptArray preallocated(detail::o1::Store& store, std::uint64_t capacity) {
@@ -521,7 +609,7 @@ public:
             if (std::isnan(index) || index < 0) return na<T>();
         if constexpr (std::is_signed_v<Index>)
             if (index < 0) return na<T>();
-        return get_raw(detail::script_array::index_integer(index, size(), "get"));
+        return get_raw(index);
     }
 
     template<class Index>
@@ -530,7 +618,7 @@ public:
             if (std::isnan(index) || index < 0) return;
         if constexpr (std::is_signed_v<Index>)
             if (index < 0) return;
-        set_raw(detail::script_array::index_integer(index, size(), "set"), value);
+        set_raw(index, value);
     }
 
     T get_i(std::int64_t index) const {
@@ -595,19 +683,17 @@ public:
 
     void reserve(std::uint64_t count) {
         auto h = header();
-        if (count <= h.capacity) return;
-        const auto next = rounded_capacity(count);
-        if (!store_->resize(id_, offset(next)))
-            detail::script_array::invariant("array store resize failed");
-        h.capacity = next;
-        write_header(h);
+        reserve(h, count);
     }
 
     void push_back(const T& value) {
-        const auto h = header();
+        auto h = header();
         if (h.size == max_elements()) detail::script_array::size_error();
-        grow(h.size + 1);
-        push_cell(Codec::encode(*store_, value));
+        grow(h, h.size + 1);
+        const Cell cell = Codec::encode(*store_, value);
+        // Encoding an element that owns objects may have used this array.
+        if constexpr (Codec::owns_objects) push_cell(cell);
+        else put_last(h, cell);
     }
     void push(const T& value) { push_back(value); }
 
@@ -650,16 +736,15 @@ public:
         if constexpr (Codec::owns_objects)
             for (std::uint64_t i = 0; i < h.size; ++i) Codec::destroy(*store_, read_cell(i));
         h.size = 0;
-        write_header(h);
+        write_size(h);
     }
 
     void append(const ScriptArray& other) {
         const auto n = other.size(); // Self-concat observes the original size.
-        const auto old = size();
-        if (n > max_elements() - old) detail::script_array::size_error();
-        grow(old + n);
-        for (std::uint64_t i = 0; i < n; ++i)
-            push_cell(Codec::clone(*other.store_, other.read_cell(i), *store_));
+        auto h = header();
+        if (n > max_elements() - h.size) detail::script_array::size_error();
+        grow(h, h.size + n);
+        append_cells(other, 0, n);
     }
     void concat(const ScriptArray& other) { append(other); }
 
@@ -675,7 +760,11 @@ public:
             detail::script_array::index_integer(from, n, "fill"), n, "fill", false, true);
         const auto last = detail::script_array::checked(
             detail::script_array::index_integer(to, n, "fill"), n, "fill", false, true);
-        for (auto i = first; i < last; ++i) set_at(i, value);
+        if constexpr (Codec::owns_objects) {
+            for (auto i = first; i < last; ++i) set_at(i, value);
+        } else if (first < last) {
+            fill_cells(first, last - first, Codec::encode(*store_, value));
+        }
     }
 
     template<class From, class To>
@@ -687,17 +776,23 @@ public:
             detail::script_array::index_integer(to, n, "slice"), n, "slice", false, true);
         if (last < first) detail::script_array::inverted_range_error("slice");
         auto result = preallocated(store(), last - first);
-        for (auto i = first; i < last; ++i)
-            result.push_cell(Codec::clone(*store_, read_cell(i), *store_));
+        result.append_cells(*this, first, last - first);
         return result;
     }
 
     void reverse() {
-        const auto n = size();
-        for (std::uint64_t i = 0; i < n / 2; ++i) {
-            const Cell saved = read_cell(i);
-            write_cell(i, read_cell(n - i - 1));
-            write_cell(n - i - 1, saved);
+        unsigned char front[stretch * sizeof(Cell)];
+        unsigned char back[stretch * sizeof(Cell)];
+        for (std::uint64_t first = 0, last = size(); last - first > 1;) {
+            const auto n = stretch_of((last - first) / 2);
+            read_cells(first, front, n);
+            read_cells(last - n, back, n);
+            turn_around(front, n);
+            turn_around(back, n);
+            write_cells(first, back, n);
+            write_cells(last - n, front, n);
+            first += n;
+            last -= n;
         }
     }
 

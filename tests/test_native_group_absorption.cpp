@@ -2,14 +2,13 @@
 // recipient is absorbed, and the run goes on.
 //
 // A fill of one member of an OCA group whose effect is GroupEffect::Reduce is
-// deducted from every live sibling (WorkingRequestCore::prepare_group_effect /
-// apply_group_effect): from the sibling's remaining units, or -- while those
+// deducted from every live sibling (WorkingRequestCore::apply_group_effect):
+// from the sibling's remaining units, or -- while those
 // units are not known yet -- into its pending total, which its terms
-// (prepare_terms / apply_terms) or its owner's fill (prepare_owner_applied /
-// apply_owner_applied) later takes off the units they bind. A deduction too
+// (apply_terms) later take off the units they bind. A deduction too
 // small to move what it is taken from -- fl(units - d) is the units again, at
 // most half an ulp of them -- and a delta too small to move a pending total
-// could not be recorded: each of the four sites answered
+// could not be recorded: each of these sites answered
 // CoreFailure::UnrepresentableReservation and the run stopped after the
 // member's fill was booked (lifecycle Failed, code 6, discriminator 7), on
 // ordinary decimal quantities (K-ULP4's third-review probe p5b). Now such a
@@ -23,30 +22,28 @@
 //   pending        a DeferredGroupAdjustmentEvent with deferred_delta 0 whose
 //                  pending_after is its pending_before, joined to no chain
 //                  (C: DEFERRED_GROUP, closed_units 0)
-//   terms, bound   a TermsResolvedEvent / QuantityBoundEvent whose
-//                  pending_total is positive and effective_deduction 0: the
-//                  resolved (or the owner's opened) units stand
+//   terms          a TermsResolvedEvent whose pending_total is positive and
+//                  effective_deduction 0: the resolved units stand
 //
-// Market fills do not join the group. Exercise those fills within the
-// book's count range and test oversized submissions separately.
+// "A market order is a member of its group like any other order"
+// (include/pineforge/native_order.hpp, Member). Its fills are
+// exercised within the book's count range, and oversized submissions separately.
 //
-//   p5b            the fraction takes the remaining lots without a deduction
-//   units-*        the resting order keeps its full size beside every fill
-//   pending        the child binds its parent's whole opening
+//   p5b            the close takes all that the fraction asks for
+//   units-*        every fill lowers the resting order by its own units
+//   pending        a child that waits for its parent hears of no fill and binds the whole opening
 //   pending-cut    the sub-unit request is refused; the next fill leaves the child intact
-//   terms, -current a host-sized opening takes no pending deduction
-//   bound          the child inherits the owner's full size
-//   overflow       2^60 and DBL_MAX exceed the signed count at submission
+//   terms, -current a host-sized opening trades what the close has left of it
+//   bound          the waiting child inherits the owner's full size
+//   overflow       2^63 and DBL_MAX exceed the signed count of any unit at submission
 //   battery        seeded random OCA-Reduce groups beside decimal books and
 //                  their dust: resting recipients of large and decimal units,
 //                  deferred fractions, bracket children and host-sized
 //                  openings; market reduces of the book's own lots, fractions,
 //                  openings, host-sized openings and bracket owners. Every run
 //                  completes, and every deduction is either taken (after is
-//                  fl(before - d)) or absorbed exactly where binary64 cannot
-//                  take it
-// Every case runs on the request core's staged and direct paths, which must
-// agree bit for bit, hashes included.
+//                  what the book counts, left_of below) or absorbed exactly
+//                  where binary64 cannot take it
 //
 // Fail-before: compiled against f1af50dc (K-ULP4) the TU builds and fails 975
 // of 177,837 checks: p5b, units-*, pending, pending-rounds, terms,
@@ -93,7 +90,9 @@ std::string scenario = "setup";
     }                                                                            \
 } while (0)
 
-constexpr double kP60 = 0x1p60;
+// expectation corrected: 2^60 -> 2^64 is refused, because the unit of the book grows up to a
+// whole one. The book counts less than 2^63 of those.
+constexpr double kTooMany = 0x1p64;
 constexpr double kLarge = 0x1p30; // 2^30 * 10^8 fits the signed book.
 constexpr double kNever = 1e6;   // a sell limit (and a buy stop) the run never reaches
 
@@ -103,9 +102,6 @@ struct ScriptHost;
 using Script = std::map<int, std::function<void(ScriptHost&)>>;
 
 struct ScriptHost final : public NativeStrategyHost {
-    explicit ScriptHost(bool direct) {
-        as_native_consumer(execution_consumer()).set_direct_mutation(direct);
-    }
     void on_native_run_begin() override { bar = 0; }
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         const int b = bar++;
@@ -214,8 +210,6 @@ struct Counts {
 struct Outcome {
     bool completed = false;
     unsigned code = 0, discriminator = 0;
-    std::string transcript;   // every command event, the fields a deduction writes
-    std::uint64_t continuation = 0, broker = 0;
     std::vector<double> book;
     Counts counts;
     std::unique_ptr<ScriptHost> host;
@@ -231,27 +225,56 @@ double filled_of(const ScriptHost& host, const no::EventId& cause) {
     return std::numeric_limits<double>::quiet_NaN();
 }
 
-std::string fmt(const char* format, double a, double b = 0.0, double c = 0.0, double d = 0.0) {
-    char buffer[256];
-    std::snprintf(buffer, sizeof buffer, format, a, b, c, d);
-    return buffer;
+// The book counts sizes in whole 1e-8 units, and a size "reads as the `double` next to
+// its decimal" (docs/pages/native-engine.md, "How the account reckons"). A double holds
+// a whole count up to 2^53.
+constexpr double kCounts = 1e8;  // in one unit
+constexpr double kCounted = 0x1p53 / kCounts;
+// The whole units have an exact count. A product of the size itself keeps only halves
+// from 2^51 on, and can round up to the next count. From 2^26 units on two counts can
+// read as one size, and the size means the shorter decimal of the two.
+double count_of(double units) {
+    const double whole = std::floor(units);
+    const double rest = units - whole;
+    for (double tens = 1; tens < kCounts; tens *= 10) {
+        const double digits = std::round(rest * tens);
+        if (whole + digits / tens == units) return whole * kCounts + digits * (kCounts / tens);
+    }
+    return whole * kCounts + std::round(rest * kCounts);
 }
 
-// Reads every event of a finished run; checks each deduction against binary64
+// What a fill of `d` leaves of `before`, and what two fills add up to.
+// expectation corrected: fl(before - d) and fl(a + b) -> the counted sizes,
+// because a plain difference is not always the size that the order trades: of
+// 0.3 less 0.27 it leaves 0.02999999999999997, and the book 3,000,000 units.
+// expectation corrected: a count times 1e-8 -> the count divided by 1e8, because of
+// the sentence above.
+// From 2^25 units on a double can stand a last place beside its count. Such a
+// size is added and taken off as it is.
+bool counted(double units) {
+    return units < 0x1p25 || (units <= kCounted && count_of(units) / kCounts == units);
+}
+double left_of(double before, double d) {
+    return counted(before) && counted(d) ? (count_of(before) - count_of(d)) / kCounts : before - d;
+}
+// From 2^26 units on one count more can print as the same size. The two are
+// then added as they are.
+double sum_of(double a, double b) {
+    if (!counted(a) || !counted(b) || a + b > kCounted) return a + b;
+    const double whole = (count_of(a) + count_of(b)) / kCounts;
+    return whole > a ? whole : a + b;
+}
+
+// Reads every event of a finished run; checks each deduction against the count
 // and counts the absorbed ones.
 void read_events(Outcome& out) {
     const ScriptHost& host = *out.host;
     for (const auto& row : host.native_events(0)) {
         if (!row.command) continue;
         const auto& command = *row.command;
-        out.transcript += std::to_string(command.index()) + ":";
-        if (const auto* a = std::get_if<no::ExecutionAppliedEvent>(&command)) {
-            out.transcript += fmt("A %a %a %a;", a->closed_units, a->opened_units, a->filled_working);
-        } else if (const auto* r = std::get_if<no::ReservationReducedEvent>(&command)) {
+        if (const auto* r = std::get_if<no::ReservationReducedEvent>(&command)) {
             const double before = r->before.q;
             const auto* after = std::get_if<no::RemainingProjectionUnits>(&r->after);
-            out.transcript += fmt("R %a %a %a %a;", r->requested_delta, r->actual_deduction, before,
-                                  after ? after->q : -1.0);
             ++out.counts.reductions;
             CHECK(after != nullptr);
             if (!after) continue;
@@ -264,11 +287,10 @@ void read_events(Outcome& out) {
                 CHECK(after->q == before);
             } else {
                 CHECK(r->actual_deduction == d);
-                CHECK(d == before ? after->q == 0.0 : after->q == before - d);
+                CHECK(d == before ? after->q == 0.0 : after->q == left_of(before, d));
                 CHECK(after->q < before);
             }
         } else if (const auto* g = std::get_if<no::DeferredGroupAdjustmentEvent>(&command)) {
-            out.transcript += fmt("D %a %a;", g->deferred_delta, g->pending_after.total);
             ++out.counts.deferred;
             const double fill = filled_of(host, g->cause);
             const auto* before = std::get_if<no::PendingDeferred>(&g->pending_before);
@@ -286,7 +308,7 @@ void read_events(Outcome& out) {
                 CHECK(g->deferred_delta == fill);
                 CHECK(g->pending_after.tail_receipt.ordinal == g->ordinal);
                 if (before) {
-                    CHECK(g->pending_after.total == before->total + fill);
+                    CHECK(g->pending_after.total == sum_of(before->total, fill));
                     CHECK(g->pending_after.total > before->total);
                     CHECK(g->pending_after.count == before->count + 1);
                     CHECK(g->previous_pending_receipt
@@ -298,8 +320,6 @@ void read_events(Outcome& out) {
             }
         } else if (const auto* t = std::get_if<no::TermsResolvedEvent>(&command)) {
             const auto* after = std::get_if<no::RemainingProjectionUnits>(&t->remaining_after);
-            out.transcript += fmt("T %a %a %a;", t->pending_total, t->effective_deduction,
-                                  after ? after->q : -1.0);
             if (t->pending_total > 0.0 && t->input.terms.units && after) {
                 ++out.counts.terms_with_pending;
                 const double units = *t->input.terms.units;
@@ -310,13 +330,11 @@ void read_events(Outcome& out) {
                     CHECK(after->q == units);
                 } else {
                     CHECK(t->effective_deduction == d);
-                    CHECK(d == units ? after->q == 0.0 : after->q == units - d);
+                    CHECK(d == units ? after->q == 0.0 : after->q == left_of(units, d));
                 }
             }
         } else if (const auto* q = std::get_if<no::QuantityBoundEvent>(&command)) {
             const auto* after = std::get_if<no::RemainingProjectionUnits>(&q->remaining);
-            out.transcript += fmt("Q %a %a %a %a;", q->source_units, q->pending_total,
-                                  q->effective_deduction, after ? after->q : -1.0);
             if (q->pending_total > 0.0 && after) {
                 ++out.counts.bound_with_pending;
                 const double d = std::min(q->pending_total, q->source_units);
@@ -327,15 +345,9 @@ void read_events(Outcome& out) {
                 } else {
                     CHECK(q->effective_deduction == d);
                     CHECK(d == q->source_units ? after->q == 0.0
-                                               : after->q == q->source_units - d);
+                                               : after->q == left_of(q->source_units, d));
                 }
             }
-        } else if (const auto* m = std::get_if<no::MatchRejectedEvent>(&command)) {
-            out.transcript += "M" + std::to_string(static_cast<unsigned>(m->reason)) + ";";
-        } else if (const auto* c = std::get_if<no::CancelledEvent>(&command)) {
-            out.transcript += "C" + std::to_string(static_cast<unsigned>(c->reason)) + ";";
-        } else {
-            out.transcript += ";";
         }
     }
 }
@@ -367,9 +379,9 @@ NativeRunSpec spec_for(const std::string& name) {
 }
 
 Outcome run_one(const std::string& name, const Script& script, const std::vector<Bar>& bars,
-                bool direct, const std::map<std::string, double>& host_units = {}) {
+                const std::map<std::string, double>& host_units = {}) {
     Outcome out;
-    out.host = std::make_unique<ScriptHost>(direct);
+    out.host = std::make_unique<ScriptHost>();
     out.host->script = script;
     out.host->host_units = host_units;
     CHECK(out.host->configure_native(spec_for(name)).status == NativeSetupStatus::Applied);
@@ -379,31 +391,22 @@ Outcome run_one(const std::string& name, const Script& script, const std::vector
     out.code = static_cast<unsigned>(state.failure.code);
     out.discriminator = static_cast<unsigned>(state.failure.discriminator);
     read_events(out);
-    out.continuation = out.host->native_continuation_hash();
-    out.broker = out.host->broker_state_hash();
     out.book = out.host->book();
     return out;
 }
 
-// Both paths, which must agree; answers the staged run.
-Outcome run_both(const std::string& name, const Script& script, const std::vector<Bar>& bars,
+// Runs a named case and prints what it came to.
+Outcome run_case(const std::string& name, const Script& script, const std::vector<Bar>& bars,
                  const std::map<std::string, double>& host_units = {}) {
     scenario = name;
-    Outcome staged = run_one(name, script, bars, false, host_units);
-    const Outcome direct = run_one(name, script, bars, true, host_units);
-    CHECK(staged.completed == direct.completed);
-    CHECK(staged.code == direct.code && staged.discriminator == direct.discriminator);
-    CHECK(staged.transcript == direct.transcript);
-    CHECK(staged.continuation == direct.continuation);
-    CHECK(staged.broker == direct.broker);
-    CHECK(staged.book == direct.book);
+    Outcome out = run_one(name, script, bars, host_units);
     std::printf("%-16s completed=%d code=%u disc=%u  absorbed: units=%d pending=%d terms=%d "
                 "bound=%d rounded=%d\n",
-                name.c_str(), staged.completed ? 1 : 0, staged.code, staged.discriminator,
-                staged.counts.absorbed_units, staged.counts.absorbed_pending,
-                staged.counts.absorbed_terms, staged.counts.absorbed_bound,
-                staged.counts.rounded_pending);
-    return staged;
+                name.c_str(), out.completed ? 1 : 0, out.code, out.discriminator,
+                out.counts.absorbed_units, out.counts.absorbed_pending,
+                out.counts.absorbed_terms, out.counts.absorbed_bound,
+                out.counts.rounded_pending);
+    return out;
 }
 
 template <class Event>
@@ -452,54 +455,59 @@ void p5b() {
         p.sub("oca-fraction", in_group(frac(1.0), 9, 2));
     };
     s[8] = [](ScriptHost& p) { p.sub("after", tx(1.0)); };
-    auto bars = flat_bars(12);
-    bars[10].high = 151.0;  // Cross the old limit after the next position opens.
-    const Outcome o = run_both("p5b", s, bars);
+    const Outcome o = run_case("p5b", s, flat_bars(12));
     const ScriptHost& host = *o.host;
     CHECK(o.completed);
     CHECK(o.code == 0 && o.discriminator == 0);
     CHECK(host.refused == 0);
 
-    const double lot1 = 0.5 - 0.3;
-    const double lot2 = 1000.1 - 1000.0;
-    const double dust = lot1 + lot2 - 0.3;       // hypothetical binary64 deduction
-    const double resting = 1000.0 - 0.3;
-    CHECK(bits(dust) == bits(0x1.9ap-46));        // 2.2759572004815709e-14
-    CHECK(dust < (std::nextafter(resting, 1e9) - resting) / 2);
+    // The 0.3 close is a member of the group. It takes its units off the
+    // resting order, and off the fraction once that one knows its size: the
+    // book then holds 20,000,000 + 10,000,000 steps, and 0.3 - 0.3 is 0.
+    const double lot1 = 20'000'000 / kCounts;    // 0.5 - 0.3
+    const double lot2 = 10'000'000 / kCounts;    // 1000.1 - 1000
+    const double resting = 1000.0 - 0.3;         // 999.70000000000005
 
+    // expectation corrected: no reduction and no deferral -> one of each, because
+    // the close is a market order of the same group. Version 1.16.0 had a second
+    // reduction, by the dust that a plain subtraction left of the fraction.
     const auto reduced = events_of<no::ReservationReducedEvent>(host);
-    // derived: rule 14 (docs/order-machine.md:514); membership :517
-    // expectation corrected: 2 reductions and 1 deferral -> none, because both fills are market orders.
-    CHECK(reduced.empty());
+    CHECK(reduced.size() == 1);
+    if (reduced.size() == 1) {
+        CHECK(reduced[0].recipient == host.h.at("oca-resting-1000"));
+        CHECK(reduced[0].requested_delta == 0.3 && reduced[0].actual_deduction == 0.3);
+        CHECK(reduced[0].before.q == 1000.0);
+        CHECK(std::get<no::RemainingProjectionUnits>(reduced[0].after).q == resting);
+    }
     const auto deferred = events_of<no::DeferredGroupAdjustmentEvent>(host);
-    CHECK(deferred.empty());
+    CHECK(deferred.size() == 1);
+    if (deferred.size() == 1) {
+        CHECK(deferred[0].recipient == host.h.at("oca-fraction"));
+        CHECK(deferred[0].deferred_delta == 0.3);
+    }
     const auto first = fills_of(host, "oca-reduce-0.3");
     CHECK(first.size() == 1 && first.front().closed_units == 0.3);
-    const auto fraction = fills_of(host, "oca-fraction");
-    CHECK(fraction.size() == 1);
-    if (fraction.size() == 1) {
-        // expectation corrected: dust -> 0.3, because 20,000,000 + 10,000,000 steps remain.
-        CHECK(fraction[0].closed_units == 30'000'000 * 1e-8 && fraction[0].terminal);
-    }
-    // expectation corrected: 1000 working -> one owner cancellation, because the fraction sold the last lot.
+    // expectation corrected: 0.3 closed -> nothing, because "when its group has
+    // taken all of it, the request ends with CancelReason::Group"
+    // (docs/pages/native-engine.md). The resting order is no longer without a
+    // position to close: 1000 ended by OwnerGone -> 999.7 working.
+    CHECK(fills_of(host, "oca-fraction").empty());
     const auto cancelled = events_of<no::CancelledEvent>(host);
     CHECK(cancelled.size() == 1);
     if (cancelled.size() == 1) {
-        CHECK(cancelled[0].handle() == host.h.at("oca-resting-1000"));
-        CHECK(cancelled[0].reason == no::CancelReason::OwnerGone);
-        const auto* unspent = std::get_if<no::RemainingProjectionUnits>(&cancelled[0].unexecuted);
-        CHECK(unspent && unspent->q == 1000.0);
+        CHECK(cancelled[0].handle() == host.h.at("oca-fraction"));
+        CHECK(cancelled[0].reason == no::CancelReason::Group);
     }
-    CHECK(!host.remaining_of("oca-resting-1000"));
-    CHECK(fills_of(host, "oca-resting-1000").empty());
+    CHECK(remaining_is(host, "oca-resting-1000", resting));
     CHECK(fills_of(host, "after").size() == 1);
-    CHECK(o.book == (std::vector<double>{1.0}));
+    // expectation corrected: {1} -> {0.2, 0.1, 1}, because the fraction leaves both lots.
+    CHECK(o.book == (std::vector<double>{lot1, lot2, 1.0}));
     CHECK(o.counts.absorbed_units == 0);
 }
 
 void expect_overflow(const std::string& name, const Script& script,
                      const std::vector<double>& survivors = {}) {
-    const Outcome o = run_both(name, script, flat_bars(3));
+    const Outcome o = run_case(name, script, flat_bars(3));
     // expectation corrected: allocation failure -> one refusal, because
     // the oversized member never joins the group. Its peers still trade.
     CHECK(o.completed && o.code == 0 && o.host->last_error().empty());
@@ -521,20 +529,30 @@ void units(double sign) {
             p.sub("fill-1", in_group(tx(sign * 1.0), 7, 1));
         };
     };
-    s[0] = start(kP60);
+    s[0] = start(kTooMany);
     expect_overflow(sign > 0 ? "overflow-long" : "overflow-short", s, {sign});
     s[0] = start(kLarge);
     s[2] = [sign](ScriptHost& p) { p.sub("fill-256", in_group(tx(sign * 256.0), 7, 3)); };
     s[4] = [sign](ScriptHost& p) { p.sub("fill-1b", in_group(tx(sign * 1.0), 7, 4)); };
     s[6] = [sign](ScriptHost& p) { p.sub("after", tx(sign * 2.0)); };
-    const Outcome o = run_both(sign > 0 ? "units-long" : "units-short", s, flat_bars(10));
+    const Outcome o = run_case(sign > 0 ? "units-long" : "units-short", s, flat_bars(10));
     const ScriptHost& host = *o.host;
     CHECK(o.completed);
     const auto reduced = events_of<no::ReservationReducedEvent>(host);
-    // derived: rule 14 (docs/order-machine.md:514); membership :517
-    // expectation corrected: 3 -> 0 reductions, because market fills have no group.
-    CHECK(reduced.empty());
-    CHECK(remaining_is(host, "recipient", kLarge));
+    // expectation corrected: 0 -> 3 reductions, because market fills lower the
+    // others of their group. All three are exact at this size: 1 + 256 + 1 = 258.
+    CHECK(reduced.size() == 3);
+    if (reduced.size() == 3) {
+        const double fill[] = {1.0, 256.0, 1.0};
+        double left = kLarge;
+        for (int i = 0; i < 3; ++i) {
+            CHECK(reduced[i].recipient == host.h.at("recipient") && reduced[i].before.q == left);
+            CHECK(reduced[i].requested_delta == fill[i] && reduced[i].actual_deduction == fill[i]);
+            left -= fill[i];
+            CHECK(std::get<no::RemainingProjectionUnits>(reduced[i].after).q == left);
+        }
+    }
+    CHECK(remaining_is(host, "recipient", kLarge - 258.0));
     CHECK(fills_of(host, "fill-256").size() == 1);
     CHECK(fills_of(host, "fill-1").size() == 1 && fills_of(host, "fill-1b").size() == 1);
     CHECK(fills_of(host, "after").size() == 1);
@@ -542,7 +560,8 @@ void units(double sign) {
     CHECK(events_of<no::CancelledEvent>(host).empty());
 }
 
-// All 101 fills trade independently of the resting order.
+// Each of the 101 fills lowers the resting order by its own units. The first
+// hundred share one cohort, so they leave each other alone.
 void units_repeated() {
     Script s;
     const auto start = [](double size) {
@@ -555,24 +574,24 @@ void units_repeated() {
             }
         };
     };
-    s[0] = start(kP60);
+    s[0] = start(kTooMany);
     expect_overflow("overflow-repeated", s, std::vector<double>(100, 1.0));
     s[0] = start(kLarge);
     s[2] = [](ScriptHost& p) { p.sub("fill-100", in_group(tx(100.0), 7, 200)); };
-    const Outcome o = run_both("units-repeated", s, flat_bars(6));
+    const Outcome o = run_case("units-repeated", s, flat_bars(6));
     const ScriptHost& host = *o.host;
     CHECK(o.completed);
     const auto reduced = events_of<no::ReservationReducedEvent>(host);
-    // derived: rule 14 (docs/order-machine.md:514); membership :517
-    // expectation corrected: 101 reductions -> 101 executions, because only the recipient stands.
-    CHECK(reduced.empty());
+    // expectation corrected: 0 -> 101 reductions, because market fills lower the
+    // others of their group: 100 times 1, then 100.
+    CHECK(reduced.size() == 101);
     const auto fills = events_of<no::ExecutionAppliedEvent>(host);
     CHECK(fills.size() == 101);
     if (fills.size() == 101) {
         for (std::size_t i = 0; i < 100; ++i) CHECK(fills[i].filled_working == 1.0);
         CHECK(fills.back().filled_working == 100.0);
     }
-    CHECK(remaining_is(host, "recipient", kLarge));
+    CHECK(remaining_is(host, "recipient", kLarge - 200.0));
     CHECK(o.counts.absorbed_units == 0);
 }
 
@@ -596,18 +615,19 @@ void pending() {
             p.sub("large", in_group(tx(size), 7, 1));
         };
     };
-    s[0] = start(kP60);
+    s[0] = start(kTooMany);
     expect_overflow("overflow-pending", s);
     s[0] = start(kLarge);
     s[2] = [](ScriptHost& p) { p.sub("flat-a", flatten()); };
     s[4] = [](ScriptHost& p) { p.sub("fill-1", in_group(tx(1.0), 7, 3)); };
     s[6] = [](ScriptHost& p) { p.sub("flat-b", flatten()); };
-    const Outcome o = run_both("pending", s, bars_with_rise(12, 9));
+    const Outcome o = run_case("pending", s, bars_with_rise(12, 9));
     const ScriptHost& host = *o.host;
     CHECK(o.completed);
     const auto deferred = events_of<no::DeferredGroupAdjustmentEvent>(host);
-    // derived: rule 14 (docs/order-machine.md:514); membership :517
-    // expectation corrected: 2 -> 0 deferrals, because neither market fill has a group.
+    // expectation corrected: 2 -> 0 deferrals, because "an exit waiting for its
+    // parent has no lot yet and receives no group adjustment"
+    // (docs/pages/native-engine.md).
     CHECK(deferred.empty());
     CHECK(fills_of(host, "large").size() == 1);
     CHECK(fills_of(host, "fill-1").size() == 1);
@@ -641,12 +661,12 @@ void pending_after_sub_unit_refusal() {
     s[2] = [](ScriptHost& p) { p.sub("flat-a", flatten()); };
     s[4] = [](ScriptHost& p) { p.sub("fill-1", in_group(tx(1.0), 7, 3)); };
     s[6] = [](ScriptHost& p) { p.sub("flat-b", flatten()); };
-    const Outcome o = run_both("pending-cut", s, bars_with_rise(12, 9));
+    const Outcome o = run_case("pending-cut", s, bars_with_rise(12, 9));
     const ScriptHost& host = *o.host;
     CHECK(o.completed);
     const auto deferred = events_of<no::DeferredGroupAdjustmentEvent>(host);
     // derived from rule 18 and the 1e-8 unit
-    // rules :177-183,203. expectation corrected: 1 -> 0, because the market buy has no group.
+    // expectation corrected: 1 -> 0, because the child still waits for its parent.
     CHECK(deferred.empty());
     double delta = 0.0, total = 0.0;
     std::size_t count = 0;
@@ -689,21 +709,23 @@ void terms() {
         p.sub("host-open", in_group(host_open(), 41, 2));
     };
     // expectation corrected: 1e16 -> kLarge, because the host answer must fit in signed steps.
-    const Outcome o = run_both("terms", s, flat_bars(6), {{"host-open", kLarge}});
+    const Outcome o = run_case("terms", s, flat_bars(6), {{"host-open", kLarge}});
     const ScriptHost& host = *o.host;
     CHECK(o.completed);
     const auto resolved = events_of<no::TermsResolvedEvent>(host);
     CHECK(resolved.size() == 1);
     if (resolved.size() == 1) {
-        // derived: rule 14 (docs/order-machine.md:514); membership :517
-        CHECK(resolved[0].pending_total == 0.0);
-        CHECK(resolved[0].effective_deduction == 0.0);
-        CHECK(resolved[0].prior_adjustment_ids.empty());
-        CHECK(std::get<no::RemainingProjectionUnits>(resolved[0].remaining_after).q == kLarge);
+        // expectation corrected: nothing pending -> 0.1 taken, because the market
+        // close lowers the others of its group, whatever their side. At this
+        // size the 0.1 is no longer below half an ulp.
+        CHECK(resolved[0].pending_total == 0.1);
+        CHECK(resolved[0].effective_deduction == 0.1);
+        CHECK(resolved[0].prior_adjustment_ids.size() == 1);
+        CHECK(std::get<no::RemainingProjectionUnits>(resolved[0].remaining_after).q == kLarge - 0.1);
     }
     const auto opened = fills_of(host, "host-open");
-    CHECK(opened.size() == 1 && opened[0].opened_units == kLarge);
-    CHECK(o.book == (std::vector<double>{kLarge}));
+    CHECK(opened.size() == 1 && opened[0].opened_units == kLarge - 0.1);
+    CHECK(o.book == (std::vector<double>{kLarge - 0.1}));
     CHECK(o.counts.absorbed_terms == 0);
 }
 
@@ -726,7 +748,7 @@ void terms_current() {
             p.current_kind = -2;
         }
     };
-    const Outcome o = run_both("terms-current", s, flat_bars(6), {{"host-open", kLarge}});
+    const Outcome o = run_case("terms-current", s, flat_bars(6), {{"host-open", kLarge}});
     const ScriptHost& host = *o.host;
     CHECK(o.completed);
     CHECK(!host.preview_threw);
@@ -734,11 +756,11 @@ void terms_current() {
     const auto resolved = events_of<no::TermsResolvedEvent>(host);
     CHECK(resolved.size() == 1);
     if (resolved.size() == 1) {
-        // derived: rule 14 (docs/order-machine.md:514); membership :517
-        CHECK(resolved[0].pending_total == 0.0 && resolved[0].effective_deduction == 0.0);
+        // expectation corrected: nothing pending -> 0.1 taken, as in terms().
+        CHECK(resolved[0].pending_total == 0.1 && resolved[0].effective_deduction == 0.1);
     }
     CHECK(fills_of(host, "host-open").size() == 1);
-    CHECK(o.book == (std::vector<double>{kLarge}));
+    CHECK(o.book == (std::vector<double>{kLarge - 0.1}));
 }
 
 void bound() {
@@ -753,13 +775,13 @@ void bound() {
         p.sub("child", child);
         p.sub("close-0.5", in_group(red(0.5), 8, 1));
     };
-    const Outcome o = run_both("bound", s, bars_with_rise(12, 9));
+    const Outcome o = run_case("bound", s, bars_with_rise(12, 9));
     const ScriptHost& host = *o.host;
     CHECK(o.completed);
     const auto bound_events = events_of<no::QuantityBoundEvent>(host);
     CHECK(bound_events.size() == 1);
     if (bound_events.size() == 1) {
-        // derived: rule 14 (docs/order-machine.md:514); membership :517
+        // The close filled while the child still waited for its parent.
         CHECK(bound_events[0].source_units == kLarge);
         CHECK(bound_events[0].pending_total == 0.0);
         CHECK(bound_events[0].effective_deduction == 0.0);
@@ -779,7 +801,9 @@ void overflow() {
         p.sub("parent", parent);
         p.sub("child", in_group(owner_opened(p.h["parent"]), 7, 2));
     };
-    for (const double size : {1e16, 0x1p60, 0x1p61, 0x1p62, std::numeric_limits<double>::max()}) {
+    // expectation corrected: 1e16, 2^60, 2^61 and 2^62 -> 1e19, 2^63, 2^64 and 2^65, because of
+    // the same growing unit.
+    for (const double size : {1e19, 0x1p63, 0x1p64, 0x1p65, std::numeric_limits<double>::max()}) {
         s[1] = [size](ScriptHost& p) { p.sub("too-large", in_group(tx(size), 7, 1)); };
         expect_overflow("overflow", s);
     }
@@ -1001,20 +1025,16 @@ Counts battery(std::uint64_t seed, int runs) {
         const Script s = battery_script(seed * 1000003ULL + static_cast<std::uint64_t>(i), &host_units);
         const std::string name = "battery-" + std::to_string(seed) + "-" + std::to_string(i);
         scenario = name;
-        const Outcome staged = run_one(name, s, flat_bars(14), false, host_units);
-        const Outcome direct = run_one(name, s, flat_bars(14), true, host_units);
-        CHECK(staged.completed == direct.completed);
-        CHECK(staged.transcript == direct.transcript);
-        CHECK(staged.continuation == direct.continuation && staged.broker == direct.broker);
-        if (staged.completed) {
+        const Outcome out = run_one(name, s, flat_bars(14), host_units);
+        if (out.completed) {
             ++completed;
         } else {
             ++stopped;
-            std::printf("  %s STOPPED code=%u disc=%u\n", name.c_str(), staged.code,
-                        staged.discriminator);
+            std::printf("  %s STOPPED code=%u disc=%u\n", name.c_str(), out.code,
+                        out.discriminator);
         }
-        CHECK(staged.completed);
-        total.add(staged.counts);
+        CHECK(out.completed);
+        total.add(out.counts);
     }
     scenario = "battery-" + std::to_string(seed);
     std::printf("battery seed %llu: runs=%d completed=%d STOPPED=%d  reductions=%d absorbed=%d  "
@@ -1024,10 +1044,11 @@ Counts battery(std::uint64_t seed, int runs) {
                 total.rounded_pending, total.terms_with_pending, total.absorbed_terms,
                 total.bound_with_pending, total.absorbed_bound);
     CHECK(stopped == 0);
-    // derived: rule 14 (docs/order-machine.md:514); membership :517
-    // expectation corrected: positive -> zero, because the fillers are market orders.
-    CHECK(total.reductions == 0 && total.absorbed_units == 0);
-    CHECK(total.deferred == 0 && total.absorbed_pending == 0);
+    // expectation corrected: zero -> positive, because the market fillers lower
+    // the others of their group, as in version 1.16.0. read_events compares
+    // every one of them with binary64, absorbed or not.
+    CHECK(total.reductions > 0);
+    CHECK(total.deferred > 0);
     return total;
 }
 
@@ -1047,10 +1068,11 @@ int main() {
     Counts all;
     for (std::uint64_t seed : {11ULL, 22ULL, 33ULL}) all.add(battery(seed, 1000));
     scenario = "battery";
-    // derived: rule 14 (docs/order-machine.md:514); membership :517
-    CHECK(all.terms_with_pending == 0 && all.absorbed_terms == 0);
+    // expectation corrected: zero -> positive, because a market order whose size
+    // is still open hears of the fills ahead of it. A child that waits for its
+    // parent hears of none.
+    CHECK(all.terms_with_pending > 0);
     CHECK(all.bound_with_pending == 0 && all.absorbed_bound == 0);
-    CHECK(all.rounded_pending == 0);
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

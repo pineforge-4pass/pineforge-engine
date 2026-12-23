@@ -15,7 +15,7 @@ using Machine = pine::orders::Desk;
 struct Desk final : Host {
     Market market{1, 1};
     Account account{market, {1404}};
-    Machine machine{market, order_words::lot_rank, &account};
+    Machine machine{market, &account};
     Run run{machine, {}, *this};
     std::vector<Fill> fills;
 

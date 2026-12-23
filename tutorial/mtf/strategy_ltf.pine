@@ -2,14 +2,14 @@
 //
 // PineForge tutorial — MTF demo (lower-timeframe via request.security_lower_tf).
 //
-// Chart cadence is the input feed (15m by default). Inside each chart
-// bar, request.security_lower_tf("1", close) returns an array of
-// synthetic 1-minute closes covering that bar. The engine builds those
-// sub-bars from the chart bar's own OHLC path — there is no separate
-// finer feed (contrast with TradingView, which downloads a real 1m
-// stream when you switch the timeframe).
+// The chart is coarser than the 15m input feed, an hour for example. Inside
+// each chart bar, request.security_lower_tf(syminfo.tickerid, "15", close)
+// returns an array of the closes of the feed's own 15m bars that lie in it.
+// The engine makes no bars up: a target finer than every bar that was handed
+// in gives an empty array, as on TradingView where it has no such bars, and
+// the run says so in its warnings.
 //
-// Entry signal: the realized 1m range exceeds a threshold, i.e. the
+// Entry signal: the range of these closes exceeds a threshold, i.e. the
 // chart bar moved a meaningful distance intra-bar. This is the kind of
 // signal you cannot compute from chart-TF OHLC alone — that's the
 // point of the lower-TF surface.
@@ -35,9 +35,9 @@ rangePct = input.float(0.5, "Range threshold (% of bar close)", minval=0.0)
 // === Lower-TF sub-bar closes for the current chart bar ===
 //
 // PF only supports lookahead=off, gaps=off on this builtin (TV does
-// not expose them anyway). Target TF "1" must be a clean integer
-// divisor of the chart's input TF.
-sub = request.security_lower_tf(syminfo.tickerid, "1", close)
+// not expose them anyway). Target TF "15" must be no longer than the chart's
+// and a whole multiple of the input feed's TF.
+sub = request.security_lower_tf(syminfo.tickerid, "15", close)
 
 // === Realized intra-bar range from the sub-bar array ===
 float subHi = na

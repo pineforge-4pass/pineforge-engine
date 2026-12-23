@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch.hpp"
-#include <cerrno>
+#include <pineforge/timeframe.hpp>
 #include <fcntl.h>
-#include <fstream>
 #include <filesystem>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
-#include <set>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -15,17 +13,10 @@ namespace pineforge::batch {
 namespace {
 constexpr int64_t safe = 9007199254740991LL;
 constexpr auto policy = "selected-window/v1";
-constexpr auto inventory_schema = "pineforge-request-feed-inventory/v1";
-constexpr auto unsupported = "window_mode_unsupported";
-const std::set<string> supported{"1","3","5","15","30","60","120","240"};
 
 [[noreturn]] void invalid(const string& option) {
     throw Failure("The selected-window request is invalid.", "window_request_invalid",
                   object({{"option",option}}));
-}
-[[noreturn]] void incomplete(const string& reason) {
-    throw Failure("the request-feed inventory is incomplete: " + reason, unsupported,
-                  object({{"capability","selected_window_request_feed_inventory"}}));
 }
 void invariant(bool condition, const string& reason) {
     if (!condition) throw Failure(reason, "engine_invariant");
@@ -55,44 +46,14 @@ void range_error(const Window& w) {
                   object({{"start_ms",w.start},{"end_ms",w.end},{"fed_start_ms",w.fed_start}}));
 }
 void preroll_error(int64_t n) {
-    throw Failure("Pre-roll must be between zero and 5000 script bars.", "window_preroll_out_of_range",
+    throw Failure("Pre-roll must be zero or more script bars.", "window_preroll_out_of_range",
                   object({{"requested",n}}));
-}
-string inventory_bytes(const Options& o) {
-    if (o.inventory.empty()) incomplete("no inventory path was given");
-    std::ifstream f(o.inventory, std::ios::binary);
-    if (!f) incomplete("the inventory cannot be read: " + string(std::strerror(errno)));
-    const auto limit = o.inventory_limit.value_or(0);
-    string data;
-    char block[65536];
-    while (f) {
-        const auto remaining = static_cast<std::size_t>(limit) - data.size();
-        f.read(block, limit ? std::min(sizeof block,remaining+1) : sizeof block);
-        data.append(block,static_cast<std::size_t>(f.gcount()));
-        if (limit && data.size() > static_cast<std::size_t>(limit))
-            incomplete("the inventory is over " + std::to_string(limit) + " bytes");
-    }
-    if (f.bad()) incomplete("the inventory cannot be read");
-    return data;
-}
-string artifact_digest(const string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) incomplete("the artifact cannot be read: " + string(std::strerror(errno)));
-    Sha256 digest;
-    char block[65536];
-    while (f.read(block,sizeof block) || f.gcount())
-        digest.update({block,static_cast<std::size_t>(f.gcount())});
-    if (f.bad()) incomplete("the artifact cannot be read");
-    return digest.hex_digest();
 }
 } // namespace
 
 Window::Window(const Options& o) {
     if (o.capabilities) return;
     const auto& args = o.window;
-    if (o.selected && o.binary)
-        throw Failure("error: selected-window mode requires a CSV chart","run_request_invalid",
-                      object({{"option","ohlcv_bin"}}));
     if (args.has("--report-shape")) {
         const auto& shape = args.at("--report-shape");
         if (!o.selected || shape.value == "compact/v1")
@@ -117,82 +78,18 @@ Window::Window(const Options& o) {
     if (o.input_tf.empty()) invalid("input_tf");
     primary = canonical(o.script_tf);
     if (primary.empty()) invalid("script_tf");
-    auto chart = canonical(o.input_tf);
-    if (chart.empty() || chart.back() == 'M') invalid("input_tf");
-    const auto unit = chart.back();
-    int64_t mult = unit == 'S' ? 1 : unit == 'D' ? 86400 : unit == 'W' ? 604800 : 60;
-    if (mult != 60) chart.pop_back();
-    if (chart.empty()) chart = "1";
-    if (chart.size() > 16 || std::stoll(chart) > safe/mult) invalid("input_tf");
-    seconds = std::stoll(chart)*mult;
+    if (canonical(o.input_tf).empty()) invalid("input_tf");
+    // The engine's own length: -1 where only the calendar knows it, as for a month.
+    try { seconds = internal::tf_to_clock_seconds(o.input_tf); }
+    catch (const std::out_of_range&) { invalid("input_tf"); }
     if (o.start)
         throw Failure("The legacy trade-start option cannot be combined with selected-window mode.",
                       "window_legacy_flag_conflict",object({{"option","trade_start_ms"}}));
-    if (preroll < 0 || preroll > 5000) preroll_error(preroll);
+    if (preroll < 0) preroll_error(preroll);
     if (start >= end || fed_start > start) range_error(*this);
     if (o.bench)
         throw Failure("error: --bench cannot be combined with selected-window mode",
                       "run_request_invalid",object({{"option","bench"}}));
-}
-
-void Window::admit(const Options& o) const {
-    if (!supported.count(primary))
-        throw Failure("selected-window mode is not supported for primary timeframe " + primary, unsupported,
-                      object({{"capability","selected_window_chart_timeframe"},{"timeframe",primary}}));
-    auto bytes = inventory_bytes(o);
-    Value doc;
-    try { doc = parse(bytes,true); }
-    catch (const std::runtime_error&) {
-        incomplete("the inventory is not strict JSON (bad UTF-8, syntax or a duplicate key)");
-    }
-    for (auto key : {"schema","source_sha256","artifact_sha256","primary_chart_timeframe","entries"})
-        if (doc.keys.size() != 5 || !doc.has(key))
-            incomplete("the inventory is not one object with exactly the five schema members");
-    if (doc.at("schema").value != inventory_schema)
-        incomplete(string("the inventory's schema is not ") + inventory_schema);
-    if (doc.at("artifact_sha256").null()) incomplete("the inventory is unbound (artifact_sha256 is null)");
-    for (const string name : {"source_sha256","artifact_sha256"}) {
-        const auto& digest = doc.at(name);
-        if (digest.kind != Value::Kind::String || digest.value.size() != 64 ||
-            digest.value.find_first_not_of("0123456789abcdef") != string::npos)
-            incomplete(name + " is not 64 lowercase hex digits");
-    }
-    const auto& binding = doc.at("primary_chart_timeframe");
-    if (!binding.null() && (binding.kind != Value::Kind::String || canonical(binding.value).empty()))
-        incomplete("primary_chart_timeframe is neither null nor a timeframe token");
-    const auto& entries = doc.at("entries");
-    if (entries.kind != Value::Kind::Array) incomplete("entries is not an array");
-    for (std::size_t i = 0; i < entries.items.size(); ++i) {
-        const auto& row = entries.items[i];
-        const auto& kind = row.get("kind").value;
-        auto str = [&](const char* key) { return row.get(key).kind == Value::Kind::String; };
-        if ((kind == "token" && row.keys.size() == 2 && str("timeframe")) ||
-            (kind == "input" && row.keys.size() == 3 && str("key") && str("default")) ||
-            (kind == "unknown" && row.keys.size() == 1)) continue;
-        incomplete("entry " + std::to_string(i) + " is not exactly one of the three entry shapes");
-    }
-    if (artifact_digest(o.so) != doc.at("artifact_sha256").value)
-        incomplete("the inventory is bound to another artifact");
-    if (!binding.null() && canonical(binding.value) != primary)
-        incomplete("the inventory's chart binding is not the request's primary timeframe");
-    std::set<string> frames;
-    for (const auto& row : entries.items) {
-        const auto& kind = row.at("kind").value;
-        if (kind == "unknown") incomplete("an entry is not known before the strategy runs");
-        if (kind == "token") {
-            auto tf = canonical(row.at("timeframe").value);
-            if (tf.empty()) incomplete("a token entry does not spell a timeframe token");
-            frames.insert(tf);
-        } else {
-            const auto& key = row.at("key").value;
-            auto tf = canonical((o.inputs.has(key) ? o.inputs.at(key) : row.at("default")).value);
-            if (tf.empty()) incomplete("input '" + key + "' does not resolve to a timeframe token");
-            frames.insert(tf);
-        }
-    }
-    for (const auto& tf : frames) if (tf != "1" && tf != "D")
-        throw Failure("selected-window mode is not supported for request-feed timeframe " + tf, unsupported,
-                      object({{"capability","selected_window_request_feed_timeframe"},{"timeframe",tf}}));
 }
 
 namespace {
@@ -228,25 +125,42 @@ void Window::prepare(const Options& o, Inputs& in) {
     auto& bars = in.chart;
     const auto& zone = in.info.get("timezone").value;
     const auto& session = in.info.get("session").value;
-    const auto calendar = object({{"timezone",o.zone.empty() ? "UTC" : o.zone},
+    const auto calendar = object({{"timezone",zone.empty() ? "UTC" : zone},
         {"session",session.empty() || session == "24x7" ? Value{} : Value(session)}});
+    // A binary file holds nothing but its rows, so their bytes are the file's.
+    if (o.binary) bars.raw_digest = sha({reinterpret_cast<const char*>(bars.data()),bars.count*sizeof(pf_bar_t)});
+    // The plan's field ends at 32 bits. No chart has so many bars.
     pf_selected_plan_request_v1 request{sizeof request,1,start,end,fed_start,
-        static_cast<std::uint32_t>(preroll),1,o.input_tf.c_str(),primary.c_str(),o.zone.c_str(),
-        zone.c_str(),session.c_str()};
+        static_cast<std::uint32_t>(std::min<int64_t>(preroll,UINT32_MAX)),1,o.input_tf.c_str(),o.script_tf.c_str(),
+        o.zone.c_str(),zone.c_str(),session.c_str()};
     plan.struct_size = sizeof plan;
     plan.version = 1;
     check(available(), "incompatible selected planner");
-    auto rc = PF_BATCH_API(planner(),pf_plan_selected_primary_v1)(&request,bars.data(),bars.count,&plan);
+    const auto market = market_days(in.info);
+    // Other timeframes begin where the clock and the week or month say. A bar of several days
+    // is counted by trading dates, also by those of the requests' bars.
+    const bool dated = primary.size() > 1 && primary.back() == 'D' && o.input_tf != o.script_tf;
+    int rc = 0;
+    if (dated || market.listed()) {
+        if (dated && !o.aux_feed.empty())
+            in.aux_security = load_aux_security_bars(o.aux_feed, in.rows_of(o.aux_feed));
+        const auto planned = PF_BATCH_OPTION(planner(),pf_plan_selected_primary_with_days_v1);
+        if (!planned)
+            throw Failure("the selected primary planner library has no pf_plan_selected_primary_with_days_v1, "
+                          "which the market's days need", "window_mode_unsupported",
+                          object({{"capability","selected_window_planner_v1"}}));
+        const pf_selected_plan_days_v1 days{sizeof days,1,market.type.c_str(),
+            market.holidays.data(),market.holidays.size(),market.corrections.data(),market.corrections.size(),
+            market.trading_days.data(),market.trading_days.size()/2,
+            in.aux_security.data(),static_cast<std::uint64_t>(in.aux_security.count)};
+        rc = planned(&request,&days,bars.data(),bars.count,&plan);
+    } else rc = PF_BATCH_API(planner(),pf_plan_selected_primary_v1)(&request,bars.data(),bars.count,&plan);
     if (rc == -2) throw Failure("the selected primary planner ran out of memory","out_of_memory");
     check(!rc, "selected primary planning failed");
     const auto& p = plan;
     const string option(p.option);
     if (p.status == 1) {
-        if (option == "input_tf") invalid(option);
-        if (option == "script_tf")
-            throw Failure("This runner does not support the requested window mode.",unsupported,
-                          object({{"capability","selected_window_chart_timeframe"},{"timeframe",primary}}));
-        if (option == "preroll_bars") preroll_error(preroll);
+        if (option == "input_tf" || option == "script_tf") invalid(option);
         if (option == "start_ms" || option == "end_ms" || option == "fed_start_ms") range_error(*this);
     }
     if (p.status == 2)
@@ -267,7 +181,7 @@ void Window::prepare(const Options& o, Inputs& in) {
     invariant(!p.status, "the selected primary planner failed on an internal error ('" + option + "')");
     const auto requested = static_cast<std::uint64_t>(preroll);
     invariant(p.supplied_input_bars == static_cast<std::uint64_t>(bars.count) &&
-              p.trim_index <= p.supplied_input_bars && p.fed_input_bars <= p.supplied_input_bars-p.trim_index &&
+              p.trim_index <= p.supplied_input_bars && p.fed_input_bars == p.supplied_input_bars-p.trim_index &&
               p.supplied_script_bars == p.available_script_bars+p.window_script_bars &&
               p.fed_input_bars == p.preroll_input_bars+p.window_input_bars &&
               p.fed_script_bars == p.used_script_bars+p.window_script_bars &&
@@ -276,7 +190,7 @@ void Window::prepare(const Options& o, Inputs& in) {
               bool(p.shortfall) == (p.available_script_bars < requested),
               "the plan breaks the wire's counting equalities");
     bars.offset = p.trim_index;
-    bars.count = static_cast<int>(p.supplied_input_bars-p.trim_index);  // with the rows of a period cut by the start
+    bars.count = static_cast<int>(p.fed_input_bars);
     const auto evaluated = bars.offset ? bar_digest(bars,false) : bars.digest;
     auto stamp = [&](unsigned bit, int64_t v) -> Value {
         if (!(p.present_mask & (1u << bit))) return {};

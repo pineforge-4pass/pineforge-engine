@@ -6,6 +6,7 @@
 
 #include <cstdio>
 #include <limits>
+#include <vector>
 
 namespace {
 using namespace pineforge;
@@ -65,6 +66,51 @@ bool peaks(const BacktestEngine& h, double all, double longs, double shorts) {
 void partial(const BacktestEngine& h, bool buy) {
     book(h, buy ? 1 : -1, 1);
     trade(h.get_trade(0), buy ? 1 : -1, 1, 1, buy ? 95 : 105);
+}
+
+// The host marks its report itself. It holds one unit; within the third bar it
+// buys three more and sells two, so four are held between two calculations.
+// `told` is the largest position as each calculation reads it, behind its mark.
+void marked(bool (*marks)(int calculation), bool in_notices,
+            const std::vector<double>& told, double largest, bool every_look = false) {
+    std::vector<Bar> path;
+    for (int i = 0; i < 5; ++i) path.push_back({100, 100, 100, 100, 1, T + i * 60000});
+    path[2].high = 103;
+    path[2].low = 97;
+    Host h;
+    auto settings = spec("position-peaks-at-marks");
+    settings.close_execution = NativeCloseExecution::NextEligiblePoint;
+    settings.path_order = NativePathOrder::LowFirst;
+    settings.report_policy = NativeReportPolicy::KernelRecordedAtHostMarks;
+    settings.report_every_look = every_look;
+    REQUIRE(h.configure_native(settings).status == NativeSetupStatus::Applied);
+    const auto mark = [](Host& host) {
+        CHECK(host.mark_native_report_point(T + host.calculations * 60000));
+    };
+    std::vector<double> seen;
+    h.calculation = [&](Host& host) {
+        if (host.calculations == 1) put(host, tx(1, "first"));
+        if (host.calculations == 2) {
+            auto buy = tx(3, "buy");
+            buy.trigger = no::Limit{98};
+            put(host, buy);
+            auto sell = tx(-2, "sell");
+            sell.trigger = no::Limit{102};
+            put(host, sell);
+        }
+        if (marks(host.calculations)) mark(host);
+        seen.push_back(host.max_contracts_held_all());
+    };
+    if (in_notices) h.notification = [&](Host& host, const no::ExecutionAppliedEvent&) { mark(host); };
+    h.run(path.data(), int(path.size()));
+    REQUIRE(h.last_error().empty() && h.notified.size() == 3 && h.live_position_size() == 2);
+    if (seen != told) {
+        std::fprintf(stderr, "%s: the calculations read", scenario);
+        for (const double value : seen) std::fprintf(stderr, " %g", value);
+        std::fprintf(stderr, "\n");
+    }
+    CHECK(seen == told);
+    CHECK(peaks(h, largest, largest, 0));
 }
 } // namespace
 
@@ -133,6 +179,20 @@ int main() {
         h.run(bars, 2);
         partial(h, true);
         CHECK(peaks(h, 2, 2, 0));
+    });
+    // The values of the next three are those of 1.16.0.
+    test("f: native, a mark in every calculation", [] {
+        marked([](int) { return true; }, false, {0, 1, 2, 2, 2}, 2);
+    });
+    test("g: native, one mark at the end", [] {
+        marked([](int calculation) { return calculation == 5; }, false, {0, 0, 0, 0, 2}, 2);
+    });
+    test("h: native, a mark in every notice of a fill", [] {
+        marked([](int) { return false; }, true, {0, 1, 4, 4, 4}, 4);
+    });
+    // With report_every_look each fill counts, wherever the host marks.
+    test("i: native, every look, a mark in every calculation", [] {
+        marked([](int) { return true; }, false, {0, 1, 4, 4, 4}, 4, true);
     });
     return failures ? 1 : 0;
 }

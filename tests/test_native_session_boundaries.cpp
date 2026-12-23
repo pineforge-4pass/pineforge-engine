@@ -13,16 +13,17 @@
 // aggregation of the tape, never against the code under test:
 //
 //   1. the public TimeframeAggregator("60", "15") on the two-window tape
-//      completes 4, 4, 2 before the break and 4, 4, 2 after the restart,
-//      each on its own last bar. The one-window control
+//      completes 4, 4, 2 (clipped at the 02:30 break), 2 (opened by the 03:30
+//      reopen), 4, 4, each on its own last bar. The one-window control
 //      "0000-0600" keeps its six full buckets;
 //   2. "D" over the same tape completes ONCE, on the day's last bar, with all
 //      twenty inputs, and the day's close is the last window's, 06:00;
-//   3. a native "60" subscription over the 15-minute input delivers those
-//      buckets, each Confirmed on its own last input, in a batch and on a
-//      stream's live pump alike, and with a "60" script interval the
-//      subscription's buckets equal the script bars the native calendar
-//      builds from the same inputs;
+//   3. a native "60" subscription over the 15-minute input counts the whole
+//      day from 00:00 and delivers 4, 4, 2 (clipped at the 02:30 break), 2
+//      (opened by the 03:30 reopen), 4, 4, each Confirmed on its own last
+//      input, in a batch and on a stream's live pump alike, and with a "60"
+//      script interval the subscription's buckets equal the script bars the
+//      native calendar builds from the same inputs;
 //   4. the acid tape (Asia/Tokyo 15m, three session days) with a "60" series
 //      from the input and a "10" and a "60" series from a "5" auxiliary feed:
 //      every bucket, before and after the lunch break, equals the hand
@@ -233,11 +234,14 @@ void test_aggregator_hourly_across_a_break() {
     scenario = "aggregator 60 over 15, two windows";
     check_hourly_completions(kTwoWindows, two_window_minutes());
     // The buckets the break shapes, by volume: 02:00 is clipped at 02:30,
-    // 03:30 restarts the grid and the 05:30 bar ends at 06:00.
+    // 03:00 opens at the 03:30 reopen.
+    // expectation corrected: 4, 4, 2, 4, 4, 2 -> 4, 4, 2, 2, 4, 4, because the class
+    // counts both windows from the first one's opening, as a run does (native-engine.md:
+    // "Windows joined by a comma lie on one grid"). 1.16.0 gave the same six.
     const std::vector<Completion> got = aggregate("60", kTwoWindows, tape_of(two_window_minutes()));
     std::vector<double> volumes;
     for (const Completion& c : got) volumes.push_back(c.bucket.volume);
-    CHECK((volumes == std::vector<double>{4, 4, 2, 4, 4, 2}));
+    CHECK((volumes == std::vector<double>{4, 4, 2, 2, 4, 4}));
 }
 
 // ---- 2. the session day, "D" over "15" --------------------------------------
@@ -373,7 +377,10 @@ std::size_t last_input_of(const Group& group) { return group.first + group.count
 
 void test_subscription_across_a_break() {
     const std::vector<Bar> inputs = tape_of(two_window_minutes());
-    const std::vector<Group> want = hand_groups(inputs, 0, kHour, kTwoWindows);
+    // expectation corrected: 4, 4, 2, 4, 4, 2 -> 4, 4, 2, 2, 4, 4, because a
+    // run counts both windows from the first one's opening (native-engine.md:
+    // "The first declared window start is the civil-cycle origin").
+    const std::vector<Group> want = hand_groups(inputs, 0, kHour, kOneWindow);
     for (const char* script_tf : {"15", "60"}) {
         scenario = std::string(script_tf) == "15" ? "subscription 60, script 15, batch"
                                                   : "subscription 60, script 60, batch";
@@ -487,19 +494,23 @@ void test_acid_tape() {
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
 
     // Hourly buckets on the 09:00 origin: per whole day 09:00 (4), 10:00 (4),
-    // 11:00 (2), 12:30 (4), 13:30 (4), 14:30 (2); Wednesday's three morning buckets.
-    const std::vector<Group> hours = hand_groups(tape.inputs, kAcidOrigin, kHour, kAcidSession);
+    // 11:00 (2, clipped by the lunch break), 12:00 (2, opened by the 12:30
+    // reopen), 13:00 (4), 14:00 (4); Wednesday's three morning buckets.
+    // expectation corrected: 12:30 (4), 13:30 (4), 14:30 (2) -> 12:00 (2),
+    // 13:00 (4), 14:00 (4), because one count runs over the whole day.
+    constexpr char one_count[] = "0900-1500";
+    const std::vector<Group> hours = hand_groups(tape.inputs, kAcidOrigin, kHour, one_count);
     CHECK(hours.size() == 15);
     scenario = "acid tape, series 0 (\"60\" of the input)";
     check_series(host.deliveries, 0, hours, tape.inputs, kJstMidnight, last_input_of);
     // Ten-minute buckets of two feed bars each, riding on the input whose
     // period holds the second (three feed bars per input).
-    const std::vector<Group> tens = hand_groups(tape.feed, kAcidOrigin, 10 * kMinute, kAcidSession);
+    const std::vector<Group> tens = hand_groups(tape.feed, kAcidOrigin, 10 * kMinute, one_count);
     CHECK(tens.size() == 75);
     scenario = "acid tape, series 1 (\"10\" of the feed)";
     check_series(host.deliveries, 1, tens, tape.inputs, kJstMidnight,
                  [](const Group& group) { return last_input_of(group) / 3; });
-    const std::vector<Group> feed_hours = hand_groups(tape.feed, kAcidOrigin, kHour, kAcidSession);
+    const std::vector<Group> feed_hours = hand_groups(tape.feed, kAcidOrigin, kHour, one_count);
     scenario = "acid tape, series 2 (\"60\" of the feed)";
     check_series(host.deliveries, 2, feed_hours, tape.inputs, kJstMidnight,
                  [](const Group& group) { return last_input_of(group) / 3; });
@@ -585,10 +596,12 @@ void test_stream_across_a_closed_session() {
         // Tue 09:45 never arrived: 10:00 is refused, and nothing ran for it.
         CHECK(!gapped.stream_push_bar(rth_bar(et(1, 10, 0))));
         // expectation corrected: the first clause alone -> the whole text, because a
-        // refusal names the first missing bar and the lists that take a closed day.
+        // refusal names the first missing bar, the call that says the market was
+        // closed, and the lists that take a closed day (docs/pages/streaming.md).
         CHECK(gapped.last_error() == "native stream has an in-session gap: the first missing bar opens at "
-            "2026-04-07 09:45 (America/New_York). If the market was closed, add a day off to the run's "
-            "session_holidays, or a short day with its hours to its session_corrections.");
+            "2026-04-07 09:45 (America/New_York). If the market was closed, call stream_advance_time with the "
+            "opening time of your next bar, or add a day off to the run's session_holidays, or a short day "
+            "with its hours to its session_corrections.");
         CHECK(gapped.bars == before);
         CHECK(push(gapped, et(1, 9, 45)));
         CHECK(gapped.bars == before + 1);
@@ -607,6 +620,87 @@ void test_stream_across_a_closed_session() {
     CHECK(host.stream_end(false));
 }
 
+// ---- 6. hours that end within the missing bar -------------------------------
+
+// The bars of Monday 2026-04-06 in UTC, and one behind a missing bar. The times are
+// minutes from Monday's midnight.
+struct GapRow {
+    const char* name;
+    const char* hours;
+    const char* own;      // the hours that Monday is listed with, or null
+    int width, first, last, next;
+    const char* missing;
+    const char* advice;   // behind the words that every gap has
+    const char* written;  // the hours, or Monday's own, with the window of the advice
+};
+
+// Where the hours end within the missing bar, the refusal writes them so that the bar
+// before it takes the rest. The same bars then follow without a gap.
+void test_hours_that_end_within_the_missing_bar() {
+    constexpr std::int64_t kMonday = 20549 * kDay;  // days_from_civil(2026, 4, 6)
+    constexpr const char* kMinuteLeft = " The hours 0845-1346 end 1 minute into the missing bar. If trading "
+        "ends at 13:45, write this window as 0845-1345E0845-1346.";
+    const GapRow rows[] = {
+        // The bars of 08:45 to 13:30, then Tuesday's of 08:45.
+        {"one window", "0845-1346", nullptr, 15, 525, 810, 1965, "13:45", kMinuteLeft, "0845-1345E0845-1346"},
+        // The night behind the same day opens at 15:00.
+        {"beside a night", "1500-0500,0845-1346", nullptr, 15, 525, 810, 900, "13:45", kMinuteLeft,
+         "1500-0500,0845-1345E0845-1346"},
+        // The bars of 09:30 to 14:30, then Tuesday's of 09:30.
+        {"half a bar", "0930-1600", nullptr, 60, 570, 870, 2010, "15:30", " The hours 0930-1600 end 30 minutes "
+         "into the missing bar. If trading ends at 15:30, write this window as 0930-1530E0930-1600.",
+         "0930-1530E0930-1600"},
+        // Monday is a short day. Its last bar is the one of 11:45.
+        {"a listed day", "0845-1345", "0845-1201", 15, 525, 705, 1965, "12:00", " The hours 0845-1201 end 1 "
+         "minute into the missing bar. If trading ends at 12:00, write this window as 0845-1200E0845-1201.",
+         "0845-1200E0845-1201"},
+        // The bar of noon alone is missing, and the hours go on behind it.
+        {"a gap at noon", "0845-1346", nullptr, 15, 525, 705, 735, "12:00", "", nullptr},
+    };
+    for (const GapRow& row : rows) {
+        const std::string tf = std::to_string(row.width);
+        std::vector<Bar> bars;
+        for (int minute = row.first; minute <= row.last; minute += row.width) {
+            bars.push_back(rth_bar(kMonday + minute * kMinute));
+        }
+        const std::size_t before = bars.size();
+        bars.push_back(rth_bar(kMonday + row.next * kMinute));
+        // What a stream says with the first `warm` bars as its warmup; nothing when it takes them all.
+        const auto refusal = [&](bool written, NativeSlotLabelPolicy policy, std::size_t warm) -> std::string {
+            const char* hours = written && !row.own ? row.written : row.hours;
+            NativeRunSpec spec = session_spec("f14-early-end", hours, tf.c_str());
+            spec.input_tf = tf;
+            spec.slot_label_policy = policy;
+            if (row.own) spec.session_corrections.emplace_back(20260406, written ? row.written : row.own);
+            CountingHost host;
+            if (host.configure_native(spec).status != NativeSetupStatus::Applied) return "not configured";
+            bool taken = host.stream_begin(bars.data(), static_cast<int>(warm), tf, tf);
+            for (std::size_t i = warm; taken && i < bars.size(); ++i) taken = host.stream_push_bar(bars[i]);
+            return taken ? "" : host.last_error();
+        };
+        const auto check = [&](const char* place, NativeSlotLabelPolicy policy, std::size_t warm,
+                               const std::string& want) {
+            const std::string label = std::string(row.name) + ", " + place + ", " + policy_name(policy);
+            scenario = label.c_str();
+            const std::string got = refusal(false, policy, warm);
+            CHECK(got == want);
+            if (got != want) std::printf("    got '%s'\n", got.c_str());
+            if (row.written) CHECK(refusal(true, policy, warm).empty());
+        };
+        const std::string missing = std::string(": the first missing bar opens at 2026-04-06 ") + row.missing
+            + " (UTC). If the market was closed, ";
+        const std::string lists = std::string("add a day off to the run's session_holidays, or a short day with "
+            "its hours to its session_corrections.") + row.advice;
+        const std::string live = "native stream has an in-session gap" + missing
+            + "call stream_advance_time with the opening time of your next bar, or " + lists;
+        check("live", NativeSlotLabelPolicy::Canonical, before, live);
+        check("live", NativeSlotLabelPolicy::FeedTolerant, before, live);
+        // A warmup is handed over as a whole, so no call can close the market within it.
+        check("warmup", NativeSlotLabelPolicy::Canonical, bars.size(),
+              "bar[" + std::to_string(before) + "].timestamp follows an in-session gap" + missing + lists);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -615,6 +709,7 @@ int main() {
     test_subscription_across_a_break();
     test_acid_tape();
     test_stream_across_a_closed_session();
+    test_hours_that_end_within_the_missing_bar();
     std::printf("native session boundaries: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

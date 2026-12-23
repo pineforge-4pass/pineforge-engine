@@ -5,7 +5,7 @@
  * Targets the lines the existing test_timeframe.cpp / test_calendar_aggregation_wm.cpp
  * never exercise:
  *
- *   - tf_change(): either endpoint at the epoch, the calendar-period
+ *   - tf_change(): a time of zero, which is not known, the calendar-period
  *     branch (D/W/M via crosses_boundary), the intraday seconds-bucket branch,
  *     and the secs<=0 guard.
  *   - crosses_boundary(CalendarPeriod::NONE) -> always false.
@@ -20,6 +20,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <string>
 
 #include <pineforge/timeframe.hpp>
@@ -57,24 +58,49 @@ static constexpr int64_t THU_2024_02_01_00 = 1706745600000LL; // 2024-02-01 00:0
 
 // ─── tf_change ───────────────────────────────────────────────────────────────
 
-static void test_tf_change_at_epoch() {
-    // expectation corrected: false -> true, because both timestamps are real bar opens.
-    CHECK(tf_change(0, MON_2024_01_15_00, "D"));
-    CHECK(tf_change(0, TUE_2024_01_16_00, "60"));
-    CHECK(tf_change(MON_2024_01_15_00, 0, "D"));
-    CHECK(tf_change(-60000, 0, "D"));
-    CHECK(tf_change(0, 60000, "1"));
-    CHECK(!tf_change(0, 60000, "D"));
+static void test_tf_change_unknown_time() {
+    std::printf("test_tf_change_unknown_time\n");
+    // expectation corrected: true -> false, because zero in either time means
+    // that the time is not known, as the header of 1.16.0 said.
+    CHECK(!tf_change(0, MON_2024_01_15_00, "D"));
+    CHECK(!tf_change(0, TUE_2024_01_16_00, "60"));
+    CHECK(!tf_change(MON_2024_01_15_00, 0, "D"));
+    CHECK(!tf_change(-60000, 0, "D"));
+    CHECK(!tf_change(0, 60000, "1"));
+    CHECK(!tf_change(0, MON_2024_01_15_00, "D", "UTC", "0930-1600"));
+    CHECK(tf_change(-60000, 60000, "D"));
+}
+
+// A plain zero is a time that is not known, on either side of the epoch: the
+// bar is complete, or not, as with the argument left out.
+static void test_feed_unknown_time() {
+    std::printf("test_feed_unknown_time\n");
+    // Friday's last hour ends a week of nights and days.
+    TimeframeAggregator week("W", "60", "UTC", "1500-0500,0845-1345:23456");
+    week.feed(make_bar(10, 12, 9, 11, 1, MON_2024_01_15_00 + 525 * 60000LL));
+    auto left_out = week;
+    const Bar friday = make_bar(11, 13, 10, 12, 1, FRI_2024_01_19_00 + 765 * 60000LL);
+    CHECK(left_out.feed(friday, std::nullopt, std::nullopt, "60", "W").is_complete);
+    CHECK(week.feed(friday, 0, 0, "60", "W").is_complete);
+
+    const Bar last = make_bar(1, 1, 1, 1, 1, -120000);
+    TimeframeAggregator hourly("60", "1");
+    auto without_next = hourly;
+    CHECK(!hourly.feed(last, 60000, 0).is_complete);
+    CHECK(!without_next.feed(last, 0, 60000).is_complete);
 }
 
 static void test_epoch_completion_hints() {
+    // expectation corrected: 0 -> the instant 0 in an optional, because a plain
+    // zero means that the time is not known, as the header of 1.16.0 said.
+    const std::optional<int64_t> epoch = 0;
     const Bar last = make_bar(1, 1, 1, 1, 1, -120000);
     TimeframeAggregator hourly("60", "1");
     auto without_close = hourly;
     CHECK(!without_close.feed(last, 60000).is_complete);
-    CHECK(hourly.feed(last, 60000, 0).is_complete);
+    CHECK(hourly.feed(last, 60000, epoch).is_complete);
     TimeframeAggregator midnight("60", "1");
-    CHECK(midnight.feed(last, 0, 60000).is_complete);
+    CHECK(midnight.feed(last, epoch, 60000).is_complete);
 
     // A successor in the next session ends a short day at the observed horizon.
     TimeframeAggregator listed("60", "15", "UTC", "0000-2300");
@@ -84,7 +110,8 @@ static void test_epoch_completion_hints() {
     listed.observe_fixed(clock, early);
     auto unknown = clock;
     CHECK(!listed.next_fixed_completion(unknown, -6300000));
-    CHECK(listed.next_fixed_completion(clock, -6300000, early.timestamp, 0));
+    CHECK(!listed.next_fixed_completion(unknown, -6300000, early.timestamp, 0));
+    CHECK(listed.next_fixed_completion(clock, -6300000, early.timestamp, epoch));
 }
 
 static void test_tf_change_calendar_daily() {
@@ -132,12 +159,12 @@ static void test_tf_change_intraday_bucket() {
 
 static void test_tf_change_secs_guard() {
     std::printf("test_tf_change_secs_guard\n");
-    // Bare "S" has no canonical meaning and parses to 0 clock seconds,
-    // so tf_change hits the `secs <= 0` guard and returns false even across an
-    // otherwise large timestamp jump.
-    CHECK(internal::tf_to_clock_seconds("S") == 0);
-    CHECK(tf_change(MON_2024_01_15_00, THU_2024_02_01_00, "S") == false);
-    // Empty string -> 0 seconds -> same guard.
+    // expectation corrected: 0 -> 1 and false -> true, because a letter without a number
+    // means one of its unit (Pine's manual, "Timeframe string specifications": "S" is "1S").
+    CHECK(internal::tf_to_clock_seconds("S") == 1);
+    CHECK(tf_change(MON_2024_01_15_00, THU_2024_02_01_00, "S") == true);
+    // Empty string -> 0 seconds, so tf_change hits the `secs <= 0` guard and returns
+    // false even across an otherwise large timestamp jump.
     CHECK(tf_change(MON_2024_01_15_00, THU_2024_02_01_00, "") == false);
 }
 
@@ -197,12 +224,35 @@ static void test_passthrough_fallback_target_finer_than_input() {
     CHECK(agg.current().open == 90.0);
 }
 
+// A program that gathers by hand from a feed that trades outside the hours too gets its bars as in
+// version 1.16.0 (timeframe.hpp there: the end of a bar is "capped at the session-day close", and
+// "a later sub-bar of the same bucket merges without completing it again").
+static void test_by_hand_outside_the_hours() {
+    const auto at = [](int64_t minute) { return MON_2024_01_15_00 + minute * 60000LL; };
+    const auto quarter = [&](int64_t minute, double close) {
+        return make_bar(close, close, close, close, 1, at(minute));
+    };
+    // The bar from 15:30 comes with its second quarter, also where one at 16:00 is known.
+    TimeframeAggregator hour("60", "15", "UTC", "0930-1600");
+    CHECK(!hour.feed(quarter(930, 1), at(945)).is_complete);
+    const auto last = hour.feed(quarter(945, 2), at(960));
+    CHECK(last.is_complete && last.sub_bar_count == 2 && last.bar.close == 2);
+    CHECK(!hour.feed(quarter(960, 3), TUE_2024_01_16_00).is_complete);
+    // What trades before the opening counts to the day before, and all of it makes that day's bar.
+    TimeframeAggregator day("D", "15", "UTC", "0930-1600");
+    for (int64_t minute = 480; minute < 555; minute += 15)
+        CHECK(!day.feed(quarter(minute, 1)).is_complete);
+    const auto early = day.feed(quarter(555, 1));
+    CHECK(early.is_complete && early.sub_bar_count == 6);
+}
+
 // ─── main ─────────────────────────────────────────────────────────────────────
 
 int main() {
     std::printf("=== TimeframeAggregator Extra Coverage Tests ===\n\n");
 
-    test_tf_change_at_epoch();
+    test_tf_change_unknown_time();
+    test_feed_unknown_time();
     test_epoch_completion_hints();
     test_tf_change_calendar_daily();
     test_tf_change_calendar_weekly();
@@ -211,6 +261,7 @@ int main() {
     test_tf_change_secs_guard();
     test_crosses_boundary_none();
     test_passthrough_fallback_target_finer_than_input();
+    test_by_hand_outside_the_hours();
 
     std::printf("\n=== Results: %d passed, %d failed ===\n",
                 tests_passed, tests_failed);

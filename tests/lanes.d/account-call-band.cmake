@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_account_call_band)
+pineforge_add_unit_test(test_account_call_band)

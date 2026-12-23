@@ -20,17 +20,17 @@ inline namespace native_calendar_v2 {
 // ---------------------------------------------------------------------------
 //
 // Grammar: optional count (>= 1, no leading zeros) then a unit suffix.
-//   nS  seconds     "15S"
+// A suffix without a count means one of its unit.
+//   S / nS          "S", "1S", "15S"
 //   n   minutes     "1", "5", "60", "240"
 //   D / nD          "D", "1D", "2D"
 //   W / nW          "W", "1W", "2W"
 //   M / nM          "M", "1M", "3M"
-// Literal is identity: "1D" is not rewritten to "D".
+// The text is kept: "1D" is not rewritten to "D". Both name one timeframe.
 //
 // Rejected before any conversion: empty, whitespace, leading zeros ("01",
-// "01D"), bare "S", unknown suffix including "1H"/"4H" (legacy stoi("1H")==1
-// minute is not copied), overflowed digit strings, count whose unit duration
-// is not representable as int64 milliseconds.
+// "01D"), unknown suffix including "1H"/"4H", overflowed digit strings,
+// count whose unit duration is not representable as int64 milliseconds.
 
 enum class TimeframeUnit { Second, Minute, Day, Week, Month };
 
@@ -98,15 +98,15 @@ std::optional<Timeframe> parse_timeframe(std::string_view text);
 // the host's choice; this component does not drop 2D/2W/M/3M and does not
 // collapse count the way calendar_period_for(last letter) does.
 enum class TimeframePairing {
-    Passthrough,            // byte-identical literals
+    Passthrough,            // the same timeframe, however it is written ("1D" and "D")
     SameUnitMultiple,       // same unit, script.count % input.count == 0, script >= input
     FixedDivisible,         // both fixed, script ms % input ms == 0 (e.g. 15S -> 1)
     FixedToCalendar,        // second/minute -> D/W/M
     CalendarToCalendar,     // D/nD -> W/M, W/nW -> M
     ScriptFiner,            // script strictly finer than input
     IndivisibleFixed,       // fixed remainder != 0 (5 -> 7) or same-unit non-multiple
-    StreamMonthlyInputRefused,
-    Invalid,                // one or both timeframes are not valid parsed values
+    Invalid = 8,            // one or both timeframes are not valid parsed values
+                            // (7 was the refusal of monthly input in a stream)
 };
 
 struct TimeframeCompatibility {
@@ -119,12 +119,12 @@ TimeframeCompatibility compatibility(const Timeframe& input, const Timeframe& sc
 // Whether the pairing's script bars are buckets the kernel gathers from the
 // input (a same-unit or fixed multiple, a fixed or calendar input under a
 // calendar script bar -- a multiple of one included), rather than the input
-// bars themselves (byte-identical literals, Passthrough). False for a finer or
+// bars themselves (the same timeframe, Passthrough). False for a finer or
 // indivisible script and an invalid pair, which a run cannot hold.
 bool pairing_aggregates(const TimeframeCompatibility& pairing) noexcept;
 
-// Stream input M/nM is the existing refusal (engine_stream requires a fixed
-// positive duration). Batch monthly remains accepted via compatibility().
+// A stream takes every pairing that a batch run takes, monthly input included.
+// The answer is compatibility()'s own.
 TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timeframe& script);
 
 // ---------------------------------------------------------------------------
@@ -134,10 +134,15 @@ TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timefr
 // Currently valid session syntax, parsed once into an immutable value:
 //   empty or "24x7"                         all-day every day, origin 00:00
 //   HHMM-HHMM                               one window; 2400 is a legal end
-//   U joins windows on a grid; S and comma start a new grid.
-//   A gives a grid anchor, E an extended range. F counts days back from
-//   the trading date. A vertical bar separates alternative weekday masks.
-//   Dated parts start at the named date.
+//   A comma and U join a window to the grid before it; S starts a new grid.
+//   The comma starts one, too, between a night and a day part where more of the
+//   night lies before midnight than behind it and the break after it is no
+//   longer than the day part (1500-0500,0845-1345). The calendar's own text
+//   shows a comma that joins as U, or as ",U" where the days of the comma stay
+//   (below). Read as written (as_written), every comma starts a new grid.
+//   A gives a grid anchor, E an extended range. F counts days back from the
+//   trading date. A vertical bar separates alternative weekday masks. Dated
+//   parts start at the named date.
 //   start == end                            24h wrap from that clock (1700-1700)
 //   end < start                             overnight wrap (1800-1700, 2200-0200)
 //   :1234567                                day mask, 1=Sun .. 7=Sat, after the windows
@@ -180,9 +185,9 @@ TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timefr
 // no membership or synthesis; D/W/M bounds still contain the query
 // (open <= query < next_period_open). A DST gap that maps both ends of one
 // instance to the same epoch omits that instance only.
-// For masked multi-window cycles extending past midnight, a masked nominal date
-// rolls to the next allowed trading date; D/W/M intervals include all its cycles.
-//
+// For masked multi-window cycles extending past midnight, a masked nominal date rolls to the next allowed
+// trading date; D/W/M intervals include all its cycles. Weeks and months count such a day by the nominal
+// date of its last traded cycle, before that roll: a Friday with its night behind it stays in its own week.
 // The trading-day origin is the first window's start, independent of its grid.
 //
 // Fold tie-break (civil -> epoch): a repeated local civil time maps to the
@@ -196,6 +201,12 @@ class SessionCalendar;
 std::optional<SessionCalendar> parse_session(std::string_view session,
                                              std::string_view timezone);
 
+// For hours whose writer means a new grid by every comma.
+struct AsWritten {};
+inline constexpr AsWritten as_written{};
+std::optional<SessionCalendar> parse_session(std::string_view session,
+                                             std::string_view timezone, AsWritten);
+
 // Single calendar-owned timezone acceptance boundary. Empty is accepted and
 // means UTC for this component (native full-spec nonempty scheduling TZ is
 // separate). Also used by public resolve_civil. Not for hot interval loops.
@@ -204,8 +215,8 @@ std::optional<SessionCalendar> parse_session(std::string_view session,
 //   IANA/TZif names and aliases installed under libc's effective zoneinfo
 //     root (not a search of trees libc will not read):
 //     charset [A-Za-z0-9/_+-], no absolute path, no `.` / `..` components;
-//     realpath stays in that root and the file magic is TZif. Leading `:`
-//     is a tzfile reference only.
+//     realpath stays in that root and the file is a whole TZif file.
+//     Leading `:` is a tzfile reference only.
 //     macOS: /var/db/timezone/zoneinfo (TZDIR ignored; tzset(3) does not
 //     use it). glibc: nonempty TZDIR is exclusive (relative allowed;
 //     missing/non-directory fails closed). Unset/empty TZDIR uses
@@ -220,7 +231,7 @@ std::optional<SessionCalendar> parse_session(std::string_view session,
 //     POSIX rule time (M3.2.0/2), not an IANA name.
 // Rejected before libc setenv/mktime: unknown names, UTC+24:00 / UTC+01:99,
 // overflowed digit strings, whitespace/control/NUL, absolute paths, `..`
-// traversal, and non-TZif zoneinfo files (zone.tab, iso3166.tab, +VERSION).
+// traversal, other zoneinfo files (zone.tab, +VERSION), TZif files cut short.
 bool timezone_accepted(std::string_view timezone);
 
 // Observational identity for the native runner (setup/identity time only).
@@ -261,9 +272,6 @@ std::optional<TimezoneIdentityDescriptor>
 timezone_identity_descriptor(std::string_view timezone);
 
 inline constexpr std::string_view window_separators = ",US";
-inline constexpr bool is_window_separator(char c) noexcept {
-    return window_separators.find(c) != std::string_view::npos;
-}
 
 class alignas(int) SessionWindow {
 public:
@@ -284,11 +292,10 @@ public:
     char separator_before() const noexcept { return separator_before_; }
     bool joins_previous() const noexcept { return separator_before_ == 'U'; }
     int anchor_minutes() const noexcept { return anchor_minutes_; }
-    int extended_start_minutes() const noexcept { return extended_start_; }
     int extended_end_minutes() const noexcept { return extended_end_; }
 
 private:
-    friend std::optional<SessionCalendar> parse_session(std::string_view, std::string_view);
+    friend std::optional<SessionCalendar> parse_session(std::string_view, std::string_view, AsWritten);
     SessionWindow(int start, int end, int anchor, int extended_start, int extended_end,
                   char separator, int start_day_offset, int end_day_offset)
         : start_minutes_(start), end_minutes_(end), anchor_minutes_(anchor),
@@ -323,6 +330,7 @@ public:
         day_mask_ = other.day_mask_;
         origin_minutes_ = other.origin_minutes_;
         all_day_ = other.all_day_;
+        restarts_periods_each_year_ = other.restarts_periods_each_year_;
         valid_ = other.valid_;
         other.valid_ = false;
         other.day_mask_ = 0;
@@ -400,11 +408,20 @@ public:
                 part.schedule = std::make_shared<const SessionCalendar>(part.schedule->without_day_mask());
         return result;
     }
+    // Periods of several weeks or months begin anew in each year: weeks with its
+    // first Monday, where the days before it belong to the last period of the year
+    // before, and months with its January.
+    bool restarts_periods_each_year() const noexcept { return restarts_periods_each_year_; }
+    SessionCalendar restarting_periods_each_year() const {
+        auto result = *this;
+        result.restarts_periods_each_year_ = true;
+        return result;
+    }
     int origin_minutes() const noexcept { return origin_minutes_; }
     bool all_day() const noexcept { return all_day_; }
 
 private:
-    friend std::optional<SessionCalendar> parse_session(std::string_view, std::string_view);
+    friend std::optional<SessionCalendar> parse_session(std::string_view, std::string_view, AsWritten);
     friend struct ListedDates;  // finds the trading dates the entries list
     SessionCalendar(std::string timezone,
                     std::string literal,
@@ -430,6 +447,7 @@ private:
     };
     std::vector<Part> parts_;
     std::uint8_t day_mask_ = 0;
+    bool restarts_periods_each_year_ = false;
     int origin_minutes_ = 0;
     bool all_day_ = false;
     bool valid_ = false;
@@ -508,11 +526,13 @@ std::optional<CivilResolution> resolve_civil(std::string_view timezone,
 //
 // Session-week origin: Monday 1969-12-29, the Monday of the week containing
 // 1970-01-01. Week index 0 is that week. nW key = floor(week_index / n) * n.
+// A calendar that restarts its periods each year keys nW by its first week and nM
+// by its first month.
 // An overnight session whose trading date is Monday opens at the previous
 // civil day's first-window start (Sunday 18:00 for 1800-1700) — derived from
 // the windows, not from a forex special case.
 //
-// Session-month ordinal: year * 12 + (month - 1) of the trading date.
+// Session-month ordinal: year * 12 + (month - 1) of the trading date, or of the date a rolled day counts by.
 // 3M groups Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec (January remainder 0).
 // Dates before year 0 continue with floor division toward -inf.
 //
@@ -586,12 +606,13 @@ std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar, 
 // fields. Fixed buckets add elapsed UTC seconds/minutes from the session-day
 // origin and clip to the union of windows. Calendar periods use civil
 // session-day / week / month boundaries and every session window.
-// The A mark, and "1800-1700" alone or before a day mask, lead that origin.
-// On "0930-1200A0900U1300-1600" the grid starts at 09:00, but the first bucket is
-// clipped to the 09:30 stamp. A comma starts a new grid at its window's open.
-// On "1800-1700" the grid and stamp both start at 17:00. The closed hour is then
-// part of the upcoming stamp day, while eligible trading still starts at 18:00.
-// Fixed buckets with a lead end no later than the next stamp.
+// The A mark leads that origin. On "0930-1200A0900U1300-1600" the grid starts at
+// 09:00, but the first bucket is clipped to the 09:30 stamp. A new grid starts at
+// its window's open. On "1800-1700" the day and its grid start at 18:00,
+// and the closed hour before belongs to the day behind; "1800-1700A1700" counts
+// from 17:00. On "1700-1700" both start at 17:00, also where nothing trades before
+// 18:00. The grid starts again with every session day, so fixed buckets end
+// no later than the next one's origin, and with a lead no later than its stamp.
 //
 // A timestamp in a declared closed gap still belongs to the period whose
 // [open, next period open) covers it; last_traded_close may then precede it.

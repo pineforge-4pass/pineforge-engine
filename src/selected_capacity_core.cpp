@@ -24,7 +24,7 @@ void reserve(std::uint64_t& used, const Bound& bound, std::uint64_t requested,
 
     if (requested > std::numeric_limits<std::uint64_t>::max() - used) {
         throw coded<std::runtime_error>(
-            RunFailureCode::engine_invariant, {}, "Pine native run counter exhausted");
+            RunFailureCode::engine_invariant, {}, "run counter exhausted");
     }
 
     used += requested;

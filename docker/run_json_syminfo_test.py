@@ -1,8 +1,10 @@
 import base64
 import contextlib
 import ctypes
+import hashlib
 import io
 import json
+import struct
 import sys
 import types
 from pathlib import Path
@@ -174,11 +176,8 @@ def count(lib, name):
 
 
 @pytest.mark.parametrize("wrapped", [False, True], ids=["flat", "wrapped"])
-def test_catalog_strings_preserve_legacy_report_bytes(harness, monkeypatch, wrapped):
-    # The catalog may describe a different currency/type than the compiled
-    # strategy. Make every accidental string setter observable in the report.
-    monkeypatch.setattr(run_json.time, "time", lambda: 1.0)
-
+def test_every_text_of_the_record_reaches_the_strategy(harness, wrapped):
+    # Each text that is handed over adds 1 to the reported profit of 10.
     def run(fields):
         lib = fake_lib(SETTERS + ("strategy_set_syminfo_type", "strategy_set_syminfo_string"))
         def backtest(state, *args):
@@ -189,21 +188,19 @@ def test_catalog_strings_preserve_legacy_report_bytes(harness, monkeypatch, wrap
         lib.run_backtest_full = backtest
         status, out = harness(lib, syminfo={"syminfo": fields} if wrapped else fields)
         assert status == 0, out
-        return out.encode()
+        report = json.loads(out)
+        return report["summary"]["net_pnl"], report["applied_runtime"]["syminfo"]
 
-    legacy = dict(FOUR, qty_step=0.25)
-    baseline = run(legacy)
-    assert json.loads(baseline)["summary"]["net_pnl"] == 10.0
-    # expectation corrected: the chart's tickerid is now set through the string
-    # setter and kept in applied_runtime (2.0.0), so its one call and entry are
-    # the only change; every other catalog string still leaves the bytes alone.
-    with_id = run(dict(legacy, tickerid="X:ABC"))
-    assert json.loads(with_id)["summary"]["net_pnl"] == 11.0
-    assert json.loads(with_id)["applied_runtime"]["syminfo"] == {"qty_step": 0.25,
-                                                                 "tickerid": "X:ABC"}
-    full_record = dict(legacy, type="forex", ticker="ABC", tickerid="X:ABC",
-                       currency="EUR", basecurrency="USD", description="A/B", volumetype="base")
-    assert run(full_record) == with_id
+    numbers = dict(FOUR, qty_step=0.25)
+    assert run(numbers) == (10.0, {"qty_step": 0.25})
+    # expectation corrected: 11 -> 12 and one text -> two, because an id names the ticker too.
+    texts = {"tickerid": "X:ABC"}
+    assert run({**numbers, **texts}) == (12.0, {"qty_step": 0.25, **texts, "ticker": "ABC"})
+    # expectation corrected: 11 -> 17 and one text -> seven, because a script
+    # reads every text of its market, not the id alone.
+    texts.update(type="forex", ticker="ABC", currency="EUR", basecurrency="USD",
+                 description="A/B", volumetype="base")
+    assert run({**numbers, **texts}) == (17.0, {"qty_step": 0.25, **texts})
 
 
 def test_unencodable_runner_text_does_not_prevent_other_overrides(tmp_path):
@@ -212,9 +209,42 @@ def test_unencodable_runner_text_does_not_prevent_other_overrides(tmp_path):
                "_pineforge_runner_syminfo": {
         "type": "\ud800", "strings": {"ticker": "\ud800", "currency": "EUR"}}}
     run_json.apply_syminfo(lib, ST, write(tmp_path, request))
-    # expectation corrected: the catalog's tickerid is now set first (2.0.0).
+    # expectation corrected: two calls -> five, because the record's own type and
+    # currency are handed over too, and the ticker that its id names. The runner's
+    # currency comes last and counts.
     assert lib.calls == [("strategy_set_syminfo_string", ST, b"tickerid", b"X:CATALOG"),
+                         ("strategy_set_syminfo_string", ST, b"type", b"stock"),
+                         ("strategy_set_syminfo_string", ST, b"currency", b"JPY"),
+                         ("strategy_set_syminfo_string", ST, b"ticker", b"CATALOG"),
                          ("strategy_set_syminfo_string", ST, b"currency", b"EUR")]
+
+
+@pytest.mark.parametrize("record,ticker", [
+    # The engine reads an id the same way: tests/test_pine_ticker_id.cpp.
+    ({"tickerid": "XEX:ABC"}, "ABC"),
+    ({"tickerid": "ABC"}, "ABC"),
+    ({"tickerid": "A:B:C"}, "B:C"),
+    ({"tickerid": "XEX:"}, None),
+    ({"tickerid": '={"session":"extended","symbol":"XEX:ABC"}'}, "ABC"),
+    ({"tickerid": '={"type":"symbol","symbol":{"symbol" : "XEX:ABC"}}'}, "ABC"),
+    ({"tickerid": r'={"symbol":"X\"E\\X:\/A\u0042C"}'}, "/ABC"),
+    ({"tickerid": r'={"symbol":"\ud83d"}'}, r'"\ud83d"}'),  # no text, so the whole id counts
+    ({"pro_name": "XEX:ABC"}, None),
+    # A ticker of the record or of the runner counts.
+    ({"tickerid": "XEX:ABC", "ticker": "DEF"}, "DEF"),
+    ({"tickerid": "XEX:ABC", "_pineforge_runner_syminfo": {"strings": {"ticker": "DEF"}}}, "DEF"),
+    # These three name none.
+    ({"tickerid": "XEX:ABC", "ticker": ""}, "ABC"),
+    ({"tickerid": "XEX:ABC", "ticker": None}, "ABC"),
+    ({"tickerid": "XEX:1234", "ticker": 1234}, "1234"),
+])
+def test_a_record_without_a_ticker_names_it_in_its_tickerid(tmp_path, record, ticker):
+    lib = FakeLib(("strategy_set_syminfo_metadata", "strategy_set_syminfo_string"))
+    applied = run_json.apply_syminfo(lib, ST, write(tmp_path, record))
+    named = [value.decode() for setter, _, key, value in lib.calls
+             if setter == "strategy_set_syminfo_string" and key == b"ticker"]
+    assert named[-1:] == ([ticker] if ticker else [])
+    assert applied.get("ticker") == ticker
 
 
 @pytest.mark.parametrize("doc", [dict(FOUR), dict(FOUR, mincontract=None)],
@@ -410,3 +440,101 @@ def test_main_refuses_a_malformed_tick_table_with_one_structured_line(harness):
     assert json.loads(out) == {"engine": "pineforge", "error": BAD_TABLE + BAD_COUNT + "2",
                                "code": "symbol_metadata_rejected", "args": TABLE_REFUSAL}
     assert count(lib, "run_backtest_full") == 0
+
+
+# syminfo.currency_rates lists the rates between two currencies, one entry for each pair. An
+# entry goes to strategy_set_currency_rate_series after the other setters; the record names its
+# numbers by their hash.
+
+RATES_SETTER = "strategy_set_currency_rate_series"
+RATES_SETTERS = SETTERS + (RATES_SETTER,)
+EUR_JPY = {"from": "EUR", "to": "JPY", "times": [1000, 2000], "rates": [160, 161.5]}
+USD_JPY = {"from": "USD", "to": "JPY", "times": [1500], "rates": [150.25]}
+
+
+def rates_record(pair):
+    numbers = b"".join(map(struct.Struct("<qd").pack, pair["times"], pair["rates"]))
+    digest = hashlib.sha256(b"pineforge:account-currency-fx:i64-f64-le:v1\0" + numbers)
+    return {"from": pair["from"], "to": pair["to"], "points": len(pair["times"]),
+            "effective_values_sha256": digest.hexdigest()}
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["flat", "wrapped"])
+def test_currency_rates_reach_the_engine_pair_by_pair(tmp_path, wrapped):
+    lib, doc = FakeLib(RATES_SETTERS), dict(FOUR, currency_rates=[EUR_JPY, USD_JPY])
+    got = run_json.apply_syminfo(lib, ST, write(tmp_path, {"syminfo": doc} if wrapped else doc))
+    assert lib.calls[:4] == FOUR_CALLS
+    assert [call[:4] + (list(call[4]), list(call[5]), call[6]) for call in lib.calls[4:]] == [
+        (RATES_SETTER, ST, b"EUR", b"JPY", [1000, 2000], [160.0, 161.5], 2),
+        (RATES_SETTER, ST, b"USD", b"JPY", [1500], [150.25], 1)]
+    assert got == {"currency_rates": [rates_record(EUR_JPY), rates_record(USD_JPY)]}
+
+
+@pytest.mark.parametrize("setters", [RATES_SETTERS, SETTERS], ids=["setter", "no-setter"])
+@pytest.mark.parametrize("doc", [dict(FOUR), dict(FOUR, currency_rates=None), dict(FOUR, currency_rates=[])],
+                         ids=["absent", "null", "empty"])
+def test_without_a_pair_nothing_is_installed(tmp_path, doc, setters):
+    lib = FakeLib(setters)
+    assert run_json.apply_syminfo(lib, ST, write(tmp_path, doc)) == {}
+    assert lib.calls == FOUR_CALLS
+
+
+@pytest.mark.parametrize("raw", [
+    json.dumps(EUR_JPY),
+    "[1]",
+    '[{"from": "EUR", "to": "JPY", "times": [1000]}]',
+    '[{"from": 1, "to": "JPY", "times": [1000], "rates": [160]}]',
+    '[{"from": "EUR", "to": "JPY", "times": 1000, "rates": [160]}]',
+    '[{"from": "EUR", "to": "JPY", "times": [1000, 2000], "rates": [160]}]',
+    '[{"from": "EUR", "to": "JPY", "times": [1000.0], "rates": [160]}]',
+    '[{"from": "EUR", "to": "JPY", "times": [9223372036854775808], "rates": [160]}]',
+    '[{"from": "EUR", "to": "JPY", "times": [1000], "rates": ["160"]}]',
+    '[{"from": "EUR", "to": "JPY", "times": [1000], "rates": [true]}]',
+    '[{"from": "EUR", "to": "JPY", "times": [1000], "rates": [' + HUGE_INT + "]}]",
+], ids=["one-pair", "number", "no-rates", "code-number", "one-time", "more-times", "fraction-time",
+        "huge-time", "text-rate", "true-rate", "huge-rate"])
+def test_currency_rates_of_another_form_are_refused_before_any_setter(tmp_path, raw):
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps(FOUR)[:-1] + ', "currency_rates": ' + raw + "}")
+    lib = FakeLib(RATES_SETTERS)
+    with pytest.raises(run_json.SyminfoError) as e:
+        run_json.apply_syminfo(lib, ST, bad)
+    assert str(e.value) == (
+        'syminfo.currency_rates must be a list of pairs, each {"from": "EUR", "to": "JPY", '
+        '"times": [unix ms, ...], "rates": [number, ...]} with one rate for each time')
+    assert (e.value.code, e.value.code_args) == ("syminfo_unreadable", {"reason": "value_type"})
+    assert lib.calls == []
+
+
+def test_currency_rates_without_their_setter_are_refused(tmp_path):
+    lib = FakeLib(SETTERS)
+    with pytest.raises(run_json.SyminfoError, match=RATES_SETTER):
+        run_json.apply_syminfo(lib, ST, write(tmp_path, dict(FOUR, currency_rates=[EUR_JPY])))
+    assert lib.calls == []
+
+
+def test_a_pair_the_engine_refuses_fails_the_run(tmp_path):
+    lib = FakeLib(RATES_SETTERS, {RATES_SETTER: -1})
+    with pytest.raises(run_json.SyminfoError) as e:
+        run_json.apply_syminfo(lib, ST, write(tmp_path, dict(FOUR, currency_rates=[EUR_JPY])))
+    assert str(e.value) == ("the engine refused syminfo.currency_rates from EUR to JPY: a pair has two "
+                            "different currency codes, rising times and positive rates")
+    assert (e.value.code, e.value.code_args) == ("syminfo_unreadable", {"reason": "value_type"})
+
+
+def test_load_strategy_declares_the_currency_rates_setter_signature(monkeypatch):
+    monkeypatch.setattr(ctypes, "CDLL", lambda path: fake_lib(RATES_SETTERS))
+    setter = getattr(run_json.load_strategy(Path("fake.so")), RATES_SETTER)
+    assert setter.argtypes == [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p,
+                               ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_double),
+                               ctypes.c_int64]
+    assert setter.restype is ctypes.c_int
+
+
+def test_main_records_the_currency_rates_in_the_report_and_the_fingerprint(harness):
+    _, plain = harness(fake_lib())
+    status, out = harness(fake_lib(RATES_SETTERS), syminfo=dict(FOUR, currency_rates=[EUR_JPY]))
+    rep = report_of(out)
+    assert status == 0
+    assert rep["applied_runtime"]["syminfo"] == {"currency_rates": [rates_record(EUR_JPY)]}
+    assert rep["fingerprint"]["digest"] != report_of(plain)["fingerprint"]["digest"]

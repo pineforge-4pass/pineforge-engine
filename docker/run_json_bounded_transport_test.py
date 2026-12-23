@@ -8,11 +8,14 @@ from contextlib import ExitStack
 import ctypes
 import hashlib
 import io
+import itertools
 import json
+import math
 import mmap
 import os
 from pathlib import Path
 import re
+import struct
 import sys
 import tracemalloc
 from unittest import mock
@@ -25,6 +28,7 @@ sys.path.insert(0, str(ROOT / "docker"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import measure_run_json_temporary_sink as sink_driver
+import pf_sink
 import run_json
 import test_run_json_sink as ordinary
 import test_run_json_selected_sink as selected
@@ -160,6 +164,57 @@ def test_array_transport_is_the_frozen_bytes(tmp_path, frozen, count):
         run_json._validate_report_result(document)
         artifact = run_json._prepare_stream_report(document, resources, str(tmp_path))
         assert artifact.read() == expected
+
+
+def test_a_block_of_rows_is_the_text_of_its_rows_one_by_one():
+    """Whatever number a row holds, also at both ends of a block; only units can be refused."""
+    report, trades, curve = population(300)
+    document = build(run_json, report, lambda index: 7 * index)
+    assert struct.calcsize(pf_sink._TRADE) == ctypes.sizeof(run_json.TradeC)
+    assert struct.calcsize(pf_sink._POINT) == ctypes.sizeof(run_json.EquityPointC)
+    numbers = (math.nan, math.inf, -math.inf, 1e308, -5e-324, 1e22, 123456.789)
+    for block, rows, count in (("trades", trades, 9), ("equity_curve", curve, 2)):
+        fields = [name for name, kind in rows._type_._fields_ if kind is ctypes.c_double]
+        assert len(fields) == count
+        for names, number in itertools.product([*([name] for name in fields), fields], numbers):
+            places = [(rows[place], name) for place in (0, 255, 256, len(rows) - 1) for name in names]
+            before = [getattr(row, name) for row, name in places]
+            for row, name in places:
+                setattr(row, name, number)
+            written = "[" + "".join(document[block].texts()) + "]"
+            assert written == json.dumps(
+                list(document[block]), separators=(",", ":"), allow_nan=False), (names, number)
+            if "qty" in names and not math.isfinite(number):
+                with pytest.raises(run_json.RunFailure, match="trades.qty is not finite"):
+                    run_json._validate_report_result(document)
+            else:
+                run_json._validate_report_result(document)
+            for (row, name), value in zip(places, before):
+                setattr(row, name, value)
+
+
+def test_a_row_of_the_run_takes_few_calls():
+    """Checked and written one by one, a row is a dictionary twice and a call of the JSON writer."""
+    def calls(count):
+        report, trades, curve = population(count)
+        document = build(run_json, report, lambda index: index)
+        seen = 0
+
+        def count_one(frame, event, argument):
+            nonlocal seen
+            seen += event in ("call", "c_call")
+
+        sys.setprofile(count_one)
+        try:
+            run_json._validate_report_result(document)
+            run_json._DirectReport(document).publish(len)
+        finally:
+            sys.setprofile(None)
+        return seen
+
+    calls(10)  # a function's first call can do more than its later ones
+    more = calls(2000) - calls(1000)
+    assert more < 20 * 1000, f"{more / 1000} calls for a trade and two points"
 
 
 def test_python_trade_curve_and_serialization_peak_is_flat(tmp_path, scratch_filesystem):

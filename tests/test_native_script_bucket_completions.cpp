@@ -94,7 +94,7 @@ void preview(const std::vector<Bar>& bars, const NativeRunSpec& spec,
              std::vector<unsigned char>& completes, std::vector<unsigned char>& boundary) {
     completes.assign(bars.size(), 1U);
     boundary.assign(bars.size(), 0U);
-    TimeframeAggregator preview(spec.script_tf, spec.input_tf, spec.timezone, spec.session);
+    TimeframeAggregator preview(spec.script_tf, spec.input_tf, spec.timezone, spec.session, nc::as_written);
     for (std::size_t i = 0; i < bars.size(); ++i) {
         const AggregatedBar aggregate = preview.feed(bars[i]);
         completes[i] = aggregate.is_complete ? 1U : 0U;
@@ -188,7 +188,9 @@ void the_kernel_answers_the_preview() {
                 else spans.assign(std::begin(intraday_spans), std::end(intraday_spans));
                 const NativeRunSpec spec = spec_for(zone, session, tf.first, tf.second);
                 Host host;
-                const auto setup = host.configure_native(spec);
+                // The scheduler's host hands its settings to the driver itself:
+                // a comma in the hours starts a new count there.
+                const auto setup = NativeExecutionConsumer::bound(host).configure(host, spec);
                 CHECK(setup.status == NativeSetupStatus::Applied);
                 if (setup.status != NativeSetupStatus::Applied) {
                     std::printf("  configure_native %s %s %s<-%s: %s\n", zone.c_str(),

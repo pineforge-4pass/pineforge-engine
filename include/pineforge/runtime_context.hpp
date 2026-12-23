@@ -66,7 +66,8 @@ struct RuntimeHistoryOptions {
     std::size_t runtimeHistoryResidentBytes = 64u * 1024u * 1024u;
     std::optional<std::uint64_t> runtimeHistoryBudgetBytes = std::nullopt;
     // A seekable disk filesystem. A memory-backed temp directory cannot
-    // satisfy the resident-memory contract. No environment-variable lookup.
+    // satisfy the resident-memory contract. Not used where the environment
+    // keeps the work files of a run in memory (PINEFORGE_WORK_FILES).
     std::string runtimeHistorySpillDirectory = ".";
 };
 
@@ -101,6 +102,9 @@ struct RuntimeContextEvent {
     // Exclusive accepted-input frontier of THIS callback. A nested request
     // must not read beyond it, even while its parent is catching up.
     std::uint64_t frontier = 0;
+    // False: a caller outside the service (RuntimeCallerScope) asks, and all of its
+    // rows have been given. `bar` is empty and `index` is the frontier.
+    bool has_row = true;
 };
 
 class RuntimeContextService;
@@ -150,7 +154,11 @@ public:
     std::uint64_t accepted_frontier() const noexcept;
     std::uint64_t callback_frontier() const noexcept;
     std::uint64_t frontier_before(std::int64_t exclusive_time_ms) const;
+    // A row that is accepted or that the running caller reads ahead, or none.
+    std::optional<Bar> row(std::uint64_t index) const;
     RuntimeContextHandle active_context() const noexcept;
+    // The template_id of the key whose evaluator is being built, or none.
+    std::optional<std::uint64_t> creating_template() const noexcept;
 
     RuntimeContextHandle get_or_create(const RuntimeContextKey&, const Factory&);
     void advance(RuntimeContextHandle, std::uint64_t exclusive_frontier);
@@ -161,6 +169,26 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
     Impl& impl();
+    friend class RuntimeCallerScope;
+};
+
+// A caller outside the service, such as an expression that was registered before
+// the run. While the scope lives, a context asked for outside a replay belongs to
+// `caller`, which is not zero, and is shared with no other caller. Each time it asks,
+// one event without a row follows the rows: the caller's bar can begin or end where
+// no row does. A caller that reads ahead also reads the rows of the bound batch or
+// source that are not accepted yet: its bar is given out before its last row. A live
+// history has none.
+class RuntimeCallerScope {
+public:
+    RuntimeCallerScope(RuntimeContextService&, std::uint64_t caller, bool reads_ahead);
+    ~RuntimeCallerScope();
+    RuntimeCallerScope(const RuntimeCallerScope&) = delete;
+    RuntimeCallerScope& operator=(const RuntimeCallerScope&) = delete;
+private:
+    RuntimeContextService& service_;
+    std::uint64_t previous_caller_ = 0;
+    std::uint64_t previous_ahead_ = 0;
 };
 
 } // namespace pineforge

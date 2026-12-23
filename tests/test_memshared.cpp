@@ -1,15 +1,11 @@
 #include <pineforge/cache_policy.hpp>
 #include <pineforge/detail/id_pair_store.hpp>
-#include <pineforge/detail/disk_resident_id_table.hpp>
-#include <pineforge/source/market_admission.hpp>
 #include "../src/quota_endpoints.hpp"
 #include "../src/report_replay.hpp"
 #include "../src/report_trade_rows.hpp"
 #include "../src/live_report.hpp"
 #include "../src/run_cache_diagnostics.hpp"
-#include "../src/broker_state_hash_internal.hpp"
 #include <pineforge/source/pine_strategy_host.hpp>
-#include <pineforge/order_projection.hpp>
 
 #include <algorithm>
 #include <array>
@@ -21,106 +17,10 @@
 #include <utility>
 
 namespace {
-namespace ad = pineforge::admission;
 using namespace pineforge;
 
 void require(bool condition) {
     if (!condition) throw std::runtime_error("shared store window or output mismatch");
-}
-
-// Compare the complete reflected field stream, including types, embedded
-// zeroes, empty text and the original double representations.
-struct Fields {
-    std::string bytes;
-    std::size_t largest = 0;
-    void word(std::uint64_t value) {
-        bytes.append(reinterpret_cast<const char*>(&value), sizeof(value));
-    }
-    void operator()(const ad::FieldPart& part) {
-        if (!part.offset) {
-            word(part.path.size());
-            bytes.append(part.path);
-            word(part.value.index());
-            word(part.length);
-        }
-        if (const auto* text = std::get_if<std::string_view>(&part.value)) {
-            largest = std::max(largest, text->size());
-            bytes.append(*text);
-        } else {
-            std::visit([&](const auto& value) {
-                bytes.append(reinterpret_cast<const char*>(&value), sizeof(value));
-            }, part.value);
-        }
-    }
-};
-
-void admission_windows() {
-    const auto run = [](std::size_t budget) {
-        ad::Journal journal;
-        const auto first = journal.next_sequence();
-        const auto abandoned = journal.next_sequence();
-        journal.abandon(abandoned);
-        ad::ReviewEvent review;
-        review.receipt.sequence = journal.next_sequence();
-        ad::CommandEvent command;
-        auto input = std::make_shared<ad::CommandObservation>();
-        input->id = std::string(70000, 'x');
-        input->command = first;
-        command.observation = input;
-        for (unsigned i = 0; i < 120; ++i) {
-            ad::BookObservation row;
-            row.id = std::string("a\0b", 3) + std::to_string(i);
-            row.oca_name.assign(513, char(i));
-            command.before.push_back(row);
-            command.removed.push_back(i);
-            review.book.push_back(row);
-            review.reviewed.push_back(row);
-            review.resolutions.push_back({i, ad::ResolutionKind::Rejected});
-            review.causes.push_back(i);
-        }
-        journal.append(std::move(review));
-        journal.append(std::move(command));
-        ad::Journal copy(journal);
-        Fields fields;
-        copy.visit_events(budget, std::ref(fields));
-        // 477, 478, 638–640, 642–648: transfer slices, no owning projection.
-        require(fields.largest <= budget && !fields.bytes.empty()
-                && !copy.resident_events() && !journal.resident_events());
-        // D6: a late earlier command and its review have the original order and fold.
-        require(!copy.has_unfinished_events() && copy.event_count() == 2
-                && copy.folded_window().digest == journal.folded_window().digest);
-        // D4: requesting the owning result still returns all fields.
-        require(std::get<ad::CommandEvent>(copy.events().front()).observation->id == input->id
-                && std::get<ad::ReviewEvent>(copy.events().back()).causes.back() == 119);
-        ad::Draft draft;
-        draft.bind(input);
-        ad::visit_draft(draft, budget, std::ref(fields));
-        // 649: the draft visitor uses the same bounded text transfer.
-        require(fields.largest <= budget);
-        return std::move(fields.bytes);
-    };
-    // Memory rule: a smaller page cannot change a field or its place.
-    require(run(97) == run(65536));
-}
-
-void pending_sequences() {
-    const auto run = [](std::size_t budget) {
-        ad::Journal journal(budget);
-        for (unsigned i = 0; i < 9000; ++i) journal.next_sequence();
-        ad::Journal copy(journal);
-        // 640: outstanding membership is the complement of the scratch index.
-        require(!copy.resident_sequences() && !journal.resident_sequences());
-        std::string ids;
-        copy.reflect("j", [&](const ad::Field& field) {
-            if (field.path.find("].sequence") != std::string::npos)
-                ids += std::to_string(std::get<std::uint64_t>(field.value)) + ",";
-        });
-        // 640: unfinished allocations include both ends of the range.
-        require(ids.find("1,2,") == 0 && ids.find("8999,9000,") != std::string::npos);
-        return ids;
-    };
-    // D6: the reflected order does not depend on the cache.
-    require(run(0) == run(65536));
 }
 
 void pair_keys() {
@@ -149,40 +49,6 @@ void pair_keys() {
     };
     // D6: fixture ordering and optional-key presence are observable.
     require(run(71) == run(1024 * 1024));
-}
-
-struct Fact {
-    using Record = std::uint64_t;
-    Record n;
-    bool live;
-    bool held() const { return live; }
-    bool spillable() const { return !live; }
-    Record retired_record() const { return n; }
-    static Fact restore_record(Record n) { return {n,false}; }
-};
-
-void resident_ids() {
-    const auto run = [](std::size_t budget) {
-        detail::DiskResidentIdTable<Fact> table;
-        table.set_resident_id_bytes(budget);
-        for (unsigned i = 0; i < 300; ++i) {
-            table.emplace(std::to_string(i), Fact{i,i < 3});
-            // 485–487: include both directories and space for held membership.
-            require(table.resident_id_bytes() <= budget);
-        }
-        std::string out;
-        for (auto& row : table.held_rows()) out += row.first;
-        // 487: live rows stay pinned across spills in insertion order.
-        require(out == "012");
-        for (auto& row : table.all_sorted()) {
-            out += row.first + ":" + std::to_string(row.second.n);
-            // 486: restoration goes through the same allowance as insertion.
-            require(table.resident_id_bytes() <= budget);
-        }
-        return out;
-    };
-    // D1: changing the working window cannot change logical rows.
-    require(run(4096) == run(1024 * 1024));
 }
 
 void endpoint_slots() {
@@ -468,27 +334,6 @@ void failure_fields() {
     require(run(29) == run(65536));
 }
 
-void hash_order() {
-    std::unordered_map<uint64_t,std::unordered_map<std::string,double>> outer;
-    std::unordered_set<std::string> keys;
-    for (unsigned i = 0; i < 9000; ++i) {
-        const auto name = std::to_string(i) + std::string("\0\xff",2);
-        outer[9000-i][name] = double(i);
-        outer[0][name] = -double(i);
-        keys.insert(name);
-    }
-    const auto run = [&](std::size_t bytes) {
-        BrokerStateHashSink sink;
-        const auto map_peak = hash_token_owned_map(sink,outer,bytes);
-        const auto set_peak = hash_str_set(sink,keys,bytes);
-        // 634–636: the optional sorting buffer holds only bounded addresses.
-        require(map_peak <= bytes && set_peak <= bytes);
-        return sink.h;
-    };
-    // D6: numerical outer and bytewise inner order give identical digest bytes.
-    require(run(64) == run(1024*1024));
-}
-
 void synthetic_rows() {
     const auto run = [](std::size_t bytes) {
         OpenReportRowSource rows;
@@ -550,130 +395,6 @@ void action_suffix() {
     require(run(128) == run(1024*1024));
 }
 
-void projected_lots() {
-    using namespace order_action;
-    const auto run = [](std::size_t bytes) {
-        ProjectedBook book(bytes);
-        std::array<BookPlay,300> plays;
-        for (unsigned i = 0; i < plays.size(); ++i) {
-            plays[i].id = std::to_string(i);
-            plays[i].units = {1};
-            play_into_book(book,plays[i],[](double n) { return n == 0; });
-        }
-        BookPlay close{301,{-5},true,"99"};
-        play_into_book(book,close,[](double n) { return n == 0; });
-        // 632: the named lot goes first, then the oldest four.
-        require(book.resident_bytes() <= bytes && book.size() == 295 && book[0].id == "4");
-        std::string result;
-        for (std::size_t i = 0; i < book.size(); ++i) result.append(book[i].id);
-        return result;
-    };
-    // D1: the same ordered lot remainder with a short and a long window.
-    require(run(96) == run(65536));
-}
-
-void projection_budget() {
-    using namespace order_action;
-    const auto run = [](std::size_t bytes) {
-        PositionProjection projection;
-        projection.set_order_cache_bytes(bytes);
-        for (unsigned i = 1; i <= 100; ++i)
-            projection.keep({i,{1},false,std::to_string(i)});
-        const auto before = projection.adjustment();
-        const auto baseline = detail::RunCacheDiagnostics::pinned_bytes();
-        auto expanded = projection;
-        expanded.keep({101,{1},false,std::string(bytes,'z')});
-        // R2(a) 633: pin the extra text and play in the copy, including its adjustment.
-        require(expanded.plays().size() == 101 && expanded.adjustment() == before + 1
-                && expanded.plays().back().id == std::string(bytes,'z')
-                && detail::RunCacheDiagnostics::pinned_bytes() > baseline);
-        expanded.restore(0,0,101);
-        // R2(a) 633: restore drops the retained vector and its charge.
-        require(detail::RunCacheDiagnostics::pinned_bytes() == baseline);
-        // 633: the original working book remains complete on an over-budget call.
-        require(projection.resident_bytes() <= bytes && projection.plays().size() == 100
-                && before == projection.adjustment());
-        std::string out;
-        for (const auto& play : projection.plays()) out += play.id;
-        return out;
-    };
-    // D1: the admitted plays and their order depend only on the calls.
-    require(run(16384) == run(65536));
-}
-
-void capture_payload() {
-    const auto run = [](std::size_t budget) {
-        ad::Journal journal;
-        auto id = journal.reserve();
-        ad::CommandObservation input;
-        input.command = id.sequence();
-        input.id.assign(128,'z');
-        std::string result;
-        std::vector<ad::BookObservation> before(12);
-        for (auto& row : before) row.id.assign(500,'x');
-        {
-            ad::CommandCapture command(std::move(id),input,before,[&](ad::CommandEvent event) {
-                result += event.observation->id;
-                for (const auto& row : event.before) result += row.id;
-            },budget);
-            // 641,648: the call frame includes the before book and variable ids.
-            require(command.resident_bytes() <= budget);
-        }
-        ad::ReviewEvent batch;
-        auto review = journal.reserve();
-        batch.receipt.sequence = review.sequence();
-        batch.book = before;
-        batch.reviewed = before;
-        {
-            ad::ReviewCapture capture(std::move(review),std::move(batch),[&](ad::ReviewEvent event) {
-                for (const auto& row : event.resolutions) result += std::to_string(row.incarnation);
-            },budget);
-            for (unsigned i = 0; i < 100; ++i) capture.reject(i);
-            // 646: rejected and paired outcomes use the same reservation.
-            require(capture.resident_bytes() <= budget);
-        }
-        auto large = journal.reserve();
-        input.command = large.sequence();
-        input.oca_name.assign(budget,'a');
-        {
-            ad::CommandCapture oversized(std::move(large),input,{},[&](const auto& event) {
-                // R2(a) 641,648: the full oversized group must reach completion.
-                require(event.observation->oca_name == input.oca_name);
-            },budget);
-        }
-        // R2(a): the completed call must release its allocation.
-        require(!journal.has_unfinished_events());
-        return result;
-    };
-    // D6: completion delivers identical names and ordered resolutions.
-    require(run(65536) == run(1024*1024));
-}
-
-void pinned_ids() {
-    const auto run = [](std::size_t bytes) {
-        const auto baseline = detail::RunCacheDiagnostics::pinned_bytes();
-        detail::DiskResidentIdTable<Fact> table;
-        table.set_resident_id_bytes(bytes);
-        std::string result;
-        for (unsigned i = 0; i < 40; ++i) {
-            const auto name = std::string(100,'q') + std::to_string(i);
-            table.emplace(name,Fact{i,true});
-        }
-        // R2(a) 485–487: live keys, records and held membership survive pressure.
-        require(table.held_size() == 40 && table.resident_size() == 40);
-        // R2(a) 485–487: account for every byte in excess of the window once.
-        require(detail::RunCacheDiagnostics::pinned_bytes() - baseline
-                == table.resident_id_bytes() - std::min(bytes,table.resident_id_bytes()));
-        for (const auto& row : table.held_rows()) result += row.first + std::to_string(row.second.n);
-        table.clear();
-        // R2(a) 485–487: no pin survives the removal of its row.
-        require(detail::RunCacheDiagnostics::pinned_bytes() == baseline);
-        return result;
-    };
-    // R2(a): equal rows through the pinned and all-resident paths.
-    require(run(1) == run(65536));
-}
-
 void concurrent_endpoints() {
     const auto run = [](std::size_t slots) {
         const auto baseline = detail::RunCacheDiagnostics::pinned_bytes();
@@ -733,74 +454,6 @@ void concurrent_replays() {
     // R2(a) 105: both install and copy cross the former refusal point.
     require(run(1) == run(10));
     report::set_replay_handle_limit(CacheDefaults::replay_handle_limit);
-}
-
-void review_overflow() {
-    const auto run = [](std::size_t budget, bool populate) {
-        ad::Journal journal;
-        auto allocation = journal.reserve();
-        ad::ReviewEvent review;
-        review.receipt.sequence = allocation.sequence();
-        if (populate) {
-            review.book.resize(40);
-            review.book.front().id.assign(8192,'a');
-            review.reviewed = review.book;
-            review.causes.assign(200,42);
-        }
-        std::string result;
-        const auto baseline = detail::RunCacheDiagnostics::pinned_bytes();
-        {
-            ad::ReviewCapture capture(std::move(allocation),std::move(review),
-                [&](const auto& done) {
-                    if (populate) result += done.reviewed.front().id + done.book.front().id;
-                    for (auto cause : done.causes) result += std::to_string(cause);
-                    for (const auto& r : done.resolutions)
-                        result += std::to_string(r.incarnation)+":"+std::to_string(r.peer_incarnation);
-                },budget);
-            for (unsigned i = 1; i < 100; ++i) {
-                capture.reject(i);
-                capture.transaction(i,i+1,1,2,3);
-            }
-            // R2(a) 644–648: capacity growth updates the same frame charge.
-            require(detail::RunCacheDiagnostics::pinned_bytes() - baseline
-                == capture.resident_bytes() - std::min(budget,capture.resident_bytes()));
-        }
-        // R2(a): release the charge when completion returns.
-        require(detail::RunCacheDiagnostics::pinned_bytes() == baseline);
-        return result;
-    };
-    // R2(a) 644–648: both initial payload and late append overflow must complete.
-    require(run(32,true) == run(1024*1024,true));
-    // R2(a) 646: a previously empty review can cross its window on append alone.
-    require(run(32,false) == run(1024*1024,false));
-}
-
-void command_snapshot_overflow() {
-    const auto run = [](std::size_t budget) {
-        ad::Journal journal;
-        auto allocation = journal.reserve();
-        ad::CommandObservation input;
-        input.command = allocation.sequence();
-        std::vector<ad::BookObservation> before(100);
-        for (std::size_t i = 0; i < before.size(); ++i)
-            before[i].id = std::string(512,char(i));
-        std::string text;
-        const auto baseline = detail::RunCacheDiagnostics::pinned_bytes();
-        {
-            ad::CommandCapture capture(std::move(allocation),input,std::move(before),
-                [&](const auto& event) {
-                    for (const auto& row : event.before) text += row.id;
-                },budget);
-            // R2(a) 641–642: count the before book and owned text above the target.
-            require(detail::RunCacheDiagnostics::pinned_bytes() - baseline
-                == capture.resident_bytes() - std::min(budget,capture.resident_bytes()));
-        }
-        // R2(a): the completed capture does not leave its snapshot charged.
-        require(detail::RunCacheDiagnostics::pinned_bytes() == baseline);
-        return text;
-    };
-    // R2(a) 641–642: every row and embedded zero survives a tiny snapshot allowance.
-    require(run(1) == run(1024*1024));
 }
 
 void borrow_actions() {
@@ -966,10 +619,7 @@ void identity_window() {
 }
 
 int main() {
-    admission_windows();
-    pending_sequences();
     pair_keys();
-    resident_ids();
     endpoint_slots();
     replay_handles();
     report_arrays();
@@ -978,17 +628,10 @@ int main() {
     recorded_text();
     live_suffix();
     failure_fields();
-    hash_order();
     synthetic_rows();
     action_suffix();
-    projected_lots();
-    projection_budget();
-    capture_payload();
-    pinned_ids();
     concurrent_endpoints();
     concurrent_replays();
-    review_overflow();
-    command_snapshot_overflow();
     borrow_actions();
     borrow_events();
     owning_strings();

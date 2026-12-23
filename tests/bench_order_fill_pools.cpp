@@ -12,9 +12,7 @@ using namespace pineforge::order_machine;
 constexpr int bars = 65536;
 
 struct Walk final : Machine {
-    Walk() : Machine({1, 0.25}, [](const std::string&, std::size_t, std::size_t) {
-        return std::size_t{0};
-    }) {
+    Walk() : Machine({1, 0.25}) {
         place_price({"bid", "bid"}, Side::Buy, {Price::Limit, 98}, 1);
     }
 
@@ -32,8 +30,8 @@ int main() {
         const auto start = std::chrono::steady_clock::now();
         for (int i = 0; i < bars; ++i) {
             const auto open = walk.jump(100);
-            const auto low = walk.extreme(99);
-            const auto high = walk.extreme(102);
+            const auto low = walk.point(99);
+            const auto high = walk.point(102);
             const auto close = walk.point(101);
             const auto rows = open.size() + low.size() + high.size() + close.size();
             if (rows || walk.orders().size() != 1) {

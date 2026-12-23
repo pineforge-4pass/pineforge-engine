@@ -281,6 +281,9 @@ bool check_reversal() {
     ok &= check("closing leg only", after.affordability_close_only, 1);
     // Only the close of the three held units can be paid (rule 19).
     ok &= check("requested units", after.market_admission_observation_requested_quantity, 5);
+    // The call asked for five units even though only three could trade.
+    ok &= check("own units at the call", strategy.during.sbmt_own_qty, 5);
+    ok &= check("own units after the call", after.pine_frozen_market_instruction_own_units, 5);
     ok &= check("working units", after.qty, 3);
     ok &= check("submitted units", after.sbmt_tx_qty, 3);
     return ok;

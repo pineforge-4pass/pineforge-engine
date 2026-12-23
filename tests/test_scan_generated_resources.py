@@ -151,7 +151,7 @@ class ScanGeneratedResourcesTest(unittest.TestCase):
         self.assertEqual(result["counts"]["loops"], 0)
 
     def test_nested_loop_bounds(self):
-        # Three nested loops; two order sites at different depths.
+        # Three nested loops; three order sites at different depths.
         result = scan("""
             void on_source_bar(const Bar& x) {
                 int stop = (span);
@@ -161,13 +161,32 @@ class ScanGeneratedResourcesTest(unittest.TestCase):
                     }
                     strategy_exit_with_leg_comments(id, target, price, note);
                 }
+                strategy_close_all(note);
             }
         """)
         self.assertEqual([r["depth"] for r in result["loops"]], [0, 1, 2])
         self.assertEqual(result["loops"][0]["bindings"]["stop"], "(span)")
         self.assertEqual(result["loops"][1]["bound"], "pairs")
         self.assertEqual(result["loops"][2]["bound"], "ready(key, next(value))")
-        self.assertEqual([r["depth"] for r in result["orders"]], [3, 1])
+        self.assertEqual([r["depth"] for r in result["orders"]], [3, 1, 0])
+
+    def test_exit_alert_maker(self):
+        # Two exits, only the first with a separate body for its four texts.
+        result = scan("""
+            void on_source_bar(const Bar& b) {
+                strategy_exit_with_leg_comments(id, target, price, stop, n, n, n, 100,
+                    note, n, group, n, n, std::nullopt, std::nullopt, std::nullopt,
+                    [&]() -> pineforge::source::ExitAlertTexts {
+                        return {format(b.close, 2), "up, up", "", trail};
+                    });
+                strategy_exit_with_leg_comments(id, target, price, stop, n, n, n, 100,
+                    note, n, group, n, n, std::nullopt, std::nullopt, std::nullopt);
+            }
+        """)
+        made, plain = result["orders"]
+        self.assertEqual([len(made["args"]), len(plain["args"])], [17, 16])
+        self.assertEqual(made.get("alert_texts"), ["format(b.close, 2)", '"up, up"', '""', "trail"])
+        self.assertNotIn("alert_texts", plain)
 
     def test_excludes_support_and_receipt_text(self):
         # Only the strategy owns a ring and issues a write. One checkpoint field.

@@ -4,15 +4,17 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
-#include <iomanip>
 #include <limits>
-#include <locale>
 #include <map>
-#include <sstream>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
+#if defined(__APPLE__)
+#include <xlocale.h>
+#include <cstdio>
+#endif
 
 namespace pineforge::live {
 
@@ -48,6 +50,15 @@ struct Json {
         j.kind = Kind::Object;
         j.members = std::move(v);
         return j;
+    }
+    // Compare the same parts dump() writes. Number tokens keep their exact
+    // spelling: 1 and 1.0 from the parser differ, as do 1 and the string "1".
+    bool operator==(const Json& other) const {
+        if (kind != other.kind) return false;
+        if (kind == Kind::Null) return true;
+        if (kind == Kind::Array) return items == other.items;
+        if (kind == Kind::Object) return members == other.members;
+        return value == other.value;
     }
     const Json &at(const std::string &key) const {
         if (kind != Kind::Object || members.count(key) != 1)
@@ -126,15 +137,24 @@ struct Json {
     }
 };
 
-// A finite number with 17 digits, the same in every locale. A stream hides an
-// allocation that fails and gives back a text that is cut short, so it is told
-// to let the failure through.
+// The live ledger uses classic defaultfloat with 17 significant digits.
+// The report sink's shortest spelling (including ".0") is a different wire format.
 inline std::string number_text(double value) {
-    std::ostringstream text;
-    text.exceptions(std::ios_base::badbit);
-    text.imbue(std::locale::classic());
-    text << std::setprecision(17) << value;
-    return text.str();
+    char buffer[64];
+#if defined(__APPLE__) && __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < 130000
+    // Earlier macOS deployment targets lack floating-point to_chars.
+    static const auto classic = newlocale(LC_NUMERIC_MASK, "C", nullptr);
+    if (!classic) throw std::bad_alloc();
+    const int n = snprintf_l(buffer, sizeof buffer, classic, "%.17g", value);
+    if (n < 0 || static_cast<std::size_t>(n) >= sizeof buffer)
+        throw std::runtime_error("live number conversion failed");
+    return {buffer, static_cast<std::size_t>(n)};
+#else
+    const auto result = std::to_chars(buffer, buffer + sizeof buffer, value,
+                                      std::chars_format::general, 17);
+    if (result.ec != std::errc{}) throw std::runtime_error("live number conversion failed");
+    return {buffer, result.ptr};
+#endif
 }
 
 template<class Json>

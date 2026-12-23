@@ -38,8 +38,8 @@ public:
 
     double before_second = std::numeric_limits<double>::quiet_NaN();
     using BacktestEngine::grossprofit_percent;
-    using BacktestEngine::grossloss_percent;
-    using BacktestEngine::max_drawdown_percent;
+    using source::PineStrategyHost::grossloss_percent;
+    using source::PineStrategyHost::max_drawdown_percent;
 };
 
 constexpr Bar bars[] = {
@@ -152,7 +152,7 @@ public:
         if (bar % 2 == 0) strategy_entry("unit", true);
         else strategy_close("unit");
     }
-    using BacktestEngine::max_runup_percent;
+    using source::PineStrategyHost::max_runup_percent;
 private:
     int fills_;
 };

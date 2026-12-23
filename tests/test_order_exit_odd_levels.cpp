@@ -31,7 +31,7 @@ struct Strategy final : source::PineStrategyHost {
         syminfo_.qty_step = qty_step_ = 1;
         initial_capital_ = config_.initial_capital = 10'000;
         commission_value_ = config_.commission_value = 0;
-        slippage_ = config_.slippage = 0;
+        config_.slippage = 0;
         reset_run_state();
         link_.begin();
     }
@@ -266,6 +266,9 @@ void trail_levels(int d, double tick) {
     expect_exit("open past start", d, tick, start, beyond, beyond, beyond, "trail");
     start.trail_offset = inf;
     expect_exit("infinite offset", d, tick, start, price, price + d * 10, none, "trail");
+    // A script's trail counts whole ticks: a tick and a half stands one tick behind.
+    start.trail_offset = 1.5;
+    expect_exit("a tick and a half", d, tick, start, beyond, price - d * 10, beyond - d * tick, "trail");
 
     // The first open is already worse. Only a trail running from the call
     // can stop six price units from the call price instead of from that open.
@@ -406,7 +409,6 @@ void far_levels(int d, double tick) {
 
 // The rule is recorded on TradingView; the prices here are our own.
 void far_trails(int d, double tick) {
-    namespace om = order_machine;
     const bool one_step = tick < 1;
     const double open = 3000 - d * 10;
     // The start is past at the call, so the best price is 3000. The stop does
@@ -437,14 +439,6 @@ void far_trails(int d, double tick) {
         call.trail_offset = 1;
         expect_far(start.name, d, tick, call, d > 0 ? open : none, "trail");
     }
-    const auto steps = om::fill_run_grid(tick, 1, one_step ? 100 : 1, one_step ? 1 : 10).prices;
-    const double level = source::counted_exit_level(tick, steps, {om::Price::Trail, d * 7e300},
-                                                    d > 0 ? om::Side::Sell : om::Side::Buy);
-    if (level != -0x1p63 * tick) {
-        ++failures;
-        std::cerr << "far start side " << d << " tick " << tick << ": expected " << -0x1p63 * tick
-                  << ", got " << level << '\n';
-    }
 
     // The other way the count is held at 2^63 - 1: past for a falling price,
     // not for a rising one. Ten times that is -10, and it is the other way round.
@@ -453,6 +447,54 @@ void far_trails(int d, double tick) {
     other.trail_offset = 1;
     expect_far("far start on the other side", d, tick, other, (d > 0) != one_step ? open : none,
                "trail");
+}
+
+// A machine with no account to ask, on a grid whose counts wrap.
+order_machine::Machine bare(double tick, double unit) {
+    namespace om = order_machine;
+    return om::Machine({1, tick, 0, 0, unit}, nullptr, nullptr, om::PriceSteps{unit, 0, 0, true});
+}
+
+// It counts an infinite price as above.
+void bare_machine(int d, double tick) {
+    namespace om = order_machine;
+    for (auto kind : {om::Price::Limit, om::Price::Stop, om::Price::Trail}) {
+        for (double level : {inf, -inf}) {
+            auto machine = bare(tick, 1);
+            machine.start_calculation(price);
+            machine.place(machine.quote({"lot", "lot"}, d > 0 ? om::Side::Buy : om::Side::Sell, 1, {}));
+            machine.jump(price);
+            machine.protect({{"out", "out"}, {}, QuantityIntent::all(), {{kind, level, false, 2}}});
+            // One price unit per tick: the count of the largest number ends at 2^63 - 1, or
+            // wraps to -2^63 where the price has to rise to the level. So plus infinity is
+            // reached at once and minus infinity never is. With two units that count doubles
+            // and wraps again, to 0 or -2: the price is above both. Where it has to rise it
+            // is there at once, where it has to fall it never gets there.
+            const bool rising = (d > 0) != (kind == om::Price::Stop);
+            const bool met = tick == 2 ? rising : level > 0;
+            const auto fills = machine.jump(price - d * 10);
+            if (fills.size() == (met ? 1u : 0u) && machine.held() == (met ? 0 : d)) continue;
+            ++failures;
+            std::cerr << "bare machine kind " << kind << " at " << level << " side " << d << " tick " << tick
+                      << ": expected " << met << " fills, got " << fills.size() << '\n';
+        }
+    }
+}
+
+// The start itself, which no fill shows: -2^63 ticks on a bare machine too, also where
+// ten price steps a tick wrap that count to zero.
+void bare_far_start(int d, double tick) {
+    namespace om = order_machine;
+    auto machine = bare(tick, std::min(tick, 1.0));
+    machine.start_calculation(3000);
+    machine.place(machine.quote({"lot", "lot"}, d > 0 ? om::Side::Buy : om::Side::Sell, 1, {}));
+    machine.jump(3000);
+    machine.protect({{"out", "out"}, {}, QuantityIntent::all(), {{om::Price::Trail, d * 7e300, false, tick}}});
+    const double start = machine.lots().front().exits.front().trail.start;
+    if (start == -0x1p63 * tick) return;
+    ++failures;
+    std::cerr << "bare far start side " << d << " tick " << tick << ": expected " << -0x1p63 * tick
+              << ", got " << start << '\n';
 }
 } // namespace
 
@@ -469,6 +511,7 @@ int main() {
             trail_levels(d, tick);
             offset_with_sibling(d, tick);
             host_levels(d, tick);
+            bare_machine(d, tick);
         }
     }
     for (int d : {1, -1}) levels_below_zero(d);
@@ -476,6 +519,7 @@ int main() {
         for (int d : {1, -1}) {
             far_levels(d, tick);
             far_trails(d, tick);
+            bare_far_start(d, tick);
         }
     }
     return failures ? 1 : 0;

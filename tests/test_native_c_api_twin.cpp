@@ -567,9 +567,10 @@ void compare_pyramid(const pf_twin_result& c, const pf_twin_result& cpp) {
               && std::strcmp(C.lots[0].entry_comment, "flip") == 0, "C: the reversal's identity");
         check(C.lots[0].cycle == A.lots[0].cycle + 1, "C: a new cycle");
         check(C.lots[0].entry_incarnation > B.lots[1].entry_incarnation, "C: a later incarnation");
-        // expectation corrected: 2 * 1 / (2.5 + 1) -> 0.5714285714, because rule 17
-        // rounds the new short's share of the reversal ticket to ten significant digits.
-        check(same(C.lots[0].entry_commission, 0.5714285714), "C: the reversal's ticket share");
+        // expectation corrected: 0.5714285714 -> 2 * 1 / (2.5 + 1), because a run that does not
+        // ask for ten digits rounds no money (docs/pages/native-engine.md, "How the account reckons").
+        check(same(C.lots[0].entry_commission, PF_TWIN_PYRAMID_FEE * (1.0 / 3.5)),
+              "C: the reversal's ticket share");
         check(same(C.lots[0].unrealized_pnl,
                    (C.lots[0].entry_price - C.lots[0].mark) * 1.0 - C.lots[0].entry_commission),
               "C: fee-net short pnl at the mark");
@@ -632,13 +633,15 @@ void run_twin(const char* arm, bool sized, int (*c_arm)(pf_twin_result*)) {
 }
 
 void run_sizing_defaults_twin(const char* label, pineforge::NativeFeeKind kind,
-                              double fee, double expected_units) {
-    class DefaultSizedHost final : public pineforge::NativeStrategyHost {
-        void on_native_bar(const pineforge::Bar&, const pineforge::NativeDecisionContext& at) override {
+                              double fee, double expected_units,
+                              pf_twin_sizing sizing = PF_TWIN_DEFAULTS) {
+    struct DefaultSizedHost final : pineforge::NativeStrategyHost {
+        no::Sized sized;
+
+        void on_native_bar(const pineforge::Bar&,
+                           const pineforge::NativeDecisionContext& at) override {
             no::Request request;
             if (at.coordinate.interval_index == 0) {
-                no::Sized sized;
-                sized.basis = no::EquityFraction{0.5};
                 request.intent = sized;
             } else if (at.coordinate.interval_index == 1) {
                 request.intent = no::Flatten{};
@@ -649,14 +652,18 @@ void run_sizing_defaults_twin(const char* label, pineforge::NativeFeeKind kind,
                   "sizing defaults: C++ command refused");
         }
     } host;
+    host.sized.basis = no::EquityFraction{0.5};
+    if (sizing == PF_TWIN_SIZE_AT_CALL) host.sized.time = no::SizeTime::AtAcceptance;
+    if (sizing == PF_TWIN_RESERVE_FEE) host.sized.reserve_percent_fee = true;
     const pf_bar_t bars[] = {
         {100, 100, 100, 100, 1, 0},
         {125, 125, 125, 125, 1, 300000},
         {130, 130, 130, 130, 1, 600000},
     };
     pf_twin_result from_c{}, from_cpp{};
-    check(pf_twin_run_c_sizing_defaults(&from_c, bars, 3, static_cast<uint32_t>(kind), fee) == 0,
-          "sizing defaults: C command refused");
+    const int rc = pf_twin_run_c_sizing_defaults(&from_c, bars, 3, static_cast<uint32_t>(kind),
+                                                 fee, sizing);
+    check(rc == 0, "sizing defaults: C command refused", label);
     auto spec = twin_spec();
     spec.fee_kind = kind;
     spec.fee_value = fee;
@@ -668,8 +675,8 @@ void run_sizing_defaults_twin(const char* label, pineforge::NativeFeeKind kind,
     collect_cpp(host, from_cpp, bars, 3);
     compare(label, from_c, from_cpp);
 
-    check(same(from_c.trades[0].entry_price, 125.0), "sizing defaults: expected a gap fill");
-    check(same(from_c.trades[0].qty, expected_units), "wrong size at acceptance", label);
+    check(same(from_c.trades[0].entry_price, 125.0), "sizing defaults: expected a gap fill", label);
+    check(same(from_c.trades[0].qty, expected_units), "wrong filled quantity", label);
 }
 
 }  // namespace
@@ -677,11 +684,19 @@ void run_sizing_defaults_twin(const char* label, pineforge::NativeFeeKind kind,
 int main() {
     run_twin("market", false, &pf_twin_run_c_market);
     run_twin("sized", true, &pf_twin_run_c_sized);
-    // Half of 10000 buys 50 units at 100 before fees. Keep the size through the gap to 125.
-    // floor(5000 / 101) = 49, floor(5000 / (100 + 4)) = 48, floor((5000 - 250) / 100) = 47.
-    run_sizing_defaults_twin("percent", pineforge::NativeFeeKind::Percent, 1, 49);
-    run_sizing_defaults_twin("per unit", pineforge::NativeFeeKind::CashPerUnit, 4, 48);
-    run_sizing_defaults_twin("per order", pineforge::NativeFeeKind::CashPerExecution, 250, 47);
+    // Called at 100 and filled after the gap to 125: half of 10000 buys 5000 / 125 = 40.
+    // expectation corrected: 49, 48 and 47 -> 40, because "left at zero, SIZED sizes at
+    // the match and reserves no fee" (native_c_api.h). So in 1.16.0.
+    run_sizing_defaults_twin("percent", pineforge::NativeFeeKind::Percent, 1, 40);
+    run_sizing_defaults_twin("per unit", pineforge::NativeFeeKind::CashPerUnit, 4, 40);
+    run_sizing_defaults_twin("per order", pineforge::NativeFeeKind::CashPerExecution, 250, 40);
+    // Only the time changes: 5000 / 100 = 50 units at the call, all filled at 125.
+    run_sizing_defaults_twin("size at call only", pineforge::NativeFeeKind::Percent,
+                             1, 50, PF_TWIN_SIZE_AT_CALL);
+    // Only the reserve changes: 1% of the fill costs 1.25 per unit at 125.
+    // The grid takes whole units, so floor(5000 / (125 + 1.25)) = 39.
+    run_sizing_defaults_twin("reserve fee only", pineforge::NativeFeeKind::Percent,
+                             1, 39, PF_TWIN_RESERVE_FEE);
     run_pyramid_twin();
     run_cancel_where_twin();
 

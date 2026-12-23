@@ -10,7 +10,7 @@ namespace {
 using namespace pineforge::order_machine;
 
 struct Book : Machine {
-    Book() : Machine({1, 1}, [](const auto&, auto, auto) { return 0u; }) {}
+    Book() : Machine({1, 1}) {}
     using Machine::allocation;
 };
 
@@ -35,7 +35,7 @@ void trade(Steps sign, Steps units, bool named, std::initializer_list<Taken> cut
     add(state, "B", sign);
     Book m;
     m.restore(std::move(state));
-    const auto check = [&](const Fill& fill) {
+    const auto check = [&](const auto& fill) {
         require(fill.opened == opened && fill.taken.size() == cuts.size(), "wrong opening or cut count");
         std::size_t i = 0;
         for (auto cut : cuts) {
@@ -43,7 +43,9 @@ void trade(Steps sign, Steps units, bool named, std::initializer_list<Taken> cut
             require(part.lot == cut.lot && part.steps == cut.steps, "wrong cut or priority");
         }
     };
-    check(m.allocation(-sign * units, [named](const Lot& lot) { return !named || lot.id == "B"; }));
+    Deal quote;
+    m.allocation(quote, -sign * units, [named](const Lot& lot) { return !named || lot.id == "B"; });
+    check(quote);
     auto order = m.quote({"trade", "new"}, sign > 0 ? Side::Sell : Side::Buy, units, {});
     if (named) order.order.close = Scope{"B"};
     m.place(std::move(order));
@@ -84,11 +86,45 @@ std::size_t append(Steps sign, const std::string& id) {
             && m.lots().size() == 3 && m.held() == 7 * sign, "same side must not cut a lot");
     return cost;
 }
+
+// Three lots with an exit each open and leave, beside one that stays. The next three
+// take over the memory of those exits, so the second costs no more than the first.
+void exits_use_their_memory_again(Steps sign) {
+    const auto opens = sign > 0 ? Side::Buy : Side::Sell;
+    const auto closes = sign > 0 ? Side::Sell : Side::Buy;
+    Book m;
+    m.start_calculation(10);
+    const auto open = [&](const char* id) {
+        m.place(m.quote({"open", id}, opens, 2, {}));
+        const auto before = global_allocation::allocations;
+        const auto fills = m.jump(10).size();
+        const auto cost = global_allocation::allocations - before;
+        require(fills == 1 && m.lots().back().exits.size() == (m.lots().size() > 1), "wrong opening");
+        return cost;
+    };
+    open("stays");
+    m.protect({{"exit", "exit"}, {}, pineforge::QuantityIntent::all(), {{Price::Limit, 10 + 5.0 * sign}}});
+    for (bool again : {false, true}) {
+        m.start_calculation(10);
+        const auto first = open("A"), second = open("B"), third = open("C");
+        require(!again || (second == first && third == first), "an exit asked for memory that a lot had left");
+        for (const auto* id : {"A", "B", "C"}) {
+            auto order = m.quote({"close", "close"}, closes, 2, {});
+            order.order.close = Scope{id};
+            m.place(std::move(order));
+            require(m.jump(10).size() == 1, "expected one fill");
+        }
+        require(m.lots().size() == 1, "one lot must stay");
+    }
+}
 } // namespace
 
 int main() {
     for (Steps sign : {1, -1}) {
+        exits_use_their_memory_again(sign);
         trade(sign, 4, false, {{2, 2}, {4, 2}}, {{1, -1}, {4, 1}, {5, 4}, {6, 1}});
+        // All ten of the other side and no more: every lot goes and nothing opens.
+        trade(sign, 10, false, {{2, 2}, {4, 3}, {5, 4}, {6, 1}}, {{1, -1}});
         trade(sign, 5, true, {{4, 3}, {6, 1}, {2, 1}}, {{1, -1}, {2, 1}, {5, 4}});
         trade(sign, 12, true, {{4, 3}, {6, 1}, {2, 2}, {5, 4}}, {{1, -1}, {0, -2}}, 2);
         require(append(sign, std::string(512, 'x')) == append(sign, "x"), "loaded skipped lot names");

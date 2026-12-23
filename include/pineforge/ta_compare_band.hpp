@@ -3,10 +3,10 @@
 //
 // Two finite doubles at most 1e-10 apart compare EQUAL (inclusive at exactly
 // 1e-10), independent of magnitude, and strict `<` / `>` are suppressed inside
-// the band. The band is a calibration, not an IEEE relaxation: it is the rule
-// TradingView's own relational operators and builtins follow, measured with
-// `lab tv` on NYSE:US_EQ_B 15m (round 7 family K, 2026-09-05, scratchpad/r7/pins/
-// f15-eps-{abs,rel}, 20 qty-encoded decisions): at m = 11.5, a = m + d vs
+// the band. As recorded on TradingView, both relational operators and
+// builtins use this absolute tolerance. It applies to the difference
+// between the stored doubles, which can differ from the decimal step.
+// For example, on a 15-minute chart at m = 11.5, comparing a = m + d to
 // b = m answers a > b for d = 1e-8 / 1e-9 / 1e-10 (the double diff at 11.5
 // sits one ulp ABOVE 1e-10) and EQUAL for d = 1e-11 .. 1e-14; d = 1e-10 at
 // m = 1, 1000, 100000 answers a > b (diffs 1.0000000827e-10, 1.00044e-10,
@@ -16,14 +16,14 @@
 // 1.1e-10 vs 0 is a > b, 0.9e-10 vs 0 EQUAL; 25.08-25.065 vs 25.04-25.025
 // (diff 3.55e-15) and 0.1+0.2 vs 0.3 are EQUAL. The builtins that decide on
 // two derived doubles (ta.dmi's up > down, ta.percentrank's src[i] <= src)
-// use these helpers so the engine answers the ties those builtins answer —
-// a synthetic NYSE:US_EQ_B 15-minute bar (up = 25.08-25.065, down = 25.04-25.025,
-// both 0.015 in decimal) gives plusDM 0 AND minusDM 0 on TradingView
-// (the probes establish the tie rule), where a strict
-// IEEE compare hands the 0.015 to one side. A source frontend lowers its own
-// script-level float relationals to the same predicate (visit_expr.py
-// _emit_float_relational); the deprecated `pine_float_*` spellings of these
-// helpers live in the source-layer header
+// use these helpers to resolve ties. For example, on a synthetic 15-minute
+// bar, up = 25.08-25.065 and down = 25.04-25.025 are both 0.015 in decimal.
+// As recorded on TradingView, ta.dmi treats the two moves as equal:
+// plusDM and minusDM are both 0. A strict IEEE comparison would give
+// the entire 0.015 move to one side.
+//
+// A source frontend uses the same predicate for float comparisons in
+// scripts. The deprecated `pine_float_*` names for these helpers are in
 // <pineforge/source/pine_float_compare.hpp>.
 //
 // A non-finite operand makes both == and != false. Ordered comparisons keep

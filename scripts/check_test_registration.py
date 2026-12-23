@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 """Name every test source that no test of a build profile in CI runs.
 
-A C or C++ source (tests/**/test_*.c, test_*.cpp) counts as run when CMake
-compiles it or when a compiled source includes it. A Python or shell test counts
-as run when a CMake command, the preflight stages, the verifier or a workflow
-names it, or when a discovery run covers its directory. A CMake block that needs
-PINEFORGE_BUILD_CORPUS_STRATEGIES does not count: no build profile sets it.
-Private fixtures that are not in the public tree are not asked for.
+A C or C++ source (tests/**/test_*.c, test_*.cpp) counts as run when it is on the
+test lists, in a library, or in a program that a test row starts or hands on, and
+when such a source includes it. To build a program is not enough: a program
+test_* that no row starts is named too, whatever its sources are called. A Python
+or shell test counts as run when a CMake command, the preflight stages, the
+verifier or a workflow names it, or when a discovery run covers its directory. A
+CMake block that needs PINEFORGE_BUILD_CORPUS_STRATEGIES does not count: no build
+profile sets it. Private fixtures that are not in the public tree are not asked
+for.
 
 scripts/unregistered_tests.txt lists the known exceptions. A line starting with
-"reason:" holds for the paths below it. A listed path that is run after all, or
-that is gone, is printed as a note.
+"reason:" holds for the paths below it. A listed test that is run after all, or
+that is gone, is printed as a note. A listed header is one that only private
+tests include: nothing in the public tree asks for it, so it has to be there.
 
-Exit 0 when every other test source is run, 1 when one is not, 2 when an input
-cannot be read.
+Exit 0 when every other test source is run and every listed header is there, 1
+when not, 2 when an input cannot be read.
 """
 from __future__ import annotations
 
@@ -25,7 +29,6 @@ import re
 import sys
 
 from check_abi_pin_guard import NotCompared
-from check_retired_test_sources import _expand_args, parse_cmake_commands
 
 ROOT = Path(__file__).resolve().parent.parent
 PREFIX = 'test registration: '
@@ -47,6 +50,151 @@ TEST_GLOBS = (
 )
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]+"([^"]+)"', re.MULTILINE)
 WORD = re.compile(r'[A-Za-z0-9_]+')
+TARGET_FILE = re.compile(r'\$<TARGET_FILE:([^>]+)>')
+CMD_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+BRACKET_OPEN = re.compile(r'\[(=*)\[')
+VAR_REF = re.compile(r'^\$\{([A-Za-z0-9_]+)\}$')
+
+
+def _read_bracket(text: str, start: int, path: str, label: str) -> tuple[str, int]:
+    match = BRACKET_OPEN.match(text, start)
+    if match is None:
+        raise NotCompared(f'{path}: malformed {label} at offset {start}')
+    closer = ']' + match.group(1) + ']'
+    end = text.find(closer, match.end())
+    if end < 0:
+        raise NotCompared(f'{path}: unclosed {label}')
+    return text[match.end():end], end + len(closer)
+
+
+def _skip_comment(text: str, i: int, path: str) -> int:
+    if BRACKET_OPEN.match(text, i + 1) is not None:
+        _, next_i = _read_bracket(text, i + 1, path, 'bracket comment')
+        return next_i
+    newline = text.find('\n', i)
+    return len(text) if newline < 0 else newline + 1
+
+
+def _read_quoted(text: str, i: int, path: str) -> tuple[str, int]:
+    buf: list[str] = []
+    n = len(text)
+    i += 1
+    while i < n:
+        ch = text[i]
+        if ch == '\\' and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt == '\n':
+                i += 2
+            elif nxt == '\r' and i + 2 < n and text[i + 2] == '\n':
+                i += 3
+            else:
+                buf.append(nxt)
+                i += 2
+        elif ch == '"':
+            return ''.join(buf), i + 1
+        else:
+            buf.append(ch)
+            i += 1
+    raise NotCompared(f'{path}: unclosed string literal')
+
+
+def _read_unquoted(text: str, i: int, path: str) -> tuple[str, int]:
+    buf: list[str] = []
+    n = len(text)
+    while i < n and text[i] not in ' \t\r\n()#':
+        ch = text[i]
+        if ch == '\\' and i + 1 < n:
+            buf.append(text[i + 1])
+            i += 2
+        elif ch == '"':
+            part, i = _read_quoted(text, i, path)
+            buf.append('"')
+            buf.append(part)
+            buf.append('"')
+        else:
+            buf.append(ch)
+            i += 1
+    return ''.join(buf), i
+
+
+def parse_cmake_commands(text: str, path: str, *,
+                         lines: list[int] | None = None) -> list[tuple[str, list[str]]]:
+    """Tokenize (lowercase_name, args) pairs, optionally recording their starting lines."""
+    commands: list[tuple[str, list[str]]] = []
+    previous, line = 0, 1
+    i = 0
+    n = len(text)
+    while i < n:
+        while i < n and text[i] in ' \t\r\n':
+            i += 1
+        if i >= n:
+            break
+        if text[i] == '#':
+            i = _skip_comment(text, i, path)
+            continue
+        match = CMD_NAME.match(text, i)
+        if match is None:
+            raise NotCompared(f'{path}: unexpected token at offset {i}')
+        if lines is not None:
+            line += text.count('\n', previous, i)
+            previous = i
+            lines.append(line)
+        cmd = match.group(0).lower()
+        i = match.end()
+        while i < n and text[i] in ' \t':
+            i += 1
+        if i >= n or text[i] != '(':
+            raise NotCompared(f'{path}: expected "(" after {cmd}')
+        i += 1
+        depth = 1
+        args: list[str] = []
+        while i < n and depth > 0:
+            while i < n and text[i] in ' \t\r\n':
+                i += 1
+            if i >= n:
+                break
+            ch = text[i]
+            if ch == '#':
+                i = _skip_comment(text, i, path)
+                continue
+            if ch == ')':
+                depth -= 1
+                i += 1
+                if depth > 0:
+                    args.append(')')
+                continue
+            if ch == '(':
+                depth += 1
+                i += 1
+                args.append('(')
+                continue
+            if ch == '"':
+                value, i = _read_quoted(text, i, path)
+                args.append(value)
+                continue
+            if ch == '[' and BRACKET_OPEN.match(text, i) is not None:
+                value, i = _read_bracket(text, i, path, 'bracket argument')
+                args.append(value)
+                continue
+            value, i = _read_unquoted(text, i, path)
+            args.append(value)
+        if depth != 0:
+            raise NotCompared(f'{path}: unclosed "(" in {cmd}')
+        commands.append((cmd, args))
+    return commands
+
+
+def _expand_args(args: list[str], variables: dict[str, list[str]]) -> list[str]:
+    expanded: list[str] = []
+    for arg in args:
+        match = VAR_REF.fullmatch(arg)
+        if match is not None:
+            expanded.extend(variables.get(match.group(1), ()))
+        elif ';' in arg and not arg.startswith('$<'):
+            expanded.extend(part for part in arg.split(';') if part)
+        else:
+            expanded.append(arg)
+    return expanded
 
 
 def _read(root: Path, path: str) -> str:
@@ -117,21 +265,35 @@ def _loop(args: list[str], variables: dict[str, list[str]]) -> tuple[str, list[s
     return '${' + args[0] + '}', _expand_args(values, variables)
 
 
-def _in_loops(item: str, loops: list[tuple[str, list[str]]]) -> list[str]:
-    """The item once for each value of the loop variables it names."""
-    found = [item]
-    for name, values in loops:
-        if name in item:
-            found = [text.replace(name, value) for text in found for value in values]
-    return found
+def _calls(args: list[str], loops: list[tuple[str, list[str]]],
+           variables: dict[str, list[str]]) -> list[list[str]]:
+    """The arguments of a command, once for each value of the loops around it. A
+    variable that the build files do not tell stays as it is written."""
+    def passes(calls: list[list[str]]) -> list[list[str]]:
+        for name, values in loops:
+            calls = [[item.replace(name, value) for item in call] for call in calls
+                     for value in (any(name in item for item in call) and values) or [name]]
+        return calls
+
+    return passes([[part for item in call for part in _expand_args([item], variables) or [item]]
+                   for call in passes([args])])
 
 
-def read_cmake(root: Path) -> tuple[set[str], set[str], list[str]]:
-    """(compiled sources, words in CMake commands, discovered directories)."""
+def _started(call: list[str]) -> set[str]:
+    """The programs that a test row starts or hands on."""
+    first = call.index('COMMAND') + 1 if 'COMMAND' in call else 1
+    return {*call[first:first + 1], *(name for item in call for name in TARGET_FILE.findall(item))}
+
+
+def read_cmake(root: Path) -> tuple[set[str], set[str], list[str], dict[str, tuple[str, set[str]]]]:
+    """(sources of the tests, words in CMake commands, discovered directories,
+    programs without a test row with their CMake file and sources)."""
     files = [(MAIN_CMAKE, 'tests')]
     files += [(_relative(root, lane), 'tests') for lane in sorted(root.glob(LANE_GLOB))]
     files += [(path, base) for path, base in OTHER_CMAKE if (root / path).is_file()]
     variables: dict[str, list[str]] = {}
+    programs: dict[str, tuple[str, set[str]]] = {}
+    started: set[str] = set()
     compiled: set[str] = set()
     words: set[str] = set()
     discovered: list[str] = []
@@ -160,17 +322,25 @@ def read_cmake(root: Path) -> tuple[set[str], set[str], list[str]]:
                 compiled.update(f'tests/{name}.cpp'
                                 for name in _expand_args(args[:1], variables))
             elif command in ('add_executable', 'add_library', 'target_sources'):
-                compiled.update(_resolve(source, base)
-                                for item in _expand_args(args[1:], variables)
-                                if item.endswith(('.c', '.cpp'))
-                                for source in _in_loops(item, loops))
-            elif command == 'add_test' and 'discover' in args and '-s' in args[:-1]:
-                discovered.append(_resolve(args[args.index('-s') + 1], ''))
+                for name, *parts in _calls(args, loops, variables):
+                    sources = {_resolve(part, base) for part in parts
+                               if part.endswith(('.c', '.cpp'))}
+                    if command == 'add_executable' or name in programs:
+                        programs.setdefault(name, (path, set()))[1].update(sources)
+                    else:
+                        compiled.update(sources)
+            elif command in ('add_test', 'pineforge_add_twin_test'):
+                for call in _calls(args, loops, variables):
+                    started.update(_started(call))
+                if 'discover' in args and '-s' in args[:-1]:
+                    discovered.append(_resolve(args[args.index('-s') + 1], ''))
     if 'TEST_SOURCES' not in variables:
         raise NotCompared(f'{MAIN_CMAKE}: no set(TEST_SOURCES ...) found')
     registered = variables['TEST_SOURCES'] + variables.get('_pf_private_fixture_rows', [])
     compiled.update(f'tests/{name}.cpp' for name in registered)
-    return compiled, words, discovered
+    idle = {name: built for name, built in programs.items() if name not in started}
+    compiled.update(*(sources for name, (_, sources) in programs.items() if name in started))
+    return compiled, words, discovered, idle
 
 
 def with_includes(root: Path, compiled: set[str]) -> set[str]:
@@ -213,8 +383,9 @@ def source_files(root: Path) -> list[str]:
                   if path not in files and not path.startswith(directories))
 
 
-def run_sources(root: Path, sources: list[str]) -> set[str]:
-    compiled, words, discovered = read_cmake(root)
+def run_sources(root: Path, sources: list[str]) -> tuple[set[str], dict[str, tuple[str, set[str]]]]:
+    """(the sources that are run, the programs without a test row)."""
+    compiled, words, discovered, idle = read_cmake(root)
     compiled = with_includes(root, compiled)
     harness = False
     texts = [root / path for path in RUNNERS]
@@ -237,7 +408,7 @@ def run_sources(root: Path, sources: list[str]) -> set[str]:
         elif (posixpath.splitext(name)[0] in words or directory in discovered
               or (harness and directory == 'docker' and name.startswith('run_json_'))):
             run.add(path)
-    return run
+    return run, idle
 
 
 def read_exceptions(root: Path) -> dict[str, str]:
@@ -267,23 +438,35 @@ def main(argv: list[str] | None = None) -> int:
         sources = source_files(root)
         if not sources:
             raise NotCompared('no test source found')
-        run = run_sources(root, sources)
+        run, idle = run_sources(root, sources)
         listed = read_exceptions(root)
     except (NotCompared, OSError) as error:
         print(f'{PREFIX}NOT COMPARED: {error}', file=sys.stderr)
         return 2
     missing = [path for path in sources if path not in run and path not in listed]
-    for path in sorted(listed):
+    headers = {path for path in listed if path.endswith('.hpp')}
+    gone = sorted(path for path in headers if not (root / path).is_file())
+    for path in sorted(set(listed) - headers):
         if path not in sources:
             print(f'{PREFIX}note {path}: listed, but the tree has no such test source')
         elif path in run:
             print(f'{PREFIX}note {path}: listed, but it is run')
     for path in missing:
-        print(f'{PREFIX}FAIL {path}: no build profile in CI runs it and {LIST_PATH} '
-              f'does not list it')
+        built = sorted(name for name, (_, parts) in idle.items() if path in parts)
+        why = (f'no test row starts {", ".join(built)}, the program built from it,' if built
+               else 'no build profile in CI runs it')
+        print(f'{PREFIX}FAIL {path}: {why} and {LIST_PATH} does not list it')
+    for path in gone:
+        print(f'{PREFIX}FAIL {path}: private tests include it, and the tree has no such file')
+    # A program whose sources tell nothing: other names, or run in another program.
+    told = {*missing, *listed}
+    bare = sorted(name for name, (_, parts) in idle.items()
+                  if name.startswith('test_') and not parts & told)
+    for name in bare:
+        print(f'{PREFIX}FAIL {idle[name][0]}: no test row starts the program {name}')
     print(f'{PREFIX}sources={len(sources)} run={len(run)} listed={len(listed)} '
-          f'missing={len(missing)}')
-    return 1 if missing else 0
+          f'missing={len(missing) + len(bare)}')
+    return 1 if missing or gone or bare else 0
 
 
 if __name__ == '__main__':

@@ -16,30 +16,18 @@
 //   * the pre-roll horizon: the last pending bucket whose label precedes T is
 //     sealed once, before the first window input's callback and open (missing
 //     pre-T tail rows), or at batch end when no window input follows (no-window
-//     run); an incomplete WINDOW bucket is never forced; an OFF run is unchanged.
+//     run); an incomplete WINDOW bucket is calculated only in a run that asks for
+//     it (calculate_unfinished_period); an OFF run is unchanged.
 //
 // It is registered in tests/CMakeLists.txt with the other selected-window rows.
-//
-// The last two fixtures are controls of the generic
-// open activation scope, not of the counts: begin_open_activation is refused at an
-// Open whose first begin already set the marker, with or without a command in that
-// first scope, and leaves the first scope's grants to fill at that Open. They need
-// the private consumer header.
 #include <pineforge/native_host.hpp>
 #include <pineforge/selected_window.h>
-
-// The open activation controls at the end of this file reach the native
-// consumer's begin_open_activation the way the other consumer rows do, through
-// as_native_consumer(execution_consumer()) inside a host callback.
-#include "../src/native_execution_consumer.hpp"
 
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <exception>
 #include <stdexcept>
-#include <string>
-#include <utility>
 #include <vector>
 
 namespace pineforge {
@@ -55,7 +43,6 @@ int native_selected_window_counts_v1(const BacktestEngine*,
 }  // namespace pineforge
 
 using namespace pineforge;
-namespace no = pineforge::native_order;
 
 namespace {
 
@@ -364,32 +351,44 @@ void incomplete_window_tail_stays_unsealed() {
     CHECK(bar_labels(host.events) == expected);
 }
 
-void requested_window_tail_uses_the_available_inputs() {
+// NativeRunSpec::calculate_unfinished_period: "a batch whose bars end inside a
+// chart period calculates that period once, at the end, with the bars there are
+// [...] The calculation says NativeCompletionKind::LazyComplete", in a selected
+// window as in a run without one. Bars that end with a period leave none over.
+void an_unfinished_period_is_calculated_with_the_bars_there_are() {
+    std::printf("an_unfinished_period_is_calculated_with_the_bars_there_are\n");
     struct TailHost final : NativeStrategyHost {
-        bool requested = false;
         std::vector<Bar> bars;
-        void on_native_run_begin() override {
-            requested = NativeExecutionConsumer::bound(*this).include_batch_script_tail(
-                kT0 + 12 * kMinute);
-        }
-        void on_native_bar(const Bar& bar, const NativeDecisionContext&) override {
+        NativeCompletionKind last = NativeCompletionKind::SessionShortened;
+        void on_native_bar(const Bar& bar, const NativeDecisionContext& context) override {
             bars.push_back(bar);
+            last = context.coordinate.completion;
         }
-    } host;
-    const auto rows = rows_of(0, 13);
+    };
     const auto window = window_of(5, 20);
-    CHECK(host.configure_native(spec_of("requested-tail", 1, "5")).status
-          == NativeSetupStatus::Applied);
-    CHECK(native_set_selected_window_v1(&host, &window) == 0);
-    host.run(rows.data(), static_cast<int>(rows.size()));
-    CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
-    CHECK(host.requested);
-    CHECK(host.bars.size() == 3);
-    CHECK(!host.bars.empty() && host.bars.back().timestamp == kT0 + 10 * kMinute
-          && host.bars.back().volume == 3 && host.bars.back().close == rows.back().close);
-    auto counts = blank_counts();
-    CHECK(native_selected_window_counts_v1(&host, &counts) == 0);
-    check_counts(counts, {13, 5, 8, 3, 1, 2});
+    for (const bool selected : {false, true}) {
+        for (const int minutes : {13, 15}) {
+            TailHost host;
+            auto spec = spec_of("unfinished-period", 1, "5");
+            spec.calculate_unfinished_period = true;
+            const auto rows = rows_of(0, minutes);
+            CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+            if (selected) CHECK(native_set_selected_window_v1(&host, &window) == 0);
+            host.run(rows.data(), minutes);
+            CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
+            CHECK(host.bars.size() == 3);
+            CHECK(!host.bars.empty() && host.bars.back().timestamp == kT0 + 10 * kMinute
+                  && host.bars.back().volume == minutes - 10
+                  && host.bars.back().close == rows.back().close);
+            CHECK(host.last == (minutes == 13 ? NativeCompletionKind::LazyComplete
+                                              : NativeCompletionKind::Confirmed));
+            if (!selected) continue;
+            auto counts = blank_counts();
+            CHECK(native_selected_window_counts_v1(&host, &counts) == 0);
+            const auto fed = static_cast<std::uint64_t>(minutes);
+            check_counts(counts, {fed, 5, fed - 5, 3, 1, 2});
+        }
+    }
 }
 
 // T at the first row: no pre-roll rows or labels, and the horizon has nothing
@@ -483,172 +482,16 @@ void repeated_runs_reset_identities() {
     CHECK(static_cast<std::uint64_t>(host.script_bars_processed()) == second.fed_script_bars);
 }
 
-// ---- open activation: one scope per Open ------------------------------------
-//
-// NativeExecutionConsumer::begin_open_activation opens a capture scope inside one
-// PreOpen callback at an Open frame; every request submitted inside it is granted
-// its activation at that Open, and the grants stay through the Open's own match
-// (match_discrete clears them and the marker together). A second begin at the SAME
-// Open -- after end_open_activation, and even when the first scope held no command --
-// is refused before anything is written, so the first scope's grants are not
-// cleared. A later Open, and a later run, begin normally.
-//
-// The probe is a buy limit one unit above the Open's price (101 against a bar that
-// opens at 100): a Market request born in a PreOpen callback is already eligible at
-// that Open through the pre-open birth rule, so only a non-Market request shows
-// whether the activation grant survived. Granted, it fills at the Open point
-// (applied event cursor phase Open); ungranted it is not eligible at the point it
-// was born at and fills, if at all, on a later point of the bar's path. The tape is
-// four identical bars (O 100, H 105, L 95, C 100), passthrough 1m, labels m0..m3.
-
-native_order::Request buy_limit(const char* label) {
-    no::Request request{no::Transact{1.0}, label, ""};
-    request.trigger = no::Limit{101.0};
-    return request;
-}
-
-std::vector<Bar> activation_rows() {
-    std::vector<Bar> rows;
-    for (int minute = 0; minute < 4; ++minute) {
-        rows.push_back(Bar{100.0, 105.0, 95.0, 100.0, 1.0, kT0 + minute * kMinute});
-    }
-    return rows;
-}
-
-struct ActivationFill {
-    std::string label;
-    NativePathPhase phase;
-    double price;
-};
-
-// At every script bar's Open the host begins a scope and ends it. At `scripted_open`
-// it then begins a SECOND scope at the same Open and records the answer, whether a
-// scope is open after that answer, and (optionally) submits one request inside the
-// first scope and one after the second begin.
-struct ActivationHost final : NativeStrategyHost {
-    std::int64_t scripted_open = -1;
-    bool request_in_first_scope = false;
-    bool request_after_second_begin = false;
-    std::vector<std::pair<std::int64_t, bool>> begins;
-    bool scope_open_after_second_begin = false;
-    std::vector<ActivationFill> fills;
-
-    void on_native_bar_open(const Bar&, const NativeDecisionContext& context) override {
-        NativeExecutionConsumer& activation = as_native_consumer(execution_consumer());
-        const std::int64_t label = context.script_bar_open_ms;
-        const bool first = activation.begin_open_activation(*this);
-        begins.emplace_back(label, first);
-        if (label != scripted_open) {
-            if (first) activation.end_open_activation();
-            return;
-        }
-        if (first) {
-            if (request_in_first_scope) (void)submit(buy_limit("grant-first"));
-            activation.end_open_activation();
-        }
-        const bool second = activation.begin_open_activation(*this);
-        begins.emplace_back(label, second);
-        scope_open_after_second_begin = activation.open_activation_active();
-        if (request_after_second_begin) (void)submit(buy_limit("after-second-begin"));
-        if (second) activation.end_open_activation();
-    }
-    void on_native_applied(const native_order::ExecutionAppliedEvent& event,
-                           const NativeDecisionContext&) override {
-        fills.push_back({event.request().label, event.cursor.point.path_phase, event.raw_price});
-    }
-    void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
-};
-
-// One run of the script: the begin answers in order (every Open begins; the
-// scripted one is refused its second begin and opens no scope), then the fills.
-void check_activation_run(const ActivationHost& host, bool with_requests) {
-    CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
-    const std::vector<std::pair<std::int64_t, bool>> expected_begins = {
-        {kT0, true},
-        {kT0 + kMinute, true},
-        {kT0 + kMinute, false},
-        {kT0 + 2 * kMinute, true},
-        {kT0 + 3 * kMinute, true},
-    };
-    CHECK(host.begins == expected_begins);
-    CHECK(!host.scope_open_after_second_begin);
-    if (!with_requests) {
-        CHECK(host.fills.empty());
-        return;
-    }
-    // The first scope's grant is still there at the Open's match: that request fills
-    // at the Open point itself, at the Open's price or better than the limit.
-    const ActivationFill* granted = nullptr;
-    for (const ActivationFill& fill : host.fills) {
-        if (fill.label == "grant-first") granted = &fill;
-    }
-    CHECK(granted != nullptr);
-    if (granted != nullptr) {
-        CHECK(granted->phase == NativePathPhase::Open);
-        CHECK(granted->price >= 100.0 - 1e-9 && granted->price <= 101.0 + 1e-9);
-    }
-    // The request submitted after the refused begin was born outside any scope, so it
-    // holds no grant and never fills at that Open.
-    for (const ActivationFill& fill : host.fills) {
-        if (fill.label == "after-second-begin") CHECK(fill.phase != NativePathPhase::Open);
-    }
-}
-
-void run_activation(ActivationHost& host, std::uint64_t run_number) {
-    const std::vector<Bar> rows = activation_rows();
-    CHECK(host.configure_native(spec_of("wac-repeat", run_number, "1")).status
-          == NativeSetupStatus::Applied);
-    host.run(rows.data(), static_cast<int>(rows.size()));
-}
-
-// First scope submits an eligible request and ends; a second begin at the same Open
-// answers false and opens nothing; the first request's grant is kept and it fills at
-// that Open; a request submitted after the refusal holds no grant; the later Opens
-// begin normally; and a later run on the same handle repeats all of it.
-void repeated_begin_at_the_same_open_is_refused() {
-    std::printf("repeated_begin_at_the_same_open_is_refused\n");
-    ActivationHost host;
-    host.scripted_open = kT0 + kMinute;
-    host.request_in_first_scope = true;
-    host.request_after_second_begin = true;
-    run_activation(host, 1);
-    check_activation_run(host, true);
-
-    host.begins.clear();
-    host.fills.clear();
-    host.scope_open_after_second_begin = false;
-    run_activation(host, 2);
-    check_activation_run(host, true);
-}
-
-// A first scope that held no command still set the marker: it cannot be reopened at
-// that Open either, and nothing fills. The Opens after it, and a later run, begin
-// normally.
-void empty_first_scope_cannot_reopen() {
-    std::printf("empty_first_scope_cannot_reopen\n");
-    ActivationHost host;
-    host.scripted_open = kT0 + kMinute;
-    run_activation(host, 1);
-    check_activation_run(host, false);
-
-    host.begins.clear();
-    host.scope_open_after_second_begin = false;
-    run_activation(host, 2);
-    check_activation_run(host, false);
-}
-
 }  // namespace
 
 int main() {
     try {
-        repeated_begin_at_the_same_open_is_refused();
-        empty_first_scope_cannot_reopen();
         passthrough_counts();
         aggregate_full_buckets();
         missing_preroll_tail_then_window_open();
         no_window_pending_preroll_horizon();
         incomplete_window_tail_stays_unsealed();
-        requested_window_tail_uses_the_available_inputs();
+        an_unfinished_period_is_calculated_with_the_bars_there_are();
         window_covers_every_row();
         off_behavior();
         failed_callback_refuses_counts();

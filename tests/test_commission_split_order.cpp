@@ -1,4 +1,6 @@
-#include <pineforge/engine.hpp>
+#include "planted_lots.hpp"
+
+#include <pineforge/native_host.hpp>
 
 #include <iomanip>
 #include <iostream>
@@ -36,26 +38,25 @@ constexpr Row rows[] = {
     {contract, 0.2345675, 100, 5, 5, 1.1728375, 1.1728375, 1.1728375, 1.1728375},
 };
 
-class Book final : public BacktestEngine {
+class Book final : public NativeStrategyHost {
 public:
-    Book() : BacktestEngine(NativeConsumerBindTag{}) {
+    Book() {
         syminfo_.mintick = 0.01;
         syminfo_.pointvalue = 1;
         qty_step_ = 0.0001;
-        slippage_ = 0;
     }
-    void on_bar(const Bar&) override {}
+    void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
 
     bool check(const Row& r) {
         commission_type_ = r.kind;
         commission_value_ = r.rate;
         current_bar_ = {r.price, r.price, r.price, r.price, 1, 1};
         bar_index_ = 0;
-        const auto opened = settle_native_execution_at(order_action::Transact{r.whole},
+        const auto opened = planted::settle(*this, order_action::Transact{r.whole},
             {r.price, "entry", "", 1}, {1, 0, std::nullopt, 1.0});
         current_bar_ = {100, 100, 100, 100, 1, 2};
         bar_index_ = 1;
-        const auto closed = settle_native_execution_at(order_action::Reduce{r.part},
+        const auto closed = planted::settle(*this, order_action::Reduce{r.part},
             {100, "exit", "", 2}, {2, 1, std::nullopt, 1.0});
         if (opened.status != execution::Status::Applied || opened.current_ticket != r.lot_fee
             || closed.status != execution::Status::Applied || trades_.size() != 1) {

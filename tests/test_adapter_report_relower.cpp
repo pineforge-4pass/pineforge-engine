@@ -577,6 +577,8 @@ void adapter_states_the_policy() {
     const auto state = probe.native_state();
     REQUIRE(state.spec != nullptr);
     CHECK(state.spec->report_policy == NativeReportPolicy::KernelRecordedAtHostMarks);
+    // A script's account looks at every price and pays an entry's fee at the fill.
+    CHECK(state.spec->report_every_look && state.spec->report_entry_fee_when_paid);
     // TradingView's range-end report is report shape, not a mark-to-market
     // row, so the kernel's own range-end producer stays off (§1.8 RP5).
     CHECK(state.spec->report_open_position_at_end == false);

@@ -67,6 +67,7 @@ bool measure(bool calendar, std::size_t count, std::size_t& kept) {
 
     BrokerStateHashSink expected;
     expected.h = feed.rows().digest();
+    expected.s("1");  // the feed's word is over its bars, its timeframe and its ranges
     for (bool ends : {false, true}) {
         expected.u(count);
         for (std::size_t i = 0; i < count; ++i)

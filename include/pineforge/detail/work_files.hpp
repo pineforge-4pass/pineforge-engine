@@ -8,15 +8,49 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 #include <sys/stat.h>
 #include <utility>
 
 namespace pineforge::detail {
+
+// A run keeps its work files on a disk, or in memory where PINEFORGE_WORK_FILES says so.
+inline bool work_files_in_memory() {
+    const char* place = tz_util::environment_value("PINEFORGE_WORK_FILES");
+    if (!place || !*place || std::strcmp(place, "disk") == 0) return false;
+    if (std::strcmp(place, "memory") != 0)
+        throw coded<std::invalid_argument>(RunFailureCode::setting_rejected,
+            {{"input", "work_files"}, {"reason", "invalid_enum_option"}},
+            "PINEFORGE_WORK_FILES is neither disk nor memory");
+    // Such a file would be missing in the host's count.
+    if (mode() == QuotaMode::managed)
+        throw coded<std::invalid_argument>(RunFailureCode::setting_rejected,
+            {{"input", "work_files"}, {"reason", "frozen"}},
+            "the host counts the work files of this run on its disk; PINEFORGE_WORK_FILES cannot be memory");
+    return true;
+}
+
+// The system lists a work file in memory under this name.
+inline constexpr char memory_file_name[] = "pineforge-work";
+
+// It is in no folder, and its room is free again when it is closed. Answers -1 with the
+// system's reason where there are no such files.
+inline int open_memory_file() noexcept {
+#if defined(__linux__) && defined(MFD_CLOEXEC)
+    return ::memfd_create(memory_file_name, MFD_CLOEXEC);
+#else
+    errno = ENOTSUP;
+    return -1;
+#endif
+}
 
 // The space that the files of one run take up together, and the limit its host sets for it.
 // Blocks in use count, not lengths: a file can have holes, and rows that moved leave their

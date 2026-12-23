@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """What a run records with --outputs goes from its rows into the report and is never kept.
 
-usage: test_batch_outputs.py CASE pineforge-run MODULE MODULE_WITHOUT_SINK [pineforge-run ...]
+usage: test_batch_outputs.py CASE pineforge-run-test MODULE MODULE_WITHOUT_SINK [pineforge-run-test ...]
 
-Every further program has to print the same reports as the first one.
+Every further program has to print the same reports as the first one. The case `once` gets the library
+that counts allocations there.
 """
 import hashlib
 import json
@@ -139,6 +140,23 @@ def open_files(command, options, module, work):
                                         0, extra=shape))
 
 
+def taken_as_text(command, counter, chart, work):
+    """The rows of the bars go into the report as they stand. To take one apart needs memory several times."""
+    count, path, asked = 20_000, work / "allocations", []
+    bars(chart, count, 5)
+    for words in (command, [word for word in command if word != "--outputs"]):
+        path.write_bytes(bytes(8))
+        report = json.loads(launch(words, 0, extra={
+            "TEST_EVENT_EVERY": str(count), "LD_PRELOAD": str(counter), "ALLOCATION_COUNT": str(path)}))
+        assert report["summary"]["bars_processed"] == count, "NOT COMPARED: another number of bars"
+        assert ("outputs" in report) == (words is command), "NOT COMPARED: the wrong run has outputs"
+        asked.append(int.from_bytes(path.read_bytes(), sys.byteorder))
+    recorded, without = asked
+    print(f"{count} bars: {recorded} allocations with recorded outputs, {without} without", flush=True)
+    assert without, "NOT COMPARED: nothing was counted"
+    assert recorded - without < count, f"rows are taken apart: {(recorded - without) / count:.1f} allocations a bar"
+
+
 def refused_by_name(command):
     """The rows that a library keeps itself have no upper number."""
     answer, text = failure([*command, LIMIT, str(GIB)], 1)
@@ -164,6 +182,8 @@ def run(case, module, without_sink, runners, work):
         nothing_stays(command, spill)
     elif case == "open_files":
         open_files(command, options, module, work)
+    elif case == "once":
+        taken_as_text(command, runners[1], chart, work)
     elif case == "limit_without_sink":
         refused_by_name([runners[0], "--so", without_sink, *options])
     else:

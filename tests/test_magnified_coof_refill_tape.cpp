@@ -181,7 +181,7 @@ public:
             strategy_cancel("RB");
         }
         if ((open_id == "RA" || open_id == "RB") && held >= 2)
-            strategy_close("", "R done", kNaN, kNaN, false);
+            strategy_close_all("R done");
     }
 };
 

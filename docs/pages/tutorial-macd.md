@@ -2,8 +2,8 @@
 
 @tableofcontents
 
-End-to-end backtest you can reproduce from a fresh clone in under a
-minute. Source: [`tutorial/`](https://github.com/pineforge-4pass/pineforge-engine/tree/main/tutorial).
+End-to-end backtest you can reproduce from a fresh clone.
+Source: [`tutorial/`](https://github.com/pineforge-4pass/pineforge-engine/tree/main/tutorial).
 
 ## What this tutorial covers
 

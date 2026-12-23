@@ -215,7 +215,7 @@ constexpr const char* kHookNames[] = {
     "prepare_native_begin", "on_native_run_begin", "on_native_input", "on_native_tick",
     "on_native_timeframe_bar", "on_native_bar_open", "on_native_bar", "on_native_recalculate",
     "on_native_sub_bar", "on_native_applied", "resolve_execution_terms",
-    "validate_execution_precommit", "on_margin_call", "resolve_anchored_level",
+    "validate_execution_precommit", "on_native_margin_call", "resolve_anchored_level",
     "owns_lot_excursions", "closed_lot_excursion", "hash_host_extension", "outside"};
 static_assert(sizeof(kHookNames) / sizeof(kHookNames[0]) == HookCount, "one name per hook");
 
@@ -305,7 +305,7 @@ struct ReadsHost : NativeStrategyHost {
         SAME(where, working.size() == c.working_requests().size());
         for (const auto& row : working) {
             const auto trail = trail_state(row.definition->handle);
-            const auto kernel_trail = c.trail_state(*this, row.definition->handle);
+            const auto kernel_trail = c.trail_state(row.definition->handle);
             SAME(where, trail.has_value() == kernel_trail.has_value());
         }
         const uint64_t after = native_consumed_high_water() > 0 && closes % 3 == 0
@@ -387,7 +387,7 @@ struct ReadsHost : NativeStrategyHost {
         verify(Precommit);
         return NativeStrategyHost::validate_execution_precommit(view);
     }
-    void on_margin_call(const no::MarginCallEvent&) override { verify(MarginCall); }
+    void on_native_margin_call(const no::MarginCallEvent&) override { verify(MarginCall); }
     std::optional<double> resolve_anchored_level(
             const NativeAnchoredLevelView& view) const override {
         verify(AnchoredLevel);

@@ -215,7 +215,7 @@ public:
 
     pf_equity_stats_t read(const std::vector<pf_equity_point_t>& points, const char* zone,
                            const metrics::EquityMetricInputs& inputs) {
-        equity_curve_ = points;
+        for (const auto& point : points) store_equity_point(point);
         initial_capital_ = inputs.initial_capital;
         chart_timezone_ = zone;
         first_bar_open_ = inputs.first_open;

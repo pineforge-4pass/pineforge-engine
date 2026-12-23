@@ -1345,9 +1345,9 @@
     {
       "name": "trail_best_price",
       "kind": "live state",
-      "source": "source::OrderLink::StandingOrder::best",
-      "derivation": "Return the common best price among working trails with an extreme, or NaN when none report one or they disagree.",
-      "failure": "null strategy => quiet NaN."
+      "source": "order_machine::Account::State::best_price",
+      "derivation": "The highest price of a long and the lowest of a short since the position was opened, its opening fill included.",
+      "failure": "null strategy or no open position => quiet NaN."
     }
   ],
   "open": []

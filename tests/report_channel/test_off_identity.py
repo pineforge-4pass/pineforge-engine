@@ -38,8 +38,11 @@ UNKNOWN_INPUT = "__pineforge_off_unknown_input__"
 CHANNEL_OPTIONS = {
     "--report-channel", "--terminal-status-fd", "--report-max-bytes",
     "--diagnostic-max-bytes", "--channel-wall-ms", "--channel-stall-ms",
-    "--attempt-id", "--host-attestation-fd", "--test-only-host-attestation-fd",
+    "--attempt-id", "--host-attestation-fd",
 }
+# BASE still has these. docs/pages/public-contract.md lists them under
+# "Options that 2.0.0 removed".
+REMOVED_OPTIONS = {b"--report-mode", b"--tv-compat"}
 
 # Only the child's clock observations are fixed. Its actual script entry point,
 # _host_main, native execution, report writers and encoders remain in charge.
@@ -261,6 +264,8 @@ def added_usage_options(main, tree):
             f"main={outside[0]!r}; tree={outside[1]!r}")
     added, remaining = [], iter(options[1])
     for option in options[0]:
+        if option.strip(b"[]").split()[0] in REMOVED_OPTIONS:
+            continue
         for candidate in remaining:
             if candidate == option:
                 break
@@ -371,6 +376,15 @@ class OffIdentity(unittest.TestCase):
             else:
                 require(not inputs_path.exists(), f"unexpected corpus inputs: {inputs_path}")
                 params = {}
+            # run_json.py takes no table of account-currency rates, neither BASE's nor
+            # this tree's. A case that names one runs on both sides without the table and
+            # without the symbol currency that goes with it: this test compares the two
+            # runners with each other, not a run with the recorded list of trades.
+            unrated = dict(params.get("runtime_overrides") or {})
+            if unrated.pop("account_currency_fx_series_json", None):
+                unrated.pop("currency", None)
+                params = {**params, "runtime_overrides": unrated}
+                print(f"off_request_without_rates: {probe}", flush=True)
             feed, knobs = corpus_requests.inputs_run_kwargs(
                 params, probe_dir, Path(default_feed), env={})
             require(not any(knobs.get(key) for key in (
@@ -642,8 +656,9 @@ class OffIdentity(unittest.TestCase):
             ("capabilities", ("--so", module, "--capabilities-json"), 0, None),
             ("parse-failure", (*self.requests[0], "--magnifier-samples", "not-an-integer"),
              2, "run_request_invalid"),
-            ("request-refusal", (*self.requests[0], "--report-mode", "SUMMARY_ONLY"),
-             1, "report_mode_unsupported"),
+            # Two charts: refused after parsing, before a library is loaded.
+            ("request-refusal", (*self.requests[0], "--ohlcv-bin", "unread.bin"),
+             1, "run_request_invalid"),
             ("unknown-input", (*self.requests[0], "--inputs", json.dumps(unknown)),
              1, "setting_rejected"),
         )
@@ -692,12 +707,13 @@ class OffIdentity(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "stdout bytes differ"):
             self.assert_identical(doctored, actual)
 
-    def test_off_identity_help_and_legacy_abbreviation(self):
+    def test_off_identity_help(self):
         # A new option adds its own help text, so the two texts are not compared
-        # byte for byte: every option of BASE must still be there.
+        # byte for byte: every option of BASE must still be there, apart from
+        # the ones that the page lists as removed.
         options = []
         reference, actual = (
-            invoke(runner, ("--help",), "full", self.work / "legacy-help" / side, self.environment)
+            invoke(runner, ("--help",), "full", self.work / "help" / side, self.environment)
             for runner, side in ((self.reference, "main"), (self.runner, "tree")))
         for result in (reference, actual):
             options.append(set(re.findall(rb"^  (--[a-z0-9-]+)", result.stdout, re.MULTILINE)))
@@ -707,12 +723,7 @@ class OffIdentity(unittest.TestCase):
             self.assertEqual(result.stderr, b"")
             self.assertIsNone(result.sink)
         self.assertIn(b"--so", options[0])
-        self.assertLessEqual(options[0], options[1], "an option of main is gone")
-        # This prefix identifies exactly one existing main-era argparse option.
-        request = (*self.requests[0], "--magnifier-sam", "3")
-        reference, actual = self.compare(request, "full", "legacy-abbreviation")
-        self.assert_success(reference, "full")
-        self.assert_success(actual, "full")
+        self.assertEqual(options[0] - options[1], REMOVED_OPTIONS, "an option of main is gone")
 
 
 if __name__ == "__main__":

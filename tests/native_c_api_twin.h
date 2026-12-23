@@ -118,9 +118,15 @@ int pf_twin_run_c_market(pf_twin_result* out);
  *  cash basis) instead of the market Transact. */
 int pf_twin_run_c_sized(pf_twin_result* out);
 
-/** Half the equity, with the sizing fields left at their defaults. */
+/** Half the equity, changing at most one sizing default. */
+typedef enum pf_twin_sizing {
+    PF_TWIN_DEFAULTS,
+    PF_TWIN_SIZE_AT_CALL,
+    PF_TWIN_RESERVE_FEE
+} pf_twin_sizing;
+
 int pf_twin_run_c_sizing_defaults(pf_twin_result* out, const pf_bar_t* bars, int n,
-                                  uint32_t fee_kind, double fee_value);
+                                  uint32_t fee_kind, double fee_value, pf_twin_sizing sizing);
 
 /** The record of the cancel_where twin: three resting requests whose label
  *  and comment cross ("leg" is two labels and one comment), then one bulk

@@ -89,6 +89,18 @@ protected:
         const auto it = charges_.find(this);
         set_locked(bytes + (it == charges_.end() ? 0 : it->second.bytes()));
     }
+    void drop_text_bytes(std::size_t bytes) noexcept {
+        if (!bytes) return;
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = charges_.find(this);
+        if (it != charges_.end()) set_locked(it->second.bytes() - std::min(it->second.bytes(), bytes));
+    }
+    std::size_t text_bytes() const noexcept {
+        if (!active_.load(std::memory_order_relaxed)) return 0;
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = charges_.find(this);
+        return it == charges_.end() ? 0 : it->second.bytes();
+    }
     TextOwner(const TextOwner& other) noexcept { *this = other; }
     TextOwner(TextOwner&& other) noexcept { *this = std::move(other); }
     TextOwner& operator=(const TextOwner& other) noexcept {

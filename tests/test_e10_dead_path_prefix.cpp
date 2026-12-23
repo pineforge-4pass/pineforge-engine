@@ -144,11 +144,12 @@ int main() {
     run_case("same-bar-stop", no::Stop{98.0}, NativeCloseExecution::NextEligiblePoint,
              2, 98.0, 16.0, 4.0);
 
-    // derived from rule 12: an offset below one tick is no distance, and the round at the stop's price fills it.
-    // expectation corrected: exit 108 -> 100, run-up 16 -> 0, because the
-    // bar 2 open closes both units at entry before the high of 108.
+    // A trail that ends at the peak still books its peak-derived favorable excursion.
+    // expectation corrected: exit 107.99 one tick behind the peak -> 108 at it, because
+    // docs/pages/native-engine.md says "A trail with a distance of zero is legal: its stop
+    // rides the best price".
     run_case("trail-exit", no::Trail{0.0, std::nullopt, std::nullopt},
-             NativeCloseExecution::AfterCalculation, 1, 100.0, 0.0, 0.0);
+             NativeCloseExecution::AfterCalculation, 1, 108.0, 16.0, 0.0);
 
     std::printf("test_e10_dead_path_prefix: %d passed, %d failed\n",
                 checks - failures, failures);

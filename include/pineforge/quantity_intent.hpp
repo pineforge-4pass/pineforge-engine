@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 #include <optional>
 #include <stdexcept>
 #include <variant>
@@ -16,59 +17,47 @@ class QuantityIntent {
     struct Units { double amount; };
     struct Fraction { double numerator; double denominator; };
     struct All {};
-    using Value = std::variant<Units, Fraction, All>;
+    struct AtLeastOneStep : Fraction {};
+    struct Counted : Units { std::int64_t steps; };
+    using Value = std::variant<Units, Fraction, All, AtLeastOneStep, Counted>;
 public:
     using Kind = QuantityIntentKind;
     static QuantityIntent units(double amount) { return QuantityIntent(Units{amount}); }
+    // Units whose whole steps are known. They keep the count, so nobody divides again.
+    static QuantityIntent counted(std::int64_t steps, double units) {
+        return QuantityIntent(Counted{{units}, steps});
+    }
     static QuantityIntent fraction(double numerator, double denominator) {
         if (!std::isfinite(denominator) || denominator <= 0.0)
             throw std::invalid_argument("quantity fraction requires a positive finite denominator");
         return QuantityIntent(Fraction{numerator, denominator});
     }
     static QuantityIntent all() { return QuantityIntent(All{}); }
-    Kind kind() const { return static_cast<Kind>(value_.index()); }
-    double units() const { return std::get<Units>(value_).amount; }
-    double numerator() const { return std::get<Fraction>(value_).numerator; }
-    double denominator() const { return std::get<Fraction>(value_).denominator; }
+    // The same fraction, but one whole step where it comes to less. Without this
+    // less than one step is nothing.
+    QuantityIntent at_least_one_step() const { return QuantityIntent(AtLeastOneStep{share()}); }
+    bool least_is_one_step() const { return std::holds_alternative<AtLeastOneStep>(value_); }
+    std::optional<std::int64_t> steps() const {
+        const auto* known = std::get_if<Counted>(&value_);
+        return known ? std::optional(known->steps) : std::nullopt;
+    }
+    Kind kind() const {
+        if (steps()) return Kind::Units;
+        return least_is_one_step() ? Kind::Fraction : static_cast<Kind>(value_.index());
+    }
+    double units() const {
+        const auto* known = std::get_if<Counted>(&value_);
+        return known ? known->amount : std::get<Units>(value_).amount;
+    }
+    double numerator() const { return share().numerator; }
+    double denominator() const { return share().denominator; }
 private:
     explicit QuantityIntent(Value value) : value_(value) {}
+    const Fraction& share() const {
+        const auto* least = std::get_if<AtLeastOneStep>(&value_);
+        return least ? *least : std::get<Fraction>(value_);
+    }
     Value value_;
-};
-
-// A reservation is a causal quantity snapshot. Later OCA reductions of the
-// executable order do not rewrite its original request or this basis.
-struct QuantityReservation {
-    double units;
-    double basis_units;
-};
-
-class QuantityRequest {
-public:
-    const std::optional<QuantityIntent>& intent() const { return intent_; }
-    const std::optional<QuantityReservation>& reservation() const { return reservation_; }
-    void request(QuantityIntent intent) {
-        intent_ = intent;
-        reservation_.reset();
-    }
-    void reserve(double units, double basis_units) {
-        if (!intent_) throw std::logic_error("quantity reservation requires an original request");
-        reservation_ = QuantityReservation{units, basis_units};
-    }
-    bool requests_all() const {
-        return intent_ && intent_->kind() == QuantityIntent::Kind::All;
-    }
-    // Tolerances belong to the caller's quantity policy. No minimum lot,
-    // percentage rounding or strategy-specific eligibility lives here.
-    bool is_partial(double units_tolerance, double fraction_tolerance) const {
-        if (reservation_)
-            return reservation_->units < reservation_->basis_units - units_tolerance;
-        return intent_ && intent_->kind() == QuantityIntent::Kind::Fraction
-            && intent_->numerator() < intent_->denominator() - fraction_tolerance;
-    }
-private:
-    // Absent for commands that do not carry this exit-request contract.
-    std::optional<QuantityIntent> intent_;
-    std::optional<QuantityReservation> reservation_;
 };
 
 } // namespace pineforge

@@ -54,7 +54,7 @@ public:
             return;
         }
         if (live_position_size() == 0) return;
-        if (close_ == Close::AllNow) strategy_close("", "", missing, missing, true);
+        if (close_ == Close::AllNow) strategy_close_all("", true);
         else strategy_close("A", "", missing, missing, close_ == Close::IdNow, 7'001);
     }
 

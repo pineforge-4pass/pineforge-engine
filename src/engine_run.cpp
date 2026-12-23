@@ -15,6 +15,7 @@
 #include "engine_internal.hpp"
 #include "native_execution_consumer.hpp"
 #include "run_results_errors.hpp"
+#include "setting_edits.hpp"
 
 #include <pineforge/cache_policy.hpp>
 #include <pineforge/run_failure.hpp>
@@ -62,10 +63,6 @@ bool BacktestEngine::set_account_currency_fx_series(
     }, std::move(next_timestamps), std::move(next_rates));
 }
 
-double BacktestEngine::account_currency_fx_at(int64_t timestamp_ms) const {
-    return account_fx_identity_ ? 1.0 : supplied_account_currency_fx_at(timestamp_ms);
-}
-
 double BacktestEngine::supplied_account_currency_fx_at(int64_t timestamp_ms) const {
     if (account_currency_fx_timestamps_.empty()) {
         return account_currency_fx_;
@@ -81,25 +78,29 @@ double BacktestEngine::supplied_account_currency_fx_at(int64_t timestamp_ms) con
     return account_currency_fx_rates_[index];
 }
 
-double BacktestEngine::active_account_currency_fx() const {
+int64_t BacktestEngine::account_currency_fx_until(int64_t timestamp_ms) const {
+    const auto& points = account_currency_fx_timestamps_;
+    const auto next = std::upper_bound(points.begin(), points.end(), timestamp_ms);
+    const bool stays = account_fx_identity_ || next == points.end();
+    return stays ? std::numeric_limits<int64_t>::max() : *next;
+}
+
+int64_t BacktestEngine::active_fx_time() const {
     const auto* consumer = execution_consumer_slot_.ptr.get();
-    const auto at = consumer ? as_native_consumer(*consumer).active_fx_time(current_bar_.timestamp)
-                             : current_bar_.timestamp;
-    return account_currency_fx_at(at);
+    return consumer ? NativeExecutionConsumer::Unmoved(*this).active_fx_time(current_bar_.timestamp)
+                    : current_bar_.timestamp;
 }
 
 // Reset per-run state, preserving handle configuration (test_handle_reuse_reset.cpp).
 void BacktestEngine::reset_run_state() {
-    // Closed-trade list + cached P&L / count accumulators.
+    // Closed-trade list + cached P&L accumulators.
     trades_.clear();
     trades_.reserve(256);
     range_end_trades_.clear();
     net_profit_sum_ = 0.0;
     gross_profit_sum_ = 0.0;
     gross_loss_sum_ = 0.0;
-    win_trades_count_ = 0;
-    loss_trades_count_ = 0;
-    eventrades_count_ = 0;
+    open_entry_fee_total_ = 0.0;
 
     // Open position and request identities.
     reset_position_state_to_flat();   // position_side_/qty/price/time/count,
@@ -111,12 +112,9 @@ void BacktestEngine::reset_run_state() {
     // Request incarnations are report provenance scoped to one run.
     next_order_incarnation_ = 1;
     lot_excursion_hook_ = nullptr;
-    fold_exit_trail_peak_ = std::numeric_limits<double>::quiet_NaN();
 
     // Equity + position-size extremes.
-    max_equity_ = initial_capital_;
-    min_equity_ = initial_capital_;
-    keep_extremes({});
+    keep_extremes({}, initial_capital_, initial_capital_);
     window_low_ = std::numeric_limits<double>::infinity();
     window_peak_ = 0.0;
     report_sink_state_.equity_prefix = {};
@@ -124,21 +122,19 @@ void BacktestEngine::reset_run_state() {
     max_contracts_held_all_ = 0.0;
     max_contracts_held_long_ = 0.0;
     max_contracts_held_short_ = 0.0;
-    equity_curve_.clear();           // retain capacity (handle-reuse sweep pattern)
+    equity_curve_.points_.clear();   // retain capacity (handle-reuse sweep pattern)
     bars_in_market_ = 0;
     first_bar_open_ = std::numeric_limits<double>::quiet_NaN();
     broker_state_hashes_.clear();    // ABI v4 task 6: retain capacity like equity_curve_
     if (execution_consumer_slot_.ptr) {
         auto& rows = as_native_consumer(*execution_consumer_slot_.ptr).row_stores();
-        rows.equity.reset(equity_curve_, rows.bytes);
+        rows.equity.reset(equity_curve_.points_, rows.bytes);
         rows.hashes.reset(broker_state_hashes_, rows.bytes);
     }
     reset_optional_sequence_witness();  // Fixed witnesses reset with their arrays
     last_script_continuation_hash_ = 0;
     last_script_continuation_valid_ = false;
 
-    // Generic risk-adjacent lifecycle state.
-    position_close_obligation_ = {};
     broker_fill_event_seq_ = 0;
 
     // Per-bar cursor state.
@@ -148,28 +144,12 @@ void BacktestEngine::reset_run_state() {
     // multi-timeframe run() (prepare_chart_day_partition); a run that never
     // builds one must not report a stale one.
     chart_day_partition_ = NativeDayPartition{};
-    account_currency_fx_broker_epoch_initialized_ = false;
-    account_currency_fx_broker_epoch_ = 0;
     account_currency_fx_broker_rate_ = account_fx_identity_ ? 1.0 : account_currency_fx_;
 
     // A normal run starts a new lifecycle. stream_warmup_mode_ is deliberately
     // preserved: stream_begin sets it before delegating to run() so historical
     // bars are not mislabeled as the rightmost realtime bar.
     stream_phase_ = StreamPhase::IDLE;
-    stream_input_tf_ms_ = 0;
-    stream_next_input_open_ms_ = 0;
-    stream_clock_ms_ = 0;
-    stream_last_tick_ms_ = 0;
-    stream_last_sequence_ = 0;
-    stream_seen_sequence_ = false;
-    stream_has_input_bar_ = false;
-    stream_input_bar_ = Bar{};
-    stream_last_price_ = 0.0;
-    stream_has_last_price_ = false;
-    stream_next_script_bar_index_ = 0;
-    stream_script_bar_had_tick_ = false;
-    stream_script_tick_seen_ = false;
-    stream_input_mode_ = StreamInputMode::UNSET;
     stream_observe_actions_ = false;
     stream_action_sequence_ = 0;
     stream_order_actions_.clear();

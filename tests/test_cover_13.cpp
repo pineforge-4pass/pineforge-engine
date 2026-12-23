@@ -140,19 +140,21 @@ bool shortened_week(const char* name, const char* type, bool lookahead) {
 
     DailyChart host(lookahead);
     host.set_syminfo_timezone("America/New_York");
-    host.set_syminfo_session("1800-1700");
+    host.set_syminfo_session("1700-1700");
     host.set_syminfo_type(type);
-    host.set_syminfo_metadata("historical_security_lookahead_projection", 0);
     if (!read_days(name, host, days, quarters)) return false;
 
-    // Sample either side of the missing day. Rule 24 keeps the prior price
-    // with lookahead off while the next week is still forming.
+    // Sample either side of the missing day. With lookahead each day reads the
+    // last price of its own week. Without it the prior price stays while the
+    // next week is still forming.
     const auto& reads = host.reads;
-    return check_close(name, 3, "completed week", reads[3].completed, na<double>())
+    // expectation corrected: with lookahead na, 110 and no row -> 110, 116 and 121, because over
+    // history such a request reads its whole week from the first day on.
+    return check_close(name, 3, "completed week", reads[3].completed, lookahead ? 110 : na<double>())
         && check_close(name, 4, "completed week", reads[4].completed, 110)
-        && check_close(name, 7, "completed week", reads[7].completed, 110)
+        && check_close(name, 7, "completed week", reads[7].completed, lookahead ? 116 : 110)
         && check_close(name, 9, "completed week", reads[9].completed, 116)
-        && (lookahead || check_close(name, 9, "visible week", reads[9].weekly, 116));
+        && check_close(name, 9, "visible week", reads[9].weekly, lookahead ? 121 : 116);
 }
 
 }  // namespace

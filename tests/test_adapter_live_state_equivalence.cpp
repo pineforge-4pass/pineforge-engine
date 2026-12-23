@@ -17,8 +17,8 @@
 // the pf_pending_order_v1_t mirror byte for byte), every working request
 // (native_working_requests: its definition, remaining units and trigger
 // state), the position, its average price, the equity and the counts; at the
-// end every closed trade (every field), the equity curve and the
-// market-admission journal. Broker state hashes are not part of the transcript.
+// end every closed trade (every field) and the equity curve. Broker state
+// hashes are not part of the transcript.
 //
 //   1. Each configuration's transcript digest is pinned: harvested on the
 //      lane's base be372243 (engine_script_run_v19, pineforge-source-adapter/v3,
@@ -447,10 +447,10 @@ private:
                                  || std::is_same_v<Event, native_order::DeferredGroupAdjustmentEvent>) {
                 fold_definition(f, event.definition);
                 f.u(event.recipient.incarnation);
-            } else if constexpr (std::is_same_v<Event, native_order::MarginCallReceipt>) {
+            } else if constexpr (std::is_same_v<Event, native_order::MarginCallEvent>) {
                 fold_definition(f, event.definition);
-                // position_after has no field; it comes from closed_units, which the fold already holds per applied event.
-                f.d(event.call.fill_price); f.d(event.call.units);
+                // position_after comes from closed_units, which the fold already holds per applied event.
+                f.d(event.mark); f.d(event.units);
             } else if constexpr (std::is_same_v<Event, native_order::NativeRiskEvent>) {
                 f.u(static_cast<std::uint64_t>(event.kind));
                 f.d(event.observed);
@@ -542,7 +542,7 @@ private:
     void bracket(const char* id, const char* from, double limit, double stop, const char* group) {
         const auto& machine = source::OrderLinkTest::active(link_).machine;
         const auto before = machine.state().tail;
-        std::vector<order_machine::Lot> lots;
+        order_machine::Lots lots;
         if (inspect_reissues) lots = machine.lots();
         strategy_exit(id, from, limit, stop, kNa, kNa, kNa, 100.0, {}, 1.0, group);
         if (!inspect_reissues) return;

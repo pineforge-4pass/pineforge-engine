@@ -27,7 +27,8 @@ def traversal(method, first, last):
     start = (one(r"\n\s*([\w: ]+\bstart\s*=[^;]+;)", method)
              if re.search(r"\bstart\b", init) else "")
     return f"""
-            constexpr Window buffer_{{static_cast<std::size_t>(length_) + 1}};
+            constexpr Window window{{static_cast<std::size_t>(length_) + 1}};
+            [[maybe_unused]] int value = 0;  // the loop moves its place in the window beside the count
             {start}
             {init};
             if (i != {first} || !({cond})) return false;
@@ -55,8 +56,10 @@ def probe():
             if (!({reached})) return false;
             {move}
             return {reached};"""
+    # A new bar and a bar that comes again count in the same function.
     for row in ("PercentRank::compute", "PercentRank::recompute"):
-        cases[row] = traversal(body(misc, row), 0, "INT_MAX - 1")
+        one(r"\breturn percent_rank\(buffer_, length_\);", body(misc, row))
+    cases["percent_rank"] = traversal(body(misc, "percent_rank"), 0, "INT_MAX - 1")
     rci = body(oscillators, "RCI::calculate")
     i_type = one(r"\n    ([\w:]+) i = 0;", rci)
     j_type = one(r"\n        ([\w:]+) j = i;", rci)

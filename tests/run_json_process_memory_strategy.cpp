@@ -7,7 +7,7 @@
 //   stop     the script ends with its own error on this bar, counted from 1
 //   waiting  this many orders that wait far below the market
 //   lots     this many open lots
-//   exits    1 for an exit of its own for each lot
+//   exits    1 for an exit of its own for each lot or reversing entry
 #include <pineforge/engine.hpp>
 #include <pineforge/log.hpp>
 #include <pineforge/pineforge.h>
@@ -100,7 +100,13 @@ public:
             for (const double close : closes_) quantity += close;
             constexpr double unset = std::numeric_limits<double>::quiet_NaN();
             const bool is_long = bar_index_ % 2 == 0;
-            strategy_entry(is_long ? "L" : "S", is_long, unset, unset, quantity);
+            const char* entry = is_long ? "L" : "S";
+            strategy_entry(entry, is_long, unset, unset, quantity);
+            if (exits) {
+                // Each side takes profit two price units from the signal close.
+                strategy_exit(is_long ? "XL" : "XS", entry,
+                              bar.close + (is_long ? 2.0 : -2.0), unset);
+            }
         } else if (trades > 0 && bar_index_ == trades) {
             strategy_close(trades % 2 != 0 ? "L" : "S");
         }

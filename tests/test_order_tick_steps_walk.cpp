@@ -4,6 +4,7 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <exception>
 #include <iostream>
@@ -26,6 +27,11 @@ struct Walk {
     int machine_stop_ticks = stop_ticks;
 };
 
+// The way compares a level as its number of ticks times the tick. What is paid there is the number
+// of price units times one unit, recorded on TradingView for a price scale of 100 and a minimum
+// move of 5: 1.20 is 120 times 0.01, and 24 times 0.05 is the next number above.
+double paid(double level, double unit) { return std::round(level / unit) * unit; }
+
 struct Host final : om::Host {
     std::vector<om::Fill> fills;
 
@@ -36,7 +42,7 @@ struct Host final : om::Host {
 
 void machine(const Walk& w) {
     const om::Market market{1, w.tick, 0, 0, 1 / w.scale};
-    pine::orders::Desk book(market, [](const std::string&, std::size_t, std::size_t) { return 0; });
+    pine::orders::Desk book(market);
     Host host;
     om::Run run(book, {}, host);
     book.start();
@@ -53,9 +59,10 @@ void machine(const Walk& w) {
     if (book.state().here != w.end || book.held() != 0)
         throw std::runtime_error("expected to finish the move flat");
     const auto& exit = host.fills.back();
+    const double level = w.machine_stop_ticks * w.tick;
     if (exit.terms.key != "out" || exit.price_order.kind != om::Price::Stop ||
-        exit.price != w.machine_stop_ticks * w.tick || exit.price_order.level != exit.price)
-        throw std::runtime_error("stop and fill must have the same tick price");
+        exit.price_order.level != level || exit.price != paid(level, 1 / w.scale))
+        throw std::runtime_error("stop and fill must have the same tick");
 }
 
 struct Script final : pineforge::source::PineStrategyHost {
@@ -90,8 +97,10 @@ void script(const Walk& w) {
         throw std::runtime_error("NOT COMPARED: expected 1 closed trade, got " +
                                  std::to_string(host.closed_trade_count()));
     const auto trade = host.closed_trade(0);
+    // A minimum move alone tells the scale through the tick.
+    const double scale = w.metadata == std::string("pricescale") ? w.value : w.value / w.tick;
     if (trade.is_long != w.is_long || trade.exit_id != "out" || trade.exit_bar_index != 2 ||
-        trade.exit_price != w.stop_ticks * w.tick)
+        trade.exit_price != paid(w.stop_ticks * w.tick, 1 / scale))
         throw std::runtime_error("expected the stop's tick on the crossing bar");
 }
 
@@ -110,7 +119,7 @@ void declared_stop(const Walk& w) {
                                  std::to_string(host.last_run_status()) + " and " +
                                  std::to_string(host.closed_trade_count()) + " " + host.last_error());
     const auto trade = host.closed_trade(0);
-    const double expected = w.stop_ticks * (w.value / w.scale);
+    const double expected = paid(w.stop_ticks * (w.value / w.scale), 1 / w.scale);
     if (trade.exit_bar_index != 2 || trade.exit_price != expected)
         throw std::runtime_error("expected stop on bar 2 at " + std::to_string(expected) +
                                  ", got bar " + std::to_string(trade.exit_bar_index) +

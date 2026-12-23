@@ -183,7 +183,7 @@ public:
             strategy_exit("LG-X", "LG", o + 1 * t, o - 8000 * t);
         if (units > 0.0 && active_ == "LF")
             strategy_exit("LF-X", "LF", o + 10 * t, o - 8000 * t);
-        if (friday && units != 0.0) strategy_close("", "cleanup", kNaN, kNaN, false);
+        if (friday && units != 0.0) strategy_close_all("cleanup");
     }
 
 protected:

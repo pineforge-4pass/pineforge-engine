@@ -165,7 +165,8 @@ void escaping_value_owns_hidden_store() {
     {
         auto escaped = [&] {
             auto holder = std::make_shared<detail::MapStoreHolder>(
-                std::make_unique<a5_fixture::DiskBacking>(), detail::o1::Shape{4096, 8});
+                std::make_unique<a5_fixture::DiskBacking>(),
+                plain_row::in_row(detail::o1::Shape{4096, 8}));
             lifetime = holder;
             detail::MapStoreScope scope(holder);
             auto map = PineMap<int, ScriptString>::new_();
@@ -194,7 +195,8 @@ void escaping_value_owns_hidden_store() {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (!plain_row::read(argc, argv)) return 2;
     try {
         a5_fixture::Session session;
         auto holder = std::make_shared<detail::MapStoreHolder>(*session.store);

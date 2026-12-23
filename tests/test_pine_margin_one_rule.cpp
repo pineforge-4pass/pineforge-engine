@@ -127,7 +127,7 @@ public:
         entry = {fill.interval_index(), fill.resolved_price, fill.opened_units};
     }
 
-    void on_margin_call(const native_order::MarginCallEvent& call) override {
+    void on_native_margin_call(const native_order::MarginCallEvent& call) override {
         calls.push_back(call);
     }
 
@@ -159,9 +159,12 @@ bool margin_call_after_opening_fill() {
             return false;
         }
         // Rule 21: at the low, 450 required less 400 equity calls for 4 * floor(50 / 30).
+        // expectation corrected: 450 -> 11 * 60 / 2 = 330 required, because the notice tells
+        // what is left behind the sale (native_order.hpp, MarginCallEvent).
         const auto& call = book.calls.front();
         const auto trade = book.get_report_trade(0);
-        const bool ok = call.equity == 400 && call.required == 450 && call.units == 4
+        const bool ok = call.equity == 400 && call.required == 330 && call.units == 4
+            && call.position_before == 15 && call.position_after == 11
             && call.fill_price == 60 && call.bar_time_ms == bars[1].timestamp
             && trade.is_long && trade.entry_id == "L" && trade.exit_comment == "Margin call"
             && trade.entry_bar_index == 1 && trade.exit_bar_index == 1

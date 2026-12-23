@@ -43,7 +43,7 @@ struct Probe final : NativeStrategyHost {
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         if (bars++ == 0) submit({no::Transact{-174.0}, "short", ""});
     }
-    void on_margin_call(const no::MarginCallEvent& e) override { calls.push_back(e); }
+    void on_native_margin_call(const no::MarginCallEvent& e) override { calls.push_back(e); }
 };
 
 const int64_t T0 = 1791190800000LL;   // Mon 5 Oct 2026 09:00 UTC

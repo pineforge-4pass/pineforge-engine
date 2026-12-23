@@ -165,8 +165,7 @@ struct Shape {
     const char* type = "crypto";
     const char* session = "24x7";
     const char* timezone = "UTC";
-    double range_start_ms = 0.0;      // security_range_start_na_warmup
-    bool lookahead_projection = false; // historical_security_lookahead_projection
+    double range_start_ms = 0.0;      // security_range_start_ms
 };
 
 void prime(GeneratedShape& pine, const Shape& shape) {
@@ -174,9 +173,7 @@ void prime(GeneratedShape& pine, const Shape& shape) {
     pine.set_syminfo_session(shape.session);
     pine.set_syminfo_type(shape.type);
     if (shape.range_start_ms > 0.0)
-        pine.set_syminfo_metadata("security_range_start_na_warmup", shape.range_start_ms);
-    if (shape.lookahead_projection)
-        pine.set_syminfo_metadata("historical_security_lookahead_projection", 1.0);
+        pine.set_syminfo_metadata("security_range_start_ms", shape.range_start_ms);
 }
 
 void run_pine(GeneratedShape& pine, const std::vector<Bar>& bars, const Shape& shape) {
@@ -292,8 +289,18 @@ void test_request_registration_with_inferred_timeframe() {
     CHECK(bare.last_error().empty());
     CHECK(inferred.kernel_routed());
     CHECK(inferred.series_seen);
+    // expectation corrected: no request -> the values of the run with empty timeframes, because
+    // include/pineforge/pineforge.h says of run_backtest: "Run a backtest with auto-detected
+    // timeframe."
+    CHECK(bare.kernel_routed());
+    CHECK(bare.series_seen);
+    CHECK(bare.visible.size() == bars.size());
+    CHECK(inferred.visible.size() == bars.size());
+    CHECK(differing(bare.visible, inferred.visible).empty());
+    // One bar tells no timeframe. The run goes on without the request, as before.
+    bare.run(bars.data(), 1);
+    CHECK(bare.last_error().empty());
     CHECK(!bare.kernel_routed());
-    CHECK(!bare.series_seen);
 }
 
 // ---- 2. run-shape conditions ------------------------------------------------
@@ -336,17 +343,6 @@ void test_run_shape_conditions() {
     Shape range_start_first;
     range_start_first.range_start_ms = static_cast<double>(hourly[0].timestamp);
     condition("Range start at bar 0", hourly, Site{"60"}, range_start_first, true, true, {});
-
-    // historical lookahead projection (:1546): a lookahead_off site is the
-    // kernel's plain series; a lookahead_on site is the kernel's lookahead
-    // rule except on the run's incomplete tail hour (bars 64, 65), which the
-    // projection shows progressively and the kernel never completes.
-    Shape projection;
-    projection.lookahead_projection = true;
-    condition("historical projection, lookahead_off", grid_bars(66), Site{"60"}, projection, false,
-              true, {});
-    condition("historical projection, lookahead_on", grid_bars(66), Site{"60", true}, projection,
-              false, true, {{64, 65}});
 }
 
 // ---- 3. per-site conditions -------------------------------------------------
@@ -378,6 +374,13 @@ void test_site_conditions() {
     second.tf = "60";
     second.sec_id = 1;
     condition("sec_id 1 without sec_id 0", grid_bars(64), second, Shape{}, false, true, {});
+    // A chart of 18 hours has two bars a day, at 00:00 and at 18:00. Both ways put the
+    // day together. Derived, not measured.
+    Shape long_bars;
+    long_bars.input_tf = long_bars.script_tf = "1080";
+    auto four_days = grid_bars(8, 0, 720 * kMinute);
+    for (std::size_t i = 1; i < four_days.size(); i += 2) four_days[i].timestamp += 360 * kMinute;
+    condition("D on 18 hours", four_days, Site{"D"}, long_bars, false, true, {});
 }
 
 // ---- 4. the kernel's own refusal (:1584) --------------------------------------

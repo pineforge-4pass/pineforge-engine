@@ -1535,7 +1535,7 @@ def _bar_fixture(kind):
     if kind == "non-ascii":
         return raw.replace(b",100.0,", b",\xff,", 1)
     if kind == "missing-column":
-        return b"timestamp,open,high,low,close\n1704067200000,100,102,99,101\n"
+        return b"timestamp,open,high,low,volume\n1704067200000,100,102,99,1000\n"
     if kind == "exponent":
         return raw.replace(b",100.0,", b",1e2,", 1)
     if kind == "empty":

@@ -381,7 +381,7 @@ void test_reversal_bracket_binding_survives_freeze() {
 // to enter_market_from_flat as an ordinary FIXED quantity and it was floored
 // again.
 //
-// round 8/9 family R (engine.hpp tv_money_round / tv_money_floor_lot): this
+// round 8/9 family R (docs/pine-adapter-kernel-notes.md, section 1): this
 // lot is worth 0.1 units of account (0.0001 x 1000), so the broker sizes it
 // on ten-digit money — sig10(6279.0000001) = 6279.0, and the RAW double
 // floor of 6.279 / 0.0001 = 62789.99999999999 is 6.2789, one lot below the

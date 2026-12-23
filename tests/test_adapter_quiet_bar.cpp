@@ -1,22 +1,9 @@
-// The Pine adapter's quiet-bar gates move no value.
+// A script's run on quiet bars, and the reports of a battery of runs.
 //
-// Every TradingView policy hook the adapter runs at a bar boundary is now
-// first asked whether its body has anything to act on, and is not run when
-// it has not (src/source/pine_quiet_bar.hpp). Each precondition is the hook's
-// own no-op condition, so a gated run must be the ungated run, value for
-// value, at every point either can be observed. This TU is the witness,
-// built three ways:
+// A bar with nothing to act on leaves the book as it is and allocates no
+// more than a bar with no order and no lot.
 //
-//   * test_adapter_quiet_bar, on the shipped library: check the reports,
-//     margin calls and allocations. With the argument `transcript` it
-//     prints the battery for test_adapter_quiet_bar_differential.
-//   * test_adapter_quiet_bar_ungated, on the source layer compiled with
-//     PINEFORGE_PINE_QUIET_BAR_GATES=0: the same transcript without a gate.
-//     The differential row requires the two transcripts to be identical.
-//   * test_adapter_quiet_bar_probe, on the source layer compiled with the
-//     probe: inspect order tickets, fills and balances on flat and held bars.
-//
-// The battery: fixture scenarios aimed at each gated hook -- nothing live,
+// The battery: fixture scenarios -- nothing live,
 // held positions at full margin and leveraged, resting and re-issued
 // brackets, trailing exits, parents pending with their legs staged, flat
 // stop pairs, same-bar batches, pyramiding market adds behind a gapped
@@ -24,18 +11,13 @@
 // process_orders_on_close, an intraday loss rule, account FX, a stream --
 // and seeded random strategies over random configurations and tapes. Each
 // runs with the magnifier off and on and with broker-state hash recording
-// on and off. A run's observations: the source layer's fold
-// (hash_host_extension) and the physical book at every source callback, every
-// recorded broker-state hash row, the final broker-state hash and every
-// closed trade row.
+// on and off, and its report must agree with its own fills and bars.
 //
 // Keep random draws in separate statements. Argument evaluation order
 // varies by compiler and must not select a different tape.
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
-#if defined(PINEFORGE_QUIET_BAR_WITNESS_PROBE)
 #include "order_link_replay.hpp"
-#endif
 // Counts the quiet bars' heap allocations: every replaceable form, one
 // allocator. `allocations` below reads its count; `count_allocations` says
 // whether a bar records it.
@@ -78,7 +60,6 @@ int checks = 0;
     }                                                                          \
 } while (0)
 
-constexpr std::uint64_t kProbeExecutionHash = 0x5eed1234abcd0014ull;
 constexpr std::int64_t T = 1736121600000LL;
 constexpr double kNa = std::numeric_limits<double>::quiet_NaN();
 
@@ -128,7 +109,6 @@ struct Setup {
     double intraday_loss = 0.0;
     bool fx_series = false;
     int intraday_cap = 0;             // max_intraday_filled_orders
-    bool cap_defers_close = false;    // intraday_cap_defer_pooc_close
     int trail_ticks = 0;              // shortest start distance the script can request
     int trail_choices = 1;            // consecutive tick distances, starting there
 };
@@ -156,7 +136,7 @@ struct Booking {
 };
 
 // Hold integer counts so a sequence of partial sales can exhaust a lot
-// exactly. A cut transfers the part of the paid fee no longer held.
+// exactly. A cut bears its own share of the paid fee.
 constexpr double unit = 1e-8;
 double rounded_charge(double amount) {
     if (!(amount > 0.0)) return amount;
@@ -170,19 +150,22 @@ struct Holding {
     Booking entry;
     std::int64_t remaining;
 
-    double paid() const {
-        if (!remaining || !entry.charge) return 0.0;
+    double share(std::int64_t count) const {
         const auto original = std::llround(entry.units / unit);
-        if (remaining == original) return entry.charge;
-        return rounded_charge((static_cast<double>(remaining) / original) * entry.charge);
+        if (count == original) return entry.charge;
+        return rounded_charge((static_cast<double>(count) / original) * entry.charge);
     }
 };
 
+// expectation corrected: the open lots' fees added up at every question and taken off the
+// open profit -> one running sum among the losses, because an entry's fee is a loss until
+// its trade takes its share out (docs/order-machine.md, Equity).
 struct Position {
     std::vector<Holding> lots;
-    double wins = 0, losses = 0;
-    double outstanding = 0, size = 0, average = 0;
+    double wins = 0, losses = 0, paid = 0;
+    double size = 0, average = 0;
 
+    double net() const { return wins - (losses + paid); }
     double profit(double price, double rate) const {
         return (price - average) * size * rate + 0.0;
     }
@@ -191,6 +174,7 @@ struct Position {
         const auto quantity = std::llround(fill.units / unit);
         if (lots.empty() || (size > 0) == (quantity > 0)) {
             lots.push_back({fill, quantity});
+            paid += fill.charge;
         } else {
             auto lot = std::find_if(lots.begin(), lots.end(), [&](const Holding& h) {
                 return h.entry.lot == fill.lot;
@@ -198,21 +182,20 @@ struct Position {
             if (lot == lots.end() || std::abs(quantity) > std::abs(lot->remaining))
                 throw std::logic_error("cut counts=" + std::to_string(std::abs(quantity)) +
                     " held=" + std::to_string(lot == lots.end() ? 0 : std::abs(lot->remaining)));
-            const double before = lot->paid();
+            const double share = lot->share(-quantity);
             lot->remaining += quantity;
             const double gross = (lot->entry.price - fill.price) * fill.units * rate;
-            const double result = gross - (before - lot->paid()) - fill.charge;
+            const double result = gross - share - fill.charge;
             if (result > 0) wins += result;
             else losses -= result;
+            paid -= share;
             if (!lot->remaining) lots.erase(lot);
         }
         std::int64_t count = 0;
         double cost = 0;
-        outstanding = 0;
         for (const auto& lot : lots) {
             cost += (std::abs(lot.remaining) * unit) * lot.entry.price;
             count += lot.remaining;
-            outstanding += lot.paid();
         }
         size = count * unit;
         average = size ? cost / std::abs(size) : 0.0;
@@ -317,8 +300,7 @@ Reference reference_equity(const Setup& setup, const std::vector<Bar>& bars,
     AccountWalk walk(capital), possible(capital);
     auto& e = walk.stats;
     Position position;
-    const auto settled = [&] { return capital + (position.wins - position.losses); };
-    const auto closed = [&] { return settled() - position.outstanding; };
+    const auto closed = [&] { return capital + position.net(); };
     int occupied = 0;
     std::vector<double> returns, month_ends;
     double previous = 0;
@@ -376,7 +358,7 @@ Reference reference_equity(const Setup& setup, const std::vector<Bar>& bars,
                                                             : setup.config.margin_short;
                     const double required = rounded_charge(std::abs(position.size) * price * rate
                         * (std::isfinite(margin) ? margin / 100.0 : 1.0));
-                    const double equity = settled() + (profit(price) - position.outstanding);
+                    const double equity = closed() + profit(price);
                     if (next != first || (leg != Phase::Open && setup.config.calc_on_order_fills) ||
                         required > equity || (setup.intraday_loss > 0 && capital - equity >= setup.intraday_loss))
                         extra_look(price);
@@ -416,7 +398,7 @@ Reference reference_equity(const Setup& setup, const std::vector<Bar>& bars,
         // The point keeps the last booked price. The final mark always
         // uses the close, even on a bar with a fill.
         if (!position.lots.empty()) ++occupied;
-        const double point = settled() + (profit(mark) - position.outstanding);
+        const double point = closed() + profit(mark);
         if (i && previous > 0) returns.push_back(point / previous - 1.0);
         previous = point;
         if (i + 1 == static_cast<int>(bars.size()) ||
@@ -438,8 +420,8 @@ Reference reference_equity(const Setup& setup, const std::vector<Bar>& bars,
         if (month_ends[i - 1] > 0) returns.push_back(month_ends[i] / month_ends[i - 1] - 1.0);
     equity_stats_reference::sharpe_sortino(returns, 0.02 / 12.0, std::sqrt(12.0),
                                            &e.sharpe_monthly, &e.sortino_monthly);
-    const double final_equity = settled() + (e.open_pl - position.outstanding);
-    const double net = position.wins - position.losses - position.outstanding;
+    const double final_equity = closed() + e.open_pl;
+    const double net = position.net();
     annualize(e, capital, final_equity, net, span);
     buy_and_hold(e, setup, bars, fills);
     annualize(possible.stats, capital, final_equity, net, span);
@@ -490,21 +472,11 @@ void check_hand_walks() {
     check_value("HeldOverHalt", "open_pl", held.open_pl, 0);
 }
 
-struct RecordedRowFields {
-    int bar;
-    std::int64_t time;
-    double mark;
-    NativePhysicalPosition position;
-    int pending;
-    std::size_t closed;
-};
-
 // A generated-strategy-shaped source host whose body is the scenario's
-// script. It observes the source layer at every callback it is given.
+// script.
 class QuietHost final : public source::PineStrategyHost {
 public:
-    QuietHost(const Scenario& scenario, bool portable, bool recording)
-        : script_(scenario.script), portable_(portable) {
+    QuietHost(const Scenario& scenario, bool recording) : script_(scenario.script) {
         attach_pine_execution_adapter();
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
@@ -516,42 +488,16 @@ public:
             set_pine_risk_max_intraday_loss(scenario.setup.intraday_loss, false);
         if (scenario.setup.intraday_cap > 0)
             set_pine_risk_max_intraday_filled_orders(scenario.setup.intraday_cap);
-        if (scenario.setup.cap_defers_close)
-            set_syminfo_metadata("intraday_cap_defer_pooc_close", 1.0);
         if (scenario.setup.fx_series) {
             set_account_currency_fx_series(fx_times, fx_rates, 3);
         }
         set_broker_state_hash_recording(recording);
     }
 
-    std::uint64_t broker_state_hash_projection() const override {
-        if (portable_) return broker_state_hash_from_execution_hash(kProbeExecutionHash);
-        const auto hash = source::PineStrategyHost::broker_state_hash_projection();
-        if (transcript_rows) {
-            finish_transcript_row();
-            projected_ = {pine_bar_index(), current_bar_.timestamp, current_bar_.close,
-                          physical_position(), pending_order_count(), rows().size()};
-        }
-        return hash;
-    }
-
-    // The broker appends or refreshes its last row *after* the projection
-    // returns. Its retained count at the next projection identifies that row.
-    void finish_transcript_row() const {
-        if (recorded_hashes().size() > transcript_rows->size())
-            transcript_rows->push_back(projected_);
-        else if (!transcript_rows->empty())
-            transcript_rows->back() = projected_;
-    }
-
-    std::vector<RecordedRowFields>* transcript_rows = nullptr;
-
-#if defined(PINEFORGE_QUIET_BAR_WITNESS_PROBE)
     const auto& machine_state() const {
         return source::OrderLinkTest::active(link_).machine.state();
     }
     std::uint64_t fills = 0;
-#endif
 
     // A waiting order keeps its side: a call for the other side under its id
     // stops the run (RE10028). Cancel the id before such a call.
@@ -567,9 +513,7 @@ public:
     std::vector<Booking> bookings;
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
                                  const NativeDecisionContext&) override {
-#if defined(PINEFORGE_QUIET_BAR_WITNESS_PROBE)
         ++fills;
-#endif
         const auto& time = event.cursor.point;
         const auto leg = time.provenance == NativePriceProvenance::AfterCalculationClose
             ? NativePathPhase::None : time.path_phase;
@@ -590,7 +534,7 @@ public:
         if (count_allocations) {
             quiet_allocations.push_back(allocations - allocation_mark_);
         }
-        boundary.push_back(fold());
+        ++calculations;
         const int index = pine_bar_index();
         repeat_ = index == last_index_ ? repeat_ + 1 : 0;
         last_index_ = index;
@@ -602,38 +546,20 @@ public:
     // recalculations re-enter the script on the bar it already evaluated.
     int repeat() const noexcept { return repeat_; }
 
-    // The source layer (host extension, adapter, scheduler) and the book.
-    std::uint64_t fold() const {
-        BrokerStateHashSink f;
-        hash_host_extension(f);
-        const auto book = physical_position();
-        f.d(book.signed_units);
-        f.d(book.average_price);
-        f.u(book.lot_count);
-        f.i(pending_order_count());
-        return f.h;
-    }
-
-    std::uint64_t continuation() {
-        return execution_consumer().continuation_hash();
-    }
-
     const TradeLedger& rows() const { return trades_; }
     const std::vector<std::uint64_t>& recorded_hashes() const { return broker_state_hashes_; }
-    std::vector<std::uint64_t> boundary;
+    std::size_t calculations = 0;
     std::vector<std::size_t> quiet_allocations;
 
 private:
-    mutable RecordedRowFields projected_{};
     Script script_;
-    bool portable_;
     std::map<std::string, bool> sides_;  // the side of each id's last entry or plain order
     std::size_t allocation_mark_ = 0;
     int last_index_ = -1;
     int repeat_ = 0;
 };
 
-// ── Fixture scenarios, one or more per gated hook ───────────────────────
+// ── Fixture scenarios ───────────────────────────────────────────────────
 Scenario scenario(std::string name, Setup setup, std::vector<Bar> bars, Script script) {
     return Scenario{std::move(name), std::move(setup), std::move(bars), std::move(script)};
 }
@@ -641,7 +567,7 @@ Scenario scenario(std::string name, Setup setup, std::vector<Bar> bars, Script s
 std::vector<Scenario> fixtures() {
     std::vector<Scenario> out;
 
-    // Nothing live at any bar: every gate quiet (the cost row's run).
+    // Nothing live at any bar (the cost row's run).
     out.push_back(scenario("Quiet", Setup{base_config()}, wave(40),
                            [](QuietHost&, int, const Bar&) {}));
 
@@ -932,7 +858,6 @@ std::vector<Scenario> fixtures() {
         Setup setup{base_config()};
         setup.config.process_orders_on_close = true;
         setup.intraday_cap = 1;
-        setup.cap_defers_close = true;
         out.push_back(scenario("IntradayCapDeferred", setup, wave(24),
             [](QuietHost& h, int i, const Bar&) {
                 if (i == 3) h.strategy_entry("L", true);
@@ -1168,10 +1093,8 @@ std::vector<Scenario> battery() {
 
 // ── One run and its observations ────────────────────────────────────────
 struct Observed {
-    std::vector<std::uint64_t> boundary;
+    std::size_t calculations = 0;
     std::vector<std::uint64_t> rows;
-    std::uint64_t final_hash = 0;
-    std::uint64_t continuation = 0;
     std::vector<Trade> trades;
     std::string error;
     int compared = 0;
@@ -1216,10 +1139,8 @@ int compare_equity(const std::string& run, const pf_equity_stats_t& actual,
     return checks - before;
 }
 
-Observed observe(const Scenario& s, bool magnifier, bool recording, bool portable,
-                 std::vector<RecordedRowFields>* transcript_rows = nullptr) {
-    QuietHost host(s, portable, recording);
-    if (recording) host.transcript_rows = transcript_rows;
+Observed observe(const Scenario& s, bool magnifier, bool recording) {
+    QuietHost host(s, recording);
     const int n = static_cast<int>(s.bars.size());
     if (s.stream_warmup > 0) {
         CHECK(host.stream_begin(s.bars.data(), s.stream_warmup, "1"));
@@ -1230,13 +1151,9 @@ Observed observe(const Scenario& s, bool magnifier, bool recording, bool portabl
     } else {
         host.run(s.bars.data(), n);
     }
-    if (host.transcript_rows) {
-        host.finish_transcript_row();
-        host.transcript_rows = nullptr;
-    }
     Observed out;
     out.error = host.last_error();
-    out.boundary = host.boundary;
+    out.calculations = host.calculations;
     const auto run = s.name + " mag=" + std::to_string(magnifier) + " rec=" + std::to_string(recording);
     // The reference below covers every bar, so a run that stops early can't match it.
     if (!out.error.empty()) std::fprintf(stderr, "FAIL %s stopped: %s\n", run.c_str(), out.error.c_str());
@@ -1261,29 +1178,8 @@ Observed observe(const Scenario& s, bool magnifier, bool recording, bool portabl
         CHECK(out.rows == host.recorded_hashes());
     }
     BacktestEngine::free_report(&report);
-    out.final_hash = host.broker_state_hash();
-    if (!portable) out.continuation = host.continuation();
     out.trades.assign(host.rows().begin(), host.rows().end());
     return out;
-}
-
-struct Fnv {
-    std::uint64_t h = 1469598103934665603ull;
-    void bytes(const void* p, std::size_t n) {
-        const auto* c = static_cast<const unsigned char*>(p);
-        for (std::size_t i = 0; i < n; ++i) { h ^= c[i]; h *= 1099511628211ull; }
-    }
-    template <class T> void v(T x) { bytes(&x, sizeof x); }
-    void s(const std::string& x) { v(x.size()); bytes(x.data(), x.size()); }
-};
-
-void fold_trade(Fnv& f, const Trade& t) {
-    f.v(t.entry_time); f.v(t.exit_time); f.v(t.entry_price); f.v(t.exit_price);
-    f.v(t.qty); f.v(t.pnl); f.v(t.pnl_pct); f.v(t.is_long); f.v(t.entry_bar_index);
-    f.v(t.exit_bar_index); f.s(t.entry_id); f.s(t.entry_comment); f.s(t.exit_comment);
-    f.s(t.exit_id); f.v(t.exit_from_bracket); f.v(t.max_runup); f.v(t.max_drawdown);
-    f.v(t.commission); f.v(t.entry_incarnation); f.v(t.open_at_end);
-    f.v(static_cast<int>(t.close_cause));
 }
 
 struct RunKey {
@@ -1303,46 +1199,6 @@ std::vector<RunKey> runs(const std::vector<Scenario>& all) {
     return out;
 }
 
-// ── The transcript the differential row compares ────────────────────────
-void print_transcript() {
-    const auto all = battery();
-    for (const auto& key : runs(all)) {
-        std::vector<RecordedRowFields> fields;
-        const Observed o = observe(*key.scenario, key.magnifier, key.recording, false, &fields);
-        std::printf("run %s mag=%d rec=%d error=[%s]\n", key.scenario->name.c_str(),
-                    key.magnifier ? 1 : 0, key.recording ? 1 : 0, o.error.c_str());
-        for (std::size_t i = 0; i < o.boundary.size(); ++i)
-            std::printf("  source %zu %016" PRIx64 "\n", i, o.boundary[i]);
-        for (std::size_t i = 0; i < o.rows.size(); ++i) {
-            std::printf("  row %zu %016" PRIx64 "\n", i, o.rows[i]);
-            const auto& r = fields[i];
-            std::printf("  row_fields %zu bar=%d time=%" PRId64 " mark=%.17g units=%.17g"
-                        " average=%.17g lots=%zu pending=%d closed=%zu\n",
-                        i, r.bar, r.time, r.mark, r.position.signed_units, r.position.average_price,
-                        r.position.lot_count, r.pending, r.closed);
-        }
-        std::printf("  final %016" PRIx64 " continuation %016" PRIx64 "\n",
-                    o.final_hash, o.continuation);
-        for (const auto& t : o.trades) {
-            Fnv f;
-            fold_trade(f, t);
-            std::printf("  trade %s->%s %" PRId64 " %" PRId64 " %.17g %.17g %.17g %.17g %016" PRIx64 "\n",
-                        t.entry_id.c_str(), t.exit_id.c_str(), t.entry_time, t.exit_time,
-                        t.entry_price, t.exit_price, t.qty, t.pnl, f.h);
-            std::printf("  trade_fields entry_id=[%s] exit_id=[%s] entry_comment=[%s] exit_comment=[%s]"
-                        " entry_bar=%d exit_bar=%d entry_time=%" PRId64 " exit_time=%" PRId64
-                        " entry_price=%.17g exit_price=%.17g qty=%.17g pnl=%.17g pnl_pct=%.17g"
-                        " long=%d bracket=%d runup=%.17g drawdown=%.17g commission=%.17g"
-                        " incarnation=%" PRIu64 " open_at_end=%d close_cause=%d\n",
-                        t.entry_id.c_str(), t.exit_id.c_str(), t.entry_comment.c_str(), t.exit_comment.c_str(),
-                        t.entry_bar_index, t.exit_bar_index, t.entry_time, t.exit_time, t.entry_price,
-                        t.exit_price, t.qty, t.pnl, t.pnl_pct, t.is_long, t.exit_from_bracket,
-                        t.max_runup, t.max_drawdown, t.commission, t.entry_incarnation, t.open_at_end,
-                        static_cast<int>(t.close_cause));
-        }
-    }
-}
-
 // ── The cost row: what a bar with nothing to act on allocates ───────────
 // Four books that rest untouched through a stretch of bars: nothing live; a
 // held long with no order; a held long under a bracket that rests unmet; a
@@ -1353,9 +1209,7 @@ void print_transcript() {
 // work whatever the book (no event is recorded; its logs are sized for the
 // run at begin), so the three live books must allocate exactly what the
 // book with nothing live allocates: its own amortized report growth and,
-// under the magnifier, its samples. Before the gates the adapter's hooks
-// copied the live roster, collected candidates and built the book's key
-// set on every one of those bars.
+// under the magnifier, its samples.
 struct CostBook {
     const char* name;
     Script script;
@@ -1388,7 +1242,7 @@ void quiet_bars_allocate_nothing() {
         std::size_t nothing_live = 0;
         for (const auto& book : cost_books()) {
             const Scenario s = scenario(book.name, Setup{base_config()}, wave(48), book.script);
-            QuietHost host(s, true, false);
+            QuietHost host(s, false);
             allocations = 0;
             count_allocations = true;
             if (magnifier) {
@@ -1412,15 +1266,13 @@ void quiet_bars_allocate_nothing() {
     }
 }
 
-#if !defined(PINEFORGE_QUIET_BAR_WITNESS_PROBE)
-// The differential test compares both builds' trades and positions. Here
 // observe checks each report against the fills and bars, including overflow.
 void check_reports_and_margin_calls() {
     const auto all = battery();
     std::size_t margin_calls = 0;
     int partial = 0;
     for (const auto& key : runs(all)) {
-        const Observed observed = observe(*key.scenario, key.magnifier, key.recording, true);
+        const Observed observed = observe(*key.scenario, key.magnifier, key.recording);
         if (observed.compared < 15) ++partial;
         for (const auto& trade : observed.trades)
             if (trade.exit_comment == "Margin call") ++margin_calls;
@@ -1429,13 +1281,8 @@ void check_reports_and_margin_calls() {
     std::printf("  runs without a full equity comparison: %d\n", partial);
     CHECK(margin_calls >= 10);
 }
-#endif
 
-#if defined(PINEFORGE_QUIET_BAR_WITNESS_PROBE)
-// ── The probe rows (built on the probed source layer) ──────────────────
-// Retired, not replaced: the hook-name table size check and the per-hook
-// "every gate is taken both ways" count. Internal 1.16.0 adapter counter;
-// the order machine has no such table.
+// ── The machine's book: untouched on quiet bars, moved by real work ─────
 void quiet_bars_preserve_the_book() {
     for (const bool magnifier : {false, true}) {
         auto all = fixtures();
@@ -1462,9 +1309,9 @@ void quiet_bars_preserve_the_book() {
                 }
                 script(host, i, bar);
             };
-            const auto o = observe(fixture, magnifier, false, true);
+            const auto o = observe(fixture, magnifier, false);
             CHECK(o.error.empty());
-            CHECK(o.boundary.size() == fixture.bars.size());
+            CHECK(o.calculations == fixture.bars.size());
             CHECK(quiet == (held ? 27u : fixture.bars.size()));
             if (!held) {
                 CHECK(o.trades.empty());
@@ -1476,8 +1323,6 @@ void quiet_bars_preserve_the_book() {
 }
 
 void live_books_do_issue_work() {
-    const auto all = battery();
-    for (const auto& key : runs(all)) (void)observe(*key.scenario, key.magnifier, key.recording, true);
     // Positive controls: a trail attached to a held lot and a chain of
     // actual openings. Neither needs a terminal report row to prove a fill.
     Setup setup{base_config()};
@@ -1495,7 +1340,7 @@ void live_books_do_issue_work() {
             if (h.fills && s.lots.size() == 1 && s.lots.front().exits.size() == 1)
                 attached |= s.lots.front().exits.front().terms.key == "trail";
         });
-    const auto trailed = observe(trail, false, false, true);
+    const auto trailed = observe(trail, false, false);
     CHECK(trailed.error.empty() && attached);
     // On a chart bar nothing waits for the next open any more. With the
     // magnifier an order sent after a fill at the second extreme still does.
@@ -1509,10 +1354,9 @@ void live_books_do_issue_work() {
             added_lots |= h.fills >= 2 && h.machine_state().lots.size() >= 2;
             if (i == 1 || i == 2) h.strategy_entry("add" + std::to_string(10 * i + h.repeat()), true);
         });
-    const auto added = observe(chain, true, false, true);
+    const auto added = observe(chain, true, false);
     CHECK(added.error.empty() && added_lots);
 }
-#endif
 
 }  // namespace
 
@@ -1521,21 +1365,12 @@ int main(int argc, char** argv) {
     if (mode != "cost") {
         check_hand_walks();
         if (failures) return 1;
+        check_reports_and_margin_calls();
     }
-    if (mode == "transcript") {
-        print_transcript();
-        return failures == 0 ? 0 : 1;
-    }
-    if (mode == "cost") {
-        quiet_bars_allocate_nothing();
-    } else {
-#if defined(PINEFORGE_QUIET_BAR_WITNESS_PROBE)
+    quiet_bars_allocate_nothing();
+    if (mode != "cost") {
         quiet_bars_preserve_the_book();
         live_books_do_issue_work();
-#else
-        check_reports_and_margin_calls();
-        quiet_bars_allocate_nothing();
-#endif
     }
     if (failures == 0) {
         std::printf("test_adapter_quiet_bar: ok (%d checks)\n", checks);

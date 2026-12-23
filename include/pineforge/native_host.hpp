@@ -174,34 +174,6 @@ constexpr NativeFailureContextKind native_failure_context_kind(
             (cause ? 1u : 0u) | (recipient ? 2u : 0u) | (cursor ? 4u : 0u));
 }
 
-/// A context carrying one causing event ordinal. A zero ordinal is "absent" and
-/// yields the None kind rather than a Cause with nothing in it.
-inline NativeFailureContext native_failure_cause(std::uint64_t ordinal) noexcept {
-    NativeFailureContext context;
-    if (ordinal == 0) return context;
-    context.kind = NativeFailureContextKind::Cause;
-    context.cause.ordinal = ordinal;
-    return context;
-}
-/// A context carrying one addressed request incarnation. A zero incarnation is
-/// "absent", as above.
-inline NativeFailureContext native_failure_recipient(std::uint64_t incarnation) noexcept {
-    NativeFailureContext context;
-    if (incarnation == 0) return context;
-    context.kind = NativeFailureContextKind::Recipient;
-    context.recipient.incarnation = incarnation;
-    return context;
-}
-/// A context carrying one path cursor. A cursor is always meaningful, so there is
-/// no absent spelling.
-inline NativeFailureContext native_failure_cursor(NativeCoordinate point, double t = 0.0) noexcept {
-    NativeFailureContext context;
-    context.kind = NativeFailureContextKind::Cursor;
-    context.cursor.point = point;
-    context.cursor.t = t;
-    return context;
-}
-
 /// Copies only ordinals/incarnation/cursor scalars. Foreign run identities are
 /// dropped rather than stored under the failed spec's identity.
 inline NativeFailureContext native_failure_context_in_run(
@@ -315,10 +287,11 @@ struct NativePhysicalPosition {
 /// short) and `entry_commission` the entry fee still on the lot in account
 /// currency — a partial realization takes its share with it.
 ///
-/// Marked: `unrealized_pnl` is the lot's own term of native_marked_equity(mark)
-/// — the move from `entry_price` to `mark`, in account currency, less
-/// `entry_commission` — so the marked equity is the realized balance plus the
-/// sum of these rows. `favorable_excursion` / `adverse_excursion` are the
+/// Marked: `unrealized_pnl` is the move from `entry_price` to `mark`, in account
+/// currency, less `entry_commission`. The realized balance plus these rows is
+/// native_marked_equity(mark); with ten_digit_money `mark` is the nearest tick of
+/// the price asked for, and the last digits can differ.
+/// `favorable_excursion` / `adverse_excursion` are the
 /// largest moves for and against the lot the kernel has sampled along the
 /// delivered path, in account currency, with `mark` itself folded in; both
 /// are gross of fees and never negative. A host that owns lot excursions
@@ -438,7 +411,7 @@ enum class NativeAuxiliaryAppendError : std::uint8_t {
     /// A null array with a non-zero count. A null array of zero bars is
     /// accepted and is a no-op.
     InvalidBarArray = 5,
-    /// `index` is a bar native_bar_structurally_valid refuses.
+    /// `index` is a bar native_live_bar_structurally_valid refuses.
     InvalidBar = 6,
     /// `index` is a bar that is not strictly after its predecessor — the one
     /// before it in this call, or the feed's last bar for index 0.
@@ -461,9 +434,9 @@ struct NativeAuxiliaryAppendResult {
     std::size_t index = 0;
 };
 
-/// Both words settle the active callback's quote on the instrument's nearest
-/// tick, or as presented if no tick is declared. Configured directional
-/// slippage applies once either way.
+/// Which price a current execution settles at: the active callback's quote as
+/// presented, or that quote on the instrument's nearest tick. The run's price grid
+/// and its directional slippage apply once either way.
 enum class NativeCurrentPriceRule : std::uint8_t { AsPresented = 0, NearestTick = 1 };
 /// Where a price came from: the callback's own market decision point, or the
 /// execution it is anchored to. A current execution inherits its cause's quote, so
@@ -479,7 +452,7 @@ struct NativeExecutionTermsFacts {
     native_order::DriverEligibilityClass driver_class;
     native_order::TriggerState trigger_state;
     native_order::Remaining remaining;
-    native_order::Allowance allowance;
+    native_order::Allowance allowance;  ///< What is left of the order at its turn, as `remaining` says.
     native_order::ExecutionScope scope;
     double scope_exposure_units = 0.0;
     NativePhysicalPosition position;
@@ -491,26 +464,17 @@ struct NativeExecutionTermsFacts {
     /// request's level. The receipt keeps this distinction durable.
     bool shared_cursor_collision = false;
     double raw_price = 0.0;
-    std::optional<double> trigger_level;  ///< Working level on the declared tick, when present.
+    std::optional<double> trigger_level;  ///< The level as written, when the order has one.
     NativeCurrentQuoteKind quote_kind = NativeCurrentQuoteKind::MarketDecision;
     NativeCurrentPriceRule price_rule = NativeCurrentPriceRule::AsPresented;
     double default_resolved_price = 0.0;
-    std::int64_t fx_effective_time_ms = 0;  ///< Chart open, even for a later fill.
-    double active_fx = 1.0;                ///< Rate in force at that open.
+    std::int64_t fx_effective_time_ms = 0;  ///< The moment whose rate counts (account_fx_at_bar_open).
+    double active_fx = 1.0;                ///< Rate in force at that moment.
     double pending_group_deduction = 0.0;
 };
 
-enum class NativePrecommitPhase : std::uint32_t { Fill = 0, Call = 1 };
-
-/// Call asks about an opening that failed the funds test at submission or
-/// replacement. Both prices give the decision price or the order's own quote.
-/// The cursor is the decision point. The opening units are signed and exclude
-/// any units that close the other side. The book and equity are those used
-/// for admission. There is no ticket, closed row or accepted target yet.
-/// Call does not use target, definition, scope, current, settlement_readiness,
-/// inspected_closed_units, or account.status, closed_units, realized_balance,
-/// remaining_entry_cost and cycle_after. Fill describes a prepared execution
-/// just before settlement.
+/// One prepared execution just before settlement. The opening units are signed
+/// and exclude any units that close the other side.
 struct NativePrecommitView {
     native_order::RequestHandle target;
     native_order::DefinitionRef definition;
@@ -526,11 +490,10 @@ struct NativePrecommitView {
     execution::AccountEffectProjection account;
     std::vector<double> closed_row_pnl;
     bool current = false;
-    NativePrecommitPhase phase = NativePrecommitPhase::Fill;
 };
 
 /// Admit keeps the kernel's decision. Only AdmitWithHostMargin covers a
-/// shortfall at the call. Refuse vetoes a prepared fill.
+/// shortfall at the fill. Refuse vetoes a prepared fill.
 /// Proceed remains an alias for the v7 spelling used by existing C++ callers.
 enum class NativePrecommitVerdict : std::uint8_t {
     Admit = 0,
@@ -546,7 +509,7 @@ enum class NativeAnchoredTrigger : std::uint8_t {
     TrailArm = 2,
 };
 
-/// Ephemeral read-only facts of one anchored-leg materialization (L7b),
+/// Ephemeral read-only facts of one anchored-leg materialization,
 /// offered to the host exactly once, before the ArmedEvent is built. `owner`
 /// is the request whose fill arms the leg, `owner_applied_ordinal` that fill's
 /// ExecutionAppliedEvent, `owner_lot_incarnation` the lot it opened,
@@ -555,9 +518,9 @@ enum class NativeAnchoredTrigger : std::uint8_t {
 /// trades against the lot the fill opened), `trigger` which trigger receives
 /// the level, `offset` the anchor's resolved offset in price units,
 /// `price_tick` the run's tick (0 when the run has none) and `kernel_level`
-/// the default working level: fill + offset placed on the declared tick.
-/// The request keeps the plain sum unless the host supplies a price.
-/// Matching places the stored price on the tick as for a direct request.
+/// the level the request stores unless the host supplies a price: fill + offset,
+/// rounded as the anchor says, so the plain sum for Raw. Matching works with the
+/// stored price as with a price written in the request.
 struct NativeAnchoredLevelView {
     native_order::RequestHandle owner;
     std::uint64_t owner_applied_ordinal = 0;
@@ -572,7 +535,7 @@ struct NativeAnchoredLevelView {
     double kernel_level = 0.0;
 };
 
-/// The run's generic risk ledger (L9), as the kernel holds it. Every field is
+/// The run's generic risk ledger, as the kernel holds it. Every field is
 /// zero / absent for a run that declares no NativeRunSpec::risk.
 ///
 /// `blocked` is whether openings are refused right now, and `reason` names the
@@ -580,9 +543,9 @@ struct NativeAnchoredLevelView {
 /// end of the run, the two intraday blocks to the end of their own day.
 /// `day_ordinal` is the risk day the ledger is on (the spec's own day basis),
 /// `fills_today` the applied fills counted in it, `consecutive_loss_days` the
-/// streak of days that closed with less equity than the day before, `peak_equity` the running
+/// streak of days that closed with a realized loss, `peak_equity` the running
 /// peak of the marked equity and `day_open_equity` the equity the current day
-/// opened at. `has_day` is false before the first evaluated point.
+/// opened at, also in the hook there. `has_day` is false before the first opening.
 struct NativeRiskState {
     bool blocked = false;
     std::optional<native_order::RiskLimitKind> reason;
@@ -605,15 +568,15 @@ struct NativeCurrentPointView {
     std::uint64_t quote_origin_ordinal = 0;
 };
 
-/// Read-only projection of a live generic Trail request. Before its arm is
-/// reached, activated is false and the numeric/ordinal fields are zero. Once
-/// armed, best_price tracks the best print from the start tick or a better
-/// opening, current_level is the working stop, and activation_ordinal
-/// identifies the TrailArm event that began tracking.
+/// Read-only projection of a live generic Trail request. Before its arm is reached, and
+/// there until its own turn, activated is false and the numeric/ordinal fields are zero.
+/// Once armed, best_price is the best print since the start, the price at which the program
+/// stands included (its tick where levels are on the grid), current_level is the stop at its
+/// distance from that best, not rounded, and activation_ordinal the TrailArm event that began it.
 struct NativeTrailState {
     bool activated = false;
     double best_price = 0.0;
-    double current_level = 0.0;
+    double current_level = 0.0; // NaN while it waits for a parent that opens nothing
     std::uint64_t activation_ordinal = 0;
 };
 
@@ -657,13 +620,13 @@ struct NativeCurrentExecution {
 /// Recomputed observations, never an apply token. Readiness is the financial
 /// pre-source preparation boundary, independent of account projection validity
 /// and excluding opening admission and late counter/lifecycle checks. A
-/// readiness of execution::Status::UnrepresentableQuantity is a quantity the
-/// settlement cannot book exactly on this book, which execute_current answers
-/// as a MatchRejectedEvent with MatchRejectReason::UnrepresentableQuantity;
-/// the run goes on. The request core's check that the fill can be taken off
-/// the request's own units, and the quantity grid's re-check of a boundary
-/// Reduce, are made at execution only, so a request whose preview is Applied
-/// can still be refused that way.
+/// readiness of execution::Status::UnrepresentableQuantity is a quantity that
+/// can't be booked on the lots it meets, which execute_current answers as a
+/// MatchRejectedEvent with MatchRejectReason::UnrepresentableQuantity; the run
+/// goes on. Two looks are made at execution only: the quantity grid's second
+/// look at a Reduce that ends with a lot, and the journal's check of the
+/// request's own units. So a request whose preview is Applied can still be
+/// refused that way.
 struct NativeCurrentExecutionPreview {
     std::optional<NativeCurrentRefusal> refusal;
     std::optional<execution::Status> settlement_readiness;
@@ -768,10 +731,10 @@ struct NativeTimeframeBarContext {
 /// NativeCalculationTrigger is: every calculation is routed through
 /// on_native_recalculate, whose default forwards to on_native_bar, so a host
 /// that only implements on_native_bar sees exactly what it saw before.
-/// OrderFill carries the latest execution leading to a fill calculation
-/// (NativeCalculationTrigger::BarCloseAndFills).
-/// Tick is one recalculation at a nonclosing halt or
-/// an observed print (NativeCalculationTrigger::EveryModeledPoint). SubBar is
+/// OrderFill follows one fill (NativeCalculationTrigger::EachFill) or all the
+/// fills of a stop (EachStopWithFills); its cause is that execution, or the last.
+/// Tick is one recalculation at a modeled path point or
+/// an observed print (NativeCalculationTrigger::EachPoint). SubBar is
 /// reserved: a lower-timeframe sub-bar has its own hook, on_native_sub_bar,
 /// and is never delivered through on_native_recalculate.
 enum class NativeCalculationReason : std::uint8_t {
@@ -781,11 +744,23 @@ enum class NativeCalculationReason : std::uint8_t {
     SubBar = 3,
 };
 
+/// What a price mark of a stream's feed (stream_push_calculation) is for the host. A mark
+/// repeats the last print of the running bar and adds no trade and no volume. Ignored: nothing,
+/// the default of a program. Price: on_native_recalculate comes with the reason Tick, for a host
+/// that goes on with orders of its own there, and it doesn't count as a calculation.
+/// Calculation: the same call, and it counts as one. A script's host answers Calculation if the
+/// script asks for one at every price, otherwise Price.
+enum class NativeStreamMarks : std::uint8_t {
+    Ignored = 0,
+    Price = 1,
+    Calculation = 2,
+};
+
 // Most-derived native strategy host. Binds NativeExecutionConsumer in the
-// protected engine constructor. Noncopyable and nonmovable. Lives in the
-// same inline engine epoch as BacktestEngine so old-header/new-library
-// linkage cannot resolve an unversioned constructor against a different
-// base layout.
+// protected engine constructor. Noncopyable and nonmovable. Lives in the same
+// inline engine epoch as BacktestEngine so old-header/new-library linkage
+// cannot resolve an unversioned constructor against a different base layout.
+#define PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V20 1 // The word of 1.16.0; its hosts may still ask.
 #define PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V23 1
 /// The public native host: an abstract subclass of BacktestEngine with no
 /// PineScript on it. Subclass it, override on_native_bar (the only pure-virtual),
@@ -826,7 +801,8 @@ public:
     /// aggregated or matched. It has no current execution point.
     virtual void on_native_input(const Bar&, const NativeInputContext&) {}
     /// Called once for every accepted realtime print, before matching at that
-    /// point. inspect_current_execution/execute_current are legal here.
+    /// point. inspect_current_execution/execute_current are legal here. A host
+    /// that has none says so: declare_native_tick_hook(false).
     virtual void on_native_tick(const Bar&, const NativeTickContext&) {}
     /// One completed bucket of a declared higher-timeframe subscription,
     /// delivered on an accepted input bar before that input is aggregated,
@@ -836,8 +812,8 @@ public:
     /// one input, oldest first.
     virtual void on_native_timeframe_bar(const Bar&, const NativeTimeframeBarContext&) {}
     /// Precedes the matching pass at the script bar's open decision point.
-    /// inspect_current_execution/execute_current are legal in this hook. A host
-    /// that has none says so: declare_native_bar_open_hook(false).
+    /// inspect_current_execution/execute_current are legal in this hook. The
+    /// kernel makes no call for a host without a version of its own.
     virtual void on_native_bar_open(const Bar&, const NativeDecisionContext&) {}
     /// The current decision point remains valid for the complete callback.
     /// A host may therefore execute a command after its own script-body work
@@ -849,10 +825,11 @@ public:
     /// default forwarding keeps on_native_bar the complete contract for a host
     /// that never opts into another cadence.
     ///
-    /// OrderFill follows the applied hooks at the halt,
-    /// subject to NativeRunSpec::max_recalculations_per_point. Its `cause`
-    /// is the last applied execution and is valid only for this call.
-    /// Tick has a null cause and a fill adds no calculation in this mode.
+    /// OrderFill comes right after each fill's on_native_applied, before the next
+    /// order is taken, or once at a stop for all of its fills, as the run asks,
+    /// subject to NativeRunSpec::max_recalculations_per_point. Its `cause` is that
+    /// execution, or the last of the stop, valid only for this call. Tick has a null
+    /// cause and comes once its point, or the observed print, has been matched.
     ///
     /// `bar` is the bar the calculation is about: the script bar under
     /// delivery in batch, the print's value bar for a stream Tick. It is the
@@ -879,53 +856,57 @@ public:
         (void)ctx;
     }
 
-    /// Each fill is offered once, in order, after the round and the account's
-    /// look, before any calculation. A fill between halts keeps its own price
-    /// but the hook runs at the next halt, where an eligible reply can trade
-    /// in the second round. Event values stay valid for the call. Throwing latches
-    /// CallbackException. C spelling: pf_native_callbacks_v1::on_applied.
+    /// Each fill is offered once, before the next order is taken. The account's look comes
+    /// after the last. A market order sent here waits for the next opening or the round after
+    /// a closing calculation, or trades where the bar's way stands with
+    /// NativeOrderRules::market_trades_on_the_way. Another that is sent at an opening or at a
+    /// corner of the bar's way has its first turn where the next stretch begins, at the same price.
+    /// Sent inside a stretch it is met on the rest of it at exactly its level, or from the next
+    /// corner on. In a run on ticks it waits for the next print. Event values stay valid for the call.
+    /// Throwing latches CallbackException. C spelling: pf_native_callbacks_v1::on_applied.
     virtual void on_native_applied(const native_order::ExecutionAppliedEvent&,
                                    const NativeDecisionContext&) {}
 
-    /// The fill-terms hook, consulted at every matching candidate except a margin
-    /// call's, which books its path price plus slippage. Return a resolved
+    /// The fill-terms hook, consulted at every matching candidate, the account's own
+    /// orders included: a margin call, the close of a limit. Return a resolved
     /// price, and units for an unresolved HostSized request; the default is the
     /// identity price with no units, which is what every bare host wants. Answering no
     /// units for a HostSized candidate is MatchRejectReason::TermsUnresolved. It does
-    /// not supply a second matcher, book or cash path. C spelling: on_execution_terms
+    /// not supply a second matcher, book or cash path. A margin call asks once, before its
+    /// units are fixed: the facts have those that it would sell at the run's own price, and
+    /// the price that it gets here counts in what it sells. C spelling: on_execution_terms
     /// (price, shape, grid) and on_close_units (host-sized closes only).
     virtual native_order::ExecutionTerms resolve_execution_terms(
             const NativeExecutionTermsFacts& facts) const {
         return {facts.default_resolved_price, std::nullopt,
                 native_order::OpeningShape::Transact};
     }
-    /// Call asks only when opening funds fall short. Without host margin the
-    /// order is refused immediately and never reaches Fill. Fill asks once per
-    /// attempt ready to settle, never during inspect_current_execution.
-    /// Refuse at Fill records HostPrecommit. C spelling: pf_native_callbacks_v1::on_precommit.
+    /// Asked once per attempt ready to settle, before the run's own limits and the money, but not
+    /// above the highest price of NativeOrderRules::money_at_call. Never asked at the call that sends an
+    /// order or in inspect_current_execution. Refuse records HostPrecommit. C: on_precommit.
     virtual NativePrecommitVerdict validate_execution_precommit(
             const NativePrecommitView&) const {
         return NativePrecommitVerdict::Admit;
     }
 
-    /// The machine reports its liquidation fill at settlement.
-    /// Equity and required margin are the values at the decision. This
-    /// notice cannot change the order, its size or its id.
-    virtual void on_margin_call(const native_order::MarginCallEvent&) {}
-    /// Removed in 2.0.0: on_margin_call replaces it, with a smaller event.
-    /// It is final so that a host still overriding it fails to compile
-    /// instead of never being called. The kernel never calls it.
-    virtual void on_native_margin_call(const native_order::MarginCallEvent&) final {}
+    /// A liquidation of the account's own that filled, directly behind its
+    /// on_native_applied and with the same cursor. The event tells what the
+    /// sale leaves behind, at the price of the sale: the equity, the margin
+    /// that has to cover the rest, the position and its liquidation price.
+    /// This notice cannot change the order, its size or its id. Throwing
+    /// latches CallbackException, as in on_native_applied.
+    /// C spelling: pf_native_callbacks_v1::on_margin_call.
+    virtual void on_native_margin_call(const native_order::MarginCallEvent&) {}
 
     /// Called once per FromOwnerFill leg before the ArmedEvent is built.
-    /// `kernel_level` is the working level if the host returns nullopt.
-    /// For example, a sell limit at 100 + 0.1 on a 0.25 tick works at
-    /// 100.25. The ArmedEvent and working request both show 100.1.
-    /// Returning 100.25 explicitly would store 100.25 instead.
+    /// `kernel_level` is what the request stores if the host returns nullopt.
+    /// For example, on a 0.25 tick a sell limit at 100 + 0.1 is 100.1 with Raw
+    /// and 100.25 with Directional. The ArmedEvent, the working request and the
+    /// match read that one level.
     ///
-    /// Returning nullopt stores fill + offset. Returning a price stores it
-    /// as supplied. The stored price must be finite and nonnegative, and
-    /// positive for a trail start, or the arm fails with PreparationError.
+    /// Returning nullopt stores fill + offset after the anchor's rounding, and a
+    /// returned price is stored as supplied. Each can be any finite number, below zero
+    /// too. A leg whose level is no finite number ends alone, and the run goes on.
     virtual std::optional<double> resolve_anchored_level(
             const NativeAnchoredLevelView&) const {
         return std::nullopt;
@@ -950,16 +931,20 @@ public:
     }
 
     /// declare_native_bar_open_hook(false): on_native_bar_open does nothing, so
-    /// the kernel does not call it. It keeps every effect of the call's boundary
-    /// that is its own -- the decision context, the point's epoch, the complete
-    /// bar at the point's instant, the abort check and the drain of the applied
-    /// notifications -- so the run is the run of a host whose hook is empty. C
-    /// spelling: a pf_native_callbacks_v1 without on_bar_open declares it.
+    /// the kernel does not call it, as for a host without its own version. It keeps
+    /// every effect of the call's boundary that is its own -- the decision context,
+    /// the point's epoch, the complete bar at the point's instant, the abort check and
+    /// the drain of the applied notifications -- so the run is the run of a host whose
+    /// hook is empty. C spelling: a pf_native_callbacks_v1 without on_bar_open.
     void declare_native_bar_open_hook(bool implemented);
+    /// declare_native_tick_hook(false): on_native_tick does nothing, so the kernel
+    /// does not call it, and the run is the run of a host whose hook is empty. C
+    /// spelling: a pf_native_callbacks_v1 without on_tick declares it.
+    void declare_native_tick_hook(bool implemented);
     /// Declare false to use default admission without calling
-    /// validate_execution_precommit. Only a host that owns lot excursions
-    /// still needs the settlement preview. The default is true, and a
-    /// declaration stands across runs until the host changes it.
+    /// validate_execution_precommit, as for a host without its own version. Only a
+    /// host that owns lot excursions still needs the settlement preview. The default
+    /// is true, and a declaration stands across runs until the host changes it.
     void declare_native_precommit_hook(bool implemented);
 
     /// The bar so far, folded from the path points this script bar has
@@ -968,15 +953,15 @@ public:
     /// sub-bar, a distribution sample, an observed print — is folded before
     /// its callbacks run, so there the bar closes at the cursor. A fill inside
     /// a segment (a trigger crossed between two path points) comes before the
-    /// walk reaches the segment's destination. Both on_native_applied and
-    /// the OrderFill calculation see the bar through that destination.
-    /// Volume is the activity actually consumed so far — the completed
-    /// lower-timeframe sub-bars of an intrabar path, or the prints of an
-    /// observed stream — and stays 0 for a modeled path with no intrabar
-    /// volume of its own. Valid in the bar-open, applied, tick, sub-bar and
-    /// recalculation callbacks; nullopt outside a path walk, including in the
-    /// bar's own close calculation, where the host already holds the complete
-    /// bar.
+    /// walk reaches the segment's destination: on_native_applied and its OrderFill
+    /// read a bar that still ends at the segment's origin, without the fill price.
+    /// It never runs ahead of the cursor. Volume is the activity actually
+    /// consumed so far — the completed lower-timeframe sub-bars of an intrabar
+    /// path, or the prints of an observed stream — and stays 0 for a modeled
+    /// path with no intrabar volume of its own. Valid in the bar-open, applied,
+    /// tick, sub-bar and recalculation callbacks; nullopt outside a path walk,
+    /// including in the bar's own close calculation, where the host already
+    /// holds the complete bar.
     std::optional<Bar> current_partial_bar() const;
     /// How many recalculations the kernel has driven this run, and how many it
     /// suppressed because a point had already spent its
@@ -993,9 +978,10 @@ public:
     /// pf_native_decision_v1::price / ::quote_kind, on every callback.
     std::optional<NativeCurrentPointView> current_execution_point() const;
     /// Where one live trail's own trigger has reached: activated, the running best,
-    /// the current level and the ordinal it activated at. nullopt when the handle is
-    /// not a live trail. C spelling: strategy_native_trail_state_v1, with
-    /// PF_NATIVE_ABSENT for the empty. Pinned by tests/test_native_trail_state_l5k.cpp.
+    /// the current level and the ordinal it activated at. It says what the trail has seen
+    /// at the moment it is asked. nullopt when the handle is not a live trail. C spelling:
+    /// strategy_native_trail_state_v1, with PF_NATIVE_ABSENT for the empty. Pinned by
+    /// tests/test_native_trail_state_l5k.cpp.
     std::optional<NativeTrailState> trail_state(
         const native_order::RequestHandle& target) const;
     /// A read-only preview of a current execution: the settlement readiness, any typed
@@ -1020,12 +1006,15 @@ public:
     std::optional<NativeCurrentRefusal> activate_current_stop_limit(
         const native_order::RequestHandle& target);
 
-    /// Append one kernel-owned equity point at this host's report mark.
+    /// Append one kernel-owned equity point and fold the run's extremes here,
+    /// and let the position held now count for the largest position: in such a
+    /// run the marks alone do, and a size held only between two of them does not,
+    /// unless the run has NativeRunSpec::report_every_look.
     /// Returns true only in a running KernelRecordedAtHostMarks run; false
     /// changes nothing. Call at the desired mark inside a native callback.
     /// This is reporting only: it does not book cash or place an order. A
     /// host that records per-point broker hashes still owns those hash rows.
-    /// No C spelling: the C spec cannot select KernelRecordedAtHostMarks.
+    /// C spelling: strategy_native_mark_report_point_v1.
     bool mark_native_report_point(int64_t report_ts);
 
     /// The latest completed bucket delivered for a declared subscription, or
@@ -1128,11 +1117,10 @@ public:
     /// spelling: strategy_native_state_v1.
     NativeStateView native_state() const;
 
-    /// Accept one complete request. Answers Accepted with a timeline ordinal and a
-    /// RequestHandle, or Rejected with a rejection ordinal and a reason. Acceptance is
-    /// not a fill: no lot and no fee moves here. Legal from a native callback in
-    /// Batch/Warmup/Realtime, or between realtime inputs on the same thread. C
-    /// spelling: strategy_native_submit_v1.
+    /// Accept one complete request. Answers Accepted with a timeline ordinal and a RequestHandle, or
+    /// Rejected with a rejection ordinal and a reason. Acceptance is not a fill: no lot and no fee
+    /// moves here. Legal from a native callback in Batch/Warmup/Realtime, or between realtime inputs
+    /// on the same thread. C spelling: strategy_native_submit_v1.
     native_order::SubmitResult submit(const native_order::Request& request);
     /// Replace one live request: validate first, then retire that incarnation and
     /// birth a successor with a new handle, a new priority and a predecessor link. A
@@ -1151,20 +1139,35 @@ public:
     /// The same market-default convenience for a replace; see submit_market.
     native_order::ReplaceResult replace_market(const native_order::RequestHandle& target,
                                                const native_order::Request& request);
-    /// Replace with options. ReplaceOptions{retain_trigger_state = true} carries the
-    /// predecessor's live trigger state — a tracking trail's best, an already active
-    /// stop — into the successor instead of restarting it. Predecessor and successor
-    /// must hold the same trigger alternative, and a retained best must still produce
-    /// a representable level; otherwise the replacement is rejected and the
+    /// Replace with options. retain_trigger_state carries the predecessor's live trigger
+    /// state — what trail_state tells at the call, an already active stop — into the successor,
+    /// also when that names another start or another owner; a plain replace starts anew.
+    /// Both must hold the same trigger alternative, and a retained best must still
+    /// produce a representable level; otherwise the replacement is rejected and the
     /// predecessor stays live. keep_handle re-prices the request in place: the
     /// answer's successor is the target itself, its waiting children and roster
     /// entries stay, and it ranks as the newest request, where a successor would.
-    /// keep_binding lets a close bound to the book keep that binding when the book
-    /// still has it at the successor's first evaluation, with no CloseBound event.
+    /// keep_binding only spares a close the CloseBound event while the book still has its
+    /// binding: with or without it, the successor meets its lots at its own first turn.
     /// No C spelling: the C replace takes no options.
     native_order::ReplaceResult replace(const native_order::RequestHandle& target,
                                         const native_order::Request& request,
                                         native_order::ReplaceOptions options);
+    /// Give one live limit or stop another price and leave all else of it as it is: its
+    /// handle, the lots it closes, its group, what is left of it, and the requests that wait
+    /// for it. So the stop of an entry that has traded can follow the market. Like every
+    /// replace it is a call of its own, with a ReplacedEvent, whose two definitions share the
+    /// handle, and it ranks as the newest request, where 1.16.0's replace put it. It is as old
+    /// as that call: on ticks a price that the notice of a fill gives meets the next print
+    /// first, as a request that is sent there. The answer's successor is the target itself.
+    /// Any finite price is taken as written, below zero too.
+    /// ReplaceRejected with InvalidTrigger leaves the request as it was: the price is no
+    /// finite number, or the request has no price of its own. That is a market order, a
+    /// stop-limit, a trail, or a child whose level hangs on a fill that has not come yet. A
+    /// target that doesn't work any more is NotWorking, a foreign or malformed one
+    /// InvalidHandle, and the event names no request then, as after a cancel. C spelling:
+    /// strategy_native_reprice_v1.
+    native_order::ReplaceResult reprice(const native_order::RequestHandle& target, double price);
     /// Cancel one live request by handle. A live request becomes Cancelled; a same-run
     /// absent, replaced or already terminal handle is NotWorking; a foreign or
     /// malformed handle is InvalidHandle. Every outcome is an event. C spelling:
@@ -1172,8 +1175,10 @@ public:
     native_order::CancelResult cancel(const native_order::RequestHandle& target);
     /// Working-book snapshot and bulk cancellation. cancel_all returns how many requests left the
     /// book (one CancelledEvent each, dependants included); cancel_where cancels the live requests
-    /// carrying that comment and returns how many of them it cancelled. Unselected members of a
-    /// selected order's cancel group end too, each with its own event, and are not counted.
+    /// carrying that comment and returns how many of them it cancelled. A cancel or a replace
+    /// names one order: the other members of its group keep working. A front end can have orders
+    /// in the same queue. They are listed too, one row for each price that works, and a cancel
+    /// reaches them like the requests.
     ///
     /// The second form chooses which identity field the text is compared
     /// against: NativeRequestField::Comment is the one-argument form, and
@@ -1196,8 +1201,8 @@ public:
     /// strategy_native_cancel_all_v1.
     std::size_t cancel_all();
     /// Withdraw the live requests carrying this comment and count those cancelled.
-    /// Unselected members of a selected order's cancel group end too, each with
-    /// its own event, and are not counted.
+    /// A cancel or a replace names one order: the other members of its group
+    /// keep working.
     /// An unknown comment is not a command. The comment is free host text the
     /// kernel only copies and compares; this walks the live book once, as cancel_all does.
     std::size_t cancel_where(std::string_view comment);
@@ -1229,15 +1234,15 @@ public:
     detail::ScratchStatus visit_native_open_lots(double mark, void*, bool (*)(void*, const NativeOpenLotView&)) const;
     void native_visit_open_lots(double mark, void*, void (*)(void*, const NativeOpenLotView&)) const;
     detail::ScratchStatus visit_native_open_lot_values(void*, bool (*)(void*, std::uint64_t, double, double)) const;
-    /// The account's equity marked at this price: the realized balance plus every open
-    /// lot's own fee-net term, which is exactly what native_open_lots(mark) sums. It
-    /// moves nothing. C spelling: strategy_native_marked_equity_v1.
+    /// The account's equity marked at this price: the realized balance plus the rows of
+    /// native_open_lots(mark). With ten_digit_money the last digits can differ from that
+    /// sum. It moves nothing. C spelling: strategy_native_marked_equity_v1.
     double native_marked_equity(double mark) const;
     /// The units a kernel-sized intent resolves to under this run's spec at a
     /// sizing price, a marked equity and an account FX rate -- as a pure query.
-    /// By default, equity sizing reserves the fee before applying the grid
-    /// policy. A fixed cash budget is spent in full. A host can preview the
-    /// conversion here before placing an order.
+    /// With reserve_percent_fee set, a percent fee is kept back from the money
+    /// before the grid policy. The kernel sizes with this same function, so a
+    /// host can read the units here before placing an order.
     /// nullopt when the run is not configured or the basis is
     /// unresolvable at those inputs (non-positive money or denominator, a
     /// below-one-step quotient under SnapToGrid). Observation only: it moves
@@ -1253,7 +1258,7 @@ public:
     /// from its input bars -- native_calendar::pairing_aggregates of the
     /// pairing it resolved for the spec's input and script timeframes -- rather
     /// than the input bars themselves. False for a chart-timeframe run
-    /// (byte-identical literals), an undetected timeframe, or no configured spec.
+    /// (the same timeframe twice), an undetected timeframe, or no configured spec.
     bool native_aggregates_input_bars() const;
     /// The run's generic risk ledger. Every field is its zero for a run that
     /// declares no NativeRunSpec::risk; observation only, it moves nothing.
@@ -1333,12 +1338,14 @@ public:
     /// above stays unchanged.
     uint64_t native_order_fill_digest() const;
     /// The closed rows (the engine's trades_) are part of broker_state_hash(), folded
-    /// once each through a running digest (pineforge-broker-state/v21). A row is final
+    /// once each through a running digest (pineforge-broker-state/v22). A row is final
     /// once the applied notification of the execution that booked it has returned; a
     /// host may amend it until then. A host that amends or reorders a final row names
     /// the first row it changed here, before the next hash read, and the kernel folds
     /// the rows from there again. Debug builds re-fold every digested row at a run's end
     /// and abort if one changed unannounced.
+    /// Another profit, named or not, changes the report, which adds up its rows. The
+    /// account keeps what its fills have booked, and net_profit() reads that.
     void native_closed_rows_amended(std::size_t first_row);
 
     friend class NativeExecutionConsumer;
@@ -1354,12 +1361,20 @@ protected:
     // cadence, it folds the live continuation.
     std::uint64_t broker_state_hash_projection() const override;
 
-    /// Once after the fills at a print, before the next price. At a tick
-    /// this follows the applied hooks; at an intermediate crossing those
-    /// hooks wait for the next halt. Commands and execute_current are legal:
+    /// Once after the fills at a print and their applied hooks, before the
+    /// next price. A level met on the way between two halts is a print of
+    /// its own here. Commands and execute_current are legal:
     /// their fills still report through on_native_applied but do not end
     /// this print a second time.
     virtual void on_native_print_end(const NativeDecisionContext&) {}
+
+    /// What is a price mark of the stream's feed for this host? Asked once in each stream, when
+    /// its warmup is over.
+    virtual NativeStreamMarks native_stream_marks() { return NativeStreamMarks::Ignored; }
+    /// The bar that a stream leaves open, once in stream_end. Only a host that takes marks gets
+    /// it: it has followed the prices up to the last mark, and the rest is here. No calculation
+    /// follows.
+    virtual void finish_stream_prices(const Bar&) {}
 };
 
 }  // inline namespace engine_script_run_v23

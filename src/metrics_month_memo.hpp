@@ -6,6 +6,7 @@
 // keeps (tests/test_utc_month_memo.cpp); not installed.
 
 #include <cstdint>
+#include <optional>
 
 namespace pineforge {
 namespace metrics {
@@ -35,6 +36,17 @@ inline int64_t month_key_utc(UtcMonthMemo& memo, int64_t ts_ms) {
     const int64_t secs = ts_ms / 1000;
     if (memo.lo <= secs && secs < memo.hi) return memo.key;
     return keep_utc_month(memo, ts_ms);
+}
+
+// The key of a stamp whose month is the same in every zone, or nothing near a
+// month's border: there the zone has to be asked. No clock is 26 hours from UTC. A
+// TZ string reaches 24:59:59 and an hour of summer time on top, and a zone file
+// stays within -89999 and 93599 seconds (RFC 8536, section 3.2).
+inline std::optional<int64_t> month_key_in_every_zone(UtcMonthMemo& memo, int64_t ts_ms) {
+    constexpr int64_t reach = 26 * 3600;
+    const int64_t key = month_key_utc(memo, ts_ms), secs = ts_ms / 1000;
+    if (memo.lo + reach <= secs && secs < memo.hi - reach) return key;
+    return std::nullopt;
 }
 
 }  // namespace detail

@@ -4,8 +4,8 @@
 //
 // The working book keeps at most 4,096 rows resident (kBookMax in
 // src/native_order.cpp); a spilled row is read back as a copy that a ring of
-// the last 8 such reads keeps alive (BookSpill::kSide). A bound book close is
-// refreshed where it stands at every point (refresh_point_allowances), so it
+// the last 8 such reads keeps alive (BookSpill::kSide). A bound book close
+// stays where it stands while prices only pass it, so it
 // reaches the Fill path still spilled, and consume_matched_request looked it
 // up with find_live: a bare pointer into that ring. A Reduce of
 // ScopeFraction{0.5, NetOfSiblings} then sizes itself through

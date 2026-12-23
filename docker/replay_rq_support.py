@@ -28,7 +28,7 @@ R_FIELDS = (
     "whole_max_runup", "whole_max_drawdown", "whole_exit_fee", "transaction_fee",
 )
 Q_FIELDS = ("point_index", "time_ms", "settlement_count", "net_profit_sum",
-            "equity_basis", "equity_term")
+            "equity_basis", "equity_term", "open_fee_sum")
 S_FIELDS = ("initial_capital", "pointvalue", "net_profit_sum")
 MARKER_FIELDS = R_FIELDS[2:]
 POINT_FIELDS = Q_FIELDS[2:]
@@ -65,7 +65,7 @@ def csv_tape(path, shape):
     for index in range(count):
         opening = high = low = close = 128
         if (shape == "sealed" and index == 27) or (
-                shape in ("any", "fifo", "fifo_no_fees", "sort") and index == 3):
+                shape in ("any", "fifo", "fifo_no_fees") and index == 3):
             high = 136
         if shape == "ordinary" and index == 2:
             opening = high = low = close = 136
@@ -146,7 +146,6 @@ def invoke(tmp_path, monkeypatch, shape="fifo", *, route="sink", replay=True,
                 "end": [int(observe(state, 3, i)) for i in range(groups)],
                 "physical": [int(observe(state, 4, i)) for i in range(groups)],
                 "base": int(observe(state, 5, 0)), "prefix": int(observe(state, 6, 0)),
-                "sort_first": int(observe(state, 7, 0)),
             })
             release(state)
         lib.strategy_free = observed_free
@@ -234,6 +233,7 @@ def assert_companion_values(result):
         else:
             same(row["net_profit_sum"], point["net_profit_sum"])
         same(row["equity_term"], point["equity_term"])
+        same(row["open_fee_sum"], point["open_fee_sum"])
 
 
 def joined(result):
@@ -295,6 +295,10 @@ def nondyadic_source(qty, entry, exit_price):
 
 
 def sources(shape):
+    """The cuts in the order the account books them. An exit of two lots sends the later
+    lot's order first; under FIFO that order takes from the oldest lot."""
+    # expectation corrected: one entry for each whole lot -> one for each cut, because every cut
+    # that the account books is a row of its own from 2.0.0 on (docs/pages/report-replay-rq.md, R2).
     if shape == "zero":
         return []
     if shape == "ordinary":
@@ -307,12 +311,12 @@ def sources(shape):
         return [source(1, exit_price=128)]
     if shape == "sealed":
         return [source(1, exit_price=128) for _ in range(6)] + [
-            source(4), source(2)] + [source(1, exit_price=128) for _ in range(3)]
+            source(2) for _ in range(3)] + [source(1, exit_price=128) for _ in range(3)]
     if shape == "two_groups":
-        return [source(4), source(2), source(4, entry=64, exit_price=72),
-                source(2, entry=64, exit_price=72)]
-    if shape == "sort":
-        return [source(1), source(4)]
+        return [source(2) for _ in range(3)] + [
+            source(2, entry=64, exit_price=72) for _ in range(3)]
+    if shape == "any":
+        return [source(2), source(4)]
     if shape == "cancellation":
         large = float(1 << 54)
         rows = [source(1, entry=entry, exit_price=large, fee=0.5)
@@ -320,18 +324,39 @@ def sources(shape):
         rows[0]["max_runup"] = max(0.0, ((large * 2.0) - 1.0) - 0.5)
         rows[1]["max_runup"] = max(0.0, ((large * 2.0) - large) - 0.5)
         rows[2]["max_drawdown"] = ((large * 2.0) - large) + 0.5
-        return rows
+        return [rows[2], rows[0], rows[1]]
     fee = 0 if shape == "fifo_no_fees" else 1
-    return [source(4, fee=fee), source(2, fee=fee)]
+    return [source(2, fee=fee) for _ in range(3)]
 
 
-def signed_net(results):
+def divided(shape):
+    """R2 to R15 of one exit of two lots as 1.16.0 wrote them. That version booked each lot
+    whole and divided it among the rows afterwards. Its files stay readable."""
+    lots = [source(4), source(2)]
+
+    def row(lot, child, index, count, fields, fees):
+        whole = lots[lot]
+        return [lot, "1", index, count, fields, child, lots[child]["qty"], whole["qty"],
+                whole["pnl"], whole["commission"], whole["max_runup"], whole["max_drawdown"], *fees]
+
+    if shape == "any":
+        return [row(lot, lot, index, 2, [], (None, None)) for index, lot in enumerate((1, 0))]
+    return [row(lot, child, index, 3, RECUT_FIELDS, (lots[lot]["qty"], lots[child]["qty"]))
+            for index, (lot, child) in enumerate(((0, 1), (0, 0), (1, 0)))]
+
+
+def signed_sums(results):
     gains = losses = 0.0
     for result in results:
         if result > 0:
             gains += result
         else:
             losses += result
+    return gains, losses
+
+
+def signed_net(results):
+    gains, losses = signed_sums(results)
     return gains + losses
 
 
@@ -340,47 +365,22 @@ def assert_exact(document, shape, *, capital=10000.0):
     expected = sources(shape)
     same(document["replay"]["initial_capital"], capital)
     same(document["replay"]["pointvalue"], 1.0)
-    originals, parents = {}, {}
+    indices = []
     for row in document["trades"]:
-        index, marker = row["settlement_index"], row["recut"]
+        index = row["settlement_index"]
+        # expectation corrected: a marker on the rows of one exit of several lots -> none on any
+        # row, because every cut that the account books is a row of its own from 2.0.0 on
+        # (docs/pages/report-replay-rq.md, R2).
+        assert row["recut"] is None
         if row["open_at_end"]:
-            assert index is None and marker is None
+            assert index is None
             continue
         assert type(index) is int and 0 <= index < len(expected)
-        wanted = expected[index]
-        if marker is None:
-            pnl = row["pnl"]
-            for key in PRIMARY_FLOATS:
-                same(row[key], wanted[key])
-        else:
-            assert set(marker) == set(MARKER_FIELDS)
-            parent = marker["parent_id"]
-            assert type(parent) is str and parent.isascii() and parent.isdecimal()
-            assert str(int(parent)) == parent and 0 <= int(parent) <= (1 << 64) - 1
-            assert type(marker["slice_index"]) is int
-            assert type(marker["slice_count"]) is int and marker["slice_count"] > 0
-            assert marker["recut_fields"] == (
-                [] if shape in ("any", "cancellation") else RECUT_FIELDS)
-            for key in ("qty", "pnl", "commission", "max_runup", "max_drawdown"):
-                same(marker["whole_" + key], wanted[key])
-            pnl = marker["whole_pnl"]
-            parents.setdefault(parent, []).append(marker)
-            signature = tuple(bits(marker[key]) for key in
-                              ("whole_qty", "whole_pnl", "whole_commission",
-                               "whole_max_runup", "whole_max_drawdown"))
-            if index in originals:
-                assert originals[index][1] == signature
-            originals[index] = (pnl, signature)
-        same(pnl, wanted["pnl"])
-        if marker is None:
-            assert index not in originals
-            originals[index] = (pnl, None)
-    assert sorted(originals) == list(range(len(expected))), originals
-    for rows in parents.values():
-        assert {row["slice_count"] for row in rows} == {len(rows)}
-        assert sorted(row["slice_index"] for row in rows) == list(range(len(rows)))
-    # In these schedules the splits are exact. Compare the independently
-    # priced closes with the reported slices at every physical boundary.
+        for key in PRIMARY_FLOATS:
+            same(row[key], expected[index][key])
+        indices.append(index)
+    assert sorted(indices) == list(range(len(expected))), indices
+    # Compare the independently priced cuts with the reported rows after every cut.
     reference, replayed = [], []
     for cutoff in range(len(expected) + 1):
         reference.append(signed_net(row["pnl"] for row in expected[:cutoff]))
@@ -396,6 +396,7 @@ def assert_exact(document, shape, *, capital=10000.0):
         if basis == "anchor":
             assert point["settlement_count"] is None and point["net_profit_sum"] is None
             same(point["equity_term"], 0.0)
+            same(point["open_fee_sum"], 0.0)
             same(point["equity"], capital)
             continue
         cutoff = point["settlement_count"]
@@ -403,22 +404,26 @@ def assert_exact(document, shape, *, capital=10000.0):
         assert point["net_profit_sum"] is not None
         same(point["net_profit_sum"], reference[cutoff])
         same(point["net_profit_sum"], replayed[cutoff])
-        term = point["equity_term"]
         # Match the producer's parenthesization, not subtraction from equity.
-        equity = capital + term if basis == "terminal_quote" else (
-            capital + reference[cutoff]) + term
-        same(point["equity"], equity)
+        # expectation corrected: (capital + net) + term, and capital + term at a terminal
+        # quote -> one formula, because the losses hold what the open lots have paid at
+        # their entries (docs/order-machine.md, Equity). The losses are below zero here.
+        gains, losses = signed_sums(row["pnl"] for row in expected[:cutoff])
+        same(point["equity"], (capital + (gains - (point["open_fee_sum"] - losses)))
+             + point["equity_term"])
     return reference
 
 
 def assert_q_schedule(document, shape, *, selected_anchor=False):
     """Independent cutoffs and terms, so all-zero Q history cannot pass C1."""
+    # expectation corrected: a FIFO exit of two lots counts 2 -> 3, because every cut that the
+    # account books is a row of its own from 2.0.0 on (docs/pages/report-replay-rq.md, R2).
     close_bars = {
-        "zero": [], "any": [3, 3], "fifo": [3, 3], "fifo_no_fees": [3, 3],
-        "sort": [3, 3], "ordinary": [2], "quote": [30],
+        "zero": [], "any": [3, 3], "fifo": [3, 3, 3], "fifo_no_fees": [3, 3, 3],
+        "ordinary": [2], "quote": [30],
         "nondyadic": [2, 4, 6],
-        "two_groups": [3, 3, 3, 3], "cancellation": [4, 4, 4],
-        "sealed": [2, 6, 10, 14, 18, 22, 27, 27, 34, 38, 42],
+        "two_groups": [3, 3, 3, 3, 3, 3], "cancellation": [4, 4, 4],
+        "sealed": [2, 6, 10, 14, 18, 22, 27, 27, 27, 34, 38, 42],
     }[shape]
     points = document["equity_curve"]
     # Live input makes no bar for a minute without trades. The stream of
@@ -468,7 +473,7 @@ def assert_q_schedule(document, shape, *, selected_anchor=False):
             if bar == 3:
                 mark = large * 2.0
                 gross = (mark - (1.0 + large + mark) / 3) * 3
-        term = gross - paid
-        if terminal and shape == "quote":
-            term = -2. + term
-        same(point["equity_term"], term)
+        # expectation corrected: gross - paid, with the net profit of -2 at the quote ->
+        # gross, because the losses hold these fees (docs/order-machine.md, Equity).
+        same(point["equity_term"], gross)
+        same(point["open_fee_sum"], paid)

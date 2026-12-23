@@ -44,6 +44,7 @@ struct Run {
         } else if (run.which == Case::Sizing) {
             request.intent = PF_NATIVE_INTENT_SIZED;
             request.size_basis = PF_NATIVE_SIZE_BASIS_EQUITY_FRACTION;
+            request.size_time = PF_NATIVE_SIZE_AT_ACCEPTANCE;
             request.intent_value = 0.5;
         }
         std::uint64_t id = 0;
@@ -94,7 +95,7 @@ void exercise(Case which) {
         spec.fee_value = 0x1p1023;
         break;
     case Case::Slippage:
-        // Both prices round to tick zero. Four ticks each way give +/-2^1024.
+        // Four ticks are 2^1024, so the buy's price and the sale's overflow, one each way.
         spec.price_tick = 0x1p1022;
         spec.slippage_ticks = 4;
         break;
@@ -173,8 +174,14 @@ void exercise(Case which) {
             CHECK(report.metrics.longs.net_profit == 3 && report.metrics.all.commission_paid == 1);
             CHECK(json.at("net_profit").value == "3" && printed.at("commission").value == "1");
         } else {
-            CHECK(std::isnan(report.equity_curve[2].equity));
-            CHECK(json.at("equity_curve").items.at(2).at("equity").text() == "NaN");
+            // "an entry's fee counts with its close" (docs/pages/native-engine.md). So with the
+            // two units held the curve shows 1024 + (3 - 1) * 2, and no number behind their sale.
+            // expectation corrected: no number -> 1028 at the third bar with the fee, because of
+            // that sentence.
+            const std::size_t first = which == Case::Fee ? 3 : 2;
+            CHECK(which != Case::Fee || report.equity_curve[2].equity == 1028);
+            CHECK(std::isnan(report.equity_curve[first].equity));
+            CHECK(json.at("equity_curve").items.at(first).at("equity").text() == "NaN");
             if (which == Case::Equity) {
                 CHECK(std::isinf(run.mark) && run.mark > 0);
                 CHECK(trade.pnl == 0x1p1022 && report.net_profit == trade.pnl);

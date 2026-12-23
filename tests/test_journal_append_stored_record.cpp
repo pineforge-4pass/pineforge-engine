@@ -2,7 +2,6 @@
 #include "command_scratch_cache_run_fixture.hpp"
 #include <pineforge/detail/journal_codec.hpp>
 #include <pineforge/native_order.hpp>
-#include <pineforge/source/market_admission.hpp>
 
 #include <algorithm>
 #include <array>
@@ -10,13 +9,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
-#include <memory>
 #include <variant>
 #include <vector>
 
 namespace {
 namespace no = pineforge::native_order;
-namespace ad = pineforge::admission;
 namespace pd = pineforge::detail;
 using Status = pd::ScratchStatus;
 using Bytes = std::vector<std::byte>;
@@ -80,21 +77,6 @@ Bytes native(std::uint64_t ordinal) {
     const auto decoded = unpack<no::CommandEvent>(image);
     need("native fixture variant", decoded.index(), event.index());
     need("native fixture ordinal", std::get<no::RejectedEvent>(decoded).ordinal, ordinal);
-    return image;
-}
-Bytes admission(std::uint64_t sequence, ad::Outcome outcome) {
-    auto observation = std::make_shared<ad::CommandObservation>();
-    observation->command = sequence;
-    observation->bar = 5;
-    const ad::Event event = ad::CommandEvent{observation, outcome, 0, {}, {}};
-    auto image = wire(ad::encode_journal_record(event));
-    const auto decoded = unpack<ad::Event>(image);
-    need("admission fixture variant", decoded.index(), event.index());
-    const auto& command = std::get<ad::CommandEvent>(decoded);
-    need("admission fixture observation", bool(command.observation), true);
-    need("admission fixture sequence", command.observation->command, sequence);
-    need("admission fixture bar", command.observation->bar, 5);
-    need("admission fixture outcome", command.outcome, outcome);
     return image;
 }
 
@@ -171,92 +153,19 @@ void native_order() {
     check("staged refusal preserved store", rig.digest() == before, true);
 }
 
-void admission_key(bool invalid) {
-    Rig rig;
-    ad::Journal journal;
-    ad::bind_journal_codec(journal, rig.store);
-    need("allocated sequence", journal.next_sequence(), 1);
-    // Both 1 and 2 are outstanding: a different but eligible ID is still the wrong key.
-    need("second allocation", journal.next_sequence(), 2);
-    // A pending abandonment joins the same transaction. Refusal must undo its put too.
-    journal.abandon(journal.next_sequence());
-    const auto a = admission(1, ad::Outcome::RejectedAffordability);
-    auto b = invalid ? a : admission(2, ad::Outcome::RejectedAffordability);
-    if (invalid) std::fill_n(b.begin(), 8, std::byte{0xff}); // Invalid field count.
-    const auto before = rig.digest();
-    SwitchSource input(a, b);
-    const auto status = ad::append_journal_record(journal, input);
-    input.compared();
-    check(invalid ? "admission invalid staged record" : "admission staged sequence differs from key",
-          status, Status::corrupt);
-    check("admission rollback closed transaction", rig.store.transaction_active(), false);
-    check("admission rollback restored store", rig.digest() == before, true);
-    check("no pending record or abandonment marker leaked", rig.store.record_count(), 0);
-    check("no failed admission row", journal.event_count(), 0);
-    check("no failed rejection published", journal.last_rejected_command_bar(), -1);
-    check("retry allocated sequence 1", ad::append_journal_record(journal, pd::ScratchSpanSource(bytes(a))),
-          Status::ok);
-    rig.stored(1, a);
-    check("retry published record and pending abandonment", rig.store.record_count(), 2);
-    check("stored rejection at bar 5", journal.last_rejected_command_bar(), 5);
-    check("second allocation still outstanding", journal.has_unfinished_events(), true);
-    journal.abandon(2);
-    check("only one allocation consumed", journal.has_unfinished_events(), false);
-}
-
-void admission_gate() {
-    Rig rig;
-    ad::Journal journal;
-    ad::bind_journal_codec(journal, rig.store);
-    need("allocated sequence", journal.next_sequence(), 1);
-    const auto rejected = admission(1, ad::Outcome::RejectedAffordability);
-    const auto admitted = admission(1, ad::Outcome::Admitted);
-    SwitchSource input(rejected, admitted);
-    const auto status = ad::append_journal_record(journal, input);
-    input.compared();
-    check("valid changed admission outcome", status, Status::ok);
-    rig.stored(1, admitted);
-    const auto gate = journal.last_rejected_command_bar();
-    const auto folded = journal.folded_window();
-    check("one folded command", folded.count, 1);
-    check("folded stored sequence", folded.last_sequence, 1);
-    check("folded admitted command", folded.last_rejected_command_bar, -1);
-    check("gate before fold", gate, -1);
-    check("gate after fold", journal.last_rejected_command_bar(), -1);
-}
-
 void controls() {
     const pd::ScratchSpanSource empty({nullptr, 0});
-    {
-        Rig rig;
-        no::WorkingRequestCore core(no::RunIdentity{"issue-972", 3});
-        no::bind_journal_codec(core, rig.store);
-        const auto one = native(1);
-        check("immutable native control", no::append_journal_record(core,
-              pd::ScratchSpanSource(bytes(one))), Status::ok);
-        const auto before = rig.digest();
-        check("empty native input", no::append_journal_record(core, empty), Status::corrupt);
-        check("empty input preserved native store", rig.digest() == before, true);
-        check("empty input preserved ordinal", core.last_ordinal(), 1);
-        rig.stored(0, one);
-    }
     Rig rig;
-    ad::Journal journal;
-    ad::bind_journal_codec(journal, rig.store);
-    need("control allocation", journal.next_sequence(), 1);
+    no::WorkingRequestCore core(no::RunIdentity{"issue-972", 3});
+    no::bind_journal_codec(core, rig.store);
+    const auto one = native(1);
+    check("immutable native control", no::append_journal_record(core,
+          pd::ScratchSpanSource(bytes(one))), Status::ok);
     const auto before = rig.digest();
-    check("empty admission input", ad::append_journal_record(journal, empty), Status::corrupt);
-    const auto wrong = admission(2, ad::Outcome::Admitted);
-    check("unallocated immutable sequence", ad::append_journal_record(journal,
-          pd::ScratchSpanSource(bytes(wrong))), Status::programming_error);
-    check("controls preserved store", rig.digest() == before, true);
-    check("controls preserved event count", journal.event_count(), 0);
-    check("controls preserved allocation", journal.has_unfinished_events(), true);
-    const auto right = admission(1, ad::Outcome::Admitted);
-    check("allocated immutable sequence", ad::append_journal_record(journal,
-          pd::ScratchSpanSource(bytes(right))), Status::ok);
-    rig.stored(1, right);
-    check("control allocation consumed", journal.has_unfinished_events(), false);
+    check("empty native input", no::append_journal_record(core, empty), Status::corrupt);
+    check("empty input preserved native store", rig.digest() == before, true);
+    check("empty input preserved ordinal", core.last_ordinal(), 1);
+    rig.stored(0, one);
 }
 } // namespace
 
@@ -264,9 +173,7 @@ int main() {
     struct Case { const char* name; void (*run)(); };
     const Case cases[] = {
         {"native invalid variant", invalid_native}, {"native ordinal", native_order},
-        {"admission sequence key", [] { admission_key(false); }},
-        {"admission invalid value", [] { admission_key(true); }},
-        {"admission rejection gate", admission_gate}, {"empty and wrong inputs", controls}
+        {"empty input", controls}
     };
     int failures = 0;
     for (const auto& row : cases) {
@@ -279,6 +186,6 @@ int main() {
         }
     }
     if (failures) return 1;
-    std::puts("PASS: stored records agree with native ordinals, admission keys and rejection gates");
+    std::puts("PASS: stored records agree with native ordinals");
     return 0;
 }

@@ -14,7 +14,6 @@ namespace cr257 {
 using Count = std::uint64_t;
 inline constexpr Count kSmallN = 10000;
 inline constexpr Count kLargeN = 100000;
-inline constexpr Count kReadFactor = 2; // Cold fill, plus one replacement read per page.
 inline constexpr Count kCacheBytes = pineforge::detail::ScratchFile::kCacheBytes;
 
 using Calls = pineforge::detail::ScratchRun::IoCounter::Calls;
@@ -60,8 +59,6 @@ struct Counters {
 
 struct Context {
     Count n = 1;
-    Count extent_pages = 0;
-    Count records_changed = 0;
 };
 
 extern bool measuring;
@@ -97,21 +94,11 @@ public:
 struct SourceRun {
     Context context;
     Counters io;
-    Count page_reads = 0;
-    Count page_writes = 0;
-    Count sync_charges = 0;
-    Count commits = 0;
-    Count insert_commits = 0;
-    Count records_created = 0;
-    Count cleared_scopes = 0;
-    Count erase_commit_allowance = 0; // Sum of independently rounded scope clears.
 };
 
 SourceRun source_run(Count n);
-SourceRun scope_erase_run(Count records);
 void source_bounds(const SourceRun&);
 void source_100k();
-void exit_scope_io();
 void scratch_file_io();
 
 } // namespace cr257

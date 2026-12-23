@@ -5,9 +5,9 @@
 // validate_execution_precommit, or owns lot excursions) had the fill staged
 // twice: once for the preview and once more for the settlement, from the same
 // action, fill, scope and book. NativeExecutionConsumer::consume_matched_request
-// now keeps the preview's one-lot stage
-// (BacktestEngine::NativeSettlementStage::OneLot::preview_keeping) and settles
-// from it (settle_kept) when no fill settled in between -- the consumer's
+// now keeps the one-lot stage that the preview read
+// (BacktestEngine::NativeSettlementStage::preview) and settles
+// from it (OneLot::settle_kept) when no fill settled in between -- the consumer's
 // generation stamp. The close row is still built at the settlement, so an
 // excursion owner is asked as before. set_settlement_carry(false) stages every
 // settlement again, as before the lane. Four witnesses:
@@ -185,6 +185,10 @@ public:
                 if (std::holds_alternative<no::ExecutionAppliedEvent>(result)) ++current_applied;
             }
         }
+    }
+    // Only a host with this hook is shown its fills' previews.
+    NativePrecommitVerdict validate_execution_precommit(const NativePrecommitView&) const override {
+        return NativePrecommitVerdict::Admit;
     }
 
 private:

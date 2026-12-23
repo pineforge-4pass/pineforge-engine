@@ -1,6 +1,10 @@
+#include <orders/call.hpp>
 #include <pineforge/bar.hpp>
+#include <pineforge/order_money.hpp>
+#include <pineforge/order_run.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
@@ -10,6 +14,7 @@
 
 namespace {
 using namespace pineforge;
+namespace om = pineforge::order_machine;
 using Phase = NativePathPhase;
 constexpr double na = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t minute = 60'000;
@@ -80,8 +85,10 @@ public:
         return false;
     }
 
-    bool filled(const char* row, std::initializer_list<Fill> orders, std::size_t following = 0) const {
-        if (!ready(row, static_cast<int>(orders.size()))) return false;
+    // `gone` orders were working at the call and never fill.
+    bool filled(const char* row, std::initializer_list<Fill> orders, std::size_t following = 0,
+                int gone = 0) const {
+        if (!ready(row, static_cast<int>(orders.size()) + gone)) return false;
         if (fills_.size() != orders.size() + following) {
             std::fprintf(stderr, "%s FAIL: fills %zu/%zu; fill details NOT COMPARED\n",
                          row, fills_.size(), orders.size() + following);
@@ -201,6 +208,80 @@ bool opening_pair() {
     return b.filled_then_called("opening pair", {{"lower", 1, Phase::Open, 10, -10, 0},
                                                  {"higher", 1, Phase::Open, 10, -10, 0}});
 }
+
+template<bool buy, bool first>
+void two_sizes(Book& b) {
+    if (first) b.strategy_order("small", buy, 8);
+    b.strategy_order("large", true, 9);
+    if (!first) b.strategy_order("small", buy, 8);
+}
+
+// Source: docs/order-machine.md, "When the opening price leaves enough money for only the smaller
+// of two plain orders, only that order fills. This holds in either call order, on the same side and
+// on opposite sides." The sizes are our own: 100 pay for both at 10, but at 12 for no more than eight.
+bool smaller_of_two() {
+    const struct {
+        const char* name;
+        void (*send)(Book&);
+        double opened;
+    } rows[] = {{"smaller buy first", two_sizes<true, true>, 8},
+                {"smaller buy last", two_sizes<true, false>, 8},
+                {"smaller sale first", two_sizes<false, true>, -8},
+                {"smaller sale last", two_sizes<false, false>, -8}};
+    bool ok = true;
+    for (const auto& row : rows) {
+        Book b(row.send);
+        b.play({12, 12, 12, 12, 1, 2 * minute});
+        ok &= b.filled(row.name, {{"small", 1, Phase::Open, 12, row.opened, 0}}, 0, 1);
+    }
+    return ok;
+}
+
+// A live bar at 100. Its script sends one market order there.
+struct Live final : om::Host {
+    const om::Side side;
+    const int units;
+    om::Market market{1, 1};
+    om::Account account{market, {1000, 1, 1, 1}};
+    pine::orders::Desk desk{market, &account};
+    om::Run run{desk, {false, true}, *this};
+    int turns = 0, refused = 0;
+
+    Live(om::Side s, int u) : side(s), units(u) { run.open(100); }
+
+    bool passed(double) override { return false; }
+    void calculate(double, bool) override { desk.entry({"entry", "entry"}, side, units, 1); }
+    void filled(const om::Fill& fill) override {
+        ++turns;
+        if (fill.refused) ++refused;
+    }
+};
+
+// Recorded: on TradingView a market order of a live run never fills if the money covers it at
+// the call, but no longer at the first price of the next update. The sizes are derived:
+// 1,000 pay for ten units up to a price of 100 and for five up to 200, bought or sold.
+bool live_update() {
+    const struct {
+        int units;
+        double price;
+        bool fits;
+    } rows[] = {{10, 101, false}, {10, 99, true}, {5, 101, true}};
+    bool ok = true;
+    for (const auto side : {om::Side::Buy, om::Side::Sell}) {
+        for (const auto& row : rows) {
+            Live live(side, row.units);
+            live.run.prices({100, 100, 100},
+                            {row.price, std::max(100., row.price), std::min(100., row.price)});
+            const long long held = live.desk.held(), expected = row.fits ? om::along(side, row.units) : 0;
+            if (live.turns == 1 && live.refused == !row.fits && held == expected) continue;
+            std::fprintf(stderr, "live update FAIL: %s %d at %g: turns %d/1 refused %d/%d "
+                         "held %lld/%lld\n", side == om::Side::Buy ? "buy" : "sell", row.units,
+                         row.price, live.turns, live.refused, !row.fits, held, expected);
+            ok = false;
+        }
+    }
+    return ok;
+}
 } // namespace
 
 int main() {
@@ -210,5 +291,7 @@ int main() {
     ok &= skipped_open();
     ok &= through_pair();
     ok &= opening_pair();
+    ok &= smaller_of_two();
+    ok &= live_update();
     return ok ? 0 : 1;
 }

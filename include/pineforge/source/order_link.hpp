@@ -1,7 +1,7 @@
 #pragma once
 
 #include <pineforge/market_driver.hpp>
-#include <pineforge/order_machine.hpp>
+#include <pineforge/run_failure.hpp>
 
 #include <cstdint>
 #include <functional>
@@ -19,12 +19,13 @@ namespace pineforge {
 struct ClosedLotExcursion; // engine.hpp
 class QuantityIntent;
 inline namespace engine_script_run_v23 { class BrokerStateHashSink; }
+namespace order_machine { struct Leg; namespace storage { template<class T> class Held; } } // order_machine.hpp
 }
 
 namespace pineforge::source {
 
 class PineStrategyHost;
-struct PineCancellationReceipt;
+struct ExitAlertTexts;
 struct PineExitLevels;
 enum class PineOrderFamily : std::uint8_t;
 
@@ -33,9 +34,6 @@ enum class PineOrderFamily : std::uint8_t;
 // on the host's account at once. So the position, the equity and the list
 // of trades are the host's, and everything a script reads of them works
 // as before. The kernel gets no order and makes no margin call.
-//
-// What the machine can't decide yet ends the run with an error that names
-// it: "The order machine can't decide this yet: <name>".
 class OrderLink {
 public:
     explicit OrderLink(PineStrategyHost& host);
@@ -74,8 +72,6 @@ public:
         std::string group;
         std::string comment;
         std::optional<std::string> comment_profit, comment_loss, comment_trailing;
-        // Shown nowhere. They only tell an order from the last one made.
-        std::string alert_message{}, alert_profit{}, alert_loss{}, alert_trailing{};
     };
     // An exit without prices still claims units but has no working orders.
     void exit(const Exit& call);
@@ -104,7 +100,7 @@ public:
         std::int64_t time_ms; // the date every fill of this bar gets
         int index;            // the bar number every fill of this bar gets
         std::int64_t day;     // another value when another day of the risk limits begins
-        std::vector<Piece> pieces{{open, high, low, close}};
+        std::vector<Piece> pieces{};
     };
 
     // A chart bar may arrive one price at a time. The first open() of
@@ -116,8 +112,26 @@ public:
         std::size_t piece_count = 1; // smaller bars inside; a live bar is one
     };
     // Runs the whole script once, on the prices reached so far. The last
-    // calculation of a bar is the one at its close.
-    using Calculate = std::function<void(const Piece& so_far, bool closing)>;
+    // calculation of a bar is the one at its close. This borrows the caller's
+    // function, which has to outlive the step it is given to.
+    class Calculate {
+    public:
+        Calculate() noexcept : function_(nullptr), call_(nullptr) {}
+        template<class F, std::enable_if_t<!std::is_same_v<std::decay_t<F>, Calculate>, int> = 0>
+        Calculate(F&& run) noexcept
+            : function_(const_cast<void*>(static_cast<const void*>(std::addressof(run)))),
+              call_([](void* function, const Piece& so_far, bool closing) {
+                  (*static_cast<std::remove_reference_t<F>*>(function))(so_far, closing);
+              }) {}
+        void operator()(const Piece& so_far, bool closing) const {
+            if (!call_) throw std::bad_function_call();
+            call_(function_, so_far, closing);
+        }
+
+    private:
+        void* function_;
+        void (*call_)(void*, const Piece&, bool);
+    };
     bool started() const;
     void start(double open, Stamp stamp);
     // Supply the calculation on each step that can call the script.
@@ -138,9 +152,12 @@ public:
     // host's lot. Both are zero for a trade the machine has already closed;
     // its row gets its own figures together with the fill.
     ClosedLotExcursion excursion(std::uint64_t opening, double units, double fee) const;
+    // The same for the lot at this place of the host's list. Nothing if the
+    // machine has closed it or never had it, or if it has seen no price yet.
+    std::optional<ClosedLotExcursion> excursion_at(std::size_t index, double units) const;
 
-    // Names, wishes, legs and receipts borrow from the run until its next change. A caller
-    // can stop at one row without copying the book or allocating strings.
+    // Names, wishes and legs borrow from the run until its next change or its next
+    // calculation. A caller can stop at one row without copying the book or allocating strings.
     struct StandingOrder {
         static constexpr double absent = std::numeric_limits<double>::quiet_NaN();
         std::string_view prefix = "", id, from_entry, comment, group;
@@ -157,9 +174,8 @@ public:
         const QuantityIntent* wish = nullptr;
         double percent = absent, plan = absent, basis = absent;
         std::uint64_t place = 0;
-        const PineCancellationReceipt* cancellation = nullptr;
         std::uint64_t exit_number = 0; // Only an exit attached to a lot has a number.
-        const order_machine::storage::Slice<order_machine::Leg>* definition = nullptr;
+        const order_machine::storage::Held<order_machine::Leg>* definition = nullptr;
         std::uint64_t cover_number = 0;
         std::int32_t created_bar = -1;
         std::int32_t created_position_side = 0;
@@ -174,8 +190,8 @@ public:
     int pending_orders(const std::function<bool(const StandingOrder&)>& visit) const;
 
     void hash_state(BrokerStateHashSink&) const;
-    // Same fold, returning the number of note and comment writes to
-    // individual hash seeds during this call. Reusing a prefix writes none.
+    // Same fold, returning how many notes and comments were written since the
+    // last call. Each is read once, when it is written; its digest is kept.
     std::size_t hash_state_and_count_text_writes(BrokerStateHashSink&) const;
 
 private:
@@ -193,11 +209,21 @@ private:
     void close(const std::string& entry_id, const std::string& comment, double qty,
                double percent, bool immediately);
     bool has_exit_target(const std::string& from_entry) const;
-    void exit_on_target(const Exit& call);
-    PineCancellationReceipt* mutable_cancellation(std::uint64_t place);
+    // An Exit as its sender holds it. The texts are read where they lie.
+    struct ExitWords {
+        const std::string &id, &from_entry;
+        double qty, percent;
+        double limit, stop, trail_price;
+        double profit, loss, trail_points, trail_offset;
+        const std::string &group, &comment;
+        const std::optional<std::string> &comment_profit, &comment_loss, &comment_trailing;
+    };
+    // The alert texts are shown nowhere. They only tell an order from the last one made.
+    void exit_on_target(const ExitWords& call, const ExitAlertTexts* alerts = nullptr);
 
     static int losing_day_count(double days);
     const pine::orders::Settings& sizing_settings() const;
+    void bind();
 
     // Settlement notifies the host before the walk leaves the piece.
     int source_index() const;
@@ -208,13 +234,11 @@ private:
     NativePathPhase calculation_phase() const;
     // The final return leg ends on the way to the chart print.
     void walk_piece(const Bar& piece, std::size_t index, const Calculate& calculate);
+    // What a live bar has come to: a state of the chart, its end (a state too) or the run's end.
+    enum class LivePoint { State, BarEnd, RunEnd };
+    void live_prices(const Bar& bar, LivePoint point);
     void finish_bar();
     struct Run; // src/source/order_link_run.hpp
-    // Between completed bars, before end(). Restore on a fresh host with
-    // the same strategy declaration and symbol, supplying the next Calculate.
-    struct Snapshot;
-    Snapshot snapshot() const;
-    void restore(Snapshot saved);
 
     PineStrategyHost& host_;
     std::unique_ptr<Run> run_;

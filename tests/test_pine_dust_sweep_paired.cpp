@@ -1,5 +1,5 @@
-// Fractional closes on the native and Pine books. The explicit sale
-// leaves one sizing step on the second lot.
+// Fractional closes on the native and Pine books. The explicit sale leaves
+// a rest of the second lot in a script and none in a native program.
 //
 // What TradingView does with such a remnant (section 3): the `lab tv` tape
 // hm-g232-decimal-dust (the full range covered;
@@ -137,8 +137,9 @@ void test_audit_shapes() {
         std::printf("  %d lots: pine rows=%d lots=%zu position=%.17g | bare rows=%d lots=%zu position=%.17g\n",
                     lots, pine.trade_count(), pine_lots.size(), pine_position.signed_units,
                     bare.trade_count(), bare_lots.size(), bare_position.signed_units);
-        // The native sale of 2 - 1e-11 still cuts at 1e-8.
-        constexpr double sold = 199'999'999 * 1e-8;
+        // expectation corrected: a rest of 1e-8 -> none, because a native close that
+        // comes nearer than 0.00000001 to the end of a lot closes that lot whole.
+        constexpr double sold = 2.0;
         // expectation corrected: 1.99999999 -> 1.99999, because the sixth
         // digit is at 0.00001. After one whole lot, 0.99999 sells from
         // the next lot and 0.00001 (1,000 book units) remains.
@@ -148,20 +149,17 @@ void test_audit_shapes() {
             CHECK(host->trade_count() == 2);
             if (host->trade_count() == 2) {
                 CHECK(host->get_trade(0).qty == 1.0);
-                CHECK(near(host->get_trade(1).qty, (host == &pine ? 99'999'000 : 99'999'999) * 1e-8, 1e-15));
+                CHECK(near(host->get_trade(1).qty, (host == &pine ? 99'999'000 : 100'000'000) * 1e-8, 1e-15));
             }
         }
         // derived from rule 18 and the 1e-8 unit
         const auto survivors = static_cast<std::size_t>(lots - 1);
         CHECK(pine_lots.size() == survivors);
-        CHECK(bare_lots.size() == survivors);
+        CHECK(bare_lots.size() == survivors - 1);
         CHECK(pine_position.signed_units == (lots == 2 ? remainder : 100'001'000 * 1e-8));
         CHECK(near(bare_position.signed_units, lots - sold, 1e-15));
         if (!pine_lots.empty()) CHECK(pine_lots[0].signed_units == remainder);
-        // expectation corrected: 2.0 - sold -> 1e-8, because the FIFO cut
-        // spends 199,999,999 of 200,000,000 steps (rules :191, :207).
-        if (!bare_lots.empty()) CHECK(near(bare_lots[0].signed_units, 1e-8, 1e-24));
-        if (lots == 3 && bare_lots.size() == 2) CHECK(bare_lots[1].signed_units == 1.0);
+        if (!bare_lots.empty()) CHECK(bare_lots[0].signed_units == 1.0);
     }
 }
 

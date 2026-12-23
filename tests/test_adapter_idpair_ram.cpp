@@ -135,20 +135,21 @@ public:
             const auto& lots = run.machine.lots();
             require(lots.size() == 2, "expected two lots through both half exits");
             for (const auto& lot : lots) {
-                const int placed = lot.id.front() == 'A' ? 2 : 3;
-                const auto exit = "half-" + lot.id;
+                const auto id = lot.id.text();
+                const int placed = id.front() == 'A' ? 2 : 3;
+                const auto exit = "half-" + id;
                 auto& consumed = cycles_;
                 if (phase == placed) {
                     require(lot.exits.size() == 1 && lot.exits.front().terms.key == exit,
                             "missing initial half bracket");
-                    consumed.preflight_joined_single(exit, '\x1f', lot.id);
+                    consumed.preflight_joined_single(exit, '\x1f', id);
                 }
                 if (phase <= placed) continue;
                 require(lot.steps * run.market.step == 2.0 && lot.exits.empty()
                         && run.machine.done(lot) == std::vector<std::string>{exit},
                         "half exit lost its balance or reissued on a spent lot");
                 if (phase != placed + 1) continue;
-                consumed.insert_or_assign(exit + '\x1f' + lot.id, cycle);
+                consumed.insert_or_assign(exit + '\x1f' + id, cycle);
                 ++completed_;
             }
         }

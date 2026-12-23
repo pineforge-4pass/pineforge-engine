@@ -12,7 +12,7 @@
  *     strategy_get_last_error_code, strategy_get_last_error_args,
  *     strategy_get_run_warnings, strategy_write_run_warnings_v1, the
  *     security-feed and symbol-data setters (including the two borrowed
- *     feed exports), the strategy_stream_*
+ *     feed exports), strategy_set_chart_bars, the strategy_stream_*
  *     lifecycle including strategy_stream_push_calculation,
  *     the strategy_outputs_* readers, native stream bar
  *     input/action polling/fingerprint/API-version exports, strategy_stream_engine_layout_version, the live-runtime
@@ -36,8 +36,8 @@
  *     strategy_set_trade_totals_fd_v1,
  *     strategy_script_bars_processed), pf_output_series_limit_set_checked/pf_output_series_limit_failure,
  *     pf_map_pairs_limit_set_checked, pf_array_elements_limit_set_checked, pf_matrix_elements_limit_set_checked,
- *     pf_ta_lookback_limit_set_checked, strategy_set_account_currency_fx_scalar, pf_version_get/pf_version_string,
- *     pf_abi_version, strategy_execution_contract,
+ *     pf_ta_lookback_limit_set_checked, strategy_set_account_currency_fx_scalar, strategy_set_currency_rate_series,
+ *     pf_version_get/pf_version_string, pf_abi_version, strategy_execution_contract,
  *     strategy_configure_native_v1, strategy_configure_native_fx_curve_v1,
  *     strategy_configure_native_fx_curve_ext_v1,
  *     pf_execution_observer_version, strategy_set_execution_observer_v1,
@@ -48,7 +48,7 @@
  *     strategy_report_sink_summary_v1, strategy_set_cache_policy_v1, strategy_set_scratch_io_policy_v1,
  *     pf_report_scratch_arena_stats, pf_report_cache_stats,
  *     strategy_require_report_scratch_arena_v1,
- *     strategy_report_sink_diagnostics_v1, strategy_memory_plan_v1,
+ *     strategy_report_sink_diagnostics_v1, strategy_memory_plan_v1, pf_bar_csv_read_v1, pf_report_rows_take_v1,
  *     pf_run_abort_install_sigterm_v1, pf_run_abort_requested_v1,
  *     pf_run_abort_restore_sigterm_v1 — the
  *     authoritative list is EXPECTED_RUNTIME in scripts/check_c_abi_runtime.py (CI). Other
@@ -107,11 +107,16 @@ void native_latch_void_setter_refusal(BacktestEngine*, const std::exception*) no
 }
 }
 
+namespace pineforge {
+volatile std::sig_atomic_t run_sigterm_stop = 0;
+bool sigterm_installed = false;
+}
+
 namespace {
 
-volatile sig_atomic_t run_sigterm_stop = 0;
+using pineforge::run_sigterm_stop;
+using pineforge::sigterm_installed;
 struct sigaction previous_sigterm {};
-bool sigterm_installed = false;
 
 void run_sigterm_handler(int) noexcept {
     run_sigterm_stop = 1;
@@ -125,7 +130,7 @@ void run_sigterm_handler(int) noexcept {
 void note_cabi_refusal(pf_strategy_t s, const std::exception* error) noexcept {
     if (!s) return;
     try {
-        auto& engine = *static_cast<pineforge::BacktestEngine*>(s);
+        auto& engine = *pineforge::as_strategy(s);
         if (engine.last_run_status() != 0
             && pineforge::run_failure_value_of(engine).code != pineforge::RunFailureCode::none) {
             return;
@@ -150,10 +155,10 @@ void pf_cabi_void(pf_strategy_t s, Fn&& fn) noexcept {
         // It leaves the run's error, status and first cause untouched.
     } catch (const std::exception& error) {
         if (s) pineforge::native_latch_void_setter_refusal(
-            static_cast<pineforge::BacktestEngine*>(s), &error);
+            pineforge::as_strategy(s), &error);
     } catch (...) {
         if (s) pineforge::native_latch_void_setter_refusal(
-            static_cast<pineforge::BacktestEngine*>(s), nullptr);
+            pineforge::as_strategy(s), nullptr);
     }
 }
 
@@ -201,7 +206,7 @@ int configure_native_fx_curve_cabi(
         pf_native_fx_curve_error_t* error, std::uint64_t* index) noexcept {
     return pf_cabi_int(s, [&] {
         if (!s) return -1;
-        auto* engine = static_cast<pineforge::BacktestEngine*>(s);
+        auto* engine = pineforge::as_strategy(s);
         if (!engine->native_bound()) return -1;
         auto* host = dynamic_cast<pineforge::NativeStrategyHost*>(engine);
         if (!host) return -1;
@@ -390,12 +395,6 @@ static_assert(static_cast<int>(pineforge::MagnifierDistribution::BACK_LOADED)  =
  * STRATEGY by the codegen (in emit_top.py::_emit_extern_c).
  * ─────────────────────────────────────────────────────────────────── */
 
-namespace pineforge {
-bool run_sigterm_requested() noexcept {
-    return sigterm_installed && run_sigterm_stop != 0;
-}
-} // namespace pineforge
-
 extern "C" {
 
 PF_API int pf_run_abort_install_sigterm_v1(void) {
@@ -441,7 +440,7 @@ PF_API int pf_run_abort_restore_sigterm_v1(void) {
 PF_API uint64_t strategy_closed_trade_entry_incarnation(
         pf_strategy_t s, int trade_index) {
     if (!s) return 0;
-    const auto* engine = static_cast<const pineforge::BacktestEngine*>(s);
+    const auto* engine = pineforge::as_strategy(s);
     try {
         if (engine->closed_trade_close_cause(trade_index) < 0) return 0;
         return engine->get_report_trade(trade_index).entry_incarnation;
@@ -469,7 +468,7 @@ PF_API uint64_t strategy_closed_trade_entry_incarnation(
  * sealed rows are readable until release. Released rows set the last error. */
 PF_API const char* strategy_closed_trade_entry_id(pf_strategy_t s, int trade_index) {
     if (!s) return nullptr;
-    const auto* engine = static_cast<const pineforge::BacktestEngine*>(s);
+    const auto* engine = pineforge::as_strategy(s);
     try {
         if (engine->closed_trade_close_cause(trade_index) < 0) return nullptr;
         return pineforge::TradeLedger::report_text(*engine, trade_index,
@@ -484,7 +483,7 @@ PF_API const char* strategy_closed_trade_entry_id(pf_strategy_t s, int trade_ind
 
 PF_API const char* strategy_closed_trade_entry_comment(pf_strategy_t s, int trade_index) {
     if (!s) return nullptr;
-    const auto* engine = static_cast<const pineforge::BacktestEngine*>(s);
+    const auto* engine = pineforge::as_strategy(s);
     try {
         if (engine->closed_trade_close_cause(trade_index) < 0) return nullptr;
         return pineforge::TradeLedger::report_text(*engine, trade_index,
@@ -499,7 +498,7 @@ PF_API const char* strategy_closed_trade_entry_comment(pf_strategy_t s, int trad
 
 PF_API const char* strategy_closed_trade_exit_id(pf_strategy_t s, int trade_index) {
     if (!s) return nullptr;
-    const auto* engine = static_cast<const pineforge::BacktestEngine*>(s);
+    const auto* engine = pineforge::as_strategy(s);
     try {
         if (engine->closed_trade_close_cause(trade_index) < 0) return nullptr;
         return pineforge::TradeLedger::report_text(*engine, trade_index,
@@ -514,7 +513,7 @@ PF_API const char* strategy_closed_trade_exit_id(pf_strategy_t s, int trade_inde
 
 PF_API const char* strategy_closed_trade_exit_comment(pf_strategy_t s, int trade_index) {
     if (!s) return nullptr;
-    const auto* engine = static_cast<const pineforge::BacktestEngine*>(s);
+    const auto* engine = pineforge::as_strategy(s);
     try {
         if (engine->closed_trade_close_cause(trade_index) < 0) return nullptr;
         return pineforge::TradeLedger::report_text(*engine, trade_index,
@@ -543,7 +542,7 @@ PF_API const char* strategy_closed_trade_exit_comment(pf_strategy_t s, int trade
 PF_API int strategy_closed_trade_close_cause(pf_strategy_t s, int trade_index) {
     if (!s) return -1;
     try {
-        return static_cast<const pineforge::BacktestEngine*>(s)->closed_trade_close_cause(trade_index);
+        return pineforge::as_strategy(s)->closed_trade_close_cause(trade_index);
     } catch (const pineforge::detail::RetiredTradeHistoryRead& error) {
         note_cabi_refusal(s, &error);
         return -1;
@@ -560,28 +559,28 @@ PF_API int strategy_closed_trade_close_cause(pf_strategy_t s, int trade_index) {
  * on a NULL handle. */
 PF_API double strategy_position_size(pf_strategy_t s) {
     if (!s) return std::numeric_limits<double>::quiet_NaN();
-    return static_cast<const pineforge::BacktestEngine*>(s)->live_position_size();
+    return pineforge::as_strategy(s)->live_position_size();
 }
 
 PF_API double strategy_current_equity(pf_strategy_t s) {
     if (!s) return std::numeric_limits<double>::quiet_NaN();
-    return static_cast<const pineforge::BacktestEngine*>(s)->live_current_equity();
+    return pineforge::as_strategy(s)->live_current_equity();
 }
 
 PF_API double strategy_net_profit_sum(pf_strategy_t s) {
     if (!s) return std::numeric_limits<double>::quiet_NaN();
-    return static_cast<const pineforge::BacktestEngine*>(s)->raw_net_profit_sum();
+    return pineforge::as_strategy(s)->raw_net_profit_sum();
 }
 
 PF_API double strategy_report_pointvalue(pf_strategy_t s) {
     if (!s) return std::numeric_limits<double>::quiet_NaN();
-    return static_cast<const pineforge::BacktestEngine*>(s)->report_pointvalue();
+    return pineforge::as_strategy(s)->report_pointvalue();
 }
 
 PF_API int strategy_set_trade_totals_fd_v1(pf_strategy_t s, int fd) {
     if (!s) return -1;
     try {
-        return static_cast<pineforge::BacktestEngine*>(s)->set_trade_totals_fd_v1(fd);
+        return pineforge::as_strategy(s)->set_trade_totals_fd_v1(fd);
     } catch (...) {
         return -1;
     }
@@ -590,7 +589,7 @@ PF_API int strategy_set_trade_totals_fd_v1(pf_strategy_t s, int fd) {
 PF_API int strategy_set_report_replay_v1(pf_strategy_t s, const char* path, const char* run_id) {
     try {
         if (!s) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)->set_report_replay_v1(path, run_id);
+        return pineforge::as_strategy(s)->set_report_replay_v1(path, run_id);
     } catch (const std::exception& error) {
         note_cabi_refusal(s, &error);
         return -1;
@@ -606,7 +605,7 @@ PF_API int strategy_set_report_replay_v1(pf_strategy_t s, const char* path, cons
  * afterward). -1 on a NULL handle. */
 PF_API int64_t strategy_script_bars_processed(pf_strategy_t s) {
     if (!s) return -1;
-    return static_cast<const pineforge::BacktestEngine*>(s)->script_bars_processed();
+    return pineforge::as_strategy(s)->script_bars_processed();
 }
 
 /* Toggle per-bar trace recording on a live strategy. Default off; the
@@ -616,7 +615,7 @@ PF_API int64_t strategy_script_bars_processed(pf_strategy_t s) {
 PF_API void strategy_set_trace_enabled(pf_strategy_t s, int on) {
     pf_cabi_void(s, [&] {
         if (!s) return;
-        static_cast<pineforge::BacktestEngine*>(s)->set_trace_enabled(on != 0);
+        pineforge::as_strategy(s)->set_trace_enabled(on != 0);
     });
 }
 
@@ -637,7 +636,7 @@ PF_API void strategy_set_trace_enabled(pf_strategy_t s, int on) {
  */
 PF_API const char* strategy_get_last_error(pf_strategy_t s) {
     if (!s) return nullptr;
-    const auto& engine = *static_cast<const pineforge::BacktestEngine*>(s);
+    const auto& engine = *pineforge::as_strategy(s);
     if (pineforge::NativeExecutionConsumer::cabi_run_results_release_refused(engine))
         return pineforge::detail::ActiveRunResultsRelease::message;
     return engine.last_error().c_str();
@@ -650,7 +649,7 @@ PF_API const char* strategy_get_last_error(pf_strategy_t s) {
  * setter, like the text. */
 PF_API const char* strategy_get_last_error_code(pf_strategy_t s) {
     if (!s) return nullptr;
-    const auto& engine = *static_cast<const pineforge::BacktestEngine*>(s);
+    const auto& engine = *pineforge::as_strategy(s);
     if (pineforge::NativeExecutionConsumer::cabi_run_results_release_refused(engine))
         return pineforge::run_failure_code_name(pineforge::RunFailureCode::setting_rejected);
     return pineforge::run_failure_code_of(engine);
@@ -658,7 +657,7 @@ PF_API const char* strategy_get_last_error_code(pf_strategy_t s) {
 
 PF_API const char* strategy_get_last_error_args(pf_strategy_t s) {
     if (!s) return nullptr;
-    const auto& engine = *static_cast<const pineforge::BacktestEngine*>(s);
+    const auto& engine = *pineforge::as_strategy(s);
     if (pineforge::NativeExecutionConsumer::cabi_run_results_release_refused(engine)) return "{}";
     return pineforge::run_failure_args_of(engine);
 }
@@ -668,7 +667,7 @@ PF_API const char* strategy_get_run_warnings(pf_strategy_t s) {
     const char* result = "[{\"args\":{},\"code\":\"run_warnings_unavailable\"}]";
     pf_cabi_void(nullptr, [&] {  // a read-only getter: records nothing on the handle
         result = pineforge::native_run_warnings(
-            static_cast<const pineforge::BacktestEngine*>(s));
+            pineforge::as_strategy(s));
     });
     return result;
 }
@@ -676,13 +675,13 @@ PF_API const char* strategy_get_run_warnings(pf_strategy_t s) {
 PF_API int strategy_write_run_warnings_v1(pf_strategy_t s,
         int (*write)(void* context, const char* text, uint64_t size), void* context) {
     return pineforge::native_write_run_warnings(  // reads only, like the getter above
-        static_cast<const pineforge::BacktestEngine*>(s), write, context);
+        pineforge::as_strategy(s), write, context);
 }
 
 PF_API void strategy_set_trade_start_time(pf_strategy_t s, int64_t timestamp_ms) {
     pf_cabi_void(s, [&] {
         if (!s) return;
-        static_cast<pineforge::BacktestEngine*>(s)->set_trade_start_time(timestamp_ms);
+        pineforge::as_strategy(s)->set_trade_start_time(timestamp_ms);
     });
 }
 
@@ -693,7 +692,7 @@ PF_API void strategy_set_trade_start_time(pf_strategy_t s, int64_t timestamp_ms)
  * == 1 and leaves the handle reusable. */
 PF_API void strategy_request_abort(pf_strategy_t s) {
     if (!s) return;
-    static_cast<pineforge::BacktestEngine*>(s)->request_abort();
+    pineforge::as_strategy(s)->request_abort();
 }
 
 /* 1 = NOT_COMPLETED (failed/aborted run or void setter failure); -1 = NULL handle.
@@ -701,7 +700,7 @@ PF_API void strategy_request_abort(pf_strategy_t s) {
  * and strategy_get_last_error_code, including after a refused start. */
 PF_API int strategy_last_run_status(pf_strategy_t s) {
     if (!s) return -1;
-    return static_cast<const pineforge::BacktestEngine*>(s)->last_run_status();
+    return pineforge::as_strategy(s)->last_run_status();
 }
 
 /* Live-runtime tail semantics (spec §3.1): the last bar of the array fed to
@@ -713,7 +712,7 @@ PF_API int strategy_last_run_status(pf_strategy_t s) {
 PF_API void strategy_set_realtime_tail(pf_strategy_t s, int on, int horizon_bars) {
     pf_cabi_void(s, [&] {
         if (!s) return;
-        static_cast<pineforge::BacktestEngine*>(s)->set_realtime_tail(on != 0, horizon_bars);
+        pineforge::as_strategy(s)->set_realtime_tail(on != 0, horizon_bars);
     });
 }
 
@@ -735,7 +734,7 @@ PF_API void strategy_set_realtime_tail(pf_strategy_t s, int on, int horizon_bars
 PF_API void strategy_set_probe_suppress_tail_logic(pf_strategy_t s, int on) {
     pf_cabi_void(s, [&] {
         if (!s) return;
-        static_cast<pineforge::BacktestEngine*>(s)->set_probe_suppress_tail_logic(on != 0);
+        pineforge::as_strategy(s)->set_probe_suppress_tail_logic(on != 0);
     });
 }
 
@@ -755,7 +754,7 @@ PF_API void strategy_set_probe_suppress_tail_logic(pf_strategy_t s, int on) {
 PF_API void strategy_set_path_order(pf_strategy_t s, int mode) {
     pf_cabi_void(s, [&] {
         if (!s) return;
-        static_cast<pineforge::BacktestEngine*>(s)->set_path_order(mode);
+        pineforge::as_strategy(s)->set_path_order(mode);
     });
 }
 
@@ -771,7 +770,7 @@ PF_API void strategy_set_path_order(pf_strategy_t s, int mode) {
  * the standard (non-calc_on_order_fills) dispatch path updates this. */
 PF_API int strategy_last_bar_dual_entry_path(pf_strategy_t s) {
     if (!s) return -1;
-    return static_cast<const pineforge::BacktestEngine*>(s)->observe_last_bar_dual_entry_path_v1();
+    return pineforge::as_strategy(s)->observe_last_bar_dual_entry_path_v1();
 }
 
 /* ABI v4 live-runtime surface (task 6): toggle per-script-bar broker-state
@@ -781,7 +780,7 @@ PF_API int strategy_last_bar_dual_entry_path(pf_strategy_t s) {
 PF_API void strategy_set_broker_state_hash_recording(pf_strategy_t s, int on) {
     pf_cabi_void(s, [&] {
         if (!s) return;
-        static_cast<pineforge::BacktestEngine*>(s)->set_broker_state_hash_recording(on != 0);
+        pineforge::as_strategy(s)->set_broker_state_hash_recording(on != 0);
     });
 }
 
@@ -800,7 +799,7 @@ PF_API uint64_t strategy_broker_state_hash(pf_strategy_t s) {
     if (!s) return 0;
     if (strategy_state_query_status_v1(s) != PF_STATE_QUERY_ALLOWED_V1) return 0;
     try {
-        return static_cast<const pineforge::BacktestEngine*>(s)->broker_state_hash();
+        return pineforge::as_strategy(s)->broker_state_hash();
     } catch (const std::exception& error) {
         note_cabi_refusal(s, &error);
         return 0;
@@ -823,7 +822,7 @@ PF_API uint64_t strategy_broker_state_hash(pf_strategy_t s) {
  * nothing. */
 PF_API pf_state_query_status_v1_t strategy_state_query_status_v1(pf_strategy_t s) {
     if (!s) return PF_STATE_QUERY_INVALID_HANDLE_V1;
-    return pineforge::native_selected_query_closed(static_cast<const pineforge::BacktestEngine*>(s))
+    return pineforge::native_selected_query_closed(pineforge::as_strategy(s))
         ? PF_STATE_QUERY_SELECTED_WINDOW_AFTER_SEAL_V1
         : PF_STATE_QUERY_ALLOWED_V1;
 }
@@ -831,12 +830,12 @@ PF_API pf_state_query_status_v1_t strategy_state_query_status_v1(pf_strategy_t s
 /* ABI v4 live-runtime surface (task 7, spec 3.6): the resting-order book
  * after the most recent run(), read through the generated POD mirror
  * (pf_pending_order_v1_t, include/pineforge/pending_order_mirror.hpp;
- * fill_pending_order_mirror / pending_order_layout live in the generated
+ * its pending_order_layout lives in the generated
  * src/pending_order_mirror.cpp). Read-only accessors: no historical run
  * changes because a caller read them. */
 PF_API int strategy_pending_orders_len(pf_strategy_t s) {
     if (!s) return 0;
-    return static_cast<const pineforge::BacktestEngine*>(s)->observe_pending_count_v1();
+    return pineforge::as_strategy(s)->observe_pending_count_v1();
 }
 
 /* Copies min(size_in, sizeof(pf_pending_order_v1_t)) bytes so an older
@@ -849,7 +848,7 @@ PF_API int strategy_pending_orders_len(pf_strategy_t s) {
 PF_API int strategy_pending_order_get(pf_strategy_t s, int index, void* out, size_t size_in) {
     if (!s || !out) return -1;
     if (size_in < offsetof(pf_pending_order_v1_t, size) + sizeof(uint32_t)) return -1;
-    const auto* engine = static_cast<const pineforge::BacktestEngine*>(s);
+    const auto* engine = pineforge::as_strategy(s);
     if (index < 0 || index >= engine->observe_pending_count_v1()) return -1;
     pf_pending_order_v1_t tmp;
     if (engine->observe_pending_copy_v1(index, &tmp) != 0) return -1;
@@ -870,25 +869,25 @@ PF_API const pf_field_desc_t* strategy_pending_order_layout(int* count) {
 PF_API int strategy_pending_order_fill_qty(pf_strategy_t s, int index, double fill_price,
                                            double* qty, int* close_only, int* partition) {
     if (!s) return -1;
-    return static_cast<const pineforge::BacktestEngine*>(s)->observe_probe_fill_qty(
+    return pineforge::as_strategy(s)->observe_probe_fill_qty(
         index, fill_price, qty, close_only, partition);
 }
 
 PF_API int strategy_pending_order_level_resolved(pf_strategy_t s, int index) {
     if (!s) return -1;
-    return static_cast<const pineforge::BacktestEngine*>(s)->observe_pending_level_resolved(index);
+    return pineforge::as_strategy(s)->observe_pending_level_resolved(index);
 }
 
 PF_API int strategy_pending_order_effective_levels(pf_strategy_t s, int index, double* stop,
                                                    double* limit, double* trail_activation) {
     if (!s) return -1;
-    return static_cast<const pineforge::BacktestEngine*>(s)->observe_pending_effective_levels(
+    return pineforge::as_strategy(s)->observe_pending_effective_levels(
         index, stop, limit, trail_activation);
 }
 
 PF_API double strategy_trail_best_price(pf_strategy_t s) {
     if (!s) return std::numeric_limits<double>::quiet_NaN();
-    return static_cast<const pineforge::BacktestEngine*>(s)->trail_best_price();
+    return pineforge::as_strategy(s)->trail_best_price();
 }
 
 /* NaN when @p s is NULL, the position is flat or its lots add up to 0 (the
@@ -896,7 +895,7 @@ PF_API double strategy_trail_best_price(pf_strategy_t s) {
  * mistake that for a price), otherwise the volume-weighted average entry price. */
 PF_API double strategy_position_avg_price(pf_strategy_t s) {
     if (!s) return std::numeric_limits<double>::quiet_NaN();
-    const auto* engine = static_cast<const pineforge::BacktestEngine*>(s);
+    const auto* engine = pineforge::as_strategy(s);
     if (engine->position_cycle_seq() == 0 || engine->live_position_size() == 0.0)
         return std::numeric_limits<double>::quiet_NaN();
     return engine->position_avg_price();
@@ -905,7 +904,7 @@ PF_API double strategy_position_avg_price(pf_strategy_t s) {
 /* -1 when @p s is NULL; 0 when flat; otherwise the live position cycle id. */
 PF_API int64_t strategy_position_cycle_seq(pf_strategy_t s) {
     if (!s) return -1;
-    return static_cast<const pineforge::BacktestEngine*>(s)->position_cycle_seq();
+    return pineforge::as_strategy(s)->position_cycle_seq();
 }
 
 PF_API int strategy_stream_begin(pf_strategy_t s,
@@ -915,7 +914,7 @@ PF_API int strategy_stream_begin(pf_strategy_t s,
                                  const char* script_tf) {
     return pf_cabi_int(s, [&] {
         if (!s) return -1;
-        auto* engine = static_cast<pineforge::BacktestEngine*>(s);
+        auto* engine = pineforge::as_strategy(s);
         if (n_warmup < 0 || (n_warmup > 0 && !warmup_bars)) {
             // Preserve the engine's diagnostic and lifecycle contract without
             // reading malformed C input or allocating an input array.
@@ -943,19 +942,19 @@ PF_API int strategy_stream_push_bar(pf_strategy_t s, const pf_bar_t* bar) {
         if (!s || !bar) return -1;
         const pineforge::Bar native{bar->open, bar->high, bar->low,
                                      bar->close, bar->volume, bar->timestamp};
-        return static_cast<pineforge::BacktestEngine*>(s)->stream_push_bar(native) ? 0 : -1;
+        return pineforge::as_strategy(s)->stream_push_bar(native) ? 0 : -1;
     });
 }
 
 PF_API int strategy_stream_order_actions_len(pf_strategy_t s) {
     if (!s) return -1;
-    return static_cast<const pineforge::BacktestEngine*>(s)->stream_order_actions_len();
+    return pineforge::as_strategy(s)->stream_order_actions_len();
 }
 
 PF_API int strategy_stream_order_action_get(pf_strategy_t s, int index,
                                             pf_stream_order_action_t* out) {
     if (!s || !out || index < 0) return -1;
-    const auto* engine = static_cast<const pineforge::BacktestEngine*>(s);
+    const auto* engine = pineforge::as_strategy(s);
     if (index >= engine->stream_order_actions_len()) return -1;
     return pf_cabi_int(s, [&] {
         *out = engine->stream_order_action_view(static_cast<std::size_t>(index));
@@ -964,7 +963,7 @@ PF_API int strategy_stream_order_action_get(pf_strategy_t s, int index,
 }
 
 PF_API void strategy_stream_order_actions_clear(pf_strategy_t s) {
-    if (s) static_cast<pineforge::BacktestEngine*>(s)->stream_order_actions_clear();
+    if (s) pineforge::as_strategy(s)->stream_order_actions_clear();
 }
 
 /* Returns 0 for NULL and for a read the selected-window fence refuses, the
@@ -977,7 +976,7 @@ PF_API uint64_t strategy_stream_state_hash(pf_strategy_t s) {
     if (!s) return 0;
     if (strategy_state_query_status_v1(s) != PF_STATE_QUERY_ALLOWED_V1) return 0;
     try {
-        return static_cast<const pineforge::BacktestEngine*>(s)->stream_state_hash();
+        return pineforge::as_strategy(s)->stream_state_hash();
     } catch (const std::exception& error) {
         note_cabi_refusal(s, &error);
         return 0;
@@ -993,7 +992,7 @@ PF_API int strategy_stream_push_tick(pf_strategy_t s,
         if (!s || !tick) return -1;
         const pineforge::TradeTick native{tick->timestamp, tick->sequence,
                                            tick->price, tick->quantity};
-        return static_cast<pineforge::BacktestEngine*>(s)->stream_push_tick(native)
+        return pineforge::as_strategy(s)->stream_push_tick(native)
             ? 0
             : -1;
     });
@@ -1002,7 +1001,7 @@ PF_API int strategy_stream_push_tick(pf_strategy_t s,
 PF_API int strategy_stream_push_calculation(pf_strategy_t s, double price, int64_t timestamp_ms) {
     return pf_cabi_int(s, [&] {
         if (!s) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)
+        return pineforge::as_strategy(s)
             ->stream_push_calculation(price, timestamp_ms) ? 0 : -1;
     });
 }
@@ -1012,7 +1011,7 @@ PF_API int strategy_stream_push_ticks(pf_strategy_t s,
                                       int n) {
     return pf_cabi_int(s, [&] {
         if (!s || n < 0 || (n > 0 && !ticks)) return -1;
-        auto* engine = static_cast<pineforge::BacktestEngine*>(s);
+        auto* engine = pineforge::as_strategy(s);
         return engine->stream_push_c_ticks(ticks, n) ? 0 : -1;
     });
 }
@@ -1020,7 +1019,7 @@ PF_API int strategy_stream_push_ticks(pf_strategy_t s,
 PF_API int strategy_stream_advance_time(pf_strategy_t s, int64_t timestamp_ms) {
     return pf_cabi_int(s, [&] {
         if (!s) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)
+        return pineforge::as_strategy(s)
             ->stream_advance_time(timestamp_ms) ? 0 : -1;
     });
 }
@@ -1028,7 +1027,7 @@ PF_API int strategy_stream_advance_time(pf_strategy_t s, int64_t timestamp_ms) {
 PF_API int strategy_stream_end(pf_strategy_t s, int finalize_partial_input_bar) {
     return pf_cabi_int(s, [&] {
         if (!s) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)
+        return pineforge::as_strategy(s)
             ->stream_end(finalize_partial_input_bar != 0) ? 0 : -1;
     });
 }
@@ -1037,7 +1036,7 @@ PF_API int strategy_stream_fill_report(pf_strategy_t s, pf_report_t* out) {
     return pf_cabi_int(s, [&] {
         if (!s || !out) return -1;
         pineforge::native_stream_snapshot_report(
-            static_cast<pineforge::BacktestEngine*>(s), reinterpret_cast<pineforge::ReportC*>(out));
+            pineforge::as_strategy(s), reinterpret_cast<pineforge::ReportC*>(out));
         return 0;
     });
 }
@@ -1048,7 +1047,7 @@ PF_API int strategy_stream_fill_report(pf_strategy_t s, pf_report_t* out) {
 PF_API void strategy_set_chart_timezone(pf_strategy_t s, const char* tz) {
     pf_cabi_void(s, [&] {
         if (!s) return;
-        static_cast<pineforge::BacktestEngine*>(s)->set_chart_timezone(
+        pineforge::as_strategy(s)->set_chart_timezone(
             tz ? std::string(tz) : std::string());
     });
 }
@@ -1058,14 +1057,14 @@ PF_API void strategy_set_chart_timezone(pf_strategy_t s, const char* tz) {
 PF_API void strategy_set_syminfo_timezone(pf_strategy_t s, const char* tz) {
     pf_cabi_void(s, [&] {
         if (!s || !tz) return;
-        static_cast<pineforge::BacktestEngine*>(s)->set_syminfo_timezone(std::string(tz));
+        pineforge::as_strategy(s)->set_syminfo_timezone(std::string(tz));
     });
 }
 
 PF_API void strategy_set_syminfo_session(pf_strategy_t s, const char* session) {
     pf_cabi_void(s, [&] {
         if (!s || !session) return;
-        static_cast<pineforge::BacktestEngine*>(s)->set_syminfo_session(std::string(session));
+        pineforge::as_strategy(s)->set_syminfo_session(std::string(session));
     });
 }
 
@@ -1074,27 +1073,35 @@ PF_API void strategy_set_syminfo_session(pf_strategy_t s, const char* session) {
 PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type) {
     pf_cabi_void(s, [&] {
         if (!s || !type) return;
-        static_cast<pineforge::BacktestEngine*>(s)->set_syminfo_type(std::string(type));
+        pineforge::as_strategy(s)->set_syminfo_type(std::string(type));
     });
 }
 
 /* Generic string-member injection (ticker / tickerid / currency /
  * basecurrency / description / country / volumetype / type / session_kind /
- * regular_hours / extended_hours / pro_name).
- * Returns 0 when set, -1 for a NULL handle, unknown key or invalid value. */
+ * regular_hours / extended_hours / pro_name, or a name for the script alone).
+ * Returns 0 when set, -1 for a NULL handle, an invalid value or a name that the
+ * host has no text for. The name of a setting that an earlier version took
+ * also refuses the next run. */
 PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
                                        const char* value) {
     return pf_cabi_int(s, [&] {
         if (!s || !key || !value) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)->set_syminfo_string(
-                   std::string(key), std::string(value)) ? 0 : -1;
+        auto* engine = pineforge::as_strategy(s);
+        try {
+            return engine->set_syminfo_string(std::string(key), std::string(value)) ? 0 : -1;
+        } catch (const pineforge::coded<std::invalid_argument>& refused) {
+            if (refused.run_failure_code() != pineforge::RunFailureCode::setting_rejected) throw;
+            pineforge::native_latch_void_setter_refusal(engine, &refused);
+            return -1;
+        }
     });
 }
 
 PF_API int strategy_add_syminfo_session_correction(pf_strategy_t s, int32_t yyyymmdd, const char* session) {
     return pf_cabi_int(s, [&] {
         if (!s || !session) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)->add_session_correction(
+        return pineforge::as_strategy(s)->add_session_correction(
                    yyyymmdd, session) ? 0 : -1;
     });
 }
@@ -1102,7 +1109,7 @@ PF_API int strategy_add_syminfo_session_correction(pf_strategy_t s, int32_t yyyy
 PF_API int strategy_add_syminfo_session_holiday(pf_strategy_t s, int32_t yyyymmdd) {
     return pf_cabi_int(s, [&] {
         if (!s) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)->add_session_holiday(yyyymmdd) ? 0 : -1;
+        return pineforge::as_strategy(s)->add_session_holiday(yyyymmdd) ? 0 : -1;
     });
 }
 
@@ -1113,7 +1120,7 @@ PF_API int strategy_add_syminfo_session_holiday(pf_strategy_t s, int32_t yyyymmd
 PF_API void strategy_set_syminfo_mintick(pf_strategy_t s, double mintick) {
     pf_cabi_void(s, [&] {
         if (!s) return;
-        static_cast<pineforge::BacktestEngine*>(s)->set_syminfo_mintick(mintick);
+        pineforge::as_strategy(s)->set_syminfo_mintick(mintick);
     });
 }
 
@@ -1126,7 +1133,7 @@ PF_API int strategy_set_syminfo_tick_table(pf_strategy_t s, const double* thresh
                                            const double* ticks, int n_thresholds) {
     return pf_cabi_int(s, [&] {
         if (!s) return -1;
-        static_cast<pineforge::BacktestEngine*>(s)->set_price_tick_table(
+        pineforge::as_strategy(s)->set_price_tick_table(
             thresholds, ticks, n_thresholds);
         return 0;
     });
@@ -1139,7 +1146,7 @@ PF_API int strategy_set_syminfo_tick_table(pf_strategy_t s, const double* thresh
 PF_API void strategy_set_syminfo_pointvalue(pf_strategy_t s, double pointvalue) {
     pf_cabi_void(s, [&] {
         if (!s) return;
-        static_cast<pineforge::BacktestEngine*>(s)->set_syminfo_pointvalue(pointvalue);
+        pineforge::as_strategy(s)->set_syminfo_pointvalue(pointvalue);
     });
 }
 
@@ -1156,7 +1163,7 @@ PF_API void strategy_set_syminfo_metadata(pf_strategy_t s, const char* key,
                                           double value) {
     pf_cabi_void(s, [&] {
         if (!s || !key) return;
-        static_cast<pineforge::BacktestEngine*>(s)->set_syminfo_metadata(
+        pineforge::as_strategy(s)->set_syminfo_metadata(
             std::string(key), value);
     });
 }
@@ -1166,7 +1173,7 @@ PF_API int strategy_set_account_currency_fx_series(
         const double* account_per_quote, int n) {
     return pf_cabi_int(s, [&] {
         if (!s) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)
+        return pineforge::as_strategy(s)
                        ->set_account_currency_fx_series(
                            effective_from_ms, account_per_quote, n)
             ? 0 : -1;
@@ -1181,7 +1188,7 @@ PF_API int strategy_set_aux_security_feed(pf_strategy_t s,
     return pf_cabi_int(s, [&] {
         if (!s || n < 0 || (n > 0 && (!bars || !input_tf))) return -1;
         const auto* native = reinterpret_cast<const pineforge::Bar*>(bars);
-        return static_cast<pineforge::BacktestEngine*>(s)
+        return pineforge::as_strategy(s)
                        ->set_aux_security_feed(
                            native, n,
                            input_tf ? std::string(input_tf) : std::string())
@@ -1198,7 +1205,7 @@ PF_API int strategy_set_aux_security_finer_feed(pf_strategy_t s,
     return pf_cabi_int(s, [&] {
         if (!s || n < 0 || (n > 0 && (!bars || !input_tf))) return -1;
         const auto* native = reinterpret_cast<const pineforge::Bar*>(bars);
-        return static_cast<pineforge::BacktestEngine*>(s)
+        return pineforge::as_strategy(s)
                        ->set_aux_security_finer_feed(
                            native, n,
                            input_tf ? std::string(input_tf) : std::string())
@@ -1215,7 +1222,7 @@ PF_API int strategy_set_native_security_feed(pf_strategy_t s,
     return pf_cabi_int(s, [&] {
         if (!s || !timeframe || n < 0 || (n > 0 && !bars)) return -1;
         const auto* native = reinterpret_cast<const pineforge::Bar*>(bars);
-        return static_cast<pineforge::BacktestEngine*>(s)
+        return pineforge::as_strategy(s)
                        ->set_native_security_feed(std::string(timeframe), native, n)
             ? 0 : -1;
     });
@@ -1248,7 +1255,7 @@ static_assert(offsetof(pf_native_run_spec_v1, limit_fill_penetration_ticks)
 PF_API int strategy_execution_contract(pf_strategy_t s) {
     try {
         if (!s) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)->execution_contract();
+        return pineforge::as_strategy(s)->execution_contract();
     } catch (...) {
         return -1;
     }
@@ -1257,7 +1264,7 @@ PF_API int strategy_execution_contract(pf_strategy_t s) {
 PF_API double strategy_initial_capital(pf_strategy_t s) {
     try {
         if (!s) return std::numeric_limits<double>::quiet_NaN();
-        return static_cast<const pineforge::BacktestEngine*>(s)->initial_capital();
+        return pineforge::as_strategy(s)->initial_capital();
     } catch (...) {
         return std::numeric_limits<double>::quiet_NaN();
     }
@@ -1266,7 +1273,7 @@ PF_API double strategy_initial_capital(pf_strategy_t s) {
 PF_API int strategy_configure_native_v1(pf_strategy_t s, const pf_native_run_spec_v1* spec) {
     try {
         if (!s) return -1;
-        auto* engine = static_cast<pineforge::BacktestEngine*>(s);
+        auto* engine = pineforge::as_strategy(s);
         if (!engine->native_bound()) return -1;
         auto* host = dynamic_cast<pineforge::NativeStrategyHost*>(engine);
         if (!host) return -1;
@@ -1298,7 +1305,7 @@ PF_API int strategy_configure_native_v1(pf_strategy_t s, const pf_native_run_spe
             || !spec->session || !spec->chart_timezone) {
             return -1;
         }
-        if (spec->optional_mask & ~0xfu) return -1;
+        if (spec->optional_mask & ~0x7ffu) return -1;
         pineforge::NativeRunSpec cpp;
         cpp.identity.session_key = require(spec->session_key);
         cpp.identity.run_number = spec->run_number;
@@ -1329,6 +1336,13 @@ PF_API int strategy_configure_native_v1(pf_strategy_t s, const pf_native_run_spe
         if (spec->optional_mask & 2u) cpp.max_abs_units = spec->max_abs_units;
         if (spec->optional_mask & 4u) cpp.initial_margin_fraction = spec->initial_margin_fraction;
         if (spec->optional_mask & 8u) cpp.max_open_lots = spec->max_open_lots;
+        cpp.allow_zero_capital = (spec->optional_mask & 16u) != 0u;
+        cpp.walk_still_sub_bars = (spec->optional_mask & 32u) != 0u;
+        cpp.series_on_chart_grid = (spec->optional_mask & 64u) != 0u;
+        cpp.calculate_unfinished_period = (spec->optional_mask & 128u) != 0u;
+        cpp.exact_waypoint_execution = (spec->optional_mask & 256u) != 0u;
+        cpp.series_wait_for_close = (spec->optional_mask & 512u) != 0u;
+        cpp.closing_prints = (spec->optional_mask & 1024u) != 0u;
         if (spec->struct_size != kV1LegacySize) {
             cpp.limit_fill_penetration_ticks = spec->limit_fill_penetration_ticks;
         }
@@ -1363,7 +1377,7 @@ PF_API int strategy_set_symbol_feed(pf_strategy_t s, const char* key, const char
     return pf_cabi_int(s, [&] {
         if (!s || !key || !timeframe || n < 0 || (n > 0 && (!bars || !close_ms))) return -1;
         const auto* native = reinterpret_cast<const pineforge::Bar*>(bars);
-        return static_cast<pineforge::BacktestEngine*>(s)
+        return pineforge::as_strategy(s)
                        ->set_symbol_feed(std::string(key), std::string(timeframe), native,
                                          close_ms, n)
             ? 0 : -1;
@@ -1377,7 +1391,7 @@ PF_API int strategy_set_symbol_feed_column(pf_strategy_t s, const char* key,
                                            const double* values, int n) {
     return pf_cabi_int(s, [&] {
         if (!s || !key || !timeframe || !name || n < 0 || (n > 0 && !values)) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)
+        return pineforge::as_strategy(s)
                        ->set_symbol_feed_column(std::string(key), std::string(timeframe),
                                                 std::string(name), values, n)
             ? 0 : -1;
@@ -1390,7 +1404,7 @@ PF_API int strategy_set_symbol_facts(pf_strategy_t s, const char* key, const cha
                                      const char* value) {
     return pf_cabi_int(s, [&] {
         if (!s || !key || !field || !value) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)
+        return pineforge::as_strategy(s)
                        ->set_symbol_facts(std::string(key), std::string(field),
                                           std::string(value))
             ? 0 : -1;
@@ -1404,9 +1418,19 @@ PF_API int strategy_set_recorded_series(pf_strategy_t s, const char* key,
                                         int n) {
     return pf_cabi_int(s, [&] {
         if (!s || !key || n < 0 || (n > 0 && (!chart_open_ms || !values))) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)
+        return pineforge::as_strategy(s)
                        ->set_recorded_series(std::string(key), chart_open_ms, values, n)
             ? 0 : -1;
+    });
+}
+#endif
+
+#ifdef PINEFORGE_HAS_CHART_BARS_V1
+PF_API int strategy_set_chart_bars(pf_strategy_t s, const pf_bar_t* bars, int n) {
+    return pf_cabi_int(s, [&] {
+        if (!s || n < 0 || (n > 0 && !bars)) return -1;
+        const auto* native = reinterpret_cast<const pineforge::Bar*>(bars);
+        return static_cast<pineforge::BacktestEngine*>(s)->set_chart_bars(native, n) ? 0 : -1;
     });
 }
 #endif
@@ -1435,18 +1459,18 @@ static_assert(static_cast<int>(pineforge::NativeRunPhase::Batch) == PF_OUTPUT_PH
 PF_API int strategy_outputs_set_enabled(pf_strategy_t s, int on) {
     return pf_cabi_int(s, [&] {
         if (!s) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)->set_outputs_enabled(on != 0) ? 0 : -1;
+        return pineforge::as_strategy(s)->set_outputs_enabled(on != 0) ? 0 : -1;
     });
 }
 
 PF_API int strategy_outputs_series_count(pf_strategy_t s) {
     if (!s) return -1;
-    return static_cast<const pineforge::BacktestEngine*>(s)->output_series_count();
+    return pineforge::as_strategy(s)->output_series_count();
 }
 
 PF_API int64_t strategy_outputs_bars_len(pf_strategy_t s) {
     if (!s) return -1;
-    return static_cast<const pineforge::BacktestEngine*>(s)->output_bars_len();
+    return pineforge::as_strategy(s)->output_bars_len();
 }
 
 PF_API int strategy_outputs_bar_times_copy(pf_strategy_t s, int64_t from_bar, int64_t* open_ms,
@@ -1454,7 +1478,7 @@ PF_API int strategy_outputs_bar_times_copy(pf_strategy_t s, int64_t from_bar, in
                                            int64_t* written) {
     return pf_cabi_int(s, [&] {
         if (!s) return -1;
-        return static_cast<const pineforge::BacktestEngine*>(s)->output_bar_times_copy(
+        return pineforge::as_strategy(s)->output_bar_times_copy(
                    from_bar, open_ms, close_ms, capacity, written)
             ? 0 : -1;
     });
@@ -1464,7 +1488,7 @@ PF_API int strategy_outputs_series_copy(pf_strategy_t s, int series, int64_t fro
                                         double* out, int64_t capacity, int64_t* written) {
     return pf_cabi_int(s, [&] {
         if (!s) return -1;
-        return static_cast<const pineforge::BacktestEngine*>(s)->output_series_copy(
+        return pineforge::as_strategy(s)->output_series_copy(
                    series, from_bar, out, capacity, written)
             ? 0 : -1;
     });
@@ -1472,7 +1496,7 @@ PF_API int strategy_outputs_series_copy(pf_strategy_t s, int series, int64_t fro
 
 PF_API int strategy_outputs_events_len(pf_strategy_t s) {
     if (!s) return -1;
-    return static_cast<const pineforge::BacktestEngine*>(s)->output_events_len();
+    return pineforge::as_strategy(s)->output_events_len();
 }
 
 PF_API int strategy_outputs_event_get(pf_strategy_t s, int index, void* out, size_t size_in) {
@@ -1481,7 +1505,7 @@ PF_API int strategy_outputs_event_get(pf_strategy_t s, int index, void* out, siz
     return pf_cabi_int(s, [&] {
         pineforge::BacktestEngine::OutputEvent event;
         std::string_view message;
-        if (!static_cast<const pineforge::BacktestEngine*>(s)->output_event_view(index,event,message))
+        if (!pineforge::as_strategy(s)->output_event_view(index,event,message))
             return -1;
         pf_output_event_v1_t tmp;
         std::memset(&tmp, 0, sizeof(tmp));
@@ -1505,14 +1529,14 @@ PF_API int strategy_outputs_event_get(pf_strategy_t s, int index, void* out, siz
 
 PF_API void strategy_outputs_events_clear(pf_strategy_t s) {
     pf_cabi_void(s, [&] {
-        if (s) static_cast<pineforge::BacktestEngine*>(s)->output_events_clear();
+        if (s) pineforge::as_strategy(s)->output_events_clear();
     });
 }
 
 PF_API int strategy_outputs_constants_copy(pf_strategy_t s, double* out, int capacity) {
     return pf_cabi_int(s, [&] {
         if (!s || capacity < 0 || (capacity > 0 && !out)) return -1;
-        const auto* engine = static_cast<const pineforge::BacktestEngine*>(s);
+        const auto* engine = pineforge::as_strategy(s);
         const int n = engine->output_constants_count();
         for (int i = 0; i < capacity && i < n; ++i) out[i] = engine->output_constant_value(i);
         return n;
@@ -1577,13 +1601,13 @@ PF_API uint32_t pf_execution_observer_version(void) { return 1; }
 PF_API int strategy_set_execution_observer_v1(
         pf_strategy_t s, const pf_execution_observer_v1* observer) {
     return pineforge::native_set_execution_observer_v1(
-        static_cast<pineforge::BacktestEngine*>(s), observer);
+        pineforge::as_strategy(s), observer);
 }
 
 PF_API int strategy_execution_observation_v1(
         pf_strategy_t s, pf_execution_observation_v1* out) {
     return pineforge::native_execution_observation_v1(
-        static_cast<const pineforge::BacktestEngine*>(s), out);
+        pineforge::as_strategy(s), out);
 }
 
 PF_API uint32_t pf_selected_window_version(void) { return 1; }
@@ -1591,13 +1615,13 @@ PF_API uint32_t pf_selected_window_version(void) { return 1; }
 PF_API int strategy_set_selected_window_v1(
         pf_strategy_t s, const pf_selected_window_config_v1* config) {
     return pineforge::native_set_selected_window_v1(
-        static_cast<pineforge::BacktestEngine*>(s), config);
+        pineforge::as_strategy(s), config);
 }
 
 PF_API int strategy_selected_window_counts_v1(
         pf_strategy_t s, pf_selected_window_counts_v1* out) {
     return pineforge::native_selected_window_counts_v1(
-        static_cast<const pineforge::BacktestEngine*>(s), out);
+        pineforge::as_strategy(s), out);
 }
 
 PF_API int strategy_set_symbol_feed_borrowed_v1(
@@ -1606,7 +1630,7 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
     return pf_cabi_int(s, [&] {
         if (!s || !key || !timeframe || n < 0 || (n > 0 && (!bars || !close_ms))) return -1;
         const auto* native = reinterpret_cast<const pineforge::Bar*>(bars);
-        return static_cast<pineforge::BacktestEngine*>(s)
+        return pineforge::as_strategy(s)
                        ->set_symbol_feed_borrowed(std::string(key), std::string(timeframe),
                                                    native, close_ms, n)
             ? 0 : -1;
@@ -1618,7 +1642,7 @@ PF_API int strategy_set_aux_security_feed_borrowed_v1(
     return pf_cabi_int(s, [&] {
         if (!s || n < 0 || (n > 0 && (!bars || !input_tf))) return -1;
         const auto* native = reinterpret_cast<const pineforge::Bar*>(bars);
-        return static_cast<pineforge::BacktestEngine*>(s)
+        return pineforge::as_strategy(s)
                        ->set_aux_security_feed_borrowed(
                            native, n,
                            input_tf ? std::string(input_tf) : std::string())
@@ -1651,7 +1675,7 @@ PF_API int pf_report_scratch_arena_stats(uint64_t* high_water_bytes, uint64_t* a
 PF_API int pf_report_cache_stats(pf_strategy_t s, uint64_t* resident_bytes,
                                  uint64_t* allocation_bypass_count) {
     if (!s) return -1;
-    return static_cast<const pineforge::BacktestEngine*>(s)->report_cache_stats(
+    return pineforge::as_strategy(s)->report_cache_stats(
         resident_bytes, allocation_bypass_count);
 }
 
@@ -1680,24 +1704,24 @@ PF_API int strategy_require_report_scratch_arena_v1(pf_strategy_t s) {
 PF_API int strategy_report_sink_diagnostics_v1(
         pf_strategy_t s, pf_report_sink_diagnostics_v1* out) {
     if (!s) return -1;
-    return static_cast<const pineforge::BacktestEngine*>(s)->report_sink_diagnostics_v1(out);
+    return pineforge::as_strategy(s)->report_sink_diagnostics_v1(out);
 }
 
 PF_API int strategy_set_report_sink_v1(pf_strategy_t s, const pf_report_sink_v1* sink) {
     return pf_cabi_int(s, [&] {
         if (!s) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)->set_report_sink_v1(sink);
+        return pineforge::as_strategy(s)->set_report_sink_v1(sink);
     });
 }
 
 PF_API int strategy_report_sink_receipt_v1(pf_strategy_t s, pf_report_sink_receipt_v1* out) {
     if (!s) return -1;
-    return static_cast<const pineforge::BacktestEngine*>(s)->report_sink_receipt_v1(out);
+    return pineforge::as_strategy(s)->report_sink_receipt_v1(out);
 }
 
 PF_API int strategy_report_sink_summary_v1(pf_strategy_t s, pf_report_sink_summary_v1* out) {
     if (!s) return -1;
-    return static_cast<const pineforge::BacktestEngine*>(s)->report_sink_summary_v1(out);
+    return pineforge::as_strategy(s)->report_sink_summary_v1(out);
 }
 
 } // extern "C"
@@ -1707,7 +1731,7 @@ extern "C" {
 PF_API int strategy_set_report_sink_fd_v1(pf_strategy_t s, const pf_report_sink_fd_v1* sink) {
     return pf_cabi_int(s, [&] {
         if (!s) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)->set_report_sink_fd_v1(sink);
+        return pineforge::as_strategy(s)->set_report_sink_fd_v1(sink);
     });
 }
 
@@ -1718,21 +1742,21 @@ extern "C" {
 PF_API int strategy_set_scratch_tables_v1(pf_strategy_t s, const pf_scratch_tables_v1* config) {
     return pf_cabi_int(s, [&] {
         if (!s) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)->set_scratch_tables_v1(config);
+        return pineforge::as_strategy(s)->set_scratch_tables_v1(config);
     });
 }
 
 PF_API int strategy_set_cache_policy_v1(pf_strategy_t s, const pf_cache_policy_v1* policy) {
     return pf_cabi_int(s, [&] {
         if (!s) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)->set_cache_policy_v1(policy);
+        return pineforge::as_strategy(s)->set_cache_policy_v1(policy);
     });
 }
 
 PF_API int strategy_set_scratch_io_policy_v1(pf_strategy_t s, const pf_scratch_io_policy_v1* policy) {
     return pf_cabi_int(s, [&] {
         if (!s) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)->set_scratch_io_policy_v1(policy);
+        return pineforge::as_strategy(s)->set_scratch_io_policy_v1(policy);
     });
 }
 
@@ -1783,15 +1807,26 @@ PF_API int pf_matrix_elements_limit_set_checked(
 PF_API int strategy_set_account_currency_fx_scalar(pf_strategy_t s, double rate) {
     return pf_cabi_int(s, [&] {
         if (!s) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)
+        return pineforge::as_strategy(s)
                        ->set_account_currency_fx_scalar(rate)
+            ? 0 : -1;
+    });
+}
+
+PF_API int strategy_set_currency_rate_series(
+        pf_strategy_t s, const char* from, const char* to, const int64_t* times,
+        const double* rates, int64_t count) {
+    return pf_cabi_int(s, [&] {
+        if (!s || !from || !to) return -1;
+        return static_cast<pineforge::BacktestEngine*>(s)
+                       ->set_currency_rate_series(from, to, times, rates, count)
             ? 0 : -1;
     });
 }
 
 PF_API int strategy_release_run_results_v1(pf_strategy_t s) {
     if (!s) return -1;
-    auto& engine = *static_cast<pineforge::BacktestEngine*>(s);
+    auto& engine = *pineforge::as_strategy(s);
     return pf_cabi_int(s, [&] {
         try {
             if (pineforge::native_c_host_in_postrun_hook_frame(&engine))
@@ -1808,7 +1843,7 @@ PF_API int strategy_release_run_results_v1(pf_strategy_t s) {
 PF_API int strategy_set_scratch_live_order_ids_limit_v1(pf_strategy_t s, uint64_t limit) {
     return pf_cabi_int(s, [&] {
         if (!s) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)->set_scratch_live_order_ids_limit(limit);
+        return pineforge::as_strategy(s)->set_scratch_live_order_ids_limit(limit);
     });
 }
 } // extern "C"
@@ -1846,6 +1881,26 @@ extern "C" {
 PF_API int strategy_memory_plan_v1(pf_strategy_t strategy, const pf_memory_plan_input_v1* input,
                                    pf_memory_plan_v1* plan) {
     return pineforge::native_memory_plan_v1(
-        static_cast<pineforge::BacktestEngine*>(strategy), input, plan);
+        pineforge::as_strategy(strategy), input, plan);
+}
+} // extern "C"
+
+// Bars out of CSV text. bar_csv.cpp owns the reader.
+#include "bar_csv.hpp"
+
+extern "C" {
+PF_API int pf_bar_csv_read_v1(pf_bar_csv_v1* piece) {
+    if (!piece || piece->struct_size != sizeof *piece || piece->version != 1) return PF_BAR_CSV_INVALID;
+    return pineforge::read_bar_csv(*piece);
+}
+} // extern "C"
+
+// The rows of a report out of its file. report_sink_writer.cpp writes the lines and takes them apart.
+#include "report_sink_writer.hpp"
+
+extern "C" {
+PF_API int pf_report_rows_take_v1(pf_report_rows_v1* piece) {
+    if (!piece || piece->struct_size != sizeof *piece || piece->version != 1) return PF_REPORT_ROWS_INVALID;
+    return pineforge::report_sink::take_rows(*piece);
 }
 } // extern "C"

@@ -11,13 +11,14 @@ namespace pineforge::live {
 
 namespace {
 
+double report_value(const Json& field) {
+    return field.kind == Json::Kind::String && field.value == "NaN"
+        ? std::numeric_limits<double>::quiet_NaN() : field.real();
+}
+
 pf_equity_point_t curve_point(const Json& point) {
-    const auto read = [](const Json& field) {
-        return field.kind == Json::Kind::String && field.value == "NaN"
-            ? std::numeric_limits<double>::quiet_NaN() : field.real();
-    };
     return {point.at("time_ms").integer<std::int64_t>(),
-            read(point.at("equity")), read(point.at("open_profit"))};
+            report_value(point.at("equity")), report_value(point.at("open_profit"))};
 }
 
 void put_ratios(Json& document, const pf_equity_stats_t& result) {
@@ -37,6 +38,19 @@ void read_spooled_points(const void* context, std::int64_t index, std::int64_t c
 }
 
 } // namespace
+
+void replay_ratios(const Json& delta, pf_equity_stats_t& ratios) {
+    const auto* equity = &delta.at("fields");
+    for (const auto* name : {"report", "metrics", "equity"})
+        if (!(equity = equity->find(name))) return;
+    const auto read = [&](const char* name, double& ratio) {
+        if (const auto* value = equity->find(name)) ratio = report_value(*value);
+    };
+    read("sharpe_monthly", ratios.sharpe_monthly);
+    read("sortino_monthly", ratios.sortino_monthly);
+    read("sharpe_bar", ratios.sharpe_bar);
+    read("sortino_bar", ratios.sortino_bar);
+}
 
 void refresh_report_ratios(Json& document, const std::string& chart_timezone) {
     const auto& points = document.at("report").at("equity_curve");

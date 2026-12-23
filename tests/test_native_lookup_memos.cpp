@@ -2,12 +2,10 @@
 //
 // A script bar asks for its own input and script intervals around a lookahead
 // to the next bar's (present_session_day), and reads three session points --
-// its label, the bar before and the bar after. The interval cache kept one
-// entry per kind, so the lookahead evicted the bar's own answers and canonical
-// labels resolved the calendar six times a bar for three instants; each
-// session point went through the session-day memo every time. The lane keeps,
-// per kind, the answer the slot held before its last replacement (the prior),
-// and the last two session points answered, and serves a repeated instant
+// its label, the bar before and the bar after. The run's clock (RunClock) keeps
+// the two intervals asked for last, each with the stretch of bars alike that it
+// belongs to, and the script's one before that; the consumer keeps the last two
+// session points answered. A question about an instant they hold is answered
 // from them.
 //
 // Both memos are exact if every answer they hold is the answer a fresh
@@ -16,17 +14,13 @@
 // -- canonical and tolerant labels, UTC, New York (RTH, with a clock change),
 // Tokyo with a lunch break and London, 1- to 60-minute scripts over 1- and
 // 5-minute inputs, batch runs and confirmed-bar streams, with orders -- and
-// after every public call: each held slot and prior is interval_containing's
-// memo-free answer (with the tolerant fallback), each held session point is
-// session_day_at's memo-free answer, and a lookup the test makes itself at the
-// bar's label, the instants around it and random instants answers the fresh
-// resolution. Every value those memos feed a host -- intervals, coordinates,
-// session-day facts -- is also pinned by tests/test_native_calendar_hash_witness
-// and tests/test_native_lean_path.
-//
-// Fail-before: at the lane's base the cache has no prior and the consumer no
-// session-point memo, so this TU does not compile there (the lane report
-// records the first diagnostic).
+// after every public call: each held interval, and the first and the last one
+// of its stretch, is interval_containing's memo-free answer (with the tolerant
+// fallback), each held session point is session_day_at's memo-free answer, and
+// a lookup the test makes itself at the bar's label, the instants around it and
+// random instants answers the fresh resolution. Every value those memos feed a
+// host -- intervals, coordinates, session-day facts -- is also pinned by
+// tests/test_native_calendar_hash_witness and tests/test_native_lean_path.
 //
 // Source-free: this TU runs in the kernel-only profile.
 #include "../src/native_execution_consumer.hpp"
@@ -34,6 +28,7 @@
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/native_host.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <map>
@@ -63,7 +58,7 @@ struct NativeExecutionConsumerProbe {
     static Point fresh_point(const NativeExecutionConsumer& c, std::int64_t ms) {
         const auto day = native_calendar::session_day_at(c.calendar_, ms);
         if (!day) return {};
-        return {day->in_session_at(ms), day->ordinal};
+        return {day->in_session_at(ms), day->origin_ms};
     }
     static Interval input(const NativeExecutionConsumer& c, std::int64_t ts) {
         return c.input_interval_at(ts);
@@ -74,10 +69,13 @@ struct NativeExecutionConsumerProbe {
     static Point point(const NativeExecutionConsumer& c, std::int64_t ms) {
         return c.session_point(ms);
     }
-    static const NativeExecutionConsumer::IntervalCache& cache(const NativeExecutionConsumer& c) {
-        return c.interval_cache_;
+    static const NativeExecutionConsumer::RunClock& clock(const NativeExecutionConsumer& c) {
+        return c.clock_;
     }
     static const auto& points(const NativeExecutionConsumer& c) { return c.session_points_; }
+    static const NativeDecisionContext* context(const NativeExecutionConsumer& c) {
+        return &c.callback_context_;
+    }
     static bool running(const NativeExecutionConsumer& c) {
         return std::holds_alternative<NativeRunning>(c.state_);
     }
@@ -132,7 +130,7 @@ bool same_interval(const Probe::Interval& a, const Probe::Interval& b) {
 }
 
 bool same_point(const Probe::Point& a, const Probe::Point& b) {
-    return a.in_session == b.in_session && a.ordinal == b.ordinal;
+    return a.in_session == b.in_session && a.origin_ms == b.origin_ms;
 }
 
 constexpr std::int64_t kMinute = 60000;
@@ -193,26 +191,21 @@ struct MemoHost final : NativeStrategyHost {
 
     void verify(const char* where, std::int64_t label, bool around_too = false) const {
         const NativeExecutionConsumer& c = consumer();
-        // Every answer the memos hold is a fresh resolution's.
-        const auto& cache = Probe::cache(c);
-        if (cache.input_held) {
-            ++prior_checks;
-            SAME(where, same_interval(cache.input_interval, fresh(c, false, cache.input_ts)));
-        }
-        if (cache.script_held) {
-            ++prior_checks;
-            SAME(where, same_interval(cache.script_interval, fresh(c, true, cache.script_ts)));
-        }
-        if (cache.input_prior.held) {
-            ++prior_checks;
-            SAME(where, same_interval(cache.input_prior.interval,
-                                      fresh(c, false, cache.input_prior.ts)));
-        }
-        if (cache.script_prior.held) {
-            ++prior_checks;
-            SAME(where, same_interval(cache.script_prior.interval,
-                                      fresh(c, true, cache.script_prior.ts)));
-        }
+        // Every answer the memos hold is a fresh resolution's: the clock's at
+        // the bar asked for last and at both ends of its stretch.
+        const auto held = [&](native_calendar::IntervalStretch kept, bool script) {
+            if (kept.through_ms < kept.from_ms) return;
+            const std::int64_t shown =
+                std::clamp(kept.interval.open_ms, kept.from_ms, kept.through_ms);
+            for (std::int64_t ts : {shown, kept.from_ms, kept.through_ms}) {
+                ++prior_checks;
+                SAME(where, same_interval(kept.at(ts), fresh(c, script, ts)));
+            }
+        };
+        const auto& clock = Probe::clock(c);
+        held(clock.input, false);
+        held(clock.script, true);
+        held(clock.script_before, true);
         for (const auto& entry : Probe::points(c)) {
             if (!entry.held) continue;
             ++point_checks;
@@ -245,10 +238,13 @@ struct MemoHost final : NativeStrategyHost {
     void on_native_input(const Bar& bar, const NativeInputContext&) override {
         verify("on_native_input", bar.timestamp);
     }
+    // The opening and the calculation read the run's one context where it stands.
     void on_native_bar_open(const Bar&, const NativeDecisionContext& context) override {
+        CHECK(&context == Probe::context(consumer()));
         verify("on_native_bar_open", context.script_bar_open_ms);
     }
     void on_native_bar(const Bar&, const NativeDecisionContext& context) override {
+        CHECK(&context == Probe::context(consumer()));
         verify("on_native_bar", context.script_bar_open_ms, true);
         const int index = closes++;
         switch ((*rng)() % 5) {
@@ -472,8 +468,8 @@ void memos_answer_as_fresh_resolutions() {
             if (host.native_state().kind == NativeLifecycleKind::Completed) ++completed;
         }
     }
-    std::printf("  %d runs (%d streams, %d completed): %llu comparisons, %llu held slots"
-                " and priors, %llu held session points checked\n",
+    std::printf("  %d runs (%d streams, %d completed): %llu comparisons, %llu held"
+                " intervals, %llu held session points checked\n",
                 runs, streams, completed, static_cast<unsigned long long>(comparisons),
                 static_cast<unsigned long long>(prior_checks),
                 static_cast<unsigned long long>(point_checks));

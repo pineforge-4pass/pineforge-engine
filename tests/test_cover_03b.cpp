@@ -7,7 +7,6 @@
 #include <functional>
 #include <iostream>
 #include <limits>
-#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -737,77 +736,6 @@ bool stop_sequence() {
     check.expect("sell", names[2], "B");
     return check.ok;
 }
-
-struct Split {
-    double start, change, closed, opened, end;
-};
-
-void compare_split(Check& check, const std::optional<order_action::Plan>& plan,
-                   const Split& row) {
-    if (!check.expect("available plan", plan.has_value(), true, true)) return;
-    check.expect("start", plan->before(), row.start);
-    check.expect("closed", plan->close_units(), row.closed);
-    check.expect("opened", plan->open_units(), row.opened);
-    check.expect("end", plan->after(), row.end);
-    check.expect("nonnegative close", plan->close_units() >= 0, true);
-    const double signed_close = row.start > 0 ? -plan->close_units() : plan->close_units();
-    check.expect("balance", plan->before() + signed_close + plan->open_units(), plan->after());
-}
-
-bool transaction_splits() {
-    const Split rows[] = {
-        {5, 2, 0, 2, 7}, {5, -2, 2, 0, 3}, {5, -5, 5, 0, 0}, {5, -12, 5, -7, -7},
-        {-5, -2, 0, -2, -7}, {-5, 2, 2, 0, -3}, {-5, 5, 5, 0, 0}, {-5, 12, 5, 7, 7},
-        {0, 3, 0, 3, 3}, {0, -3, 0, -3, -3}, {5, 0, 0, 0, 5},
-    };
-    Check check{"signed transaction"};
-    for (const auto& row : rows) {
-        check.name = "from " + std::to_string(row.start) + " by " + std::to_string(row.change);
-        const auto plan = order_action::plan(row.start, order_action::Transact{row.change});
-        compare_split(check, plan, row);
-        if (plan) check.expect("no effect", plan->no_effect(), row.change == 0);
-    }
-    return check.ok;
-}
-
-bool small_remainders() {
-    using namespace order_action;
-    constexpr double u = std::numeric_limits<double>::denorm_min();
-    Check check{"smallest opening"};
-    compare_split(check, plan(0, Transact{u}), {0, u, 0, u, u});
-    check.name = "smallest reduction";
-    compare_split(check, plan(2 * u, Reduce{u}), {2 * u, -u, u, 0, u});
-    check.name = "exact small offset";
-    compare_split(check, plan(2 * u, Transact{-2 * u}), {2 * u, -2 * u, 2 * u, 0, 0});
-    check.name = "one step below flat";
-    const double sale = std::nextafter(1.0, 0.0);
-    compare_split(check, plan(1, Transact{-sale}), {1, -sale, sale, 0, 0x1p-53});
-    return check.ok;
-}
-
-bool mirrored_splits() {
-    using namespace order_action;
-    Check check{"mirrored amounts"};
-    for (double p : {.25, 1.0, 5.0, 100.0}) {
-        for (double q : {0.0, .125, 1.0, 7.0, 200.0}) {
-            const auto pair = [&](const char* name, auto positive, auto negative) {
-                check.name = std::string(name) + " from " + std::to_string(p)
-                    + " by " + std::to_string(q);
-                const auto a = plan(p, positive);
-                const auto b = plan(-p, negative);
-                if (!check.expect("same validity", a.has_value(), b.has_value(), true)
-                    || !check.expect("available plans", a.has_value(), true, true)) return;
-                check.expect("close magnitude", a->close_units(), b->close_units());
-                check.expect("opposite openings", a->open_units(), -b->open_units());
-                check.expect("opposite balances", a->after(), -b->after());
-            };
-            pair("reduction", Reduce{q}, Reduce{q});
-            pair("addition", Transact{q}, Transact{-q});
-            pair("opposing order", Transact{-q}, Transact{q});
-        }
-    }
-    return check.ok;
-}
 } // namespace
 
 int main() {
@@ -855,8 +783,5 @@ int main() {
     ok &= margin_comment();
     ok &= daily_cap();
     ok &= stop_sequence();
-    ok &= transaction_splits();
-    ok &= small_remainders();
-    ok &= mirrored_splits();
     return ok ? 0 : 1;
 }

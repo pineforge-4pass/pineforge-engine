@@ -523,6 +523,7 @@ _DIAGNOSTICS = {
         "scratch_arena_high_water_bytes", "scratch_arena_bytes")},
     "bar_magnifier_enabled": _boolean,
     "list_limits": _LIST_LIMITS,
+    "price_step_not_given": {"price_step": _number, "price": _number, "time_ms": _integer},
     "run_profile": lambda value: type(value) is str and value in ("unjailed", "jailed"),
     "scratch_arena_jailed": _boolean,
     "annualization": {"cagr": _text, "calmar": _text},

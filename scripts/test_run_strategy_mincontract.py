@@ -150,10 +150,12 @@ class InputsRunKwargsTests(unittest.TestCase):
 
     def test_session_separator_reaches_the_engine(self) -> None:
         # The exchange session's comma splits legs, U joins them.
+        # expectation corrected: {"session_legs": "leg"} -> None, because the engine no longer
+        # takes that setting (docs/pages/run-failure-codes.md) and the script no longer gives it.
         session = "1915-0340U1005-1422:2345"
         kw = self.kwargs({"runtime_overrides": {"session_legs": "leg", "session": session}}, {})
         self.assertEqual(kw["syminfo_session"], session)
-        self.assertEqual(kw["syminfo_strings"], {"session_legs": "leg"})
+        self.assertIsNone(kw["syminfo_strings"])
 
 
 class _FakeStrategy:

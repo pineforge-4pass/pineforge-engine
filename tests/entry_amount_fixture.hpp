@@ -64,7 +64,6 @@ struct Fill {
     double price, opened, closed;
     NativePathPhase phase;
     NativePriceProvenance provenance, decision_provenance;
-    int charged_slots;
 
     bool at_close(ClosePoint point) const {
         // A synchronous fill has its own cursor but uses the calculation's
@@ -138,7 +137,7 @@ public:
         fills.push_back({e.request().label, e.interval_index(), e.handle().incarnation,
                          e.ordinal, e.resolved_price, e.opened_units, e.closed_units,
                          e.cursor.point.path_phase, e.cursor.point.provenance,
-                         context.coordinate.provenance, adapter_.cap.budget().charged_slots()});
+                         context.coordinate.provenance});
     }
     const Fill* only_fill(const char* id) const {
         const Fill* found = nullptr;

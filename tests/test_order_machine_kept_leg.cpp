@@ -31,7 +31,7 @@ const Exit& exit_of(const Machine& m, const std::string& key) {
 void fewer_legs_after_cut(Side side, bool fifo) {
     const double d = side == Side::Buy ? 1 : -1;
     Account account({1, 1}, {10000, 1, 1, 1, Terms::Percent, 0, fifo});
-    Machine m({1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; }, &account);
+    Machine m({1, 1}, &account);
     m.start_calculation(100);
     m.order({"L", "L"}, side, 9);
     expect("opening fills for L", m.jump(100).size(), 1u);

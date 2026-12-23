@@ -5,7 +5,6 @@
 #include <pineforge/report_sink_writer.hpp>
 #include <pineforge/run_failure.hpp>
 #include "../src/native_execution_consumer.hpp"
-#include "../src/report_scratch.hpp"
 
 #include <algorithm>
 #include <array>
@@ -25,31 +24,12 @@
 #include <vector>
 #include <unistd.h>
 
-#if defined(__linux__)
-// Count logical position-tail files, even when ScratchRun puts every
-// scratch extent on one descriptor. Other report stores do not count.
-static std::size_t tail_files;
-using FileConstructor = void(pineforge::report_sink::ScratchFile*, const std::string&,
-                             pineforge::detail::ScratchStore);
-extern "C" FileConstructor real_file
-    asm("__real__ZN9pineforge11report_sink11ScratchFileC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS_6detail12ScratchStoreE");
-extern "C" FileConstructor count_file
-    asm("__wrap__ZN9pineforge11report_sink11ScratchFileC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS_6detail12ScratchStoreE");
-extern "C" void count_file(pineforge::report_sink::ScratchFile* file, const std::string& directory,
-                           pineforge::detail::ScratchStore store) {
-    real_file(file, directory, store);
-    if (store == pineforge::detail::ScratchStore::position_tail) ++tail_files;
+// A run gives its closed rows up only for a program that says it never reads them by
+// number. The programs here say that they do, except where a case sets this to zero.
+static int reads_closed_rows = 1;
+extern "C" __attribute__((visibility("default"))) int strategy_reads_trade_history() {
+    return reads_closed_rows;
 }
-
-namespace pineforge::source {
-struct ReportSinkEquityTestAccess {
-    // The reference retires the published prefix on every calculation.
-    static void drain(PineStrategyHost& host, std::int64_t published) {
-        host.scheduler_seal_closed_rows(published, host.position_entry_time_);
-    }
-};
-}
-#endif
 
 namespace {
 using namespace pineforge;
@@ -199,12 +179,6 @@ struct Observation {
 class Strategy final : public source::PineStrategyHost {
 public:
     explicit Strategy(Options options, bool streamable = true) : options_(std::move(options)) {
-        // "UTC", not "UTC+0": a selected window's source-bar count compares the
-        // chart zone's clock token with this one (selected_window_plan.cpp
-        // admit_clock, clock_token), and "UTC+0" is a token of its own. The
-        // mismatch makes the count throw engine_invariant at the run's begin
-        // (pine_scheduler_native.cpp selected_executed_source_bars); the Pine
-        // host latches it, skips every source bar and the capture finds none.
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
         set_syminfo_mintick(0.25);
@@ -240,9 +214,6 @@ public:
         BrokerStateHashSink f;
         hash_host_extension(f);
         return f.h;
-    }
-    void clear_phase(std::size_t global) {
-        adapter_.permute_exit_phases(global, {std::numeric_limits<std::size_t>::max()});
     }
     std::vector<Observation> observations;
     std::size_t maximum_resident = 0;
@@ -287,8 +258,7 @@ public:
                            options_.variable ? missing : 2.5, "b");
         }
         if (options_.brackets && index % 6 == 1) {
-            // Fixed-unit partial exits avoid relying on L18's parallel
-            // qty_percent spill. Same-time rows still exercise tail grouping.
+            // Partial exits of the same time exercise tail grouping.
             strategy_exit("exit-b", "entry-b", bar.close + 0.5, bar.close - 0.5,
                           missing, missing, missing, 100.0, "bracket-b", 1.25);
             strategy_exit("exit-a", "entry-a", bar.close + 0.5, bar.close - 0.5,
@@ -618,7 +588,13 @@ struct Reversals final : source::PineStrategyHost {
         set_broker_state_hash_recording(true);
     }
     bool every_row;
+    // It trades on the bars before this one.
+    int last = std::numeric_limits<int>::max();
+    // Each look for a closed row by its number.
+    std::uint64_t lookups() const { return trades_.read_cache_stats().lookup_probe_count; }
     std::size_t base = 0, seals = 0;
+    // Each block of decoded rows that the ledger has asked for, and the table of them.
+    std::uint64_t blocks() const { return trades_.read_cache_stats().allocation_attempt_count; }
     void observe() {
         // Each successful seal advances the global base exactly once.
         if (base != trades_.base()) {
@@ -627,9 +603,13 @@ struct Reversals final : source::PineStrategyHost {
         }
     }
     void on_source_bar(const Bar&) override {
-        if (every_row) source::ReportSinkEquityTestAccess::drain(*this, receipt(*this).count_t);
+        // The reference gives up the published rows on every calculation.
+        if (every_row)
+            NativeExecutionConsumer::bound(*this).seal_closed_rows(
+                *this, static_cast<std::size_t>(receipt(*this).count_t));
         observe();
         const int i = pine_bar_index();
+        if (i >= last) return;
         // Eight cuts keep this cycle's tail live through retirement.
         // Turn the ninth unit into the next nine-unit position.
         if (i % 9 == 0) strategy_entry("turn", (i / 9) % 2 == 0, missing, missing, 9);
@@ -637,20 +617,40 @@ struct Reversals final : source::PineStrategyHost {
     }
 };
 
+// At each script bar the run looks for closed rows that may go into the report. When all of
+// them have gone, and while no other trade closes, it has nothing to look at.
+void quiet_bars_look_at_no_row() {
+    Directory directory;
+    const auto lookups = [&](int quiet) {
+        Reversals host(false);
+        host.last = 4 * 9;
+        const auto bars = tape(host.last + quiet);
+        install(host, directory.file());
+        host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
+        require(host.last_error().empty(), latched_error(host));
+        require(host.closed_trade_count() == 4 * 9 - 1,
+                "expected nine closes in each of four cycles, without the last turn");
+        return host.lookups();
+    };
+    const auto few = lookups(1000), more = lookups(4000);
+    require(few > 0 && few == more,
+            "looks at closed rows: " + std::to_string(few) + " with 1,000 quiet bars, "
+            + std::to_string(more) + " with 4,000");
+}
+
 void seal_cadence() {
     Directory directory;
-    const auto bars = tape(9 * 16 + 2);
     Reversals reference(true), bulk(false);
-    const auto run = [&](Reversals& host, Report& report) {
+    const auto run = [&](Reversals& host, Report& report, std::size_t closes = 9 * 16) {
+        const auto bars = tape(static_cast<int>(closes) + 2);
         const auto path = directory.file();
         install(host, path);
-        tail_files = 0;
         host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
         require(host.last_error().empty(), latched_error(host));
         host.observe();
         host.fill_report(&report.value);
-        require(receipt(host).complete && host.closed_trade_count() == 144,
-                "expected sixteen cycles with nine closes each");
+        require(receipt(host).complete && host.closed_trade_count() == closes,
+                "expected nine closes in each cycle");
         return read(path);
     };
     Report one, many;
@@ -659,9 +659,26 @@ void seal_cadence() {
     require(reference.seals > 100, "single-row reference did not retire on each bar");
     require(actual == expected, "seal cadence changed the serialized report");
     compare_summary(one.value, many.value);
-    require(tail_files == 1 && bulk.seals > 0 && bulk.seals <= bulk.closed_trade_count() / 4 + 1,
-            "position-tail files=" + std::to_string(tail_files)
-            + " seals=" + std::to_string(bulk.seals));
+    require(bulk.seals > 0 && bulk.seals <= bulk.closed_trade_count() / 4 + 1,
+            "seals=" + std::to_string(bulk.seals));
+
+    // Now the rows really go. Whenever some go, the ledger's decoded rows go with them, so
+    // a step that decodes a row on its way out asks for a new block each time. The
+    // report and the next close must need none.
+    reads_closed_rows = 0;
+    Reversals few(false), more(false);
+    Report given, longer;
+    const auto gave_up = run(few, given);
+    (void)run(more, longer, 9 * 64);
+    reads_closed_rows = 1;
+    invariant([&] { (void)few.closed_trade(0); });
+    require(gave_up == expected, "giving the rows up changed the serialized report");
+    compare_summary(one.value, given.value);
+    require(few.seals == bulk.seals && more.seals > 3 * few.seals,
+            "expected as many seals with the rows kept, and more for a longer tape");
+    require(few.blocks() == more.blocks(),
+            "blocks of decoded rows: " + std::to_string(few.blocks()) + " for 144 closes, "
+            + std::to_string(more.blocks()) + " for 576");
 }
 #endif
 
@@ -674,7 +691,7 @@ void seal_conditions() {
                 + " [" + host.progress() + "]");
     const auto final = host.consumer().closed_rows_final();
     require(final > 5, "seal-condition fixture lacks closed notifications");
-    invariant([&] { host.consumer().seal_closed_rows(host, 1, 0, 0.0, 0.0); });
+    invariant([&] { host.consumer().seal_closed_rows(host, 1); });
     TradeLedger rows;
     // Force a payload read for a full row at either end of the scan, even
     // for the newest row in the ledger's fixed byte tail.
@@ -682,17 +699,13 @@ void seal_conditions() {
     for (std::size_t i = 0; i < final + 5; ++i) {
         Trade row{};
         row.exit_time = start_ms + static_cast<std::int64_t>(i);
-        row.entry_incarnation = i + 1;
         if (i == 0 || i >= final + 3) row.exit_comment.assign(wide, 'x');
         rows.push_back(row);
     }
     const auto open = start_ms + 100000;
-    const auto choose = [&](std::size_t phases, std::uint64_t money,
-                            std::optional<std::uint64_t> pinned = std::nullopt) {
-        return host.consumer().closed_rows_sealable(rows, phases, money, open, pinned);
-    };
+    const auto choose = [&] { return host.consumer().closed_rows_sealable(rows, open); };
     const auto before = rows.read_cache_stats();
-    require(choose(rows.size(), rows.size()) == final, "condition 1: notification finality ignored");
+    require(choose() == final, "a row went before its fill was told");
     const auto scan = rows.read_cache_stats();
     const auto width = rows.back().exit_comment.size();
     const auto control = rows.read_cache_stats().string_read_count - scan.string_read_count;
@@ -702,56 +715,28 @@ void seal_conditions() {
     require(scan.string_read_count == before.string_read_count,
             "seal scan expected 0 text reads, got "
                 + std::to_string(scan.string_read_count - before.string_read_count));
-    require(choose(2, rows.size()) == 2, "exit-phase finality ignored");
-    require(choose(rows.size(), 1) == 1, "condition 5: money-fold mark ignored");
-    require(choose(rows.size(), rows.size(), rows[1].entry_incarnation) == 1,
-            "condition 4: mutable short-seed incarnation was retired");
     const auto old_time = rows[1].exit_time;
     rows.modify(1, [&](Trade& row) { row.exit_time = open; });
-    require(choose(rows.size(), rows.size()) == 1, "condition 3: equal bar-open time was retired");
+    require(choose() == 1, "a row of the bar's own open went");
     rows.modify(1, [&](Trade& row) { row.exit_time = open + 1; });
-    require(choose(rows.size(), rows.size()) == 1, "condition 3: future row was retired");
+    require(choose() == 1, "a later row went");
     rows.modify(1, [&](Trade& row) { row.exit_time = old_time; });
     rows.resize(final);
     for (std::size_t i = final - 3; i < final; ++i)
         rows.modify(i, [&](Trade& row) { row.exit_time = open - 1; });
-    require(choose(rows.size(), rows.size()) == final - 4,
-            "condition 2: exit-time tail or predecessor was retired");
+    require(choose() == final - 4, "a row of the last exit time, or the one before them, went");
     rows.seal(1);
-    require(choose(rows.size(), rows.size()) == final - 4, "global indices rebased after retirement");
+    require(choose() == final - 4, "global indices rebased after retirement");
     for (auto i = rows.base(); i < rows.size(); ++i)
         rows.modify(i, [&](Trade& row) { row.exit_time = open - 1; });
-    require(choose(rows.size(), rows.size()) == rows.base(),
-            "single exit-time block must remain resident");
+    require(choose() == rows.base(), "single exit-time block must remain resident");
     rows.clear();
-    require(choose(0, 0) == 0, "empty ledger produced a seal");
+    require(choose() == 0, "empty ledger produced a seal");
     for (int i = 0; i < 2; ++i) {
         Trade row{};
         row.exit_time = start_ms + i;
         rows.push_back(row);
-        require(choose(rows.size(), rows.size()) == 0, "short tail lost its predecessor");
-    }
-}
-
-void phase_transform() {
-    NativeExecutionConsumer consumer;
-    std::vector<std::uint8_t> phases;
-    std::uint64_t random = UINT64_C(0x3971);
-    for (int step = 0; step < 97; ++step) {
-        if (step != 0) {
-            const auto phase = static_cast<std::uint8_t>((step * 3) % 5);
-            phases.push_back(phase);
-            consumer.fold_sealed_exit_phase(phase);
-        }
-        for (int trial = 0; trial < 64; ++trial) {
-            random = random * UINT64_C(6364136223846793005) + 1;
-            const std::uint64_t seed = trial < 8 ? static_cast<std::uint64_t>(trial) : random;
-            BrokerStateHashSink reference;
-            reference.h = seed;
-            for (const auto phase : phases) reference.u(phase);
-            require(consumer.replay_sealed_exit_phases(seed) == reference.h,
-                    "bounded phase-prefix transform differs from full byte fold");
-        }
+        require(choose() == 0, "short tail lost its predecessor");
     }
 }
 
@@ -771,12 +756,6 @@ void restarts_and_reuse(Directory& directory) {
     const auto base = streamed.ledger().base();
     require(base > 0 && base < streamed.consumer().closed_rows_final(),
             "restart fixture did not retain a final row at nonzero base");
-    // Force the real adapter's reset-marker branch through its existing
-    // public permutation operation; no private-member access or test switch.
-    for (auto* host : {&baseline, &streamed}) host->clear_phase(base);
-    require(streamed.consumer().exit_phases_restarted(), "exit-phase restart not exercised");
-    require(baseline.extension_hash() == streamed.extension_hash(),
-            "pre-refold exit-phase hash changed with storage split");
     const auto old = streamed.ledger()[base].pnl;
     for (auto* host : {&baseline, &streamed}) {
         (void)host->consumer().closed_rows_digest(host->ledger());
@@ -794,10 +773,9 @@ void restarts_and_reuse(Directory& directory) {
         (void)host->consumer().closed_rows_digest(host->ledger());
     }
     invariant([&] { streamed.native_closed_rows_amended(base - 1); });
-    invariant([&] { streamed.clear_phase(base - 1); });
     require(streamed.ledger()[base - 1].entry_id == reference.at(base - 1).entry_id, "sealed entry id changed");
     invariant([&] { streamed.ledger().resize(base - 1); });
-    invariant([&] { streamed.consumer().seal_closed_rows(streamed, base - 1, 0, 0.0, 0.0); });
+    invariant([&] { streamed.consumer().seal_closed_rows(streamed, base - 1); });
     // Shrink to the base itself: the running digest must become the sealed
     // seed, and the Debug re-walk must accept an empty resident interval.
     streamed.ledger().resize(base);
@@ -949,6 +927,10 @@ void sealed_setter_refusal(Directory& directory, const Options& options, bool re
 
 int main(int argc, char** argv) {
 #if defined(__linux__)
+    if (argc == 2 && std::strcmp(argv[1], "quiet") == 0) {
+        quiet_bars_look_at_no_row();
+        return 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "cadence") == 0) {
         seal_cadence();
         return 0;
@@ -975,7 +957,6 @@ int main(int argc, char** argv) {
             attempt("differential", [&] { differential(directory, options, count); });
         };
         attempt("seal_conditions", seal_conditions);
-        attempt("phase_transform", phase_transform);
         attempt("sealed_sink_capture_and_read", [&] { sealed_sink_capture_and_read(directory); });
         run();
         options.coof = options.pooc = options.brackets = true;

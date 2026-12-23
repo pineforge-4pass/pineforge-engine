@@ -90,9 +90,6 @@ public:
     bool bounded_cohorts() const noexcept {
         return file_.scratch_owner() && file_.scratch_resource() == ScratchResource::cohort;
     }
-    std::uint64_t live_order_ids_limit() const noexcept {
-        return bounded_cohorts() ? file_.scratch_owner()->live_order_ids_limit() : 0;
-    }
     void set_directory(const std::string& directory) { file_.set_directory(directory); }
     void open_for_insert() { file_.open("pineforge-ids"); }
     void bind_scratch(const std::shared_ptr<ScratchSlab>& slab, ScratchResource resource) {
@@ -144,8 +141,7 @@ public:
         const auto result = search(key);
         return result.found != 0 ? std::optional<Offset>(result.found) : std::nullopt;
     }
-    // Read-only whole-node ticket, also used before a caller spills resident
-    // facts or accepts a kernel command. Duplicates need no count/byte growth.
+    // Read-only whole-node ticket. Duplicates need no count/byte growth.
     void require_insert(const std::string& key) const {
         if (!file_.scratch_owner() || find(key)) return;
         require_new_key(key.size());

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <pineforge/compat/pine/trail_ticks.hpp>
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -266,8 +265,11 @@ void fill_touch(bool buy, double points, double delta) {
     completed(host, 4);
     require(std::floor(host.start / 0.01 + 0.5) == (buy ? 2501 : 2499),
             "start is not one tick beyond the fill");
-    require(host.held == (buy ? 1 : -1) && std::isnan(host.best) && std::isnan(host.stop),
+    require(host.held == (buy ? 1 : -1) && std::isnan(host.stop),
             "touching the fill started the trail");
+    // expectation corrected: nan -> 25, because the best price since the fill at 25 needs no
+    // started trail (docs/pages/live-surface.md). The bar came back to 25 and not beyond.
+    require(host.best == 25, "the best price since the fill is not the fill");
     count("closed trades after crossing", host.closed_trade_count(), 1);
     require(host.closed_trade(0).exit_bar_index == 3 && host.live_position_size() == 0,
             "the later crossing and return did not close the lot");
@@ -328,14 +330,6 @@ int main() {
         fill_touch(false, none, -0.006);
     });
     ok &= check("fraction of a tick above the fill", [] { fill_touch(true, 0.4, none); });
-    ok &= check("missing trail distance", [] {
-        require(std::isnan(pineforge::compat::pine::trail_points_to_ticks(none, 0.01)),
-                "missing distance became a tick count");
-    });
-    ok &= check("offset below a tick", [] {
-        require(pineforge::compat::pine::trail_offset_to_ticks(0.9) == 0,
-                "fractional offset became a whole tick");
-    });
     ok &= check("size below a whole step", decimal_quantity);
     return ok ? 0 : 1;
 }

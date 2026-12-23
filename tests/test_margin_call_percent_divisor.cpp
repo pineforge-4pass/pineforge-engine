@@ -3,8 +3,8 @@
 // rounded. Divided by the declared percent it is, to ten digits. The size
 // counts whole units in that amount. The numbers below are our own.
 #include <pineforge/bar.hpp>
-#include <pineforge/native_run_spec.hpp>
 #include <pineforge/order_money.hpp>
+#include <pineforge/order_rules.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <array>
@@ -80,8 +80,8 @@ bool declared_fraction() {
     NativeMarginModel model;
     model.initial_long = model.initial_short = 0.07;
     model.maintenance_long = model.maintenance_short = 0.07;
-    model.shortfall_multiple = 4;
-    order_machine::Account account({1, 1}, margin_terms(model, order_machine::Terms{1042.25, 1}));
+    model.margin_call_multiple = 4;
+    order_machine::Account account({1, 1}, money_rules({}, margin_terms(model, {1042.25, 1})));
     account.booked({1, 41, 331, true, 0, 41, {}}, 0);
     const auto due = account.look(325, 0);
     const bool same = due.sent && due.steps == 24;

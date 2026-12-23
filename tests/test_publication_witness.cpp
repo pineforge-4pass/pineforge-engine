@@ -23,9 +23,9 @@
 //   * sort_same_bar_exit_trades' first test -- the last two closed rows are
 //     bracket exits of one entry at one exit time -- in front of that call,
 //     which otherwise sorts a one-row group and answers nothing.
-// The adapter's configuration stays published after every source evaluation,
-// as it was: an exact comparison of what set_configuration copies costs more
-// than the copy (measured), so that call is not gated.
+// The adapter's configuration is compared after every source evaluation and
+// published again only when the script has written another one: publishing it
+// fills all settings of the order calls, which costs far more than comparing.
 //
 // This TU is the witness. Every run below reproduces the values pinned from
 // the base tree (6c081f5d): at every source callback the source layer's fold
@@ -135,6 +135,7 @@
 #include <cmath>
 #if defined(PINEFORGE_D2D_PUBLICATION_DUMP)
 #include <cstdarg>
+#include <cstdlib>
 #endif
 #include <cstdint>
 #include <cstdio>
@@ -787,14 +788,21 @@ struct Digest {
         }
     }
     template <class V> void vh(V x) { bytes_hash_only(&x, sizeof x); }
+    // The whole line, however long the names in it are.
     void line(const char* fmt, ...) __attribute__((format(printf, 2, 3))) {
-        char buf[1024];
         va_list ap;
         va_start(ap, fmt);
-        std::vsnprintf(buf, sizeof buf, fmt, ap);
+        va_list again;
+        va_copy(again, ap);
+        const int written = std::vsnprintf(nullptr, 0, fmt, ap);
         va_end(ap);
-        dump += buf;
-        dump += '\n';
+        if (written < 0) std::abort();
+        const std::size_t length = static_cast<std::size_t>(written);
+        const std::size_t start = dump.size();
+        dump.resize(start + length + 1);
+        std::vsnprintf(&dump[start], length + 1, fmt, again);
+        va_end(again);
+        dump.back() = '\n';
     }
 #endif
     void s(const std::string& text) {
@@ -901,10 +909,10 @@ void harvest() {
     std::printf("// Source publication: the values tests/test_publication_witness.cpp pins, one\n"
                 "// row per run of its battery (name, digest, source folds, closed trades,\n"
                 "// recorded broker-state hash rows).\n"
-                "// Harvested on 6c081f5d, re-harvested once for the cached-view v4 fold,\n"
-                "// once for the whole-lot close, once for adapter hash cleanup and once\n"
-                "// for the post-fill margin path: see the provenance note in the\n"
-                "// test.\n"
+                "// Harvested on 6c081f5d and re-harvested since: the provenance note in\n"
+                "// the test names the first re-harvests and the notes in this table the\n"
+                "// later ones, each with why its rows moved. Keep those notes when the\n"
+                "// table is harvested again.\n"
                 "// Generated -- never edit a row by hand.\n");
     std::printf("constexpr Pinned kPinned[] = {\n");
     for (const Scenario& s : battery()) {

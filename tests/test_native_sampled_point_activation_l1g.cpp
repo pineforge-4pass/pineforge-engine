@@ -301,7 +301,10 @@ void intermediate_close_keeps_the_fill() {
     CHECK(next && next->resolved_price == 107 && next->cursor.point.path_phase == NativePathPhase::Open);
 }
 
-// "What trades after the closing calculation brings none."
+// "EachFill: once behind each fill, ... on the way, where the bar closes and
+// behind the closing calculation" (native_run_spec.hpp).
+// The fill at 101 is on the way there and has its own, and so has what trades
+// after the closing calculation, which itself comes once.
 void confirmed_close_calculates_once() {
     struct Confirmed final : NativeStrategyHost {
         int closes = 0;
@@ -330,13 +333,18 @@ void confirmed_close_calculates_once() {
     const Bar chart{100, 102, 99, 100, 3, 120'000};
     host.run(&chart, 1);
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
-    CHECK(host.closes == 1 && host.replies == 0);
+    // expectation corrected: 1 -> 2, because the fill behind the closing
+    // calculation is calculated on like the one at 101.
+    CHECK(host.closes == 1 && host.replies == 2);
     const auto reply = applied(host, "reply");
     CHECK(reply && reply->resolved_price == 100);
     CHECK(host.physical_position().signed_units == 2);
 }
 
-// "One calculation at every halt of rule 1, whether something has filled or not, and no extra one after a fill."
+// "EachPoint: once at each point of the way, the one where the bar ends
+// included" (native_run_spec.hpp). EveryModeledPoint has it.
+// "The bar begins at the first sub-bar's open, also if the chart gives another
+// one." (docs/pages/native-engine.md, "Sub-bars")
 void distinct_open_before_flat_child() {
     struct Openings final : NativeStrategyHost {
         std::vector<double> quotes;
@@ -360,13 +368,18 @@ void distinct_open_before_flat_child() {
     const Bar bar{50, 58, 50, 57, 1, 120'000};
     host.run(&bar, 1);
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
-    // Source: derived: rules :53-57,249, two chart quotes plus one smaller open and two extremes = five calls.
-    CHECK(host.quotes == (std::vector<double>{50, 58, 58, 58, 57}));
+    // The smaller bar's one point, and the closing calculation at the chart's
+    // close = two calls. The chart's own open, 50, is no price of the bar.
+    // expectation corrected: {58, 58, 58, 58, 57} -> {58, 57}, because "a bar that
+    // traded nothing at one price (volume 0) is one point, walked once"
+    // (docs/pages/native-engine.md, "The intrabar path").
+    CHECK(host.quotes == (std::vector<double>{58, 57}));
 }
 
-// "the closing calculation, the only one here"
+// "EachFill: once behind each fill, ... on the way, where the bar closes and
+// behind the closing calculation" (native_run_spec.hpp).
 // The host supplies only the smaller bar. The chart owns the last jump.
-void chart_close_arrival(double close, double expected, NativeCloseExecution policy) {
+void chart_close_arrival(double close, NativeCloseExecution policy) {
     struct ClosingHost final : NativeStrategyHost {
         int calculations = 0;
         int fill_calculations = 0;
@@ -416,29 +429,41 @@ void chart_close_arrival(double close, double expected, NativeCloseExecution pol
         ++failures;
         return;
     }
-    CHECK(host.fill_calculations == 0);
+    // One for the fill at 101, on the way to the last smaller close. In a run that
+    // trades behind the closing calculation one more for the reply.
+    // expectation corrected: 1 in every run -> 2 in those runs, because the reply's
+    // fill has its own there as well; 3 -> 2 where the close reaches a stop, because
+    // the stop does not trade there (see below).
+    const bool after = policy == NativeCloseExecution::AfterCalculation;
+    CHECK(host.fill_calculations == (after ? 2 : 1));
     CHECK(host.seen.open == chart.open && host.seen.high == chart.high
           && host.seen.low == chart.low && host.seen.close == close && host.seen.volume == chart.volume);
     const auto returning = applied(host, "return");
     CHECK(returning && returning->resolved_price == 101 && returning->ordinal < host.calculation);
-    CHECK(host.at_close == 1 + expected);
-    const auto up = applied(host, "up");
-    const auto down = applied(host, "down");
-    CHECK(up.has_value() == (expected > 0));
-    CHECK(down.has_value() == (expected < 0));
-    for (const auto& fill : {up, down}) {
-        if (!fill) continue;
-        CHECK(returning && returning->ordinal < fill->ordinal);
-        CHECK(fill->ordinal < host.calculation && fill->resolved_price == close);
-        CHECK(fill->cursor.point.path_phase == NativePathPhase::Close);
-        CHECK(fill->cursor.point.provenance == NativePriceProvenance::ModeledOHLCClose);
-    }
+    // The chart's own close "is then no price for a program's orders, whether at
+    // market or at a price: what stands or is sent there has its next look at the
+    // next opening, or, at market, in the round after the closing calculation in a
+    // run that trades there" (native-engine.md, "Sub-bars").
+    // expectation corrected: 2 at a close of 110 and 0 at 90 -> 1, because neither
+    // stop has traded.
+    CHECK(host.at_close == 1);
+    // expectation corrected: the stop that the close reaches trades in every run, then
+    // behind the calculation in the runs that trade there -> in none, because behind a
+    // closing calculation only market orders trade, as in version 1.16.0. No opening
+    // follows this bar.
+    CHECK(!applied(host, "up"));
+    CHECK(!applied(host, "down"));
     const auto reply = applied(host, "reply");
-    CHECK(reply.has_value() == (policy == NativeCloseExecution::AfterCalculation));
-    if (reply) CHECK(reply->ordinal > host.calculation && reply->resolved_price == close);
+    CHECK(reply.has_value() == after);
+    if (reply) {
+        CHECK(reply->ordinal > host.calculation && reply->resolved_price == close);
+        CHECK(reply->cursor.point.path_phase == NativePathPhase::Close);
+        CHECK(reply->cursor.point.provenance == NativePriceProvenance::AfterCalculationClose);
+    }
 }
 
-// "on the way; a jump, if the last smaller bar closes elsewhere"
+// The first limit trades at the last smaller close, 100. The second waits: the
+// chart's own close, 98, "is then no price for a program's orders".
 void distinct_closes_have_separate_turns() {
     struct OneTurn final : NativeStrategyHost {
         void on_native_run_begin() override {
@@ -448,7 +473,9 @@ void distinct_closes_have_separate_turns() {
             CHECK(submit(order).handle.has_value());
         }
         void on_native_bar(const Bar&, const NativeDecisionContext&) override {
-            CHECK(physical_position().signed_units == 2);
+            // expectation corrected: 2 -> 1, because "what stands or is sent
+            // there has its next look at the next opening".
+            CHECK(physical_position().signed_units == 1);
         }
     } host;
     auto spec = sampled_spec("two-arrivals");
@@ -461,7 +488,8 @@ void distinct_closes_have_separate_turns() {
     const Bar chart{100, 102, 98, 98, 1, 120'000};
     host.run(&chart, 1);
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
-    CHECK(host.physical_position().signed_units == 2);
+    // expectation corrected: 2 -> 1, because no opening follows this bar.
+    CHECK(host.physical_position().signed_units == 1);
 }
 
 }  // namespace
@@ -475,9 +503,9 @@ int main() {
     intermediate_close_keeps_the_fill();
     confirmed_close_calculates_once();
     for (auto policy : {NativeCloseExecution::NextEligiblePoint, NativeCloseExecution::AfterCalculation}) {
-        chart_close_arrival(110, 1, policy);
-        chart_close_arrival(90, -1, policy);
-        chart_close_arrival(100, 0, policy);
+        chart_close_arrival(110, policy);
+        chart_close_arrival(90, policy);
+        chart_close_arrival(100, policy);
     }
     sparse_samples_miss_the_high();
     run_crossing_case(false, "sampled-stop", "sell-stop-gap");

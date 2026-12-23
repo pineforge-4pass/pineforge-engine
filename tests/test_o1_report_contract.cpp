@@ -105,11 +105,16 @@ static_assert(PF_ABI_VERSION == 10, "strategy module ABI version changed");
 static_assert(sizeof(pf_metrics_t) == 768, "the complete metrics block is unchanged");
 static_assert(std::is_standard_layout<pf_report_envelope_v1>::value,
               "the envelope must remain usable by C consumers");
-static_assert(std::is_same<decltype(&pineforge::BacktestEngine::set_report_mode_v1),
-                          int (pineforge::BacktestEngine::*)(pineforge::ReportMode)>::value,
+// What the two take and return, whichever base class of a strategy declares them.
+template<class> struct SelectsMode : std::false_type {};
+template<class Owner>
+struct SelectsMode<int (Owner::*)(pineforge::ReportMode)> : std::true_type {};
+template<class> struct FillsEnvelope : std::false_type {};
+template<class Owner>
+struct FillsEnvelope<int (Owner::*)(pineforge::ReportEnvelopeV1*) const> : std::true_type {};
+static_assert(SelectsMode<decltype(&pineforge::BacktestEngine::set_report_mode_v1)>::value,
               "mode selection must be explicit and return a status");
-static_assert(std::is_same<decltype(&pineforge::BacktestEngine::fill_report_envelope_v1),
-                          int (pineforge::BacktestEngine::*)(pineforge::ReportEnvelopeV1*) const>::value,
+static_assert(FillsEnvelope<decltype(&pineforge::BacktestEngine::fill_report_envelope_v1)>::value,
               "the versioned read must use its own caller-allocated envelope");
 static_assert(std::is_same<pineforge::report::TradeVisitorV1,
                           bool (*)(void*, std::uint64_t, pineforge::report::TradeRowV1)>::value,

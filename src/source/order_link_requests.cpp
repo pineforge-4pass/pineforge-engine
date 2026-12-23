@@ -1,0 +1,421 @@
+// SPDX-License-Identifier: Apache-2.0
+// The native orders that a host sends beside its script. They stand in the script's machine and
+// move its account. The walk over the bar gives them their turns, the driver decides there, and
+// their fills are written like those of the script's calls.
+#include "order_link_run.hpp"
+#include "../native_execution_consumer.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <string>
+#include <utility>
+
+namespace pineforge::source {
+namespace {
+using order_machine::Lot;
+using order_machine::Order;
+using order_machine::Price;
+using order_machine::Scope;
+using order_machine::Steps;
+using order_machine::Ticket;
+
+// One of the script's orders in the words of a request.
+NativeWorkingRequest as_request(const OrderLink::StandingOrder& order, const native_order::RequestHandle& handle,
+                                double tick) {
+    using namespace native_order;
+    auto definition = std::make_shared<RequestDefinition>();
+    definition->handle = handle;
+    auto& request = definition->request;
+    request.label = std::string(order.id);
+    request.comment = std::string(order.comment);
+    request.call_ordinal = handle.incarnation;
+    request.intent = Transact{order.buy ? order.units : -order.units};
+    NativeWorkingRequest row;
+    row.remaining = RemainingProjectionUnits{order.units};
+    const bool limit = !std::isnan(order.limit), stop = !std::isnan(order.stop);
+    if (limit && stop) {
+        request.trigger = StopLimit{order.stop, order.limit};
+        row.trigger_state = StopLimitPending{};
+    } else if (limit) {
+        request.trigger = Limit{order.limit};
+        row.trigger_state = LimitReady{};
+    } else if (stop) {
+        request.trigger = Stop{order.stop};
+        row.trigger_state = StopIdle{};
+    } else if (!std::isnan(order.activation)) {
+        request.trigger = Trail{order.trail_offset * tick, order.activation};
+        row.trigger_state = TrailWaitArm{};
+    }
+    row.definition = std::move(definition);
+    return row;
+}
+
+const native_order::WorkingRequestCore& journal_of(const PineStrategyHost& host) {
+    return NativeExecutionConsumer::bound(host).request_core();
+}
+
+// What has just armed this child: a fill of the walk, or one that its host has traded at once. A
+// child that is sent anew is an order like any other.
+enum class Armed { No, OnTheWalk, AtOnce };
+Armed armed(const native_order::LiveRequest& live) {
+    using namespace native_order;
+    const auto by = [&](const EventId& cause, const MatchCursor& at) {
+        if (live.birth().acceptance_ordinal > cause.ordinal) return Armed::No;
+        return at.point.provenance == NativePriceProvenance::CurrentExecution ? Armed::AtOnce : Armed::OnTheWalk;
+    };
+    if (!std::holds_alternative<WaitForApplied>(live.request().owner)) return Armed::No;
+    if (const auto* lot = std::get_if<OpeningClose>(&live.authority)) {
+        const auto* fill = std::get_if<EnrollmentFromApplied>(&lot->enrollment);
+        return fill ? by(fill->cause, fill->cursor) : Armed::No;
+    }
+    const auto* book = std::get_if<BookClose>(&live.authority);
+    return book ? by(book->binding_event, book->binding_cursor) : Armed::No;
+}
+
+} // namespace
+
+// The walk comes to an order of either kind.
+
+void OrderLink::Run::at_turn(const Order& order, double raw, double price,
+                             const order_machine::Machine::Preferred& first,
+                             const order_machine::Machine::Take& take, std::size_t) {
+    if (requested(order.terms)) return requests.give_turn(order.terms, &order, raw, price, &take);
+    requests.tell_starts();
+    // An order of the script trades as it was sent.
+    if (order.steps) take_in(take(order.steps, price, first, order.terms.highest, {}));
+}
+
+void OrderLink::Run::closed_nothing(const order_machine::Instruction& terms, Ticket place, double at, bool turn) {
+    if (!requested(terms)) return;
+    requests.hears->closed_nothing(terms, place, at, turn);
+    // It ends ahead of whatever has a turn behind it.
+    if (turn && requests.link->has_news()) requests.give_turn(terms, nullptr, at, at, nullptr);
+}
+
+bool OrderLink::Run::Requests::takes(const Order& order) const {
+    const auto& terms = order.terms;
+    if (order.price.kind == Price::Market) {
+        // It waits for an opening, or for the round behind the closing calculation. In a run fed
+        // by prints each of them is new to it. A child that is armed there trades there, too.
+        const bool new_price = run.host.scheduler_.input_is_observed_ticks()
+            || (run.at_point && (run.closing || run.phase == NativePathPhase::Open));
+        if (!new_price || (order.place > before_round && terms.from != order_machine::From::ThisPoint)) return false;
+    } else if (sent_on_way(order)) {
+        // A trail without a start has no price to come to.
+        const double level = order.has_side() ? order.price.level : order.sent.level;
+        if (std::isfinite(level) && !stands_at(level)) return false;
+    }
+    return link->time_has_come(order, run.point_of(terms).effective_time_ms);
+}
+
+// Has the path come to this level?
+bool OrderLink::Run::Requests::stands_at(double level) const {
+    const auto& desk = run.machine;
+    return desk.tick_or_price(level) == desk.tick_or_price(desk.state().here);
+}
+
+// A child that sees the price at which it has been armed has its turn there. All others have not
+// seen where they were sent.
+bool OrderLink::Run::Requests::sent_on_way(const Order& order) const {
+    return order.place > before_way && order.price.kind != Price::Market && !order.armed
+        && requested(order.terms) && run.on_the_way()
+        && !run.machine.sees_opening(order.terms).value_or(false);
+}
+
+std::optional<double> OrderLink::Run::Requests::halts_at(double to) {
+    auto& desk = run.machine;
+    if (desk.state().tail <= before_way) return {};
+    // A close that was sent since the last halt belongs to the lots held here.
+    if (!desk.lots().empty()) desk.take_sides([this](const Order& order) { return sent_on_way(order); });
+    std::optional<double> nearest;
+    const double here = desk.state().here;
+    for (const auto& order : desk.orders()) {
+        if (!sent_on_way(order) || !order.has_side()) continue;
+        const double level = desk.tick_or_price(order.price.level), end = nearest.value_or(to);
+        if (to > here ? here < level && level < end : end < level && level < here) nearest = level;
+    }
+    return nearest;
+}
+
+void OrderLink::Run::Requests::give_turn(const order_machine::Instruction& terms, const Order* order,
+                                         double raw, double price, const order_machine::Machine::Take* take) {
+    auto& consumer = NativeExecutionConsumer::bound(run.host);
+    const auto at = run.point_of(terms);
+    const bool way = run.on_the_way();
+    const auto* current = consumer.current_point();
+    const double print = current && at.provenance == NativePriceProvenance::ObservedPrint ? current->price
+        : way ? run.destination : raw;
+    consumer.take_turn(run.host, {at, print, run.so_far.close, way}, order, raw, price, take);
+}
+
+void OrderLink::Run::Requests::tell_starts() {
+    if (!in_turn || !link->has_news()) return;
+    const double here = run.machine.state().here;
+    give_turn({}, nullptr, here, here, nullptr);
+}
+
+// The host sends an order.
+
+void OrderLink::Run::Requests::catch_up() {
+    if (in_turn) return;
+    // What has traded before the host's first word is told first.
+    run.walk.tell_rest();
+    run.walk.ask();
+    in_turn = true;
+    // From here on each fill is written before the next one trades.
+    run.host.bind_trade_account(run.account, run.machine);
+}
+
+Ticket OrderLink::Run::Requests::called(Ticket next) {
+    catch_up();
+    // One count numbers all that stands here, and a place comes behind the number of its request.
+    const auto number = std::max(next, run.machine.state().tail + 1);
+    while (run.machine.state().tail < number)
+        if (!run.machine.reserve_ticket())
+            throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {}, "order identity exhausted");
+    return number;
+}
+
+void OrderLink::Run::Requests::takes_place(Turn& turn, const native_order::LiveRequest& live) const {
+    turn.call = 0; // only the journal says how old a request is
+    turn.as_sent = true; // the calls of the script count in ticks, a request doesn't
+    // The batches of the host and of the script are counted together. A batch that the request
+    // names lives as long as one of its orders waits.
+    turn.batch = live.priority();
+    const auto batch_of = [](const native_order::LiveRequest& of) {
+        const auto named = of.request().batch;
+        return named ? named : of.birth().acceptance_ordinal;
+    };
+    if (live.request().batch) {
+        const auto& journal = journal_of(run.host);
+        for (const auto& order : run.machine.orders()) {
+            const auto number = order.terms.key.number();
+            if (!number || number == live.handle().incarnation) continue;
+            const auto* other = journal.find_live({journal.identity(), number});
+            if (!other || batch_of(*other) != live.request().batch) continue;
+            turn.batch = order.terms.batch;
+            break;
+        }
+    }
+    // An order at market waits for the next opening, as those of the script do. A child has its
+    // turn where the walk has armed it, one at market only at an opening or behind the closing
+    // calculation. Behind an entry that has traded on the way it waits as well.
+    const auto by = armed(live);
+    const bool market = std::holds_alternative<native_order::Market>(live.request().trigger);
+    if (by == Armed::No || (market && (by == Armed::AtOnce || run.on_the_way())))
+        turn.from = order_machine::From::NextPoint;
+}
+
+void OrderLink::Run::Requests::placed(const native_order::LiveRequest& live) {
+    // What the script calls from here on comes behind it, also while it waits for its entry and
+    // has no place yet. No call counts on it before it trades.
+    run.machine.batch = std::max(run.machine.state().tail, live.priority() + 1);
+}
+
+void OrderLink::Run::Requests::waits_for(Scope& scope) const {
+    // The list of the trades knows which lots are left, and says when the last one has gone
+    // (NativeOrderLink::lost_openings). So such a close waits like one of all that is held.
+    if (!scope.complete) return; // it can still gain a lot
+    scope.id = order_machine::Name();
+    scope.set.reset();
+}
+
+std::shared_ptr<order_machine::Openings> OrderLink::Run::Requests::open_roster() const {
+    auto roster = std::make_shared<order_machine::Openings>();
+    roster->elsewhere = true;
+    return roster;
+}
+
+void OrderLink::Run::Requests::traded_at_once() {
+    // Behind a round the next calculation starts a book of its own. In one it goes on with this.
+    if (!run.machine.in_round()) run.machine.play_waiting();
+}
+
+// Which lots a request takes. By id the machine spends the very lots of the trade list. Oldest
+// first it only counts, and the list closes those that the request names.
+
+Steps OrderLink::Run::Requests::held(const Scope& scope) const {
+    Steps steps = 0;
+    for (const auto& lot : run.entry_lots)
+        if (scope.names_opening(lot.opening)) steps += lot.steps;
+    return steps;
+}
+
+bool OrderLink::Run::Requests::names(const Scope& scope, const Lot& lot) const {
+    if (!run.settings.close_by_id) return true;
+    const auto opening = run.openings.find(lot.number);
+    return opening && scope.names_opening(opening->number);
+}
+
+void OrderLink::Run::Requests::each_held(const Scope& scope, std::size_t rows, const Use& use) const {
+    if (scope.closed_by && scope.closed_by != machine.closing_side()) return;
+    for (std::size_t i = 0; i < std::min(rows, run.entry_lots.size()); ++i)
+        if (scope.names_opening(run.entry_lots[i].opening) && !use(i)) return;
+}
+
+execution::Status OrderLink::Run::Requests::allocation(
+        NativeOrderLink::Delivery& row, const Scope& scope, const native_order::ExecutionPlan& plan,
+        const ::pineforge::detail::OpenLots&, const order_action::SizeStep& step, double tolerance,
+        double asked, std::optional<Steps> count) const {
+    const auto& lots = machine.lots();
+    ::pineforge::detail::OpenLots sizes;
+    sizes.resize(lots.size());
+    for (std::size_t i = 0; i < sizes.size(); ++i) sizes[i].qty = link->units(std::abs(lots[i].steps));
+    const auto named = [&](const Lot& lot) { return names(scope, lot); };
+    order_machine::Machine::Preferred of;
+    const bool by_id = run.settings.close_by_id;
+    if (scope.names_openings() && by_id) of = named;
+    if (scope.names_openings() && !by_id) {
+        const Steps most = held(scope);
+        if (!most) return execution::Status::NoEffect;
+        const auto* cut = std::get_if<order_action::Reduce>(&plan);
+        const auto asks = count ? count : cut ? link->book_size(cut->units).steps : std::nullopt;
+        if (!cut || !asks || *asks > most) {
+            const auto status = NativeOrderLink::pick(row, machine, of, order_action::Reduce{link->units(most)},
+                                                      sizes, step, tolerance);
+            row.spent = !cut; // a close that names more units than are held has some left
+            return status;
+        }
+    }
+    return NativeOrderLink::pick(row, machine, of, plan, sizes, step, tolerance, asked, count);
+}
+
+void OrderLink::Run::Requests::name_lots(order_machine::Deal& quote, const Scope& scope) const {
+    const auto& pool = run.machine.match_pool();
+    if (run.settings.close_by_id) {
+        const auto named = [&](const Lot& lot) { return names(scope, lot); };
+        machine.allocation(quote, order_machine::along(quote.side, quote.steps), named);
+        // The list has the same lots, and the driver knows them by its openings.
+        const auto cuts = std::exchange(quote.taken, {});
+        for (auto cut : cuts) {
+            cut.index = run.list_index(cut.lot).value_or(run.entry_lots.size());
+            if (cut.index < run.entry_lots.size()) cut.opening = run.entry_lots[cut.index].opening;
+            quote.taken.push_back(cut, pool);
+        }
+        return;
+    }
+    quote.taken.clear();
+    auto due = order_machine::difference(quote.steps, quote.opened);
+    for (std::size_t i = 0; i < run.entry_lots.size() && due; ++i) {
+        const auto& lot = run.entry_lots[i];
+        if (!scope.names_opening(lot.opening)) continue;
+        const auto steps = std::min(due, lot.steps);
+        quote.taken.push_back({lot.ticket, steps, i, order_machine::difference(lot.steps, steps),
+                               run.host.pyramid_entries_[i].price, lot.opening}, pool);
+        due = order_machine::difference(due, steps);
+    }
+}
+
+// The order trades, and the fill is written.
+
+void OrderLink::Run::Requests::trade(const order_machine::Machine::Take& take, const Scope& scope,
+                                     order_machine::Deal& moved, order_machine::Machine::Amount amount,
+                                     double price, std::optional<double> highest,
+                                     const order_machine::Machine::Affected& affected) {
+    const auto first = [&](const Lot& lot) { return names(scope, lot); };
+    struct Booking {
+        const Scope*& named;
+        ~Booking() { named = nullptr; }
+    } booking{naming_};
+    if (scope.names_openings() && !run.settings.close_by_id) naming_ = &scope;
+    // What the script has called and what still waits sees it now.
+    run.machine.trade_first([&] {
+        return !traded_.emplace(take(amount, price, first, highest, affected)).refused;
+    });
+    const auto& fill = *traded_;
+    moved.side = fill.side;
+    moved.refused = fill.refused;
+    moved.steps = fill.steps;
+    moved.opened = fill.opened;
+    moved.left = fill.left;
+    moved.price = fill.price;
+    moved.raw_price = fill.raw_price;
+    moved.price_order = fill.price_order;
+    moved.place = fill.place;
+    moved.taken.clear();
+    for (const auto& cut : fill.taken) moved.taken.push_back(cut, run.machine.match_pool());
+    if (fill.refused) traded_.reset();
+}
+
+execution::Result OrderLink::Run::Requests::write(const Words& words, const Own&) {
+    const auto& fill = *traded_;
+    const auto part = words();
+    run.machine.accepted_orders.filled(fill);
+    const auto result = run.write_rows(fill, {part, part.id, Trade::ExitIntent::Unspecified, false,
+                                              run.written_at(run.point_of(fill.terms))});
+    run.leave_booked(result.closed_trade_count);
+    if (run.host.scheduler_.at_or_after_source_end()) run.host.record_applied_range_end();
+    run.update_open_excursions();
+    return result;
+}
+
+// The exits of the script that wait for any lot have made their orders on this one.
+void OrderLink::Run::Requests::opened(std::size_t row) {
+    const auto fill = std::move(*traded_);
+    traded_.reset();
+    auto& consumer = NativeExecutionConsumer::bound(run.host);
+    consumer.publish_opening_legs(row, fill.arms.size(), [&](std::size_t i) {
+        const auto& arm = fill.arms[i];
+        return run.opening_leg(arm, arm.place);
+    });
+    run.opening_starts.deliver(fill.lot, [&](auto start) {
+        consumer.publish_activation(run.host, std::move(start));
+    });
+}
+
+// The orders of the script, for a host that lists or withdraws all that waits, or that sends an
+// order behind one of them. Each price that works is a row, so an exit with two prices has two.
+// What still waits for its opening has none.
+
+bool OrderLink::Run::Requests::stands(Ticket number) const {
+    bool found = false;
+    run.standing_orders([&](const StandingOrder& order) {
+        found = order.place && run.machine.incarnation(order.place) == number;
+        return !found;
+    }, -1, true);
+    return found;
+}
+
+void OrderLink::Run::Requests::let_go(Ticket called) {
+    if (in_turn) NativeExecutionConsumer::bound(run.host).end_waiting(run.host, called);
+}
+
+void OrderLink::Run::Requests::list(std::vector<NativeWorkingRequest>& out) const {
+    const auto first = static_cast<std::ptrdiff_t>(out.size());
+    const auto& identity = journal_of(run.host).identity();
+    run.standing_orders([&](const StandingOrder& order) {
+        if (order.place && order.family != PineOrderFamily::Margin)
+            out.push_back(as_request(order, {identity, run.machine.incarnation(order.place)}, run.market.tick));
+        return true;
+    }, -1, true);
+    std::stable_sort(out.begin() + first, out.end(), [](const auto& a, const auto& b) {
+        return a.definition->handle.incarnation < b.definition->handle.incarnation;
+    });
+}
+
+std::size_t OrderLink::Run::Requests::withdraw(const Wanted& wanted) {
+    catch_up();
+    const auto& identity = journal_of(run.host).identity();
+    order_machine::storage::Index<> tickets(run.order_pool);
+    order_machine::storage::Rows<Ticket> accepted(run.order_pool);
+    std::size_t gone = 0;
+    run.standing_orders([&](const StandingOrder& order) {
+        if (order.family == PineOrderFamily::Margin) return true; // the account's own
+        if (wanted && (!order.place || !wanted(as_request(
+                order, {identity, run.machine.incarnation(order.place)}, run.market.tick)))) return true;
+        ++gone;
+        const auto exit = order.exit_number ? order.exit_number : order.cover_number;
+        tickets.insert(exit ? exit : order.place);
+        if (!exit) accepted.push_back(order.place);
+        return true;
+    }, -1, true);
+    if (!wanted) run.machine.cancel_all(true);
+    else if (gone) run.machine.remove(tickets);
+    else return 0;
+    run.machine.accepted_orders.cancelled();
+    for (const auto place : accepted) run.withdrawn(place, native_order::CancelReason::User);
+    return gone;
+}
+
+} // namespace pineforge::source

@@ -6,10 +6,21 @@
 
 namespace pineforge::live {
 
-// Deduct the paid entry shares in book order, never a hypothetical exit fee.
+// Measured at its closing calculations, a run shows its last point. A run
+// measured at every look shows the account at the latest price: where an
+// entry's fee counts when it is paid, deduct the paid shares in book order,
+// never a hypothetical exit fee. A script's net profit has these fees among
+// its losses already (docs/order-machine.md, Equity).
 inline double batch_report_equity(const pf_report_t& report, const NativeStrategyHost& host) {
+    const auto* run = host.native_state().spec;
+    if (!run || !run->report_every_look)
+        return report.equity_curve_len ? report.equity_curve[report.equity_curve_len - 1].equity : 0.0;
+    if (run->report_policy == NativeReportPolicy::KernelRecordedAtHostMarks)
+        return (run->initial_capital + report.net_profit) + report.metrics.equity.open_pl;
     double paid = 0.0;
-    if (report.trades_len && report.trades[report.trades_len - 1].open_at_end) {
+    if (!run->report_entry_fee_when_paid) {
+        // It waits for the close it belongs to.
+    } else if (report.trades_len && report.trades[report.trades_len - 1].open_at_end) {
         for (int i = 0; i < report.trades_len; ++i)
             if (report.trades[i].open_at_end) paid += report.trades[i].entry_commission;
     } else {

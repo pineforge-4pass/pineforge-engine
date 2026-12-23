@@ -608,12 +608,6 @@ struct SourceHost : source::PineStrategyHost {
     }
     auto directories() {
         constexpr int n = 2273;
-        constexpr int mappings = 20003;
-        for (int i = 0; i < mappings; ++i) foreign_security_series_.push_back(i);
-        // Census 188: subscription ids must survive indexed prefix reads.
-        for (int i = mappings; i-- > 0;) require(foreign_security_series_[i] == i, "foreign index");
-        // Memory rule: fixed 64 KiB window, independent of caller ordinals.
-        require(foreign_security_series_.capacity() * sizeof(int) <= 65536, "series capacity");
         for (int i = 0; i < n; ++i) {
             // Census 193: even empty feeds own view positions.
             require(set_symbol_feed_borrowed(std::to_string(i), "1", nullptr, nullptr, 0), "empty feed");
@@ -875,7 +869,7 @@ void calendar_days() {
     // Census 219,220: no two-int-per-window heap arrays for breaks.
     require(allocation::matches == 0 && wide_close == close, "break arrays");
     allocation::start(text.size() + 1);
-    TimeframeAggregator agg("D", "1", "UTC", text);
+    TimeframeAggregator agg("D", "1", "UTC", text, nc::as_written);
     allocation::stop();
     // Census 230: the aggregator owns its anchor; no four thread-local copies.
     require(allocation::matches < 4, "clock text");

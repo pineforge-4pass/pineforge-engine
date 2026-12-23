@@ -19,7 +19,7 @@ Bar input(std::int64_t ms) {
 }
 
 bool window_close(std::int64_t open) {
-    const TimeframeAggregator agg("240", "60", zone, "2130-2330,0000-1600");
+    const TimeframeAggregator agg("240", "60", zone, "2130-2330,0000-1600", native_calendar::as_written);
     FixedPeriodClock clock;
     clock.cursor_ms = open;
     agg.observe_fixed(clock, input(open));
@@ -31,7 +31,7 @@ bool window_close(std::int64_t open) {
 }
 
 bool break_reopen(std::int64_t close) {
-    const TimeframeAggregator agg("60", "15", zone, "1700-2100,2200-1600");
+    const TimeframeAggregator agg("60", "15", zone, "1700-2100,2200-1600", native_calendar::as_written);
     FixedPeriodClock clock;
     clock.cursor_ms = close - hour;
     agg.observe_fixed(clock, input(close - 15 * minute));

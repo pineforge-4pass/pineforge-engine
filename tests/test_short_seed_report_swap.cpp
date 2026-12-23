@@ -1,42 +1,8 @@
-// R5 wave H, lane H-MEASURE, row G2-21: the short-seed report swaps, measured
-// against the kernel's own lot identities.
-//
-// Finding 272's short-seed collision (tests/oracle/test_oracle_short_seed_percent.cpp):
-// a SHORT seed S held, then in one bar entry(Long); entry(Short);
-// close(Long); close(Short) under percent-of-equity (or cash) default
-// sizing. The adapter submits the three live objects so that generic matching
-// executes the "__close__Short" artifact BEFORE the final Short
-// (PineExecutionAdapter::flush_pending_same_bar_commands arms the
-// ShortSeedPlan); their acceptance handles are therefore in the opposite
-// order to ab9714be's source report incarnations. The kernel books every row
-// with the incarnation of the lot it closed (build_close_trade_with_costs,
-// the shared producer); PineStrategyHost::project_short_seed_report_rows then
-// swaps two rows' entry_incarnation -- every row still carrying the
-// artifact's handle takes the final Short's, and the rows the closing event
-// booked under the final Short's handle take the artifact's -- once the
-// remnant is closed by a close of the seed id, and only for a non-FIXED
-// default (report_swap_pending, pine_adapter.cpp). Nothing else of any row
-// changes: the v19 closed-row digest folds no incarnation, and the H-MEASURE
-// mutant that skips the swap (instrumented scratch build) fails exactly the
-// two incarnation checks of test_native_oracle_short_seed_percent_full_l2.
-//
-// This row runs the oracle's remnant case once and reads both sides of the
-// same run: the kernel's identities (AcceptedEvent handles, each
-// ExecutionAppliedEvent's opened lot, native_open_lots before the remnant is
-// closed) and the adapter's projected rows. A second case closes nothing
-// after the collision: the swap stays pending and the rows keep the
-// kernel's identities. TradingView exports no incarnation, so no tape can
-// measure this projection; it is a report identity for the C ABI
-// (strategy_closed_trade_entry_incarnation) and the corpus CSV's "Engine
-// entry incarnation" column, where the grader's distinct-entry gate reads
-// only whether two same-key entries differ -- true before and after the swap.
-//
-// Section 3 replays the TradingView tape hm-g221-short-seed
-// (the full range covered; fixtures/g221_short_seed) -- the same collision once a
-// day on BINANCE:ETHUSDT.P 15m, 2025-06-02..05, on the corpus feed: the Pine
-// host books TradingView's 13 rows (three collisions that end flat, one that
-// leaves a remnant) row for row, and the one day whose remnant a close of the
-// seed id closes is the one day the swap runs.
+// A short lot is held, and in one bar the script enters long, enters short and closes both
+// names. A recording on TradingView holds that four times, once a day on BINANCE:ETHUSDT.P at
+// 15 minutes, 2025-06-02 to 2025-06-05, the full range covered: three times the position ends
+// flat, once a part of the short stays open and a later close of "Short" takes it. The run books
+// the recording's 13 rows one for one.
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>

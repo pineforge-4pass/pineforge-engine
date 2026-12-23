@@ -1,4 +1,5 @@
-#include <pineforge/engine.hpp>
+#include <pineforge/native_host.hpp>
+#include "closed_counts_fixture.hpp"
 
 #include <cmath>
 #include <cstddef>
@@ -38,29 +39,18 @@ void retire_test_rows(Rows& rows, std::size_t count, long) {
     rows.erase(rows.begin(), rows.begin() + static_cast<std::ptrdiff_t>(count));
 }
 
-class PercentPrefixProbe final : public pineforge::BacktestEngine {
+class PercentPrefixProbe final : public pineforge::NativeStrategyHost {
 public:
-    PercentPrefixProbe() : BacktestEngine(NativeConsumerBindTag{}) {}
-    void on_bar(const pineforge::Bar&) override {}
+    void on_native_bar(const pineforge::Bar&, const pineforge::NativeDecisionContext&) override {}
 
-    using BacktestEngine::avg_trade_percent;
-    using BacktestEngine::avg_winning_trade_percent;
-    using BacktestEngine::avg_losing_trade_percent;
+    using NativeStrategyHost::avg_trade_percent;
+    using NativeStrategyHost::avg_winning_trade_percent;
+    using NativeStrategyHost::avg_losing_trade_percent;
 
-    void append(const Trade& row) {
-        trades_.push_back(row);
-        if (row.pnl > 0.0) ++win_trades_count_;
-        if (row.pnl < 0.0) ++loss_trades_count_;
-    }
+    void append(const Trade& row) { trades_.push_back(row); }
 
     void retire(std::size_t count) {
-        std::size_t folded = 0;
-        for (const auto& row : trades_) {
-            if (folded == count) break;
-            fold_trade_percent_prefix(row);
-            ++folded;
-        }
-        PREFIX_CHECK(folded == count);
+        PREFIX_CHECK(count <= resident_count());
         retire_test_rows(trades_, count, 0);
     }
 
@@ -71,9 +61,6 @@ public:
     }
 
     void replace_last(const Trade& row) {
-        const Trade old = trades_.back();
-        if (old.pnl > 0.0) --win_trades_count_;
-        if (old.pnl < 0.0) --loss_trades_count_;
         // TradeLedger answers back()/at()/[] by value and mutates only through
         // modify()/replace(); an assignment to back() would write a temporary
         // and replace nothing.
@@ -82,27 +69,16 @@ public:
         // prefix fold's replacement case unexercised.
         const Trade stored = trades_.back();
         PREFIX_CHECK(stored.pnl == row.pnl && stored.pnl_pct == row.pnl_pct);
-        if (row.pnl > 0.0) ++win_trades_count_;
-        if (row.pnl < 0.0) ++loss_trades_count_;
     }
 
-    void truncate_last() {
-        const auto& old = trades_.back();
-        if (old.pnl > 0.0) --win_trades_count_;
-        if (old.pnl < 0.0) --loss_trades_count_;
-        trades_.resize(trades_.size() - 1);
-    }
+    void truncate_last() { trades_.resize(trades_.size() - 1); }
 
     void reset_prefix_and_rows() {
-        reset_trade_percent_prefix();
         trades_.clear();
-        win_trades_count_ = 0;
-        loss_trades_count_ = 0;
     }
 
     void zero_win_loss_guards() {
-        win_trades_count_ = 0;
-        loss_trades_count_ = 0;
+        set_closed_counts(trade_percent_totals(), 0, 0, static_cast<int>(trades_.size()));
     }
 };
 

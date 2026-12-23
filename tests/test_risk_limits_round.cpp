@@ -94,16 +94,13 @@ struct Book final : source::PineStrategyHost {
         }
     }
 
-    std::string margin_call_id(std::uint64_t number) const override {
-        ++margin_calls;
-        return PineStrategyHost::margin_call_id(number);
-    }
+    void margin_call_issued(std::uint64_t) override { ++margin_calls; }
 
     std::uint64_t fills() const { return broker_fill_event_seq_; }
 
     const std::initializer_list<Order>& orders;
     std::size_t calls = 0;
-    mutable int margin_calls = 0;
+    int margin_calls = 0;
 };
 
 bool check(const Case& test) {

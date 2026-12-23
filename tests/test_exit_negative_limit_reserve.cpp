@@ -44,6 +44,9 @@ enum class FirstLimit {
     Omitted
 };
 
+// After its first call TP1 loses its price, with its size given in this way.
+enum class Withdrawn { No, Percent, Units };
+
 struct Scenario {
     FirstLimit first_limit = FirstLimit::NegativeConstant;
     int hit_bar = 3;
@@ -52,6 +55,7 @@ struct Scenario {
     bool with_stop = false;
     bool same_bar = false;
     bool all_entries = false;
+    Withdrawn withdrawn = Withdrawn::No;
 };
 
 class ExitProbe final : public source::PineStrategyHost {
@@ -100,7 +104,12 @@ private:
 
     void issue_exits() {
         const std::string from_entry = scenario_.all_entries ? "" : "E";
-        if (scenario_.first_limit != FirstLimit::Omitted) {
+        if (scenario_.withdrawn != Withdrawn::No && bar_index_ > kEntryFillBar) {
+            const bool units = scenario_.withdrawn == Withdrawn::Units;
+            strategy_exit_cancel_bracket(
+                "TP1", from_entry, "tp1", units ? kNaN : scenario_.first_percent,
+                units ? kEntryUnits * scenario_.first_percent / kFullPercent : kNaN);
+        } else if (scenario_.first_limit != FirstLimit::Omitted) {
             strategy_exit("TP1", from_entry, first_limit(),
                           scenario_.with_stop ? kShortStop : kNaN,
                           kNaN, kNaN, kNaN, scenario_.first_percent,
@@ -307,6 +316,21 @@ int main() {
     scenario = Scenario{};
     scenario.first_limit = FirstLimit::Zero;
     check_against_control("10/zero-limit", scenario);
+
+    // docs/order-machine.md: "An exit whose prices all evaluate to `na` at run time
+    // reserves units but neither trades nor holds a group." A bracket withdrawn on the
+    // bar before the touch is such an exit. It holds the units of its own call.
+    for (const bool is_long : {false, true}) {
+        for (const auto withdrawn : {Withdrawn::Percent, Withdrawn::Units}) {
+            scenario = Scenario{};
+            scenario.is_long = is_long;
+            scenario.first_limit = FirstLimit::Control;
+            scenario.withdrawn = withdrawn;
+            check_partial(std::string("11/withdrawn/") + (is_long ? "long" : "short")
+                              + (withdrawn == Withdrawn::Units ? "/units" : "/percent"),
+                          scenario, run(scenario), first_reserved);
+        }
+    }
 
     std::printf("exit-negative-limit-reserve: %d failed checks\n", failures);
     return failures == 0 ? 0 : 1;

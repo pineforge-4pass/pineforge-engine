@@ -3,25 +3,28 @@
 // Two opt-in run-spec fields change WHEN the host calculates and WHAT its
 // bar-open callback may see. Neither moves a fill.
 //   * calculation = BarCloseAndFills: besides the one calculation at every
-//     script bar's close, the kernel reports fills as they happen and
-//     recalculates at the next halt on a continuous leg. The calculation
-//     arrives in on_native_recalculate with reason OrderFill and the last
-//     fill as its cause. Here the resting limit fills at the low. The host
-//     reads the bar so far and submits a market order that trades at the
-//     start of the climb to the high. A close-only host would submit at
-//     the close and wait for the next bar's open.
+//     script bar's close, the kernel recalculates once at the cursor of each
+//     applied execution, bounded by max_recalculations_per_point. The extra
+//     calculation arrives in on_native_recalculate with reason OrderFill and
+//     the applied event as its cause. This host's entry is a resting limit
+//     that fills mid-bar, on the leg from the open down to the low; the
+//     recalculation at that fill reads the bar so far and scales into the
+//     position right there. The scale-in follows the ordinary birth rule --
+//     matched from the next eligible point on, the next bar's open -- one
+//     full bar earlier than a close-only host, which could submit it only at
+//     this bar's close.
 //   * open_bar_view = OpenOnly: on_native_bar_open receives H = L = C = open
 //     and volume 0, so a host deciding at the open cannot read the bar's
 //     high and low ahead of time. current_partial_bar() is the lookahead-free
 //     bar so far at every mid-bar callback: it never runs ahead of the
-//     cursor, so the entry calculation sees the open and low but not the
-//     later high.
+//     cursor, so at a fill inside a leg it holds the points already reached
+//     (here the open alone) and never the later high.
 // The BarClose calculation is untouched: it still reaches on_native_bar (via
 // on_native_recalculate's default) exactly once per script bar.
 //
 //   c++ -std=c++17 native_calc_on_fills_strategy.cpp -lpineforge_kernel -o calc_on_fills
 //
-// Nothing here is PineScript: no codegen, no `src/source`, no `src/compat`.
+// Nothing here is PineScript: no codegen, no `src/source`.
 
 #include <pineforge/native_host.hpp>
 
@@ -97,8 +100,9 @@ private:
         if (cause && entry_ && cause->handle() == *entry_ && !scaled_in_) {
             partial_at_entry_fill = partial;
             scaled_in_ = true;
-            // The market order trades in the second round at the low.
-            // Its fill drives a calculation when the path reaches the high.
+            // Scale in at the fill, not at the next close. Born at this
+            // mid-bar cursor, the request is matched from the next eligible
+            // point on: the next bar's open.
             scale_in_ = submit({no::Transact{1.0}, "scale-in", "calc-on-fills"}).handle;
         }
         if (cause && scale_in_ && cause->handle() == *scale_in_) {
@@ -144,7 +148,7 @@ pineforge::NativeRunSpec make_spec() {
 
 // open, high, low, close, volume, timestamp (Unix milliseconds). The limit
 // entry fills at the second bar's low waypoint (99.50); the scale-in born at
-// that fill's recalculation also fills at the low (99.50); the
+// that fill's recalculation fills at the third bar's open (101.50); the
 // flatten submitted at the fourth close fills at the fifth bar's open.
 const pineforge::Bar kBars[] = {
     { 99.50, 100.50,  99.00, 100.00, 4.0, 0},
@@ -206,12 +210,10 @@ int main() {
         std::cerr << "expected the scale-in born at the fill recalculation to fill\n";
         return 1;
     }
-    std::printf("scale-in born at that recalculation filled at %.2f, the second bar's low\n",
+    std::printf("scale-in born at that recalculation filled at %.2f, the next bar's open\n",
                 *host.scale_in_fill_price);
-    // expectation corrected: 101.50 -> 99.50, because the second round
-    // takes the market order before the price leaves the low.
-    if (*host.scale_in_fill_price != 99.50) {
-        std::cerr << "expected the scale-in at the start of the leg from low to high\n";
+    if (*host.scale_in_fill_price != 101.50) {
+        std::cerr << "expected the scale-in at the next eligible point, the next bar's open\n";
         return 1;
     }
 

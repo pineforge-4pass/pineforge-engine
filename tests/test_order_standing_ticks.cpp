@@ -4,7 +4,7 @@
 
 int main() {
     using namespace pineforge::order_machine;
-    Machine book({1, 0.25, 0, 0.25}, [](const auto&, auto, auto) { return std::size_t{0}; });
+    Machine book({1, 0.25, 0, 0.25});
     const auto bracket = [&](double distance) {
         book.place(book.quote({"up", "up"}, Side::Buy, 1, {Price::Stop, 10 + distance}));
         book.place(book.quote({"down", "down"}, Side::Buy, 1, {Price::Limit, 10 - distance}));

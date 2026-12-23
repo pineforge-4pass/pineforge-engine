@@ -109,7 +109,7 @@ NativeRunSpecValidation validate_native_instrument_feeds(
     const NativeBarViews& views) noexcept;
 
 /// The same feeds-first, auxiliary-feed, then subscription judgement over
-/// effective data, also at both begin declarations.
+/// effective data. Both begin declarations add the run's price range to it.
 NativeRunSpecValidation validate_native_timeframe_subscriptions(
     const std::vector<NativeTimeframeSubscription>& subscriptions,
     const std::string& input_tf,

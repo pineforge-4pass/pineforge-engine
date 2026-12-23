@@ -12,6 +12,7 @@ The current PR admission and post-merge trigger map is:
 | `ci-post.yml` proof jobs | Not triggered | Not triggered | Release and Debug smoke on amd64 and arm64, an ASan and UBSan smoke, the parity subset and the required x86 build; the full profiles run in the lab's verify (see "Where the full suites run") |
 | `corpus-parity.yml` | Not triggered | Not triggered | The post-merge subset; the full parity is the lab's `parity` step, and a manual dispatch can still run it |
 | `docs.yml` | Documentation build except `.github/**`-only changes | Skipped by its path filter | Documentation build on its own trigger |
+| `macos.yml` | Hosted macOS build of the library and the tutorial's strategies, when the build files, `include`, `src` or `tutorial` change | Skipped by its path filter unless `macos.yml` itself changes | Not triggered |
 | `gke-pr / build-arm` | Hosted arm64 Debug smoke (the PR smoke target and the `fast` label) when `arm_relevant=true` | Skipped | Not triggered |
 
 The admission workflow is defined on `main` and runs on hosted `ubuntu-24.04`
@@ -104,14 +105,14 @@ classification selects the ordinary fast tier and fails the aggregate.
 also avoids the Doxygen build.
 
 The fast and full tiers run `verify-corpus-limits-tests`, `run-strategy-options-tests`
-and `run-strategy-feed-options-tests`. On Linux the command list has 80 fast
-and six slow stages. The full invocation adds the actionlint version check
-for a total of 87. Off Linux the two prebuilt checks drop out of the fast tier.
+and `run-strategy-feed-options-tests`. On Linux the command list has 77 fast
+and five slow stages. The full invocation adds the actionlint version check
+for a total of 83. Off Linux the two prebuilt checks drop out of the fast tier.
 
 `preflight --tier fast` excludes `verifier-tests`, `kernel-residuals-tests`,
-`retired-test-sources-tests`, `unittest-shards-tests`, `run-json-harness-tests`
+`unittest-shards-tests`, `run-json-harness-tests`
 and `promote-guard-lookup-tests`. No GitHub job runs `--tier slow` any more:
-the lab's `preflight` step runs every tier, those six stages included. A plain
+the lab's `preflight` step runs every tier, those five stages included. A plain
 local invocation below retains
 all stages and its existing event-aware verifier-class selection. `runner-allowlist` independently scans workflow runner labels against the committed mirror in the fast tier's parallel group; `preflight-tests` runs every discovered method across up to eight shards, sized to available CPUs, with separate logs in `build-ci-preflight/preflight-tests-shards/`.
 
@@ -119,7 +120,8 @@ The smoke configures Release, builds `pineforge_pr_smoke` and directly runs
 `ctest --test-dir build -L '^fast$' --output-on-failure --no-tests=error`.
 `PINEFORGE_PR_FAST_TESTS` in `tests/CMakeLists.txt` names its twelve real
 executables, including `test_abi_layout_probe`, whose size and offset pins
-apply on Linux x86_64 with GNU libstdc++. Configure refuses missing, disabled,
+apply on Linux x86_64 with GNU libstdc++. Only that machine registers this row:
+the smoke of any other runs the other eleven. Configure refuses missing, disabled,
 skippable, private-fixture or `slow` rows. The target rebuilds those executables
 with their library. On a pull request, hosted x86 runs CTest only in the `build` and `build-debug` jobs of `gke-pr.yml`, and there only as `ctest --test-dir build -L '^fast$'` over the rows that `PINEFORGE_PR_FAST_TESTS` names, so a CTest row outside that list does not run on hosted x86; the maintainers' full `ci_verify.py` run on their x86-64 build hosts is the only full x86 test gate before merge, and the required `pineforge/verify` status carries it.
 PR proof legs build cold; trusted post workflows also build cold and contain
@@ -330,8 +332,9 @@ registry-name or exclusion-name fields; the default exclusion still adds
 selected discovery and strict `ctest-exclusion` checks.
 
 **Slow-label bound, 2026-11-08:** `PINNED_SLOW_TEST_ROWS` in
-`scripts/ci_verify.py` pins all 179 source-labelled names: 105 from the
-`PINEFORGE_PR_SLOW_TESTS` loop and 74 direct CMake `LABELS` names across 49 assignment sites. Release runs the script checks shared by Debug and sanitizers. Direct CTest selectors remain available in each build; the report, resident map and command-after covers remain outside the slow set.
+`scripts/ci_verify.py` pins all 192 source-labelled names: 95 from the
+`PINEFORGE_PR_SLOW_TESTS` loop and 97 direct CMake `LABELS` names. The workflow check in
+`scripts/ci_preflight.py` reads the labels of all CMake files and names a slow test that is missing here. Release runs the script checks shared by Debug and sanitizers. Direct CTest selectors remain available in each build; the report and resident map covers remain outside the slow set.
 Every name listed by `ctest -N -L slow` must belong to that set; conditional
 registration may omit names. An unpinned name fails `ctest-exclusion` on
 plain and 1/1 runs, or `ctest-shard-discovery` for multiple shards, with the
@@ -414,8 +417,8 @@ above, including when `minTests` is null. The unsupported-WebSocket allowance
 remains confined to full runs without the overlay.
 
 Every shard reports the same **undivided** `minTests`: Release 904 with the
-overlay or 595 without it (309 pinned placeholders), kernel 326 with the
-overlay or 295 without it (31 pinned placeholders). Of the 20 new public
+overlay or 598 without it (306 pinned placeholders), kernel 326 with the
+overlay or 297 without it (29 pinned placeholders). Of the 20 new public
 rows, the six for the resident map, trades and dormant costs also run in
 kernel. Debug, sanitizers and native default to JSON null;
 live-only floors stay 21 (20 without transport.cpp). An explicit
@@ -554,7 +557,7 @@ For `N > 1`, global floors and local accounting are separate obligations:
   registry's runnable capacity. Without the overlay, capacity is the full
   registered count minus the registered pinned private-fixture names;
   with the overlay it is the full registered count. The
-  floor itself remains fixed at 595/295 absent or 904/326 present for
+  floor itself remains fixed at 598/297 absent or 904/326 present for
   Release/kernel, or the explicit `--min-tests` value. The default includes
   20 extra public rows in Release and six in kernel. It is never divided by
   the shard count or lowered by an observed skip.
@@ -763,8 +766,8 @@ cleanup as the genuine-retry witness, including cleanup on the skip path.
 
 Each probe row keeps the `private_fixtures` label and `SKIP_RETURN_CODE 77`.
 `tests/private_fixture_rows.txt` retains the parent pin; `ci_verify.py` expands
-it into all eight row names after checking the 382-entry raw pin
-count, giving 389 effective labelled names. The cover row has no private label.
+it into all eight row names after checking the 379-entry raw pin
+count, giving 386 effective labelled names. The cover row has no private label.
 Live profiles select the runner directory, so the label hides none of these
 rows from either sanitizer profile or the native profile's `slow` exclusion.
 Direct CTest records missing prerequisites as a skip. Both live sanitizer
@@ -856,8 +859,8 @@ Both profiles include three more account rows. Release also includes the fill ca
 
 | profile | floor, overlay present | floor, overlay absent | registered floor basis (present / absent) |
 |---|---|---|---|
-| `release` | 904 | 595 | 904 / 904 |
-| `kernel` | 326 | 295 | 326 / 326 |
+| `release` | 904 | 598 | 904 / 904 |
+| `kernel` | 326 | 297 | 326 / 326 |
 
 With the variable set and non-empty the verifier checks each declared path
 before configuration. A required row that skips, is disabled or cannot start
@@ -898,8 +901,8 @@ The PR registration floors are the keys of `EXCLUDED_REGISTERED_MIN` in
 `scripts/ci_verify.py`, one for each profile whose pull-request leg excludes
 the label; their values are in
 [PR tier versus MAIN/RELEASE](#pr-tier-versus-mainrelease-what-is-excluded-where).
-The full-run release and kernel floors are the table's own numbers above (595
-and 295 rows absent, 904 and 326 with the overlay present). A pull request's
+The full-run release and kernel floors are the table's own numbers above (598
+and 297 rows absent, 904 and 326 with the overlay present). A pull request's
 release and kernel legs exclude the label and are held to the registration
 floor instead; the full runs on push and dispatch exclude no label and are
 held to these run floors.
@@ -1328,8 +1331,8 @@ a ruling that leaves ADR-0001 together with its name is an edit of that file too
 kernel seam the source layer implements, or a kernel member it writes, is the
 boundary itself, and its name need not hold a TradingView word. The gate reads
 every `virtual source_*` a kernel header declares, and every `BacktestEngine`
-member and `Trade` / `PyramidEntry` field that code under `src/source/`,
-`src/compat/` and their include trees assigns, increments or mutates. It fails
+member and `Trade` / `PyramidEntry` field that code under `src/source/` or in the
+source layer's include trees assigns, increments or mutates. It fails
 when ADR-0001 has no table row naming one in its first cell; a row field counts
 only spelled qualified (`Trade::exit_time`). It reads the class body itself,
 because `scripts/check_broker_state_hash_coverage.py` splits a class at `;`
@@ -1407,7 +1410,7 @@ use distinct concurrency groups and remain uncanceled. A PR that changes more
 than documentation runs preflight and the parity subset with its full set;
 both Release jobs, Ubuntu Debug, kernel-only, sanitizers and the native cell
 of native-live run the registered set excluding
-the 105 CTest rows labelled `slow` in `tests/CMakeLists.txt`
+the 95 CTest rows labelled `slow` in `tests/CMakeLists.txt`
 ([PR tier versus MAIN/RELEASE](#pr-tier-versus-mainrelease-what-is-excluded-where)). The first 27 were
 chosen from the two recorded CI runs: over 60 seconds in either sanitizer run or
 over 30 seconds in either Debug run. Preflight and the proof jobs start as soon
@@ -1416,16 +1419,17 @@ The hosted `result` succeeds only if every required job succeeds, or the proof
 group was skipped for a documentation class. The registered rows remain pinned
 in `tests/CMakeLists.txt`; the post profiles execute their full population on
 the verification hosts.
+The rows added or enlarged after those two runs were timed in full on one
 verification host (twelve parallel CTest jobs): none crosses either threshold,
-so the 27 labelled rows stand. K-ULP5's `test_native_group_absorption`,
+so the 27 labelled rows stand. `test_native_group_absorption`,
 picked after that run, took 70.4 s under sanitizers (17.4 s Debug) in its own
 run on the same host and is the 28th. The largest unlabelled rows there were
-`test_adapter_quiet_bar_differential` (39.3 s sanitizers),
+`test_adapter_quiet_bar_differential` (39.3 s sanitizers, since removed),
 `test_native_state_continuation` (34.7 s sanitizers, 18.9 s Debug) and
 `test_adapter_lookup_index_scaling` (24.3 s sanitizers); the whole sanitizers
-set took 7.9 min of wall time, the PR set 614 s of summed test time. A later review read
-The new integration rows from their separate sanitizers and Debug runs on the same
-hosts: K-OCA-KEEP's `test_native_group_keep_handle` took 89.0 s under
+set took 7.9 min of wall time, the PR set 614 s of summed test time. The next
+new rows were timed in sanitizers and Debug runs of their own on the same
+hosts: `test_native_group_keep_handle` took 89.0 s under
 sanitizers (20.3 s Debug) and is the 29th; no other new row comes near a
 threshold (the largest, `test_magnified_aggregated_tape`, 3.4 s under
 sanitizers).
@@ -1534,20 +1538,20 @@ both Debug legs and `sanitizers` exclude `slow`; native runs every row.
 **2026-10-24 supersedes the other non-PR row's Debug/sanitizer cell:**
 both Debug legs and `sanitizers` exclude `slow`; native runs every row.
 
-The label `slow` includes `PINEFORGE_PR_SLOW_TESTS` in `tests/CMakeLists.txt`: 105
+The label `slow` includes `PINEFORGE_PR_SLOW_TESTS` in `tests/CMakeLists.txt`: 95
 rows, among them `test_ci_verify_slice_1` through `test_ci_verify_slice_48`,
-the eight preflight slices, both CI covers, the fetch-lock test and the
-eight command-after slices. The command-after cover runs in every build.
+the eight preflight slices, both CI covers and
+the fetch-lock test.
 Debug, `sanitizers` and the native cell of `native-live` exclude them on
 a pull request; both Release jobs and `kernel-only` also exclude them. A row
 a profile does not register carries no label there; the kernel profile registers
-fewer of the 105 than Release does. `live-sanitizers`, `live-tsan` and the
+fewer of the 95 than Release does. `live-sanitizers`, `live-tsan` and the
 parity subset keep their existing selections.
 
 **The slow-label inventory also includes rows with direct labels:**
-The timing list contains 105 names, and 74 additional names are pinned for
-direct `LABELS` names across 49 assignment sites in `tests/CMakeLists.txt`,
-`runner/CMakeLists.txt` and `tests/lanes.d/*.cmake`, making 179 distinct pinned slow names.
+The timing list contains 95 names, and 97 additional names are pinned for
+direct `LABELS` names in `tests/CMakeLists.txt`,
+`runner/CMakeLists.txt` and `tests/lanes.d/*.cmake`, making 192 distinct pinned slow names.
 `PINNED_SLOW_TEST_ROWS` includes `test_cr559_map_capacity_cli` and bounds the discovered exclusion by those names,
 independent of the registered count; each profile may register a subset.
 
@@ -1597,8 +1601,8 @@ registry at the vintage of the other keys. The same offset would give 309 for `k
 17 rows below the kernel registry at that vintage (326), so the original `kernel` key took
 337: 34 below the 371 registered in every sampled pull-request and push run. The lab job's
 `ctest -N` confirms both or moves them. The
-run floors in the table above (904 and 326 with the overlay present, 595 and
-295 absent) are not read on an excluded run; push, dispatch and every other
+run floors in the table above (904 and 326 with the overlay present, 598 and
+297 absent) are not read on an excluded run; push, dispatch and every other
 full run still enforce them.
 
 **2026-10-24 supersedes the exclusion skip wording above:** the sole named
@@ -1778,6 +1782,7 @@ The native matrix is exactly `1..4` with `--ctest-shard I/4`; live sanitizers ar
 | `docs-post.yml` | Push to `main`, dispatch | `authz` and credentialed `build`: `ubuntu-24.04` |
 | `release.yml` | Dispatch from `main`; the toolchain caller additionally checks its ref | `release`, `prebuilt-x86`, `upload` and `notify-hub`: hosted `ubuntu-24.04`; `prebuilt-arm`: hosted `ubuntu-22.04-arm` |
 | `prebuilt-hosted-diagnostic.yml` | Same-repository PRs to `main` | `observe`: hosted `ubuntu-24.04`, read-only host observations |
+| `macos.yml` | Same-repository PRs to `main` that change the build files, `include`, `src` or `tutorial` | `build`: hosted `macos-26`; builds the library, links the tutorial's strategies and runs them |
 | `promote-baseline.yml` | Push to `main`, dispatch from `main` | `promote-guard` and `promote`: `ubuntu-24.04` |
 | `release-ruleset-probe.yml` | Dispatch from `main` | `authz` and `probe`: `ubuntu-24.04` |
 
@@ -1789,7 +1794,7 @@ the exact hosted image of each pinned job or the exact native profile runner mat
 Fork PRs on hosted runners run without our secrets, so the VM-only fork-refusal hook is not needed.
 Pinned verification jobs carry no deployment secrets, effective id-token permissions or environment and declare no job container or services; pull_request workflows cannot name `gke-*` or `gkp-*` routing. All current workflow jobs use hosted images and need no runner-group entry. The exact legacy isolated and hosted-matrix release forms remain admitted for rollback; restoring a protected route also requires its live group membership and committed mirror entry.
 Retired GCP main/post labels and paid larger-runner labels remain refused.
-The contract also admits the job `build` of `macos.yml` on `macos-26`, without a credential. The workflow follows in a change of its own, because the rules of `main` judge the workflows of a pull request.
+The contract admits `macos-26` for one job only, `build` of `macos.yml`, without a credential. It links the tutorial's strategies with every object of the library loaded, because Apple's linker refuses names that a Linux link leaves open. It runs no test suite.
 
 The four post build checks are `build (ubuntu-24.04, Release)`,
 `build (ubuntu-24.04, Debug)`, `build (ubuntu-24.04-arm, Release)` and
@@ -2184,7 +2189,7 @@ Each stamp is judged alone, so a range that moves both layouts needs both raised
 
 The stage reads source text and cannot see a layout that moves for another reason. The CTest row `test_stream_engine_layout` (`tests/test_stream_engine_layout.cpp`) measures it: on real objects it takes `sizeof` of both classes and the offset and size of each member that the stamped reader touches (`runner/main.cpp` casts the handle, `src/live_report.cpp` reads it), and compares them with the pins. A member or a class size that moved under an unchanged stamp fails the row; so do pins measured for another stamp, a member without a pin and a pin without a member. The two checks close on each other: the row refuses a layout its pins do not describe, and the stage refuses pins edited to follow a layout while the stamp stays. The row prints the measured table in the pin file's own syntax on every run, so raising the stamp and replacing the pin rows with that table is the whole repair. The pins are measured on Linux x86_64 with GNU libstdc++; `tests/lanes.d/stream-engine-layout.cmake` registers the row on Linux x86_64 only, in every profile that builds tests there, and the row fails instead of passing where it is built with another C++ library. No other machine compares; `scripts/check_design_inventory.py` reads that registration condition.
 
-The stage takes no argument. A pull request run reads the base and head commits of its event payload and requires the head to be the checked-out commit; a push run reads `before` and `after` the same way. Any other run uses the commit named by `PINEFORGE_DOC_REVERT_BASE`, else the merge base of `HEAD` with `origin/main` or `main`. The change judged is merge base to head, and where the base's tip is not an ancestor of the head a required stamp must also exceed the tip's value. A range that cannot be established, a pull request or push range that holds no commit, a stamp with more than one definition and a head without readable pins exit 2. Outside a pull request or a push, a `HEAD` already contained in its base has nothing to compare: the stage prints the same notice as `retired-test-sources`, and preflight records it as skipped, never as passed.
+The stage takes no argument. A pull request run reads the base and head commits of its event payload and requires the head to be the checked-out commit; a push run reads `before` and `after` the same way. Any other run uses the commit named by `PINEFORGE_DOC_REVERT_BASE`, else the merge base of `HEAD` with `origin/main` or `main`. The change judged is merge base to head, and where the base's tip is not an ancestor of the head a required stamp must also exceed the tip's value. A range that cannot be established, a pull request or push range that holds no commit, a stamp with more than one definition and a head without readable pins exit 2. Outside a pull request or a push, a `HEAD` already contained in its base has nothing to compare: the stage prints `NOT COMPARED: HEAD is the tip of main; its commits were judged before the merge` and exits 77, and preflight records it as skipped, never as passed.
 
 The stage and the row run from the checkout they judge, like every other preflight stage and CTest row, so a change to `scripts/check_abi_pin_guard.py`, to its registration in `scripts/ci_preflight.py`, to the row or to its registration is judged by review and not by either check. `scripts/test_ci_preflight.py` holds the stage in the plan, drives it over real commit pairs and holds the pins to the members the row names. `--root` lets a copy of the script kept outside a change judge that change's commits as data. Each row of the `RULES` table in the script names one stamp and one comparison; a further guarded type is a further row.
 
@@ -2288,14 +2293,6 @@ request that removes the corpus job and restores OLD result wiring is admitted.
 A workflow without that job is a valid OLD workflow; these rules cannot tell
 a removal from an old branch. A later, separate change must stop accepting
 corpus OLD once no open branch lacks the job.
-
-## Retired test-source guard
-
-`scripts/check_retired_test_sources.py` is the preflight stage `retired-test-sources`. It runs in the `fast` and default `all` tiers; the `slow` and `github-only` tiers exclude it. Its test module, `scripts/test_check_retired_test_sources.py`, is the stage `retired-test-sources-tests` in the `slow` and default `all` tiers.
-
-The stage evaluates `tests/CMakeLists.txt` and its included `tests/lanes.d/*.cmake` files at the head commit, treating a test file cut from `TEST_SOURCES` as retired only if it stays out of the list and has no registration. Any change in the commit range that adds lines to a retired file fails with exit 1 and names the retired file alongside its registered live twin (a registered `tests/` file whose stem is the retired file's stem followed by `_` and a suffix), or notes that none is registered. Pure line cuts from a retired file, edits to kept behavioral tests, and edits to live twins pass with exit 0.
-
-The range comes from `scripts/check_abi_pin_guard.py`'s `find_range` helper: the pull request or push event payload, else `PINEFORGE_DOC_REVERT_BASE`, else the merge base with `origin/main` or `main`. An unestablishable range, an empty bound range, or a missing or unreadable `tests/CMakeLists.txt` exits 2. Outside a pull request or push event, a `HEAD` already contained in its base prints the same main-tip notice as `abi-pin-guard` and exits 77, which preflight records as skipped.
 
 ## Guard for functions that a strategy may leave out
 

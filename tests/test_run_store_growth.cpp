@@ -2,7 +2,6 @@
 #include "global_allocation_replacement.hpp"
 
 #include <pineforge/native_order.hpp>
-#include <pineforge/source/market_admission.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include "../src/native_execution_consumer.hpp"
 
@@ -11,7 +10,6 @@
 #include <cstdint>
 #include <iostream>
 #include <string>
-#include <utility>
 
 namespace {
 using namespace pineforge;
@@ -47,28 +45,6 @@ bool check(const char* name, std::size_t n, Sample (*sample)(std::size_t)) {
                   << "/1, 2N=" << second.matches << "/1";
     std::cerr << '\n';
     return false;
-}
-
-Sample journal(std::size_t count) {
-    // The explicit window starts on scratch with the very first record.
-    admission::Journal rows(512);
-    for (std::size_t i = 0; i < count; ++i) {
-        admission::ReviewEvent event;
-        event.receipt.sequence = rows.next_sequence();
-        event.open_price = 100 + i;
-        event.causes.push_back(i);
-        rows.append(std::move(event));
-    }
-    return measure([&] {
-        const auto& events = rows.events();
-        if (events.size() != count) return false;
-        for (std::size_t i = 0; i < count; ++i) {
-            const auto* event = std::get_if<admission::ReviewEvent>(&events[i]);
-            if (!event || event->receipt.sequence != i + 1 || event->open_price != 100 + i
-                || event->causes.size() != 1 || event->causes.front() != i) return false;
-        }
-        return true;
-    });
 }
 
 Sample cohorts(std::size_t count) {
@@ -192,11 +168,10 @@ struct Settings final : Live {
 }
 
 int main() {
-    bool ok = check("journal", 128, journal);
     const CacheDefaults::NativeWindows policy;
     const auto rows = 1 + std::max(policy.order_cache_bytes / sizeof(native_order::RequestHandle),
                                    policy.request_window_bytes / sizeof(native_order::CohortReceipt));
-    ok &= check("cohorts", rows, cohorts);
+    bool ok = check("cohorts", rows, cohorts);
     ok &= check("warnings", 128, [](std::size_t n) { return Warnings{}.exercise(n); });
     ok &= check("settings", 4096, [](std::size_t n) {
         Settings host;

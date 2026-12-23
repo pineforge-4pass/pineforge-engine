@@ -98,17 +98,14 @@ void what_is_held(const Row& row, const Way& way) {
     near(host.physical_position().signed_units, row.left * way.side);
 }
 
-// Against the position the size decides whether the order opens, so its fill
-// refuses it. Any other order here can only open, so its call does.
+// The call takes every order, and an opening is refused where it would trade.
+// expectation corrected: refused at the call -> at the match, for an order that
+// can only open, because "every opening is refused with
+// MatchRejectReason::RiskLimit" (docs/pages/native-engine.md, "The block").
 void where_it_is_refused(const Row& row, const Way& way) {
     Sizer host;
     const auto refused = play(host, row, way);
     const auto denied = events<no::MatchRejectedEvent>(host);
-    if (!row.held || !row.against) {
-        CHECK(refused == no::RequestRejectReason::PlacementAdmission);
-        CHECK(denied.empty());
-        return;
-    }
     CHECK(!refused);
     REQUIRE(denied.size() == 1);
     CHECK(denied[0].reason == no::MatchRejectReason::RiskLimit);

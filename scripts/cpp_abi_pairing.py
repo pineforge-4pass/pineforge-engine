@@ -46,7 +46,7 @@ CURRENT_HOST_HOOKS = {
     "on_native_timeframe_bar": "void",
     "on_native_recalculate": "void",
     "on_native_sub_bar": "void",
-    "on_margin_call": "void",
+    "on_native_margin_call": "void",
     "resolve_anchored_level": "std::optional<double>",
 }
 

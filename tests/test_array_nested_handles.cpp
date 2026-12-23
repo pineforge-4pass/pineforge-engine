@@ -87,7 +87,9 @@ void deleted_handles(detail::o1::Store& store) {
             !labels.alive(label.id) && !fills.alive(fill.id), "records were not deleted");
     // Every parent passes the 8-page store window with 4-byte cells, while
     // arena growth is constant: append the SAME deleted handle on each bar.
-    constexpr std::int64_t count = 100000;
+    constexpr std::int64_t count = 10000;
+    static_assert(count * 4 > 8 * array_test::StoreFixture::page_bytes,
+                  "the arrays fit into the store window");
     for (std::int64_t i = 1; i < count; ++i) {
         line_ids.push(line); box_ids.push(box); label_ids.push(label); fill_ids.push(fill);
     }
@@ -113,7 +115,8 @@ void deleted_handles(detail::o1::Store& store) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (!plain_row::read(argc, argv)) return 2;
     try {
         array_test::StoreFixture fixture;
         const auto live = fixture.store->stats().bytes_live;

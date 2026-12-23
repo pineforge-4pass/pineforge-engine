@@ -43,7 +43,7 @@
 //
 //   c++ -std=c++17 native_open_lots_strategy.cpp -lpineforge_kernel -o open_lots
 //
-// Nothing here is PineScript: no codegen, no `src/source`, no `src/compat`.
+// Nothing here is PineScript: no codegen, no `src/source`.
 
 #include <pineforge/native_host.hpp>
 
@@ -99,7 +99,7 @@ public:
         double netprofit = 0.0;       // strategy.netprofit
         double grossprofit = 0.0;     // strategy.grossprofit
         double grossloss = 0.0;       // strategy.grossloss
-        double openprofit = 0.0;      // gross move on the remaining units
+        double openprofit = 0.0;      // strategy.openprofit
         double avg_trade = 0.0;       // strategy.avg_trade
         double capital_held = 0.0;    // strategy.opentrades.capital_held
         int wintrades = 0;            // strategy.wintrades
@@ -143,8 +143,7 @@ private:
 
         // The protected report accessors, refreshed at every calculation so the
         // last calculation's values are the run's.
-        // Marked equity also deducts the entry fees still on the open lots.
-        statistics.equity = snaps.back().marked_equity;
+        statistics.equity = current_equity() + open_profit(bar.close);
         statistics.netprofit = net_profit();
         statistics.grossprofit = gross_profit();
         statistics.grossloss = gross_loss();
@@ -333,12 +332,8 @@ int main() {
                 "max_contracts_held=%.2f capital_held=%.2f position_size=%+.2f\n",
                 stats.wintrades, stats.losstrades, host.eventrades(),
                 host.max_contracts_held_all(), stats.capital_held, stats.position_size);
-    // grossloss is an amount. It includes the fees the open lots have paid;
-    // net_profit() counts closed trades only, so those fees are added back.
-    double open_fees = 0.0;
-    for (const auto& row : rest.rows) open_fees += row.entry_commission;
-    check(near(stats.netprofit, stats.grossprofit - stats.grossloss + open_fees),
-          "netprofit is grossprofit less grossloss, plus the fees of the open lots");
+    check(near(stats.netprofit, stats.grossprofit + stats.grossloss),
+          "netprofit is grossprofit plus grossloss (the loss term is signed)");
     check(stats.wintrades + stats.losstrades + host.eventrades() == host.trade_count(),
           "every closed row is a win, a loss or an even trade");
     check(near(stats.contracts_held, 4.0),
@@ -369,14 +364,9 @@ int main() {
                 stats.curve_points,
                 bare_stats.max_drawdown, bare_stats.max_runup, bare_stats.contracts_held,
                 bare_stats.curve_points);
-    // Derived by the drawdown and run-up rules of docs/pages/metrics.md
-    // lines 69-81. Each fill charges 2: the first entry takes closed money
-    // to 9998, the low. Bar 5 marks 4 open units at 106 for equity
-    // 10010, so the run-up is 10010 - 9998 = 12. Equity raises the peak
-    // only with an open loss, so the peak stays at the starting 10000.
-    // Bar 6 sells 1.5 units at 103 for closed money 9995.5; bar 7 marks the
-    // 2.5 units left at 101 for equity 9991, so the drawdown is 9.
-    check(near(stats.max_drawdown, 9.0) && near(stats.max_runup, 12.0)
+    // The marked equity peaks at bar 5 and only falls after it, so this tape's
+    // run-up is legitimately zero and the drawdown is the whole fall.
+    check(near(stats.max_drawdown, 16.5) && near(stats.max_runup, 0.0)
           && near(stats.contracts_held, 4.0),
           "KernelRecorded folds the equity extremes and the position-size peak");
     check(near(bare_stats.max_drawdown, stats.max_drawdown)

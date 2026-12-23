@@ -7,9 +7,8 @@
 // run's configuration, and give back the replaced request's source-key node
 // only to allocate a new one for its successor. The row is now read in place
 // (its legs, the one field reset before the last read, move out at the
-// reset), the candidate list is built only when OrderPriority::select could
-// answer with it, and the key's node is carried over to the successor. The
-// witness is data:
+// reset), no candidate list is built, and the key's node is carried over to
+// the successor. The witness is data:
 //
 //   * three scripts that re-issue commands at every bar -- an exit bracket
 //     re-priced every bar (the runtime replay's script), a limit entry
@@ -388,7 +387,7 @@ constexpr Script kScripts[] = {Script::ExitReissue, Script::FarReissue, Script::
 // The row digests and final hashes fold the order machine's state and no longer the empty adapter tables (own record of the layout)
 // expectation corrected: broker v20 -> v21 for all 16 row digests and final
 // hashes, because 0ee64a896 changed the domain before the fixed execution
-// input (src/engine_state_hash.cpp:78, docs/pages/abi-stability.md:799).
+// input (src/engine_state_hash.cpp:78, docs/pages/abi-stability.md:810-811).
 // Recorded by this test on train-1219-a, Release, 6c3d008a plus round 1.
 const Pin kPins[] = {
     {Script::ExitReissue, false, false, 0xdf1d0e664a002432ull, 60ull, 6836457430338349706ull, 0x584fc4b9ebbba609ull, 4},

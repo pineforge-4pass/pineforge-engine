@@ -1,4 +1,6 @@
+#include <pineforge/market_driver.hpp>
 #include <pineforge/native_calendar.hpp>
+#include <pineforge/native_run_spec.hpp>
 
 #include <chrono>
 #include <cerrno>
@@ -183,6 +185,9 @@ static void test_timeframe_forms() {
         TimeframeUnit unit;
         int count;
     } ok[] = {
+        // expectation corrected: refused -> one second, because a suffix without a count means
+        // one of its unit (Pine's manual, "Timeframe string specifications": "S" is "1S").
+        {"S", TimeframeUnit::Second, 1},
         {"15S", TimeframeUnit::Second, 15},
         {"1", TimeframeUnit::Minute, 1},
         {"5", TimeframeUnit::Minute, 5},
@@ -212,7 +217,7 @@ static void test_timeframe_forms() {
     CHECK(must_tf("D").literal() == "D");
     CHECK(!(must_tf("1D") == must_tf("D")));
 
-    const char* bad[] = {"", " ", " 5", "5 ", "01", "01D", "0", "0D", "S", "1H",
+    const char* bad[] = {"", " ", " 5", "5 ", "01", "01D", "0", "0D", "1H",
                          "4H", "1d", "2X", "H", "7m", "99999999999999999999",
                          "9223372036854775807", "9223372036854775808",
                          "92233720368547758080", "2147483648"};
@@ -234,8 +239,13 @@ static void test_pairings() {
     CHECK(p("2W", "2W") == TimeframePairing::Passthrough);
     CHECK(p("M", "M") == TimeframePairing::Passthrough);
     CHECK(p("3M", "3M") == TimeframePairing::Passthrough);
-    CHECK(p("1D", "D") == TimeframePairing::SameUnitMultiple);
+    // expectation corrected: SameUnitMultiple -> Passthrough, because "1D" and "D"
+    // name one timeframe, and docs/pages/timeframes.md has equal timeframes pass through.
+    CHECK(p("1D", "D") == TimeframePairing::Passthrough);
     CHECK_EQ(f("1D", "D"), 1);
+    CHECK(p("W", "1W") == TimeframePairing::Passthrough);
+    CHECK(p("1M", "M") == TimeframePairing::Passthrough);
+    CHECK(p("60S", "1") == TimeframePairing::Passthrough);
     CHECK(p("1", "5") == TimeframePairing::SameUnitMultiple);
     CHECK_EQ(f("1", "5"), 5);
     CHECK(p("D", "2D") == TimeframePairing::SameUnitMultiple);
@@ -274,16 +284,18 @@ static void test_pairings() {
     CHECK_EQ(compatibility(must_tf("1S"), must_tf("2147483647")).group_factor,
              128849018820LL);
 
+    // expectation corrected: StreamMonthlyInputRefused -> Passthrough, because a
+    // stream takes every timeframe that a run over history takes.
     CHECK(stream_compatibility(must_tf("M"), must_tf("M")).pairing
-          == TimeframePairing::StreamMonthlyInputRefused);
+          == TimeframePairing::Passthrough);
     CHECK(stream_compatibility(must_tf("3M"), must_tf("3M")).pairing
-          == TimeframePairing::StreamMonthlyInputRefused);
+          == TimeframePairing::Passthrough);
     CHECK(stream_compatibility(must_tf("D"), must_tf("W")).pairing
           == TimeframePairing::CalendarToCalendar);
     CHECK(stream_compatibility(must_tf("2D"), must_tf("2D")).pairing
           == TimeframePairing::Passthrough);
-    // Legacy quirk (not native): tf_to_seconds("1H")==60; tf_ratio monthly -1
-    // collapsing equal M/3M batch. Native rejects "1H" and keeps M/M passthrough.
+    // Legacy quirk (not native): tf_ratio's monthly -1 collapses an equal M/3M
+    // batch. Native keeps M/M passthrough.
 }
 
 static void test_session_parse() {
@@ -401,6 +413,29 @@ static void test_shifted_week_start() {
         CHECK_EQ(next[0].start_day_offset(), -3);
         CHECK_EQ(next[0].end_day_offset(), -2);
     }
+}
+
+// Hours with a day part first and a night past midnight. A day counts for the
+// week and the month of the date it closes on, also where no window opens on that
+// date (native_calendar.hpp, "W/M: only where an evening part comes first"), so
+// Friday's day ends its week. Both open with their first trading day: the change log
+// tells a week from "Monday 08:45 to Monday 08:45, where 1.16.0 told Sunday to Sunday".
+static void test_day_part_first_keeps_its_week() {
+    std::printf("test_day_part_first_keeps_its_week\n");
+    const auto cal = must_cal("0845-1345,1500-0500:23456", "UTC");
+    const auto at = [](int days, int minute) {  // from Tuesday, June 10, 2025
+        return kUtcJun10_0000 + (days * 1440 + minute) * int64_t{60000};
+    };
+    const auto week = must_iv(cal, must_tf("W"), at(-4, 600));  // Friday, June 6
+    CHECK_EQ(week.open_ms, at(-8, 525));
+    CHECK_EQ(week.last_traded_close_ms, at(-3, 300));
+    CHECK_EQ(week.next_period_open_ms, at(-1, 525));
+    const auto month = must_iv(cal, must_tf("M"), at(-11, 600));  // Friday, May 30
+    CHECK_EQ(month.open_ms, at(-41, 525));
+    CHECK_EQ(month.last_traded_close_ms, at(-10, 300));
+    CHECK_EQ(month.next_period_open_ms, at(-8, 525));
+    CHECK(session_week_ordinal(cal, at(-4, 600)) == session_week_ordinal(cal, at(-5, 600)));
+    CHECK(session_month_ordinal(cal, at(-11, 600)) == 2025 * 12 + 4);
 }
 
 static void test_multi_window_last_close() {
@@ -615,6 +650,15 @@ static void test_consecutive_continuity() {
     auto nmon = must_iv(cal, d, kNyNov3Midnight);
     CHECK_EQ(nsat.last_traded_close_ms, nsun.open_ms);
     CHECK_EQ(nsun.last_traded_close_ms, nmon.open_ms);
+    // Neither 23 nor 25 hours are a whole number of these cells. The day's last
+    // one ends at the "nominal open of the next interval", the next midnight.
+    for (const char* period : {"240", "45", "7"}) {
+        const auto tf = must_tf(period);
+        for (const int64_t midnight : {kNyMar10Midnight, kNyNov3Midnight}) {
+            CHECK_EQ(must_iv(cal, tf, midnight - 1).next_period_open_ms, midnight);
+            CHECK_EQ(must_iv(cal, tf, midnight).open_ms, midnight);
+        }
+    }
 }
 
 static void test_fixed_1m_across_dst() {
@@ -625,6 +669,23 @@ static void test_fixed_1m_across_dst() {
     CHECK_EQ(iv.open_ms, kNyMar9_0159);
     CHECK_EQ(iv.last_traded_close_ms, kNyMar9_0300);
     CHECK_EQ(iv.last_traded_close_ms - iv.open_ms, 60000);
+}
+
+// A day's last bar can be shorter than the others. On a market that never closes
+// it ends with the day. Behind a close its place in the grid keeps its width.
+static void test_short_last_bar() {
+    std::printf("test_short_last_bar\n");
+    constexpr int64_t minute = 60000;
+    const auto five_minutes = must_iv(must_cal("24x7", "UTC"), must_tf("7"), kUtcJun10_0000 - minute);
+    CHECK_EQ(five_minutes.open_ms, kUtcJun10_0000 - 5 * minute);
+    CHECK_EQ(five_minutes.last_traded_close_ms, kUtcJun10_0000);
+    CHECK_EQ(five_minutes.next_period_open_ms, kUtcJun10_0000);
+    CHECK_EQ(five_minutes.next_input_open_ms, kUtcJun10_0000);
+    const auto half_hour = must_iv(must_cal("0930-1600", "America/New_York"), must_tf("45"),
+                                   kNyJun10_1600 - minute);
+    CHECK_EQ(half_hour.open_ms, kNyJun10_1600 - 30 * minute);
+    CHECK_EQ(half_hour.last_traded_close_ms, kNyJun10_1600);
+    CHECK_EQ(half_hour.next_period_open_ms, kNyJun10_1600 + 15 * minute);
 }
 
 static void test_stable_anchors() {
@@ -676,6 +737,46 @@ static void test_stable_anchors() {
     CHECK(day_ord.has_value() && *day_ord < 0);
 }
 
+// "Periods of several weeks begin anew with each year's first Monday. The days
+// before it belong to the last period of the year before." Those Mondays are
+// 6 January 2025 and 5 January 2026.
+static void test_weeks_restart_each_year() {
+    std::printf("test_weeks_restart_each_year\n");
+    const auto once = must_cal("24x7", "UTC");
+    const auto yearly = once.restarting_periods_each_year();
+    const auto three = must_tf("3W");
+    const auto midnight = [](int year, int month, int day) {
+        return native_civil_days(year, month, day) * 86400000;
+    };
+    // 48 and 51 weeks after the first Monday. The second period holds one week.
+    const int64_t opens[] = {midnight(2025, 12, 8), midnight(2025, 12, 29), midnight(2026, 1, 5),
+                             midnight(2026, 1, 26)};
+    for (int i = 0; i < 3; ++i) {
+        for (const int64_t ms : {opens[i], opens[i + 1] - 1}) {
+            const auto period = must_iv(yearly, three, ms);
+            CHECK_EQ(period.open_ms, opens[i]);
+            CHECK_EQ(period.next_period_open_ms, opens[i + 1]);
+            // The key is the number of the first week. Week 0 begins on day -3.
+            const auto key = period_key(yearly, three, ms);
+            CHECK(key && *key == (opens[i] / 86400000 + 3) / 7);
+        }
+    }
+    // Counted once from week 0, a period begins with 29 December 2025: week 974 x 3.
+    CHECK_EQ(must_iv(once, three, opens[2]).open_ms, opens[1]);
+
+    // A run asks for it in its settings. Its identity changes with that.
+    pineforge::NativeRunSpec run;
+    run.session = "24x7";
+    run.timezone = "UTC";
+    const auto identity = pineforge::native_run_spec_digest(run);
+    const auto plain = pineforge::run_calendar(run);
+    CHECK(plain && !plain->restarts_periods_each_year());
+    run.restart_periods_each_year = true;
+    const auto asked = pineforge::run_calendar(run);
+    CHECK(asked && asked->restarts_periods_each_year());
+    CHECK(pineforge::native_run_spec_digest(run) != identity);
+}
+
 static void test_fixed_clip_and_lunch() {
     std::printf("test_fixed_clip_and_lunch\n");
     auto cal = must_cal("0930-1130,1300-1600", "America/New_York");
@@ -692,6 +793,35 @@ static void test_fixed_clip_and_lunch() {
     CHECK(after.last_traded_close_ms > kNyJun10_1330);
     auto last = must_iv(cal, h1, kNyJun10_1600 - 60000);
     CHECK_EQ(last.last_traded_close_ms, kNyJun10_1600);
+}
+
+// native-engine.md: "Windows joined by a comma lie on one grid". A night part, most of
+// it before midnight, and a day part no shorter than the break between them "each
+// counts from its own start". The hours that a script writes are read as written.
+static void test_one_grid_over_a_comma() {
+    std::printf("test_one_grid_over_a_comma\n");
+    const struct {
+        const char* hours;
+        const char* text;     // what the calendar shows
+        int asked;            // a minute of June 10
+        int opens, written;   // of the bar of an hour that holds it
+    } rows[] = {
+        {"0930-1130,1300-1600", "0930-1130U1300-1600", 13 * 60 + 5, 12 * 60 + 30, 13 * 60},
+        {"1900-0745,0830-1320", "1900-0745,U0830-1320", 8 * 60 + 45, 8 * 60, 8 * 60 + 30},
+        {"0845-1345,1500-0500", "0845-1345,1500-0500", 15 * 60 + 50, 15 * 60, 15 * 60},
+        {"1500-0500,0845-1345", "1500-0500,0845-1345", 9 * 60 + 5, 8 * 60 + 45, 8 * 60 + 45},
+    };
+    const auto at = [](int minute) { return kUtcJun10_0000 + minute * int64_t{60000}; };
+    for (const auto& row : rows) {
+        const auto cal = must_cal(row.hours, "UTC");
+        CHECK(cal.literal() == row.text);
+        CHECK_EQ(must_iv(cal, must_tf("60"), at(row.asked)).open_ms, at(row.opens));
+        const auto script = parse_session(row.hours, "UTC", as_written);
+        CHECK(script.has_value());
+        if (!script) continue;
+        CHECK(script->literal() == row.hours);
+        CHECK_EQ(must_iv(*script, must_tf("60"), at(row.asked)).open_ms, at(row.written));
+    }
 }
 
 static void test_codex_audit_regressions() {
@@ -733,7 +863,8 @@ static void test_codex_audit_regressions() {
         CHECK(in_session(brk, before->next_input_open_ms));
     }
 
-    // The afternoon grid restarts at its own open.
+    // The next input skips the closed lunch. The hours count from 09:30 over the
+    // break, so the bar with the reopening at 13:00 has 12:30 for its opening.
     auto lunch = must_cal("0930-1130,1300-1600", "UTC");
     auto h1 = must_tf("60");
     auto at11 = must_iv(lunch, h1, kUtcJun10_1100);
@@ -742,10 +873,12 @@ static void test_codex_audit_regressions() {
     CHECK(at11.next_input_open_ms != kUtcJun10_1230);
     CHECK(!in_session(lunch, kUtcJun10_1230));
     auto at13 = must_iv(lunch, h1, kUtcJun10_1300);
-    CHECK_EQ(at13.open_ms, kUtcJun10_1300);
+    // expectation corrected: 13:00 -> 12:30, because windows joined by a comma lie on one grid
+    // (native-engine.md, "Windows joined by a comma lie on one grid"). 1.16.0 gave 12:30 as well.
+    CHECK_EQ(at13.open_ms, kUtcJun10_1230);
     CHECK_EQ(at13.eligible_open_ms, kUtcJun10_1300);
     CHECK(in_session(lunch, at13.eligible_open_ms));
-    CHECK(in_session(lunch, at13.open_ms));
+    CHECK(!in_session(lunch, at13.open_ms));
 
     // Each window uses its opening weekday. Friday afternoon and Monday
     // morning trade in one D interval; the Sunday afternoon window is closed.
@@ -1566,6 +1699,7 @@ int main() {
     test_prior_evening_start();
     test_masked_parts_before_date_change();
     test_shifted_week_start();
+    test_day_part_first_keeps_its_week();
     test_multi_window_last_close();
     test_overnight_origin_1800();
     test_full_day_and_2359();
@@ -1577,8 +1711,11 @@ int main() {
     test_call_order_independence();
     test_consecutive_continuity();
     test_fixed_1m_across_dst();
+    test_short_last_bar();
     test_stable_anchors();
+    test_weeks_restart_each_year();
     test_fixed_clip_and_lunch();
+    test_one_grid_over_a_comma();
     test_codex_audit_regressions();
     test_checked_public_values();
     test_empty_cycle_identity();

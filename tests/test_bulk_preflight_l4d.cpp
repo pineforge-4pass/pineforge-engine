@@ -92,7 +92,6 @@ public:
             out << '|' << kv.first << '=' << kv.second;
         out << '|' << input_tf_ << ',' << script_tf_ << ',' << security_input_tf_
             << ',' << script_tf_seconds_ << ',' << bar_magnifier_enabled_
-            << ',' << magnifier_samples_ << ',' << static_cast<int>(magnifier_dist_)
             << ',' << bar_index_ << ',' << last_bar_index_ << ',' << last_bar_time_
             << ',' << diag_input_bars_processed_ << ',' << diag_script_bars_processed_
             << ',' << diag_magnifier_sub_bars_processed_ << ',' << diag_magnifier_sample_ticks_processed_

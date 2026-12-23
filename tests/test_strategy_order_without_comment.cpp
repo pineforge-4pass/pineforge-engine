@@ -300,7 +300,7 @@ void test_a_retained_pre_roll_order_without_a_comment_has_its_digest() {
     pf_selected_window_config_v1 window{};
     window.struct_size = static_cast<std::uint32_t>(sizeof window);
     window.version = 1;
-    // Source: derived: rules :251, keep the same warmup inputs strictly before the selected day.
+    // docs/order-machine.md, rule 25 (recorded on TradingView): keep the same warmup inputs strictly before the selected day.
     window.start_ms = kWindowT0 + kWindowMinute * 1440;
     window.end_ms = kWindowT0 + kWindowMinute * 1445;
     CHECK(strategy_set_selected_window_v1(static_cast<BacktestEngine*>(&probe), &window) == 0);

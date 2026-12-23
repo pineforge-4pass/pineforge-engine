@@ -10,8 +10,7 @@
 #include <pineforge/detail/script_store.hpp>
 #include <pineforge/detail/scratch_errors.hpp>
 #include <pineforge/native_order.hpp>
-#include <pineforge/source/exit_scratch.hpp>
-#include <pineforge/source/market_admission.hpp>
+#include <pineforge/run_failure.hpp>
 
 #include <cerrno>
 #include <cstring>
@@ -28,8 +27,6 @@ namespace scratch_allocation_test {
 using namespace command_arena_test;
 using pineforge::RunFailureCode;
 namespace no = pineforge::native_order;
-namespace ad = pineforge::admission;
-namespace exit_scratch = pineforge::source::detail;
 
 constexpr auto kDisabled = std::numeric_limits<std::size_t>::max();
 
@@ -279,20 +276,6 @@ struct NativeJournal {
     }
 };
 
-struct AdmissionJournal {
-    MemoryStore memory;
-    ad::Journal journal;
-    const std::string id = std::string(128, 'a');
-    AdmissionJournal() {
-        ad::bind_journal_codec(journal, memory.store);
-        auto observation = std::make_shared<ad::CommandObservation>();
-        observation->command = journal.next_sequence();
-        observation->id = id;
-        journal.append(ad::CommandEvent{observation});
-        require(journal.event_count() == 1, "append a real admission record before arming");
-    }
-};
-
 struct SpilledCore {
     no::RunIdentity run{"scratch-carried-allocation", 1};
     no::WorkingRequestCore core{run};
@@ -470,8 +453,8 @@ void workspace_allocation_failure() {
     CommandScratchStore store(geometry, &backing);
     fault.finish();
     const auto result = observe([&] {
-        exit_scratch::exit_scratch_check(store.status(), store);
-        return ScratchStatus::ok;
+        rethrow_carried_scratch_failure(store.carried_failure());
+        return store.status();
     });
     require_memory(result, store.carried_failure());
 
@@ -547,19 +530,6 @@ void native_decode_allocation_failure() {
     require_memory(result);
 }
 
-void admission_decode_allocation_failure() {
-    AdmissionJournal journal;
-    AllocationFault fault;
-    fault.arm();
-    const auto result = observe([&] {
-        (void)journal.journal.events();
-        return ScratchStatus::ok;
-    });
-    fault.finish();
-    require(journal.journal.event_count() == 1, "failed admission decode retains the record");
-    require_memory(result);
-}
-
 void carried_book_allocation_failure() {
     SpilledCore book;
     const std::system_error base(ENOMEM, std::generic_category(), "scratch allocation transport");
@@ -629,17 +599,12 @@ void unarmed_arena_openings() {
     check_openings_unarmed();
 }
 
-void unarmed_journal_decodes() {
+void unarmed_native_decode() {
     const auto refused = global_allocation::refused;
     NativeJournal native;
     require(std::get<no::RejectedEvent>(native.core.history_at(0)).request.label == native.label,
             "unarmed native decode restores allocated text");
-    AdmissionJournal admission;
-    const auto& events = admission.journal.events();
-    require(events.size() == 1
-                && std::get<ad::CommandEvent>(events.front()).observation->id == admission.id,
-            "unarmed admission decode restores allocated text and observation");
-    require(global_allocation::refused == refused, "healthy codecs refuse no allocation");
+    require(global_allocation::refused == refused, "a healthy codec refuses no allocation");
 }
 
 void unarmed_object_store() {
@@ -776,7 +741,7 @@ int main() {
         Environment window_cap("PF_SCRATCH_WINDOW_BYTES", nullptr);
         Environment directory("TMPDIR", ".");
         struct Row { const char* name; void (*run)(); };
-        const std::array<Row, 25> rows{{
+        const std::array<Row, 24> rows{{
             {"script_allocation_failure", script_allocation_failure},
             {"cache_allocation_failure", cache_allocation_failure},
             {"chunk_directory_allocation_failure", chunk_directory_allocation_failure},
@@ -789,12 +754,11 @@ int main() {
             {"workspace_allocation_failure", workspace_allocation_failure},
             {"object_store_allocation_failure", object_store_allocation_failure},
             {"native_decode_allocation_failure", native_decode_allocation_failure},
-            {"admission_decode_allocation_failure", admission_decode_allocation_failure},
             {"carried_book_allocation_failure", carried_book_allocation_failure},
             {"unarmed_arena_operations", unarmed_arena_operations},
             {"unarmed_disk_openings", unarmed_disk_openings},
             {"unarmed_arena_openings", unarmed_arena_openings},
-            {"unarmed_journal_decodes", unarmed_journal_decodes},
+            {"unarmed_native_decode", unarmed_native_decode},
             {"unarmed_object_store", unarmed_object_store},
             {"unarmed_script_exhaustion", unarmed_script_exhaustion},
             {"unusable_table_directory", unusable_table_directory},

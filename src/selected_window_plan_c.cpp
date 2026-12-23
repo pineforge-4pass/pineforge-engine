@@ -3,30 +3,42 @@
  * include/pineforge/selected_window_plan.h holds the contract and
  * include/pineforge/selected_window_plan.hpp the planner's.
  *
- * The bridge only moves values across the boundary. It validates the two
+ * The bridge only moves values across the boundary. It validates the
  * descriptors, copies the five request strings into a SelectedPlanRequest, reads
  * the caller's pf_bar_t rows in place as pineforge::Bar (the c_abi.cpp
- * convention; no row is copied), calls pineforge::plan_selected_primary once and
+ * convention; no row is copied), calls the planner once and
  * maps the plan into a local, zeroed result that is committed to the caller with
  * one whole assignment. It keeps no state, constructs no strategy or engine,
  * calls no host or library callback and repeats no calendar, count or hash
  * logic. It is compiled only into the standalone window-plan shared
- * library, which links the kernel archive and nothing of the source layer: this
+ * library, which links the kernel archive and no object of the source layer: this
  * file is in neither PINEFORGE_KERNEL_SOURCES nor libpineforge.a, so no existing
  * artifact gains a symbol.
+ *
+ * A compiled strategy counts the bars of a chart of several days by the trading
+ * dates of its market. The kernel does not know that rule, so the bridge lends it
+ * to the planner: source/counted_dates.hpp, the same text the run compiles.
  */
 
 #include <pineforge/selected_window_plan.h>
 #include <pineforge/selected_window_plan.hpp>
 
 #include <pineforge/bar.hpp>
+#include <pineforge/engine.hpp>
+#include <pineforge/session_time.hpp>
+
+#include "engine_internal.hpp"
+#include "source/counted_dates.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
+#include <memory>
 #include <new>
 #include <optional>
 #include <string>
+#include <utility>
 
 /* ── Layout ─────────────────────────────────────────────────────── */
 
@@ -58,9 +70,11 @@ static_assert(offsetof(pf_bar_t, open) == 0 && offsetof(pf_bar_t, high) == 8
                   && offsetof(pf_bar_t, volume) == 32 && offsetof(pf_bar_t, timestamp) == 40,
               "pf_bar_t field offsets moved");
 
-/* The frozen 64-bit layout of the two descriptors. The executed C, C++ and
+/* The frozen 64-bit layout of the descriptors. The executed C, C++ and
  * ctypes layout assertions are separate (tests/test_selected_window_plan_c.cpp). */
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
+static_assert(sizeof(pf_selected_plan_days_v1) == 80,
+              "pf_selected_plan_days_v1 size moved");
 static_assert(sizeof(pf_selected_plan_request_v1) == 80,
               "pf_selected_plan_request_v1 size moved");
 static_assert(offsetof(pf_selected_plan_request_v1, input_tf) == 40,
@@ -123,7 +137,117 @@ pineforge::SelectedPlanRequest planner_request_of(const pf_selected_plan_request
     planner.engine_timezone = request.engine_timezone;
     planner.session = request.session;
     planner.feed_tolerant = request.feed_tolerant != 0u;
+    planner.restart_periods_each_year = true;  /* as a compiled strategy's run counts */
     return planner;
+}
+
+/* ── The market's days ──────────────────────────────────────────── */
+
+template <class T>
+bool array_valid(const T* values, std::uint64_t count) noexcept {
+    std::size_t held = 0;
+    return (values != nullptr || count == 0) && row_count_of(count, held);
+}
+
+/* What the setters of a strategy refuse one by one. */
+bool days_valid(const pf_selected_plan_days_v1* days) noexcept {
+    if (days == nullptr || days->struct_size != sizeof(pf_selected_plan_days_v1)
+        || days->version != kVersion || days->symbol_type == nullptr
+        || !array_valid(days->holidays, days->holiday_count)
+        || !array_valid(days->corrections, days->correction_count)
+        || !array_valid(days->trading_days, days->trading_day_count)
+        || !array_valid(days->security_rows, days->security_row_count)) return false;
+    for (std::uint64_t i = 0; i < days->holiday_count; ++i)
+        if (!pineforge::valid_session_date(days->holidays[i])) return false;
+    for (std::uint64_t i = 0; i < days->correction_count; ++i)
+        if (days->corrections[i].session == nullptr
+            || !pineforge::valid_session_date(days->corrections[i].yyyymmdd)) return false;
+    for (std::uint64_t i = 0; i < days->trading_day_count; ++i) {
+        const std::int64_t* day = days->trading_days + 2 * i;
+        if (day[0] >= day[1] || (i != 0 && day[-1] > day[0])) return false;
+    }
+    return true;
+}
+
+pineforge::SymInfo symbol_of(const pineforge::SelectedPlanRequest& request,
+                             const pf_selected_plan_days_v1& days) {
+    pineforge::SymInfo symbol;
+    if (*days.symbol_type != '\0') symbol.type = days.symbol_type;
+    symbol.timezone = request.engine_timezone.empty() ? "UTC" : request.engine_timezone;
+    symbol.session = request.session.empty() ? "24x7" : request.session;
+    if (days.holiday_count != 0)
+        symbol.session_holidays.assign(days.holidays, days.holidays + days.holiday_count);
+    for (std::uint64_t i = 0; i < days.correction_count; ++i)
+        symbol.session_corrections.emplace_back(days.corrections[i].yyyymmdd, days.corrections[i].session);
+    return symbol;
+}
+
+pineforge::SessionDates trading_days_of(const pf_selected_plan_days_v1& days) {
+    pineforge::SessionDates::Values listed;
+    listed.reserve(static_cast<std::size_t>(days.trading_day_count));
+    for (std::uint64_t i = 0; i < days.trading_day_count; ++i)
+        listed.emplace_back(days.trading_days[2 * i], days.trading_days[2 * i + 1]);
+    return listed;
+}
+
+/* The lists of one call, for the rule that counts trading dates. The planner has
+ * put them in force before it asks. */
+struct PlannedMarket {
+    const pineforge::SymInfo& info;
+    const pineforge::SessionDates& days;
+    const pineforge::native_calendar::SessionCalendar* calendar;
+    std::int64_t last_row;
+
+    int scope() const noexcept { return 0; }
+    const pineforge::SymInfo& symbol() const noexcept { return info; }
+    const pineforge::SessionDates& trading_days() const noexcept { return days; }
+    const pineforge::native_calendar::SessionCalendar* hours() const noexcept { return calendar; }
+    std::int64_t last_bar() const noexcept { return last_row; }
+    bool note_live(std::int64_t) const noexcept { return false; }
+};
+
+/* The planner with the market's days. The bars of a chart of several days that
+ * is made from other bars are counted from the rows at hand, as the run does. */
+pineforge::SelectedPrimaryPlan plan_with_days(const pineforge::SelectedPlanRequest& request,
+                                              const pf_selected_plan_days_v1& listed,
+                                              const pineforge::Bar* rows, std::size_t count) {
+    namespace nc = pineforge::native_calendar;
+    namespace source = pineforge::source;
+    using Bars = std::shared_ptr<pineforge::TimeframeAggregator::PeriodSource>;
+    const pineforge::SymInfo symbol = symbol_of(request, listed);
+    const pineforge::SessionDates trading_days = trading_days_of(listed);
+    pineforge::SelectedPlanDays days{symbol, trading_days, {}};
+
+    const auto input = nc::parse_timeframe(request.input_tf);
+    const auto chart = nc::parse_timeframe(request.script_tf);
+    const auto hours = nc::parse_session(symbol.session, symbol.timezone, nc::as_written);
+    if (input && chart && chart->unit() == nc::TimeframeUnit::Day && chart->count() >= 2
+        && nc::compatibility(*input, *chart).pairing != nc::TimeframePairing::Passthrough) {
+        days.chart_bars = [&](const pineforge::Bar* kept, std::size_t n) -> Bars {
+            if (n > static_cast<std::size_t>(std::numeric_limits<int>::max())) return nullptr;
+            source::MultiDayFeeds feeds;
+            feeds.days = chart->count();
+            /* Without rows the scheduled dates count, as in a run before its first bar. */
+            if (n == 0) feeds.scheduled_from = request.fed_start_ms;
+            feeds.chart = kept;
+            feeds.n_chart = static_cast<int>(n);
+            feeds.daily_chart = pineforge::internal::tf_to_clock_seconds(request.input_tf) == 86400;
+            feeds.aux = reinterpret_cast<const pineforge::Bar*>(listed.security_rows);
+            feeds.n_aux = static_cast<std::size_t>(listed.security_row_count);
+            feeds.tz = symbol.timezone;
+            feeds.session = symbol.session;
+            feeds.exchange_calendar = n != 0 && trading_days.empty()
+                && pineforge::internal::trades_in_listed_sessions(symbol.type)
+                && source::held_dates_count(feeds, symbol, request.input_tf);
+            Bars ordinary = source::make_multi_day_period_source(feeds);
+            if (!ordinary) return nullptr;
+            const PlannedMarket market{symbol, trading_days, hours ? &*hours : nullptr,
+                                       n != 0 ? kept[n - 1].timestamp : std::numeric_limits<std::int64_t>::max()};
+            return source::multi_day_detail::make_owned<source::CountedDates<PlannedMarket>>(
+                market, *chart, std::move(ordinary));
+        };
+    }
+    return pineforge::plan_selected_primary_with_days(rows, count, request, days);
 }
 
 /* ── Result ─────────────────────────────────────────────────────── */
@@ -238,15 +362,9 @@ bool fill_result(const pineforge::SelectedPrimaryPlan& plan,
     return true;
 }
 
-}  // namespace
-
-/* ── Exports ────────────────────────────────────────────────────── */
-
-PF_API uint32_t pf_selected_plan_version(void) { return kVersion; }
-
-PF_API int pf_plan_selected_primary_v1(const pf_selected_plan_request_v1* request,
-                                       const pf_bar_t* rows, uint64_t count,
-                                       pf_selected_plan_result_v1* out) {
+/* Both planning exports; `days` is NULL for the one without them. */
+int plan_into(const pf_selected_plan_request_v1* request, const pf_selected_plan_days_v1* days,
+              const pf_bar_t* rows, std::uint64_t count, pf_selected_plan_result_v1* out) noexcept {
     /* Every refusal of the descriptors, and of the count, is -1 and happens
      * before anything could be written. */
     if (!output_header_valid(out) || !request_valid(request)) return -1;
@@ -258,8 +376,9 @@ PF_API int pf_plan_selected_primary_v1(const pf_selected_plan_request_v1* reques
         /* The rows are never dereferenced here: a NULL pointer with a positive
          * count reaches the planner, which refuses it as RequestInvalid. */
         const auto* native = reinterpret_cast<const pineforge::Bar*>(rows);
-        const pineforge::SelectedPrimaryPlan plan =
-            pineforge::plan_selected_primary(native, row_count, planner);
+        const pineforge::SelectedPrimaryPlan plan = days
+            ? plan_with_days(planner, *days, native, row_count)
+            : pineforge::plan_selected_primary(native, row_count, planner);
 
         pf_selected_plan_result_v1 local;
         if (!fill_result(plan, local)) return -3;
@@ -270,4 +389,24 @@ PF_API int pf_plan_selected_primary_v1(const pf_selected_plan_request_v1* reques
     } catch (...) {
         return -3;
     }
+}
+
+}  // namespace
+
+/* ── Exports ────────────────────────────────────────────────────── */
+
+PF_API uint32_t pf_selected_plan_version(void) { return kVersion; }
+
+PF_API int pf_plan_selected_primary_v1(const pf_selected_plan_request_v1* request,
+                                       const pf_bar_t* rows, uint64_t count,
+                                       pf_selected_plan_result_v1* out) {
+    return plan_into(request, nullptr, rows, count, out);
+}
+
+PF_API int pf_plan_selected_primary_with_days_v1(const pf_selected_plan_request_v1* request,
+                                                 const pf_selected_plan_days_v1* days,
+                                                 const pf_bar_t* rows, uint64_t count,
+                                                 pf_selected_plan_result_v1* out) {
+    if (!days_valid(days)) return -1;
+    return plan_into(request, days, rows, count, out);
 }

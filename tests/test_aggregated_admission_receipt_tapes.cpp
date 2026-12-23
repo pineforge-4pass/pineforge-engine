@@ -1,22 +1,15 @@
 /*
- * test_aggregated_admission_receipt_tapes.cpp -- lane FIX-E1E2 (E2): on an
- * aggregated chart an admission receipt names its command in the command's
- * own bar space.
+ * test_aggregated_admission_receipt_tapes.cpp -- lane FIX-E1E2 (E2): an
+ * aggregated chart gives the trades of its native chart.
  *
- * The Pine adapter binds each entry command's admission observation to the
- * row's projection bar, the input slot the kernel presented
- * (PineExecutionAdapter::projection_bar_index). Since #289 the kernel's
- * public interval_index is the script bar, and the receipts that follow a
- * command -- the sizing revision a margin call makes of a pending
- * default-quantity entry, the terminal review of a process_orders_on_close
- * pair -- were stamped with it. On a native chart the two indices agree; on
- * an aggregated chart the script bar is smaller than the input slot, the
- * receipt appeared to precede its own command, and
- * admission::Draft::sizing_revised / reviewed stopped the run with
- * "admission receipt requires its exact earlier command". Pine v6's default
- * sizing (100 % of equity) with a commission under process_orders_on_close is
- * enough, as is a process_orders_on_close pair of fixed-quantity calls at
- * pyramiding 0.
+ * On a native chart a script bar and the input slot the kernel presented have
+ * the same index; on an aggregated chart the script bar's is smaller. The
+ * engine once kept a log of admitted orders, now removed, whose receipts used
+ * both indices: on an aggregated chart a receipt appeared to precede its own
+ * command and stopped the run with "admission receipt requires its exact
+ * earlier command". Pine v6's default sizing (100 % of equity) with a
+ * commission under process_orders_on_close was enough, as was a
+ * process_orders_on_close pair of fixed-quantity calls at pyramiding 0.
  *
  * Each row replays TradingView's own tape of a synthetic probe written for
  * this lane (tests/fixtures/aggregated_admission_receipt, lab tv exports on
@@ -199,7 +192,7 @@ public:
             strategy_entry("B-L", true, kNaN, kNaN, kNaN, "B long");
         if (at(3, 6) || at(3, 13) || at(3, 20) || at(4, 6) || at(4, 13) || at(4, 20)) {
             strategy_cancel_all();
-            strategy_close("", "flat", kNaN, kNaN, false);
+            strategy_close_all("flat");
         }
     }
 };
@@ -245,7 +238,7 @@ public:
         if (active && flat && phase == 7) pair(true, q_under, "U");
         if (active && flat && phase == 10) pair(false, q_under, "U");
         if (phase == 3 || phase == 6 || phase == 9 || phase == 0)
-            strategy_close("", "X", kNaN, kNaN, false);
+            strategy_close_all("X");
     }
 };
 

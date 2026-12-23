@@ -32,7 +32,8 @@ typedef struct pf_memory_plan_input_v1 {
 typedef struct pf_memory_plan_v1 {
     uint32_t struct_size, version;      /* sizeof, 1 */
     uint64_t store_minimum_bytes;       /* smallest total for the stores of this run */
-    uint64_t store_bytes;               /* the total that is set, or the sum of the default sizes */
+    uint64_t store_bytes;               /* the total that is set, or the most that a run can use of one:
+                                           the default sizes and 256 MiB for orders and lots */
     uint64_t fixed_bytes;               /* the run's own fixed work space, outside the stores */
     uint64_t feed_bytes;                /* copies of bars, times and columns that the engine keeps */
     uint64_t request_bytes;             /* the periods that each request place reads ahead */
@@ -40,12 +41,19 @@ typedef struct pf_memory_plan_v1 {
     uint64_t order_bytes;               /* waiting orders */
     uint64_t script_bytes;              /* the script's own values outside the stores */
     uint32_t open_places;               /* bit set: in one place this run can go above what is counted */
-    uint32_t reserved0;
+    uint32_t open_lots;                 /* the most lots that are open at one moment */
     uint64_t list_bytes;                /* the lists that the script keeps, each filled to its end */
     /* For each of the chart_bars of a run with calc_on_every_history_tick, else 0. No memory: */
     uint64_t chart_bar_text_bytes;      /* the longest text that one chart bar adds to the run's warnings */
     uint64_t chart_bar_row_bytes;       /* what the engine keeps in work files for it, its text included */
-    uint64_t reserved[3];
+    /* The most that waiting orders, open lots, their exits and the fill that closes them all hold in
+       work files at one moment, and what the names of one closed trade leave there beside its row:
+       0 for short names that are written in the script. */
+    uint64_t live_file_bytes, trade_name_bytes;
+    /* What of a closed trade's row and names a run with a report sink gives back when it has published
+       the row: 0 for a script that reads its closed trades. A run without a sink keeps them all. */
+    uint32_t trade_returned_bytes;
+    uint32_t reserved;
 } pf_memory_plan_v1;
 PF_API int strategy_memory_plan_v1(pf_strategy_t strategy, const pf_memory_plan_input_v1 *input, pf_memory_plan_v1 *plan);
 

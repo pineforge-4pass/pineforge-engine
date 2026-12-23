@@ -41,7 +41,7 @@ option(PINEFORGE_BUILD_EXAMPLES
 # Pine-bound target (corpus, tutorial, bench, the strategy.cpp example and
 # the source-including tests) is skipped with a STATUS line.
 option(PINEFORGE_BUILD_SOURCE_LAYER
-    "Build the TradingView/Pine source-adapter layer (src/source, src/compat/pine)" ON)
+    "Build the TradingView/Pine source-adapter layer (src/source)" ON)
 option(PINEFORGE_BUILD_CORPUS_STRATEGIES
     "Build a strategy.so per .pine in corpus/ from its generated.cpp" OFF)
 option(PINEFORGE_BUILD_TUTORIAL
@@ -88,36 +88,35 @@ endif()
 
 # === pineforge library =================================================
 # The TradingView/Pine source-adapter layer. Nothing in the kernel list below
-# includes a src/source or src/compat/pine header, so these TUs are appended
+# includes a src/source header, so these TUs are appended
 # only when PINEFORGE_BUILD_SOURCE_LAYER is ON.
 set(PINEFORGE_SOURCE_LAYER_SOURCES src/source/pine_memory_plan.cpp
-    src/compat/pine/exit_activation.cpp
-    src/compat/pine/market_admission.cpp
     src/source/magnifier_intrabars.cpp
-    src/source/market_admission.cpp
-    src/source/admission_journal_codec.cpp
     src/source/order_link.cpp
     src/source/order_link_calls.cpp
     src/source/order_link_book.cpp
+    src/source/order_link_requests.cpp
     src/source/order_link_view.cpp
     src/source/pine_adapter.cpp
-    src/source/pine_position_tail.cpp
     src/source/pine_scheduler_native.cpp
     src/source/pine_scheduler.cpp
     src/source/pine_strategy_host.cpp
     src/source/pine_strategy_commands.cpp
-    src/source/exit_scratch_versions_production.cpp
     src/source/pine_value_admission.cpp
     src/source/pine_aux_security.cpp
     src/source/pine_aux_finer_security.cpp
     src/source/pine_security_eval.cpp
     src/source/pine_state_hash.cpp
-    src/source/pine_ta_length.cpp)
+    src/source/save_pine_run.cpp
+    src/source/save_pine_ta.cpp
+    src/source/pine_ta_length.cpp
+    src/source/pine_log.cpp)
 
 # The kernel: the independent backtest + forward-execution state machine.
 # These TUs never reach the source layer, so they also stand alone as
 # PineForge::kernel.
 set(PINEFORGE_KERNEL_SOURCES src/array.cpp
+    src/checked_settings.cpp
     src/script_string.cpp
     src/c_abi.cpp
     src/run_failure.cpp
@@ -131,7 +130,6 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/engine_path_resolve.cpp
     src/engine_report.cpp
     src/report_replay.cpp
-    src/reservation_expansion.cpp
     src/engine_run.cpp
     src/engine_security.cpp
     src/runtime_context.cpp
@@ -147,6 +145,10 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/memory_plan.cpp
     src/native_journal_codec.cpp
     src/engine_consumer.cpp
+    src/save_run.cpp
+    src/save_value.cpp
+    src/save_ta.cpp
+    src/save_map.cpp
     src/market_driver.cpp
     src/native_execution_consumer.cpp
     src/command_scratch_production.cpp
@@ -155,6 +157,7 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/magnifier.cpp
     src/math.cpp
     src/matrix.cpp
+    src/series.cpp
     src/session_time.cpp
     src/str_utils.cpp
     src/str_match.cpp
@@ -167,7 +170,10 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/timezone.cpp
     src/native_calendar.cpp
     src/report_sink_writer.cpp
+    src/report_sink_blocks.cpp
+    src/report_sink_output.cpp
     src/sha256.cpp
+    src/bar_csv.cpp
     src/native_run_spec.cpp
     src/native_fx_curve.cpp
     src/native_bar_views.cpp
@@ -188,6 +194,7 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/detail/o1_store.cpp
     src/detail/udt_graph.cpp
     src/scratch_arena.cpp
+    src/live_memory.cpp
     src/run_quota.cpp
     src/script_store.cpp)
 add_library(pineforge_kernel STATIC ${PINEFORGE_KERNEL_SOURCES}) # kernel-only archive: libpineforge.a's kernel objects and flags, for consumers that never speak Pine
@@ -315,11 +322,11 @@ endforeach()
 # the C bridge over pineforge::plan_selected_primary and nothing else. Its one
 # source is deliberately NOT in PINEFORGE_KERNEL_SOURCES, so neither
 # libpineforge.a nor PineForge::kernel gains a source or a symbol. It links the
-# kernel archive PRIVATE (the planner and the native calendar it stands on), so
-# no source layer, strategy or compiled-strategy export is part of it. PF_API
-# symbols are exported through the same hidden-visibility rule the runtime
-# uses. C++ callers keep linking PineForge::kernel and call the C++ planner
-# directly. Test registration is not here (tests/CMakeLists.txt).
+# kernel archive PRIVATE (the planner and the native calendar it stands on) and
+# includes one header of the source layer, so no source-layer object, strategy or
+# compiled-strategy export is part of it. PF_API symbols are exported through the
+# same hidden-visibility rule the runtime uses. C++ callers keep linking
+# PineForge::kernel. Test registration is not here (tests/CMakeLists.txt).
 add_library(pineforge_window_plan SHARED src/selected_window_plan_c.cpp)
 add_library(PineForge::window_plan ALIAS pineforge_window_plan)
 set_target_properties(pineforge_window_plan PROPERTIES
@@ -680,3 +687,22 @@ if(PINEFORGE_BUILD_CORPUS_STRATEGIES AND PINEFORGE_CORPUS_PARITY_SUBSET_TARGETS)
     add_dependencies(pineforge_corpus_parity_subset
         ${PINEFORGE_CORPUS_PARITY_SUBSET_TARGETS})
 endif()
+
+# === Flags that only some compilers know ===============================
+# GCC for x86-64 clears a struct of more than about 80 bytes with `rep stos` and
+# copies one of more than 256 with `rep movs`. Either takes some 30 cycles before
+# its first byte, and every bar and every fill does several. Plain 16-byte moves
+# do the same sooner; no value changes. A compiler that doesn't know a flag builds
+# as before.
+include(CheckCXXCompilerFlag)
+foreach(_pf_flag
+        -mmemset-strategy=vector_loop:512:noalign,libcall:-1:noalign
+        -mmemcpy-strategy=vector_loop:512:noalign,libcall:-1:noalign)
+    string(MAKE_C_IDENTIFIER "PINEFORGE_CXX_KNOWS${_pf_flag}" _pf_known)
+    check_cxx_compiler_flag("${_pf_flag}" ${_pf_known})
+    if(${_pf_known})
+        foreach(_pf_library ${PINEFORGE_LIBRARY_TARGETS})
+            target_compile_options(${_pf_library} PRIVATE $<$<NOT:$<CONFIG:Debug>>:${_pf_flag}>)
+        endforeach()
+    endif()
+endforeach()

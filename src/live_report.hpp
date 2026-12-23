@@ -3,11 +3,24 @@
 #include "live_report_patch.hpp"
 #include <pineforge/engine.hpp>
 #include <pineforge/native_run_spec.hpp>
+#include <pineforge/save/run.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
 namespace pineforge {
 inline namespace engine_script_run_v23 {
+
+// How far the reader of a live report has come: the input of its last read, and the
+// four ratios that it shows, with the input that they stand for.
+struct LiveReportPlace {
+    std::uint64_t cursor = 0;
+    bool has_ratios = false;
+    std::uint64_t ratios_cursor = 0;
+    double sharpe_monthly = 0, sortino_monthly = 0, sharpe_bar = 0, sortino_bar = 0;
+};
 
 // A runner-owned view of one live stream, never broker or durable run state.
 // Construct a new accumulator when beginning another stream. The first read
@@ -45,6 +58,19 @@ public:
         bool final_input = false);
     const report::LiveReportWork& work() const noexcept;
     std::uint64_t ratios_as_of_input() const noexcept;
+    // The next read, of `input_index`, presents these ratios and computes none.
+    // They stand as the last read left them; a replay writes in what the
+    // committed report of that input changed.
+    pf_equity_stats_t& committed_ratios(std::uint64_t input_index) noexcept;
+
+    // For a run that is saved: where this reader stands, and the points that it has
+    // taken out of the engine, oldest first.
+    LiveReportPlace place() const noexcept;
+    std::size_t released_points() const noexcept;
+    void visit_released(const std::function<void(const pf_equity_point_t&)>& visit) const;
+    // For the new reader of a run that was loaded, ahead of its first read. That read is
+    // the one of `place.cursor` again: it hands over the whole report as it stood there.
+    void go_on_from(const LiveReportPlace& place) noexcept;
 
 private:
     friend class NativeExecutionConsumer;
@@ -66,6 +92,25 @@ private:
 // host, not yet begun.
 void keep_live_event_window(BacktestEngine& engine,
                             NativeEventRetention retention = NativeEventRetention::Window);
+
+}
+
+namespace save {
+
+// Saves the run together with the reader of its live report (pineforge/save/run.hpp):
+// the points that the reader has taken out of the run, and a part of its own that says
+// where it stands.
+void save_run(const BacktestEngine& run, FileWriter& file, const LiveReportAccumulator& reader);
+
+// Reads that part, behind load_run. The run that was loaded gets a new reader:
+//
+//     save::load_run(run, history, n, input_tf, script_tf, file);
+//     const auto place = save::load_reader(file);
+//     file.done();
+//     LiveReportAccumulator reader(...);
+//     reader.go_on_from(place);
+//     reader.update(run, place.cursor); // the whole report as it stood at the save
+LiveReportPlace load_reader(FileReader& file);
 
 }
 }

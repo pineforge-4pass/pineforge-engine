@@ -43,7 +43,7 @@ these recomputation controls.
 | `strategy_pending_order_fill_qty` | `qty` is the number of contracts the book shows the *i*-th resting order would open at the time of the read, after the market calls already made on this bar; a later fill can differ. The call also returns the sizing rule (`EXPLICIT` 0, `FROZEN_PLACEMENT` 1, or `AT_FILL` 3) and a `close_only` flag. A pure stop entry placed flat with percent-of-equity default sizing and no explicit quantity reports partition 1 when its frozen quantity and the fill price are finite and positive. `DEFAULT_STOP_PLACEMENT` (2) is reserved for ABI compatibility; the native engine never writes it. Returns `0` on success; `1` — with `qty` NaN, `close_only` 0, `partition` -1 — when the order is an EXIT (its fill qty is decided against the live position at the fill); `-1` with nothing written when `s` is `NULL`, `index` is out of range, or any out-pointer is `NULL`. | N/A — read-only. | No |
 | `strategy_pending_order_level_resolved` | `1` when the *i*-th order's `from_entry`-relative offsets resolve now (entries/plain orders/empty-`from_entry` exits: always; a bound exit: only once that entry has filled in the current cycle). `-1` if `s` is `NULL` or `index` is out of range. | N/A — read-only. | No |
 | `strategy_pending_order_effective_levels` | The *i*-th order's resolved `stop`/`limit`/`trail_activation` price levels, as the fill path resolves them. `NaN` for an unset/unresolvable leg. Returns `0`; `-1` with nothing written under the same three conditions as `strategy_pending_order_fill_qty` (`s` `NULL`, `index` out of range, or any out-pointer `NULL`). | N/A — read-only. | No |
-| `strategy_trail_best_price` | The running trail extreme (`trail_best_price_`) the exit trail legs ride: high-since-fill for a long, low-since-fill for a short. `NaN` if `s` is `NULL` or no position has filled. | N/A — read-only. | No |
+| `strategy_trail_best_price` | The best price since the position was opened, its opening fill included: the highest for a long, the lowest for a short. It is the position's and needs no trail; an exit trail counts its own best price from its own start. `NaN` if `s` is `NULL` or no position is open. | N/A — read-only. | No |
 | `strategy_position_avg_price` | The live position's volume-weighted average entry price. `NaN` if `s` is `NULL` or the position is flat. | N/A — read-only. | No |
 | `strategy_position_cycle_seq` | The live position's cycle id: `0` when flat, a fresh nonzero id per open/reversal, unchanged across same-direction adds. `-1` if `s` is `NULL`. | N/A — read-only. | No |
 | `strategy_closed_trade_entry_id` | The entry id of the *i*-th REPORT-row closed trade (same row space as `strategy_closed_trade_entry_incarnation`: `trades_` then the range-end rows). `NULL` on a `NULL` `s` or out-of-range index. | N/A — read-only. | No |
@@ -69,15 +69,15 @@ tail, not the chart's rightmost historical bar. This is **persistent
 configuration**, not one-shot: it stays in effect until a caller passes
 `on == 0`. When `on` is non-zero:
 
-1. In a chart callback `barstate.islast` is true exactly when `bar_index == last_bar_index`. A horizon beyond the supplied script bars therefore makes it false on the forming bar.
+1. In a chart callback `barstate.islast` is true exactly when `bar_index == last_bar_index`. A horizon beyond the supplied script bars therefore makes it false on the forming bar. In a stream it is false on every warmup bar, because another bar follows, and true on every new one.
 2. The session flags do not read this setting. `session.isfirstbar` is the first
    bar that came. `session.islastbar` goes by the timetable: it is the bar that
    reaches the end of the day, on a chart with early (pre-market) and late
-   (post-market) bars the end of late trading at 20:00 local time; a day that
-   brings no bar there has none. A list of days (`session_corrections`,
-   `session_holidays` or a trading calendar) gives the end of the days it names,
-   and the usual hours give it on the others. Late trading keeps its end on a
-   short day.
+   (post-market) bars the end of late trading; a day that brings no bar there has
+   none. A list of days (`session_corrections`, `session_holidays` or a trading
+   calendar) gives the end of the days it names, and the usual hours give it on the
+   others. Late trading keeps its end on a short day, unless `extended_hours` name
+   another one for that date.
 
    Without a list of days a run has no timetable of a single day: on a chart of the
    usual hours the last bar before the next day is then the last one. The same holds
@@ -90,14 +90,14 @@ configuration**, not one-shot: it stays in effect until a caller passes
    a list. In a historical run a separate print at the scheduled close takes both
    flags from the bar before it in its session, unless the chart has early or late bars.
 
-   A chart has early and late bars when the host sets its `session_kind` to
-   `extended`, or once the run has shown one of them; a print at the close is
-   neither. A request goes by the `session` fact of its own symbol. Hours that run
-   past midnight or around the clock have no early or late bars.
-3. The flag leaves `bar_index` alone. For `last_bar_index`, Pine adds `bar_index_offset` to `horizon_bars - 1` when the horizon is positive, or to the expected last script index otherwise.
-   With a positive horizon, `last_bar_time` is exact
-   when the horizon bar is in the script-bar array, one script-TF step per
-   missing bar past the array's last bar otherwise; under aggregation
+   A chart has early and late bars when the host sets its `session_kind` to `extended`, or
+   once the run has shown one of them; a print at the close is neither. They run from the start
+   to the end of `extended_hours`, or from 04:00 to 20:00 local time without them. A request reads
+   the facts of its own symbol. Hours past midnight or around the clock have no such bars.
+3. The flag leaves `bar_index` alone. For `last_bar_index`, Pine adds `bar_index_offset` to `horizon_bars - 1` when the horizon is positive, or to the expected last script index otherwise. Where the script asks for the chart's last bars alone, the bars before them come off either number.
+   With a positive horizon, `last_bar_time` is exact when the horizon bar is in the
+   script-bar array, one script-TF step per missing bar past the array's last bar
+   otherwise, leaving out closed hours and dates listed as off; under aggregation
    (`input_tf < script_tf`) it is extrapolated from the first bar instead.
 4. The range-end synthetic close row/trade is skipped (no `open_at_end`
    row). Each point shows equity right after that bar's last fill at its
@@ -105,9 +105,9 @@ configuration**, not one-shot: it stays in effect until a caller passes
    keep the prices and lot changes seen during execution.
 5. The tail flag leaves the kernel's session close facts for interior bars unchanged.
 
-The session flags are evaluated when the timeframe is known, including on
-the aggregated and magnified batch paths. With no dated override and a horizon beyond
-the six script bars, a tape from one regular session ending at its scheduled close gives:
+Every run evaluates the session flags, also on the aggregated and magnified batch paths. A single
+bar without a timeframe has no known end: neither last-bar flag is set on it. With no dated override and
+a horizon beyond the six script bars, a tape from one regular session ending at its scheduled close gives:
 
 | path | `session.ismarket` | `session.islastbar` | `barstate.islast` |
 |---|---|---|---|
@@ -151,28 +151,24 @@ on the bar's path, and the adapter still runs its post-script close pass
 (`on_bar_close`) whether or not the script ran. A margin call or an
 intraday-cap close that
 comes due against the forming bar is therefore **booked on that bar**, not
-deferred to the next non-suppressed run. Measured on a two-bar short tape
-whose second bar liquidates: with the flag on, the host is called once
+deferred to the next non-suppressed run. Measured on two bars of a short
+position whose second bar liquidates: with the flag on, the host is called once
 (bar 0 only) and the closed-trade row is still
 `Margin call @105.0000 qty=3.809524 t=2000` — the same row, at the same
-timestamp, as the same tape with the flag off. That row is the kernel's
+timestamp, as on the same bars with the flag off. That row is the kernel's
 path liquidation; the close pass books its own: a carried 9.5 @ 100 short
 with a 0.1 % fee whose tail bar reaches 105 books the adapter's margin call
 1.7504761904761923 @ 105 at the post-script checkpoint, flag on or off
-(the private test `test_adapter_margin_schedule_differential`; an earlier build
-booked neither route on the tail).
+(the private test `test_adapter_margin_schedule_differential`).
 
-This paragraph used to promise the opposite ("surfaces only at settlement")
-and to list `process_margin_call` among the steps that never run. The
-ruling of 2026-09-22 is that the scheduler is right and the promise was
-wrong: a caller polling a forming bar wants the liquidation the broker has
-already decided, not a report that arrives one run late.
+So a caller that polls a forming bar sees the liquidation that the broker has
+already decided, not a report that comes one run late.
 
 Resting orders can fill on the forming bar; the post-run pending-order
-book shows which orders are still resting after fills and close checks.
-This is persistent configuration, like
-`strategy_set_realtime_tail`, and **independent of it** — the two flags are
-not coupled; set each explicitly.
+book shows which orders are still resting after fills and close checks. The
+report has the rows of a position that is still open, on every chart.
+This is persistent configuration, like `strategy_set_realtime_tail`, and
+**independent of it** — the two flags are not coupled; set each explicitly.
 
 Dispatch-path scope, measured on a ten-bar 1m tape (and a 17-bar one for
 the aggregation row), counting the host calls with the flag off and on:
@@ -194,8 +190,8 @@ for the fill); with it on, bar 9 is calculated once, and that one call has
 `barstate.islast` set — it is the fill recalculation.
 
 In the 1-minute to 5-minute example above, the trailing partial bucket is
-not calculated with either flag setting. A historical calendar chart can
-instead calculate its partial final period when both tail flags are off. On
+not calculated with either flag setting, as on every timeframe
+([The last chart bar](@ref lifecycle_historical_calendar_tail)). On
 17 1-minute bars aggregated to 5 minutes, the host sees the buckets opening
 at +0, +5 and +10 minutes with the flag off, and +0 and +5 with it on. The
 bucket opening at +15, which holds only two of its five inputs, appears on
@@ -349,7 +345,8 @@ same ownership rule as `trades` / `equity_curve` / `trace`.
 use the same zero-based row index. The C++ host counts and lists the same rows.
 An exit waiting for an entry has one row. Once attached, it has one row per
 covered lot, even when several lots share an entry ID. Its limit and stop
-appear together. A trailing stop shares the stop's place; the effective levels
+appear together, or in a row each when a group has left them different units.
+A trailing stop shares the stop's place; the effective levels
 include the trail activation price when known.
 
 For an exit, `quantity_intent_*` records the requested units, fraction or
@@ -365,7 +362,9 @@ For a default-sized entry or plain order, `qty` gives the working units.
 `frozen_default_qty` gives the units bought by the cash or equity budget
 before any reversal, or `NaN` for fixed or explicit units. If the account
 could only afford the closing leg, `affordability_close_only` is 1 and
-`qty` shows the explicit request when there was one.
+`qty` gives the units of that leg.
+`market_admission_observation_requested_quantity` gives the units that the
+call asked for, before any cut.
 `pine_frozen_market_instruction_transaction_units` gives the full market
 transaction, including units that close the other side.
 
@@ -375,8 +374,17 @@ facts in place. `sizing_price` and `default_stop_sizing_price` give the
 price that call used to convert cash or a share of equity to units.
 For a size in units they give the call's mark.
 `sizing_fx` is `NaN` if the placement rate is unavailable. `tv_carry_qty`
-shows zero during the calculation that sends an entry or order, then the
-held units carried into that call.
+gives the held units carried into that call, also during the calculation that
+sends it.
+
+`incarnation` identifies the order even when it moves in the queue, and
+`birth_bar` and `birth_cause` identify the script call that placed it.
+A call made in a calculation that a fill has set off reads `ChartEvaluation` too.
+The old queue priority (`created_seq`), replacement history, fill cursor and
+recalculation details read as zero or their empty value (`-1` or `NaN` where
+applicable). The same applies to the old admission and sizing reviews, paired
+orders (`short_seed_collision_role` among them), reservation changes, dormant
+brackets and exit leg history.
 
 `pf_pending_order_v1_t` is a frozen, C-compatible POD layout described by
 `strategy_pending_order_layout()`. `PendingIntentView` reads the standing
@@ -417,17 +425,17 @@ The plan does not predict other races with staged or conditional closes.
 
 ## Evidence {#live_surface_evidence}
 
-Three measurement scripts showed, when the surface landed (fork point
-`e3f0d28`, 2026-09-08), that the ABI v4 surface changes nothing about a
+Three measurement scripts showed, when the surface landed in September 2026, that
+the ABI v4 surface changes nothing about a
 historical run when its flags are left at their defaults, and that the
 engine's own bar aggregation agrees with the corpus's graded feed. They are
 not CI gates; re-run them to hold the claim on a later tree:
 
-| Lane | Script | Result |
+| Check | Script | Result |
 | --- | --- | --- |
-| Flags-off identity | `scripts/live_flags_off_identity.py` | 312 corpus probes, 0 differ vs the branch's fork point (`e3f0d28`) — compared against a reference built from a separate checkout at that commit, per the script's own branch-point reference procedure (`--root`/`--emit`/`--reference`), not the (possibly stale) committed corpus CSVs. |
-| Live-flags lane | `scripts/live_flags_lane.py` | 312 probes, 0 positives, 130 open-at-end trades correctly subtracted as a harness reporting artifact (not evidence of live-runtime-state reactivity) before the trade-level comparison. |
-| Bar-identity lane, row 1 | `scripts/bar_identity_lane.py` | 222,295 bars compared (engine `aggregate(1m)` vs the graded derived 15m feed); 2 explained open divergences (leading zero-volume rows, the documented derive-rule disagreement); 0 unexplained across open/high/low/close/volume/missing. |
+| Flags off | `scripts/live_flags_off_identity.py` | 312 corpus strategies, 0 differ from the build before the surface. The reference was built from a separate checkout, as the script describes (`--root`/`--emit`/`--reference`), not taken from the committed corpus CSVs, which can be older. |
+| Live flags on | `scripts/live_flags_lane.py` | 312 strategies, 0 react to the flags. 130 trades still open at the end were taken out before the trades were compared, because the harness alone reports them. |
+| Bars built here | `scripts/bar_identity_lane.py` | 222,295 bars compared (engine `aggregate(1m)` with the graded 15m feed); 2 explained differences in the open (leading rows without volume); 0 unexplained across open/high/low/close/volume/missing. |
 
 All three are read-only: none writes to the `corpus/` submodule or changes
 a build target. Run them from a clean tree with the corpus strategy

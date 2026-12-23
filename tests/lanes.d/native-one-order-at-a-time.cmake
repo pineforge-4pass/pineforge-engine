@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_native_one_order_at_a_time)
+pineforge_add_unit_test(test_native_one_order_at_a_time)

@@ -17,19 +17,21 @@ constexpr std::int64_t step = 900000LL;
 constexpr std::int64_t minute = 60000LL;
 
 // Issue #1263, case 1:
-// Not measured on TradingView in this shape. The nearest reading (2026-12-04) also
-// placed a half close of the held lot before the turn and closed all on a later bar,
-// not the next one.
+// The whole-entry case was not measured on TradingView in this shape. An earlier
+// reading (2026-12-04) closed half the held lot before the turn and closed all
+// on a later bar, not the next one.
 //
 // An entry is held, and on bar 1 an opposite limit entry (the turn) is placed
 // once, under FIFO, with orders processed on close and recalculated on fills.
 // On the bar T where the turn fills, it closes the held entry at its fill price
 // and opens its own lot there; close_all closes that lot on T + 1.
-// The bar magnifier changes none of this. A partial close of the held entry before the turn
-// fills is a separate case and is not pinned here.
+// The bar magnifier changes none of this.
+// As measured on TradingView on 2026-12-08, after a half close on bar 2 the
+// two-unit turn closes the remaining 0.5 unit and opens 1.5 units.
 class Script final : public source::PineStrategyHost {
 public:
-    Script(int target_bar, bool long_side) : target_bar_(target_bar), long_side_(long_side) {
+    Script(int target_bar, bool long_side, bool partial_close)
+        : target_bar_(target_bar), long_side_(long_side), partial_close_(partial_close) {
         source::PineStrategyConfig config;
         config.initial_capital = 100000.0;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
@@ -44,6 +46,7 @@ public:
         set_syminfo_session("24x7");
         set_syminfo_mintick(1.0);
         set_syminfo_pointvalue(1.0);
+        if (partial_close_) set_syminfo_metadata("qty_step", 0.5);
     }
 
     void on_source_bar(const Bar&) override {
@@ -55,6 +58,8 @@ public:
             strategy_entry("held", long_side_, missing, missing, 1.0);
         if (bar == 1 && held != 0.0)
             strategy_entry("turn", !long_side_, long_side_ ? 110.0 : 90.0, missing, 1.0);
+        if (partial_close_ && bar == 2 && held == 1.0)
+            strategy_close("held", "", 0.5);
         if (bar == target_bar_ + 1 && held != 0.0)
             strategy_close_all();
     }
@@ -62,6 +67,7 @@ public:
 private:
     int target_bar_;
     bool long_side_;
+    bool partial_close_;
 };
 
 struct Row {
@@ -78,8 +84,8 @@ bool same(double actual, double expected) {
     return std::isnan(expected) || std::fabs(actual - expected) <= 1e-9;
 }
 
-bool run_case(int target_bar, bool long_side, bool magnifier) {
-    Script script(target_bar, long_side);
+bool run_case(int target_bar, bool long_side, bool magnifier, bool partial_close) {
+    Script script(target_bar, long_side, partial_close);
     // Bar T alone reaches the turn's limit: 110 for a held long, 90 for a held short.
     const auto price = [&](int chart_bar, int field) {
         const bool reach = chart_bar == target_bar;
@@ -113,12 +119,19 @@ bool run_case(int target_bar, bool long_side, bool magnifier) {
         {"held", "turn", 1.0, 0, t, missing, limit},
         {"turn", nullptr, 1.0, t, t + 1, limit, missing},
     }};
-    const Row* want = whole.data();
-    const std::size_t count = whole.size();
+    // TradingView, 2026-12-08: the turn keeps the two units it was sized for on bar 1.
+    const std::array<Row, 3> partial{{
+        {"held", "Close entry(s) order held", 0.5, 0, 2, missing, missing},
+        {"held", "turn", 0.5, 0, t, missing, limit},
+        {"turn", "Close position order", 1.5, t, t + 1, limit, missing},
+    }};
+    const Row* want = partial_close ? partial.data() : whole.data();
+    const std::size_t count = partial_close ? partial.size() : whole.size();
 
-    std::printf("%s held, turn on bar %d, %s: error='%s' position=%g closed=%zu (want %zu)\n",
+    std::printf("%s held, turn on bar %d, %s%s: error='%s' position=%g closed=%zu (want %zu)\n",
                 long_side ? "long" : "short", t,
-                magnifier ? "magnifier" : "plain", script.last_error().c_str(),
+                magnifier ? "magnifier" : "plain", partial_close ? ", half closed on bar 2" : "",
+                script.last_error().c_str(),
                 script.live_position_size(), script.closed_trade_count(), count);
     for (std::size_t k = 0; k < script.closed_trade_count(); ++k) {
         const Trade row = script.get_trade(static_cast<int>(k));
@@ -147,8 +160,10 @@ int main() {
     bool ok = true;
     for (const bool long_side : {true, false}) {
         for (const int target_bar : {3, 4}) {
-            for (const bool magnifier : {false, true})
-                ok &= run_case(target_bar, long_side, magnifier);
+            for (const bool magnifier : {false, true}) {
+                for (const bool partial_close : {false, true})
+                    ok &= run_case(target_bar, long_side, magnifier, partial_close);
+            }
         }
     }
     std::printf("test_issue_1263_late_fifo_guard: %s\n", ok ? "PASS" : "FAIL");

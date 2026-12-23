@@ -15,7 +15,7 @@ using namespace pineforge;
 constexpr double na_price = std::numeric_limits<double>::quiet_NaN();
 constexpr double entry_price = 100.0;
 constexpr std::int64_t minute = 60000;
-// Source: derived: rules :251, keep chart bar 0 in pre-roll and put bar 1 at 00:00 UTC.
+// docs/order-machine.md, rule 25 (recorded on TradingView): keep chart bar 0 in pre-roll and put bar 1 at 00:00 UTC.
 constexpr std::int64_t chart_time(int index) { return 1704067200000LL + (index - 1) * 3 * minute; }
 constexpr char entry_id[] = "Entry";
 constexpr char exit_id[] = "Bracket";

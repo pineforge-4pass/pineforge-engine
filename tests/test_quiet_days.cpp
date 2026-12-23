@@ -2,9 +2,10 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/timeframe.hpp>
 
-#include "../src/runtime_ambient.hpp"
+#include "../src/native_calendar_memo.hpp"
 #include "../src/timezone.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -114,6 +115,7 @@ struct Row {
     int days;
     bool window = false;   // a later bar of the day has to find its window kept
     bool on_file = false;  // days on file beside the hours: no Sunday, and a short Saturday
+    bool charted = false;  // an evening apart from the day: a chart's own bars date its days
 };
 
 const Row rows[] = {
@@ -130,7 +132,9 @@ const Row rows[] = {
     {"a clock that goes forward before a holiday", "America/New_York", "1800-1700:23456",
      {{20300311}, {20300308, "1800-1300"}}, midnight(2030, 3, 8), 5},
     {"both evenings beside a weekend", "Asia/Hong_Kong", "1500-0500,0845-1346",
-     {{20300114}, {20300118, "0845-1100"}}, midnight(2030, 1, 10), 10},
+     {{20300114}, {20300118, "0845-1100"}}, midnight(2030, 1, 10), 10, false, false, true},
+    {"an evening beside its day and no listed date", "Asia/Taipei", "1500-0500,0845-1345",
+     {}, midnight(2030, 1, 24), 12, false, false, true},
     {"an evening joined to a day", "Asia/Hong_Kong", "1900-0745U0830-1320",
      {{20300114}}, midnight(2030, 1, 10), 7},
     {"hours by weekdays", "UTC", "1830F-0315U1015-1430:3456|1830F3-0315F2U1015-1430:2",
@@ -159,18 +163,19 @@ const char* name_of(Walk walk) {
     return walk == Forward ? "forward" : walk == Backward ? "backward" : "in jumps";
 }
 
-// The first of these dates is a Friday.
+// The first of these dates is a Friday. On Mondays trading opens an hour later.
 internal::TradingSessions days_of(const Row& row) {
     internal::TradingSessions::Values dates;
     for (int i = 0; row.on_file && i < row.days; ++i) {
         const Stamp date = row.first + i * day_ms;
-        if (i % 7 != 2) dates.emplace_back(date + 9 * hour_ms, date + (i % 7 == 1 ? 12 : 15) * hour_ms);
+        if (i % 7 != 2)
+            dates.emplace_back(date + (i % 7 == 3 ? 10 : 9) * hour_ms, date + (i % 7 == 1 ? 12 : 15) * hour_ms);
     }
     return internal::TradingSessions(std::move(dates));
 }
 
 bool same_answers(const Row& row) {
-    const auto hours = native_calendar::parse_session(row.hours, row.zone);
+    const auto hours = native_calendar::parse_session(row.hours, row.zone, native_calendar::as_written);
     if (!hours) {
         std::cerr << "NOT COMPARED " << row.name << ": expected hours that can be read, got '" << row.hours << "'\n";
         return false;
@@ -244,10 +249,25 @@ bool same_answers(const Row& row) {
     return ok;
 }
 
+// The days as a chart's own bars date them, with a bar wherever the hours and the
+// lists allow one.
+NativeDayPartition charted_days(const Row& row, const std::vector<Bar>& bars) {
+    std::vector<Bar> chart;
+    for (const auto& bar : bars)
+        if (Scope::holds_chart_open(bar.timestamp, row.zone, row.hours)) chart.push_back(bar);
+    const auto count = static_cast<int>(chart.size());
+    const auto stamps = internal::two_leg_trading_day_stamps(row.zone, row.hours, chart.data(), count);
+    NativeDayPartition days;
+    if (build_native_day_partition(days, row.zone, row.hours, stamps, chart.data(), count))
+        days.last_bound = stamps.back();
+    else std::cerr << "NOT COMPARED " << row.name << ": expected bars that date their days, got none\n";
+    return days;
+}
+
 // The opening of a day, a week or a month comes with the time for which it
 // stands. There is a bar at every quarter of an hour, on the listed holidays too.
-bool same_openings(const Row& row) {
-    const auto hours = native_calendar::parse_session(row.hours, row.zone);
+bool same_openings(const Row& row, bool charted) {
+    const auto hours = native_calendar::parse_session(row.hours, row.zone, native_calendar::as_written);
     if (!hours) return false;  // same_answers says it
     const auto symbol = symbol_of(row.zone, row.hours, row.dates);
     const auto file = days_of(row);
@@ -260,6 +280,13 @@ bool same_openings(const Row& row) {
     Scope::find_early_openings(symbol, bars.data(), bars.size(), kept);
     auto searched = kept;
     searched.hours = nullptr;  // without them nothing is kept
+    NativeDayPartition days;
+    if (charted) {
+        const Scope scope(nullptr, &file, &symbol, &searched);
+        days = charted_days(row, bars);
+        if (days.empty()) return false;
+    }
+    const NativeDayPartitionScope in_force(charted ? &days : nullptr);
     bool ok = true;
     for (const auto unit : {CalendarPeriod::DAY, CalendarPeriod::WEEK, CalendarPeriod::MONTH}) {
         const char* const name = unit == CalendarPeriod::DAY ? "day" : unit == CalendarPeriod::WEEK ? "week" : "month";
@@ -281,14 +308,174 @@ bool same_openings(const Row& row) {
                                   << ": expected " << want << ", got " << open << '\n';
         }
         ok &= equal;
-        // Hours of several windows can ask for every bar.
-        const bool one_window = std::string(row.hours).find_first_of(",U|#") == std::string::npos;
-        if (!equal || !one_window || asked * 10 < 9 * 2 * bars.size()) continue;
+        // Hours of several entries ask for every bar.
+        if (!equal || hours->dated() || asked * 10 < 9 * 2 * bars.size()) continue;
         ok = false;
         std::cerr << "NOT COMPARED " << row.name << ", the opening of the " << name << ": expected a tenth of the "
                   << 2 * bars.size() << " bars from a kept answer, got " << 2 * bars.size() - asked << '\n';
     }
     return ok;
+}
+
+// More kinds of hours, for what a script asks about its day.
+const Row more_rows[] = {
+    {"round the clock", "UTC", "24x7", {}, midnight(2030, 1, 30), 7},
+    {"a day of 24 hours and a clock that goes back", "America/New_York", "1700-1700", {}, midnight(2030, 11, 1), 5},
+    {"a day of 24 hours and a clock that goes forward", "America/New_York", "1700-1700:23456",
+     {{20300315}}, midnight(2030, 3, 8), 8},
+    {"an evening that ends before midnight", "Asia/Hong_Kong", "1700-2330,0915-1630",
+     {}, midnight(2030, 1, 30), 7, false, false, true},
+    {"a break at noon", "Asia/Tokyo", "0900-1130,1230-1500", {{20300201}}, midnight(2030, 1, 29), 8},
+};
+
+// time() of a day, a week and a month and the trading date for which ta.vwap adds up.
+// A request of whole days asks for the opening of the day as well, and before the chart.
+struct Day {
+    Stamp opens[3] = {}, date = 0, in_days = 0;
+
+    bool operator==(const Day& other) const {
+        return std::equal(std::begin(opens), std::end(opens), other.opens) && date == other.date
+            && in_days == other.in_days;
+    }
+};
+
+std::ostream& operator<<(std::ostream& out, const Day& day) {
+    return out << "openings " << day.opens[0] << ", " << day.opens[1] << " and " << day.opens[2] << " of date " << day.date
+               << ", and " << day.in_days << " in a request of days";
+}
+
+const char* const frames[] = {"D", "W", "M"};
+
+Day day_of(Stamp ms, const SymInfo& symbol) {
+    Day day;
+    day.in_days = timeframe_time(ms, "D", "", "", "1D", symbol.timezone, symbol.session);
+    for (int i = 0; i < 3; ++i)
+        day.opens[i] = timeframe_time(ms, frames[i], "", "", "15", symbol.timezone, symbol.session);
+    day.date = Scope::date_in_force(ms, symbol.timezone, symbol.session);
+    return day;
+}
+
+// The bars of a day share these answers, and none of them begins a period.
+bool same_days(const Row& row, bool every_bar_counts, bool charted) {
+    const auto hours = native_calendar::parse_session(row.hours, row.zone, native_calendar::as_written);
+    if (!hours) {
+        std::cerr << "NOT COMPARED " << row.name << ": expected hours that can be read, got '" << row.hours << "'\n";
+        return false;
+    }
+    auto symbol = symbol_of(row.zone, row.hours, row.dates);
+    if (every_bar_counts) symbol.session_kind = "extended";
+    const auto file = days_of(row);
+    // Two days more: every bar asks on the days that follow a traded holiday.
+    const int days = row.days + 2;
+    std::vector<Bar> bars;
+    std::vector<Stamp> instants;  // around each quarter of an hour
+    for (Stamp ms = row.first; ms < row.first + days * day_ms; ms += 15 * minute) {
+        bars.push_back({100, 100, 100, 100, 1, ms});
+        for (const Stamp at : {ms - 1, ms, ms + minute}) instants.push_back(at);
+    }
+    auto openings = keeper_of(*hours);
+    Scope::find_early_openings(symbol, bars.data(), bars.size(), openings);
+    const Scope scope(nullptr, &file, &symbol, &openings);
+    NativeDayPartition own;
+    if (charted) {
+        own = charted_days(row, bars);
+        if (own.empty()) return false;
+    }
+    const NativeDayPartitionScope in_force(charted ? &own : nullptr);
+    const auto keeps_date = [&](Stamp ms) {
+        const auto* day = Scope::kept_day(ms, symbol.timezone, symbol.session, true);
+        return day && day->dated.holds(ms);
+    };
+
+    // Day by day at the same hour: no bar follows another one of its date, so each
+    // is looked up by itself.
+    std::vector<Day> fresh(instants.size());
+    {
+        const Call call;
+        const auto step = instants.size() / days;
+        for (std::size_t i = 0; i < instants.size(); ++i) {
+            const auto at = i % days * step + i / days;
+            fresh[at] = day_of(instants[at], symbol);
+            if (!Scope::kept_day(instants[at], symbol.timezone, symbol.session) && !keeps_date(instants[at])) continue;
+            std::cerr << "NOT COMPARED " << row.name << ": expected " << instants[at]
+                      << " looked up by itself, got a kept day or date\n";
+            return false;
+        }
+    }
+
+    bool ok = true;
+    for (const auto walk : {Forward, Backward, Jumps}) {
+        const Call call;
+        std::size_t kept = 0, dates = 0;
+        bool equal = true;
+        for (std::size_t i = 0; equal && i < instants.size(); ++i) {
+            // A jump, and then the two instants that follow there.
+            const auto at = walk == Forward ? i : walk == Backward ? instants.size() - 1 - i
+                                                : (i / 3 * 7919 + i % 3) % instants.size();
+            const Stamp ms = instants[at];
+            const auto got = day_of(ms, symbol);
+            equal = got == fresh[at];
+            if (!equal) std::cerr << "FAIL " << row.name << ' ' << name_of(walk) << ", the day of " << ms
+                                  << ": expected " << fresh[at] << "; got " << got << '\n';
+            dates += keeps_date(ms);
+            const auto* day = Scope::kept_day(ms, symbol.timezone, symbol.session);
+            if (!day) continue;
+            ++kept;
+            const Stamp first = day->time.from;
+            for (int unit = 0; unit < (day->longer ? 3 : 1); ++unit) {
+                if (!pineforge::tf_change(first, ms, frames[unit], symbol.timezone, symbol.session)) continue;
+                equal = false;
+                std::cerr << "FAIL " << row.name << ' ' << name_of(walk) << ", bars at " << first << " and " << ms
+                          << ": expected two periods of " << frames[unit] << ", got one\n";
+            }
+        }
+        ok &= equal;
+        // A chart's bars come forward. Several entries ask for every bar. Several windows
+        // over a night do so for the date, and for the day where bars outside them count.
+        const bool night = hours->windows().size() > 1 && native_calendar::extends_past_midnight(*hours);
+        if (!equal || hours->dated() || (night ? kept || every_bar_counts : kept && dates) || walk != Forward) continue;
+        ok = false;
+        std::cerr << "NOT COMPARED " << row.name << ": expected kept days and dates, got " << kept << " and " << dates << '\n';
+    }
+    return ok;
+}
+
+// Two symbols take turns in one place, each with a holiday of its own.
+bool symbols_in_turn() {
+    const char* const usual = "0900-1500:23456";
+    const auto hours = native_calendar::parse_session(usual, "UTC");
+    if (!hours) return false;  // changed_symbol says it
+    const internal::TradingSessions none{};
+    const auto one = symbol_of("UTC", usual, {{20300115}}), two = symbol_of("UTC", usual, {{20300116}});
+    const auto openings = keeper_of(*hours), others = keeper_of(*hours);
+    // Every quarter of an hour of the 14th, 15th and 16th.
+    const auto ask_both = [&](std::vector<Day>& days) {
+        auto here = one, there = two;
+        const auto *keeper = &openings, *next = &others;
+        for (Stamp ms = midnight(2030, 1, 14); ms < midnight(2030, 1, 17); ms += 15 * minute) {
+            for (int turn = 0; turn < 2; ++turn) {
+                const Scope scope(nullptr, &none, &here, keeper);
+                days.push_back(day_of(ms, here));
+                std::swap(here, there);
+                std::swap(keeper, next);
+            }
+        }
+    };
+    std::vector<Day> want, got;
+    ask_both(want);
+    {
+        const Call call;
+        ask_both(got);
+    }
+    bool differ = false;
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        differ |= !(want[i] == want[i ^ 1]);
+        if (want[i] == got[i]) continue;
+        std::cerr << "FAIL symbols in turn, answer " << i << ": expected " << want[i] << "; got " << got[i] << '\n';
+        return false;
+    }
+    if (!differ) std::cerr << "NOT COMPARED symbols in turn: expected days that differ, got the same\n";
+    return differ;
 }
 
 // The kept answer is that of the lists in force: `listed` says which it is.
@@ -352,39 +539,6 @@ bool changed_symbol() {
     ok &= in_force("another zone", evening, symbol, true);
     symbol.timezone = "UTC";
     return in_force("the usual hours again", evening, symbol, false) && ok;
-}
-
-// The day of these hours begins an hour before the opening, unless the host
-// says that it begins with the first trade. 17:30 lies in between.
-bool declared_day_start() {
-    const auto hours = native_calendar::parse_session("1800-1700", "America/New_York");
-    const auto symbol = symbol_of("America/New_York", "1800-1700", {});
-    const internal::TradingSessions none{};
-    const Stamp later = midnight(2025, 6, 3) + 21 * hour_ms + 30 * minute, earlier = later - hour_ms;
-    using Kept = std::pair<bool, bool>;  // one day by the kept answer, and by a fresh one
-    Kept usual, declared, again;
-    if (hours) {
-        const auto openings = keeper_of(*hours);
-        const Call call;
-        const Scope scope(nullptr, &none, &symbol, &openings);
-        const auto one_day = [&] {
-            return Kept{scope.within_one_day(earlier, later), !alone(symbol, none, [&] {
-                return pineforge::tf_change(earlier, later, "D", symbol.timezone, symbol.session);
-            })};
-        };
-        usual = one_day();
-        {
-            const internal::DayRollScope first_trade(0.0);
-            declared = one_day();
-        }
-        again = one_day();
-    }
-    if (usual == Kept{false, false} && declared == Kept{true, true} && again == usual) return true;
-    const bool compared = !usual.second && declared.second && !again.second;
-    std::cerr << (compared ? "FAIL" : "NOT COMPARED")
-              << " a declared start of the day: expected one day under it alone, got " << usual.first << declared.first
-              << again.first << " and in a fresh calendar " << usual.second << declared.second << again.second << '\n';
-    return false;
 }
 
 class Chart final : public source::PineStrategyHost {
@@ -511,8 +665,8 @@ bool another_symbol() {
     std::vector<Stamp> closes;
     for (const auto& bar : bars) closes.push_back(bar.timestamp + hour_ms);
     both.asks_other = true;
-    ready &= both.set_symbol_facts("B", "timezone", "UTC") && both.set_symbol_facts("B", "session", "regular")
-        && both.set_symbol_facts("B", "trading_hours", "0900-1500:23456")
+    ready &= both.set_symbol_facts("B", "timezone", "UTC") && both.set_symbol_facts("B", "session_kind", "regular")
+        && both.set_symbol_facts("B", "session", "0900-1500:23456")
         && both.set_symbol_facts("B", "session_corrections", "20300115=0600-1500")
         && both.set_symbol_facts("B", "session_holidays", "20300109")
         && both.set_symbol_feed("B", "60", bars.data(), closes.data(), static_cast<int>(bars.size()));
@@ -579,9 +733,20 @@ bool live_runs() {
 
 int main() {
     bool ok = true;
-    for (const auto& row : rows) ok = same_answers(row) && same_openings(row) && ok;
+    for (const auto& row : rows) {
+        ok = same_answers(row) && same_openings(row, false) && ok;
+        if (row.charted) ok = same_openings(row, true) && ok;
+    }
+    for (const bool every_bar_counts : {false, true}) {
+        const auto compare = [&](const Row& row) {
+            ok = same_days(row, every_bar_counts, false) && ok;
+            if (row.charted) ok = same_days(row, every_bar_counts, true) && ok;
+        };
+        for (const auto& row : rows) compare(row);
+        for (const auto& row : more_rows) compare(row);
+    }
+    ok &= symbols_in_turn();
     ok &= changed_symbol();
-    ok &= declared_day_start();
     ok &= next_runs();
     ok &= another_symbol();
     ok &= live_runs();

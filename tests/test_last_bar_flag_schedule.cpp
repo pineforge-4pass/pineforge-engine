@@ -1,3 +1,6 @@
+#include "../src/native_execution_consumer.hpp"
+#include "../src/source/order_link_run.hpp"
+
 #include <pineforge/checked_settings.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -10,10 +13,19 @@
 #include <utility>
 #include <vector>
 
+namespace pineforge::source {
+struct OrderLinkTest {
+    // How many days the daily limits have begun so far.
+    static std::int64_t limits_days(const OrderLink& link) { return link.run_->risk.state().day.value_or(0); }
+};
+}  // namespace pineforge::source
+
 // Which bar is the first of its session and which is the last: one row for each
 // kind of bar, with the source of its value. The chart answers, and a request of
 // another symbol over the same bars and lists. A live run answers while the bar
-// forms and at its end. The hours, dates and prices are made up.
+// forms and at its end. A day of the daily limits begins with the first bar of the
+// run and with each first bar of the chart, and with no other one. The hours, dates
+// and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -84,6 +96,7 @@ public:
     struct Look {
         Stamp open;
         std::string flags;
+        std::int64_t limits_days = 0;
     };
     // The calculations that read the chart's flags: all, none, all but the first
     // of each bar, or those of every third bar.
@@ -117,7 +130,8 @@ private:
         open_ = bar.timestamp;
         const bool read = reads == Every || (reads == Later && calculation_ > 1)
             || (reads == Third && pine_bar_index() % 3 == 0);
-        if (read && open_ >= reads_from) chart.push_back({open_, flags()});
+        if (read && open_ >= reads_from)
+            chart.push_back({open_, flags(), source::OrderLinkTest::limits_days(link_)});
         worked_out += !chart_flags_.unread;
         if (live_position_size() > 0) strategy_close("A");
         else if (std::find(buys.begin(), buys.end(), open_) != buys.end()) strategy_entry("A", true);
@@ -228,8 +242,8 @@ bool play(const Row& row, const char* hours, const Lists& lists, const char* kin
     if (ok && asks) {
         host.asks = tf;
         ok = host.set_symbol_facts("B", "timezone", "UTC")
-            && host.set_symbol_facts("B", "session", row.requested_kind ? row.requested_kind : kind)
-            && host.set_symbol_facts("B", "trading_hours", hours)
+            && host.set_symbol_facts("B", "session", hours)
+            && host.set_symbol_facts("B", "session_kind", row.requested_kind ? row.requested_kind : kind)
             && give(host, true, row.requested_lists ? *row.requested_lists : lists)
             && host.set_symbol_feed("B", tf, bars.data(), ends.data(), count);
     }
@@ -269,6 +283,19 @@ bool play(const Row& row, const char* hours, const Lists& lists, const char* kin
     };
     compare("chart", Chart, host.chart);
     if (asks) compare("request", Request, host.request);
+    // The first bar of the run begins a day of the limits in any case.
+    Reader::Look before{};
+    for (const auto& look : host.chart) {
+        const auto begun = look.limits_days - before.limits_days;
+        const int first = look.open != before.open && (!before.open || look.flags.front() == '1');
+        before = look;
+        if (begun == first) continue;
+        const auto minutes = (look.open - at(1, 0)) / minute;
+        say("FAIL") << "the daily limits at " << minutes / 1440 + 1 << " January, "
+                    << minutes / 60 % 24 * 100 + minutes % 60 << ": expected " << first
+                    << " new day as session.isfirstbar says, got " << begun << '\n';
+        ok = false;
+    }
     if (!compared) {
         say("NOT COMPARED") << "expected a bar to compare, got none\n";
         return false;
@@ -454,6 +481,9 @@ bool print_at_the_close() {
          {{1, 800, 1200}, {2, 1200, 1200}, {3, 800, 1200}}, {{2, 1200, "1111"}}},
         {"the same bar on a chart with early and late bars", Rule, one, {},
          {{1, 800, 1200}, {2, 1200, 1200}, {3, 800, 1200}}, {{2, 1200, "1000"}}, {Batch}, named},
+        // A bar before the early trading belongs to no session. So the print is still the first bar.
+        {"the print behind a bar before the early trading", Rule, one, {},
+         {{1, 800, 1145}, {2, 345, 345}, {2, 1200, 1200}, {3, 800, 1145}}, {{2, 345, "0000"}, {2, 1200, "1111"}}},
         // Hours that name no days hold for a Saturday as well, up to its print.
         {"a Saturday with a print", Rule, one, none_or_another,
          {{4, 800, 1200}, {5, 800, 1200}, {7, 800, 1200}}, {{5, 1145, "0000"}, {5, 1200, "0101"}}},
@@ -568,6 +598,10 @@ bool traded_holidays() {
     // The holiday and Friday in one row, from Wednesday 17:00 to Friday 16:00.
     const Lists with_calendar{"a holiday and a calendar", {}, {3}, {{1, 1700, 4000}, {2, 1700, 6400}}, {}};
     const Lists with_daily{"a holiday and a daily feed", {}, {3}, {}, {{1, 1700, 4000}, {2, 1700, 6400}}};
+    // The same rows, and nobody says that the 3rd is a holiday.
+    const Lists only_calendar{"a calendar alone", {}, {}, {{1, 1700, 4000}, {2, 1700, 6400}}, {}};
+    // A bar of the chart's daily feed reaches up to the next one, so one more stands behind them.
+    const Lists only_daily{"a daily feed alone", {}, {}, {}, {{1, 1700, 4000}, {2, 1700, 6400}, {4, 1700, 4000}}};
     const std::vector<const char*> night{"1700-1600"};
     const std::vector<Piece> nights{{1, 1700, 3945}, {2, 1700, 3945}, {3, 1700, 3945}};
     // A night from 18:00 to 02:00 and a day from 09:00 to 11:00.
@@ -581,8 +615,8 @@ bool traded_holidays() {
         {"a holiday that ends early", Rule, night, {holiday},
          {{1, 1700, 3945}, {2, 1700, 3045}, {3, 1700, 3945}}, {{2, 3045, "0101"}}},
         {"the first bar after the holiday", Recorded, night, {holiday}, nights, {{3, 1700, "1010"}}},
-        {"the first bar after the holiday, both in one day", Recorded, night, {with_calendar, with_daily},
-         nights, {{3, 1700, "1010"}}},
+        {"the first bar after the holiday, both in one day", Recorded, night,
+         {with_calendar, with_daily, only_calendar, only_daily}, nights, {{3, 1700, "1010"}}},
         // Joined by U, the evening after the holiday goes on with its session.
         {"joined by U, the evening after the holiday", Recorded, joined_night, {holiday}, parts,
          {{3, 1800, "0000"}}},
@@ -703,8 +737,8 @@ bool worked_out_when_read() {
 
 // A flag does not depend on when the script reads it. Each case reads at some of
 // its calculations only, and gets there what a script gets that reads at all of
-// them. A request of the chart's own symbol runs before the chart's new bar, so it
-// reads the bar before.
+// them. A request of the chart's own symbol runs before the chart's new bar and
+// still reads the flags of the bar that it stands on.
 bool read_late() {
     struct Case {
         const char* name;
@@ -730,9 +764,11 @@ bool read_late() {
     const std::vector<Want> live_thirds{{2, 1145, "0101"}, {3, 830, "0000"}, {4, 815, "0000"}};
     bool ok = true;
     for (const auto& row : {
-             // On the 4th at 08:00 the request reads the last bar of the 3rd.
-             Case{"in a request alone", Reader::None, Batch, 1, {{4, 800, "0101"}}},
-             Case{"in a request alone", Reader::None, Live, 1, {{4, 800, "0101"}}},
+             // Expectation corrected for the 4th at 08:00: 0101 -> 1010. A request reads the
+             // flags of its own bar (docs/pages/mtf.md), and this one opens its day. The flags
+             // of the 3rd's last bar, 0101, belong to that bar alone.
+             Case{"in a request alone", Reader::None, Batch, 1, {{3, 945, "0101"}, {4, 800, "1010"}}},
+             Case{"in a request alone", Reader::None, Live, 1, {{3, 1145, "0101"}, {4, 800, "1010"}}},
              // The script buys at the open and sells at once. The bar has a calculation
              // after each of the two fills and one at its close.
              Case{"after a bar's second fill", Reader::Later, Batch, 2, {{3, 800, "1010"}, {3, 945, "0101"}}},

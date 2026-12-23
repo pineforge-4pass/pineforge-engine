@@ -95,13 +95,7 @@ ENUM_TWINS: dict[str, tuple[str, str, dict[str, str]]] = {
     "pf_native_fee_kind_e": ("native_run_spec.hpp", "NativeFeeKind", {}),
     "pf_native_close_execution_e": ("native_run_spec.hpp", "NativeCloseExecution", {}),
     "pf_native_open_directions_e": ("native_run_spec.hpp", "NativeOpenDirections", {}),
-    "pf_native_report_policy_e": ("native_run_spec.hpp", "NativeReportPolicy", {
-        "KernelRecordedAtHostMarks":
-            "under it the host marks each report point, and the kernel's mark is "
-            "reached only by the Pine source host (not installed API); a C host has "
-            "no call that marks one and could only declare a series nobody records "
-            "(lane E22; the 1.0 C boundary table)",
-    }),
+    "pf_native_report_policy_e": ("native_run_spec.hpp", "NativeReportPolicy", {}),
     "pf_native_price_grid_e": ("native_run_spec.hpp", "NativePriceGrid", {}),
     "pf_native_grid_rounding_e": ("native_run_spec.hpp", "NativeGridRounding", {}),
     "pf_native_calc_trigger_e": ("native_run_spec.hpp", "NativeCalculationTrigger", {}),
@@ -144,7 +138,6 @@ ENUM_TWINS: dict[str, tuple[str, str, dict[str, str]]] = {
     "pf_native_opening_shape_e": ("native_order.hpp", "OpeningShape", {}),
     "pf_native_candidate_price_e": ("native_order.hpp", "NativeCandidatePriceKind", {}),
     "pf_native_driver_class_e": ("native_order.hpp", "DriverEligibilityClass", {}),
-    "pf_native_precommit_phase_e": ("native_host.hpp", "NativePrecommitPhase", {}),
     "pf_native_precommit_verdict_e": ("native_host.hpp", "NativePrecommitVerdict", {}),
     "pf_native_anchored_trigger_e": ("native_host.hpp", "NativeAnchoredTrigger", {}),
     "pf_native_fx_curve_error_e": ("native_fx_curve.hpp", "NativeFxCurveError", {}),
@@ -161,7 +154,10 @@ C_ONLY: dict[str, str] = {
     "pf_scratch_table_backend_e": "the compiled-strategy scratch-table setup C protocol; "
                                   "not a native run-spec enumeration",
     "pf_native_spec_optional_e": "bit mask of optional_mask; each bit gates one std::optional "
-                                 "field of NativeRunSpec",
+                                 "field of NativeRunSpec, the last seven are its allow_zero_capital, "
+                                 "its walk_still_sub_bars, its series_on_chart_grid, its "
+                                 "calculate_unfinished_period, its exact_waypoint_execution, its "
+                                 "series_wait_for_close and its closing_prints",
     "pf_fill_qty_partition_e": "the Pine source host's pending-order probe writes an int; "
                                "no kernel enumeration exists",
     "pf_native_intent_e": "alternative index of the std::variant native_order::OrderIntent",
@@ -180,6 +176,9 @@ C_ONLY: dict[str, str] = {
                              "native_order::RemainingProjection",
     "pf_native_trigger_state_e": "alternative index of the std::variant native_order::TriggerState",
     "pf_native_spec_ext_mask_e": "bit mask of the present blocks of pf_native_run_spec_ext_v1",
+    "pf_native_report_option_e": "bit mask of report_options; each bit is one bool of "
+                                 "NativeRunSpec",
+    "pf_native_order_rule_e": "bit mask of order_rules; each bit is one bool of NativeOrderRules",
     "pf_native_lookahead_e": "NativeTimeframeSubscription::lookahead is a bool",
     "pf_native_gaps_e": "NativeTimeframeSubscription::gaps is a bool",
     "pf_native_intrabar_kind_e": "alternative index of the std::variant IntrabarPath::value",
@@ -206,7 +205,7 @@ C_V1_EXCLUSIONS: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
     "working_definition": ("native_order.hpp", "std::optional<double> best_seed", (
         ("pf_native_working_v1", r"\b(?:reduce_\w+|size_\w+|side|grid_policy|reserve_percent_fee"
                                  r"|fill_through|\w*best_seed\w*|predecessor\w*|root\w*|priority\w*"
-                                 r"|kept_binding\w*|host_sized\w*)\b"),)),
+                                 r"|batch\w*|kept_binding\w*|host_sized\w*)\b"),)),
     "open_ended_session_day": ("market_driver.hpp", "bool closes_session_day_open_ended", (
         ("pf_native_decision_v1", r"\b\w*open_ended\w*"),)),
     "callback_contexts": ("market_driver.hpp", "native_calendar::NativeInterval input_interval", (
@@ -214,6 +213,10 @@ C_V1_EXCLUSIONS: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
                                   r"|sub_bars_processed|quote_origin)\w*"),)),
     "host_sized_opening": ("native_order.hpp", "enum class HostSizedKind", (
         ("pf_native_request_v1", r"\b\w*(?:host_sized|sized_kind)\w*"),)),
+    "limit_penetration": ("native_order.hpp", "bool ignore_penetration = false;", (
+        ("pf_native_request_v1", r"\b\w*penetration\w*"),)),
+    "fill_priority": ("native_order.hpp", "struct FillPointPriority", (
+        ("pf_native_request_v1", r"\b\w*priority\w*"),)),
     "terms_units": ("native_order.hpp", "struct ExecutionTerms", (
         ("pf_native_terms_v1", r"\b\w*units\w*"),)),
     "excursion_fx": ("engine.hpp", "double account_fx = 1.0;", (

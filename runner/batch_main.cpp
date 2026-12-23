@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch_memory.hpp"
+#include <pineforge/detail/work_files.hpp>
 #include <pineforge/timeframe.hpp>
 #include <cerrno>
 #include <chrono>
@@ -23,6 +24,7 @@ void write_all(int fd, string_view bytes) {
         bytes.remove_prefix(static_cast<std::size_t>(written));
     }
 }
+#ifdef PINEFORGE_TEST_PROGRAM
 void diagnostic(const string& message) {
     if (const auto fd = std::getenv("PF_BATCH_DIAGNOSTIC_FD"))
         write_all(std::stoi(fd), message + "\n");
@@ -46,16 +48,23 @@ string Clock::next(const char* tag) {
     return reading.second;
 }
 void Clock::finish() const { check(cursor_ == readings_.size(), "unused clock readings"); }
+#endif
 double Clock::wall() {
+#ifdef PINEFORGE_TEST_PROGRAM
     if (!readings_.empty()) return std::stod(next("wall"));
+#endif
     return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 double Clock::monotonic() {
+#ifdef PINEFORGE_TEST_PROGRAM
     if (!readings_.empty()) return std::stod(next("phase"));
+#endif
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 int64_t Clock::counter() {
+#ifdef PINEFORGE_TEST_PROGRAM
     if (!readings_.empty()) return std::stoll(next("counter"));
+#endif
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -102,6 +111,11 @@ string scratch() {
 [[noreturn]] void invalid_request(const string& message, int status = 1) {
     throw Failure(message,"run_request_invalid",object({{"option","arguments"}}),status);
 }
+// It stood for three limits at once, which have options of their own.
+[[noreturn]] void tv_compat_gone(const string& name) {
+    invalid_request("error: " + name + " is gone; give --max-symbol-feeds 256, --max-inventory-bytes 8388608 "
+                    "and --limit-ta-lookback 15000 in its place", 2);
+}
 int64_t integer(const string& option, string_view s, bool nonnegative = true) {
     // from_chars accepts a minus sign but needs us to handle a single leading plus.
     if (s.size() > 1 && s.front() == '+' && s[1] >= '0' && s[1] <= '9') s.remove_prefix(1);
@@ -129,6 +143,9 @@ std::uint64_t whole(const string& option, string_view s, const string& unit, std
 std::uint64_t memory_bytes(const string& option, string_view s) {
     return whole(option, s, "a whole number of bytes", UINT64_MAX);
 }
+std::uint64_t trade_count(const string& option, string_view s) {
+    return whole(option, s, "a whole number of closed trades", INT32_MAX);
+}
 // A limit in bytes, or the word for the number that the program works out itself.
 void set_limit(const string& option, string_view s, std::optional<std::uint64_t>& bytes, bool& automatic) {
     bytes.reset();
@@ -155,20 +172,46 @@ bool aliases(int left, int right) {
 }
 constexpr auto container_option = "--container-memory-limit";
 constexpr auto container_name = "PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES";
+constexpr auto trades_option = "--closed-trades";
 constexpr auto memory_record_option = "--memory-record";
 constexpr auto memory_record_variable = "PINEFORGE_MEMORY_RECORD";
-// Looked for before the options are read, so that the record also tells of an
-// option that is refused. The flag wins, the last one if there are several.
-void start_memory_record(int argc, char** argv) {
-    std::optional<string> path;
-    if (const auto value = std::getenv(memory_record_variable)) path = value;
-    const string assigned = string(memory_record_option) + "=";
+constexpr auto files_option = "--work-files";
+constexpr auto files_variable = "PINEFORGE_WORK_FILES";
+// For an option that counts before the others are read. The flag wins, the last one if there
+// are several.
+std::optional<string> early_option(int argc, char** argv, const char* option, const char* variable) {
+    std::optional<string> given;
+    if (const auto value = std::getenv(variable)) given = value;
+    const string assigned = string(option) + "=";
     for (int i = 1; i < argc; ++i) {
         const string token = argv[i];
-        if (token == memory_record_option && i+1 < argc) path = argv[++i];
-        else if (token.compare(0, assigned.size(), assigned) == 0) path = token.substr(assigned.size());
+        if (token == option && i+1 < argc) given = argv[++i];
+        else if (token.compare(0, assigned.size(), assigned) == 0) given = token.substr(assigned.size());
     }
-    if (path) open_memory_record(*path);
+    return given;
+}
+// The record also tells of an option that is refused.
+void start_memory_record(int argc, char** argv) {
+    if (const auto path = early_option(argc, argv, memory_record_option, memory_record_variable))
+        open_memory_record(*path);
+}
+// The strategy library, and the program that watches a report channel, read the variable.
+bool place_work_files(int argc, char** argv) {
+    const auto place = early_option(argc, argv, files_option, files_variable);
+    return !place || !::setenv(files_variable, place->c_str(), 1);
+}
+bool says_memory(string_view place) {
+    if (place != "disk" && place != "memory")
+        invalid_request(string("error: ") + files_option + " or " + files_variable + " requires disk or memory", 2);
+    return place == "memory";
+}
+string memory_folder() {
+    const int probe = pineforge::detail::open_memory_file();
+    if (probe < 0)
+        invalid_request(string("error: ") + files_option + " memory is refused by the system: " +
+                        std::strerror(errno), 2);
+    ::close(probe);
+    return open_files;
 }
 int private_fd(const char* name) {
     auto s = env(name);
@@ -182,7 +225,7 @@ int private_fd(const char* name) {
 const std::set<string_view> controls = {
     "--report-channel","--terminal-status-fd","--report-max-bytes","--diagnostic-max-bytes",
     "--channel-wall-ms","--channel-stall-ms","--post-exit-drain-ms","--stop-grace-ms",
-    "--planned-sink-bytes","--attempt-id","--host-attestation-fd","--test-only-host-attestation-fd"};
+    "--planned-sink-bytes","--attempt-id","--host-attestation-fd"};
 // Whether one of these options is on the command line.
 bool has_option(int argc, char** argv, const std::set<string_view>& options) {
     for (int i = 1; i < argc; ++i) {
@@ -210,6 +253,10 @@ int dispatch_channel(int argc, char** argv) {
     auto self = fs::read_symlink("/proc/self/exe",ec);
     if (ec) self = fs::absolute(argv[0]);
     vector<string> command{"python3","-B",(self.parent_path()/"pineforge_report_supervise.py").string()};
+#ifdef PINEFORGE_TEST_PROGRAM
+    // A test starts the supervisor through a script of its own.
+    if (const auto start = std::getenv("PF_BATCH_TEST_SUPERVISOR")) command.insert(command.begin()+2,start);
+#endif
     vector<string> producer{"--",self.string()};
     for (int i = 1; i < argc; ++i) {
         const string_view arg(argv[i]);
@@ -232,49 +279,74 @@ int dispatch_channel(int argc, char** argv) {
     std::perror("pineforge-run: cannot start report supervisor");
     return 1;
 }
-// The memory that the system gives this container. A test brings a file of its own.
+// The memory that the system gives this container.
 std::optional<std::uint64_t> system_limit() {
-    const bool test = std::getenv("PF_BATCH_DIAGNOSTIC_FD");
-    return container_limit(test ? env("PF_BATCH_TEST_GROUP", "/sys/fs/cgroup") : "/sys/fs/cgroup");
+#ifdef PINEFORGE_TEST_PROGRAM
+    // A test brings a file of its own.
+    return container_limit(env("PF_BATCH_TEST_GROUP", "/sys/fs/cgroup"));
+#else
+    return container_limit("/sys/fs/cgroup");
+#endif
 }
 // Where the files of a run are memory, a limit for the program alone can't keep the whole inside,
 // so it is refused. A run without a limit gets one line there when the system has set one for its
 // container. Only a run that could take the limit of a container is looked at.
 void look_at_files(const Options& o) {
     if (o.contained() || o.work_limited() || o.memory_plan || o.jailed || o.capabilities || o.validate_only ||
-        o.bench || o.replay || !o.metrics.empty() || o.supervised || std::getenv("PF_SCRATCH_ARENA_FD") ||
-        env("PF_RUN_QUOTA_MODE") == "managed") return;
+        o.bench || o.replay || !o.metrics.empty() || !o.trade_text.empty() ||
+        std::getenv("PF_SCRATCH_ARENA_FD") || env("PF_RUN_QUOTA_MODE") == "managed") return;
     const auto size = o.process_limited() ? std::nullopt : system_limit();
     if (!o.process_limited() && !size) return;
-    string folder = o.directory;
-    if (folder.empty()) {
-        // The engine takes the same one by itself, and says so when there is none.
-        try { folder = scratch(); } catch (const Failure&) { return; }
+    auto place = string("with ") + files_option + " memory";
+    if (!o.in_memory) {
+        string folder = o.directory;
+        if (folder.empty()) {
+            // The engine takes the same one by itself, and says so when there is none.
+            try { folder = scratch(); } catch (const Failure&) { return; }
+        }
+        if (!files_in_memory(folder)) return;
+        place = "in " + folder;
     }
-    if (!files_in_memory(folder)) return;
     if (o.process_limited())
-        invalid_request("error: --process-memory-limit holds the program alone, and in " + folder +
+        invalid_request("error: --process-memory-limit holds the program alone, and " + place +
                         " the files of this run are memory too; set " + container_option + " in its place", 2);
     std::fprintf(stderr, "pineforge-run: the container has %s, and the files of this run count in it, because "
                  "they are memory too; %s auto, or %s=auto, keeps the run and its files inside\n",
                  in_mib(*size).c_str(), container_option, container_name);
+}
+// The file is written when the run is over, so all that can stand in its way is looked at first.
+void check_trade_text(const Options& o) {
+    if (o.jailed) invalid_request("error: --profile jailed refuses --trade-text: a jailed run writes no file");
+    if (!o.sink.empty() || o.sink_fd >= 0 || o.supervised)
+        invalid_request("error: --trade-text cannot be combined with --report-sink, --report-sink-fd or a report "
+                        "channel: the engine can drop the trades that it has sent there; write the texts in a run "
+                        "of its own, without them", 2);
+    namespace fs = std::filesystem;
+    std::error_code error;
+    const auto file = fs::absolute(o.trade_text), folder = file.parent_path();
+    if (fs::exists(fs::symlink_status(file, error)) || (!o.replay_path.empty() &&
+        fs::weakly_canonical(file) == fs::weakly_canonical(fs::absolute(o.replay_path))))
+        invalid_request("error: --trade-text requires a new output path", 2);
+    if (!fs::is_directory(folder, error) || ::access(folder.c_str(), W_OK | X_OK))
+        invalid_request("error: --trade-text parent directory must exist and be writable", 2);
 }
 Options options(int argc, char** argv, int output, bool supervised,
                 const std::shared_ptr<SinkWriter>& sink) {
     Options o;
     string profile = env("PINEFORGE_RUN_JSON_PROFILE", "unjailed");
     o.supervised = supervised;
+    if (supervised) {
+        constexpr auto share = "PINEFORGE_REPORT_SHARE_FD";
+        o.share_fd = private_fd(share);
+        ::unsetenv(share);
+    }
     o.output = output;
     if (sink) {
         o.private_writer = sink;
         o.sink_fd = sink->fd;
     }
-    bool format_two = false;
     string chart, binary, inputs, overrides;
-    std::optional<int64_t> feed_limit;
     constexpr auto aux_pair = "error: --aux-security-feed and --aux-security-input-tf must be set together";
-    const string compat = env("PINEFORGE_TV_COMPAT");
-    o.compat = compat == "1" || compat == "true" || compat == "yes" || compat == "on";
     for (int i = 1; i < argc; ++i) {
         string token = argv[i];
         const auto equals = token.find('=');
@@ -327,8 +399,8 @@ Options options(int argc, char** argv, int output, bool supervised,
             o.dist = static_cast<int>(dist);
         }
         else if (key == "--magnifier-volume-weighted") o.weighted = true;
-        else if (key == "--tv-compat") o.compat = true;
-        else if (key == "--max-symbol-feeds") feed_limit = integer(key, arg());
+        else if (key == "--tv-compat") tv_compat_gone(key);
+        else if (key == "--max-symbol-feeds") o.feed_limit = integer(key, arg());
         else if (key == "--max-inventory-bytes") o.inventory_limit = integer(key, arg());
         else if (key == "--request-feed-inventory") o.inventory = arg();
         else if (key == "--run-phase-fd") {
@@ -351,20 +423,22 @@ Options options(int argc, char** argv, int output, bool supervised,
         else if (key == "--limit-map-pairs") o.map_limit = integer(key, arg());
         else if (key == "--limit-ta-lookback") o.lookback = integer(key, arg());
         else if (key == "--memory-limit" || key == "--process-memory-limit" || key == "--work-file-limit" ||
-                 key == container_option || key == "--chart-bars" || key == "--aux-bars") {
+                 key == container_option || key == trades_option || key == "--chart-bars" || key == "--aux-bars") {
             if (equals == token.npos && i+1 == argc) invalid_request("error: " + key + " requires a value", 2);
             if (key == "--memory-limit") o.memory_limit = memory_bytes(key, arg());
             else if (key == "--process-memory-limit") set_limit(key, arg(), o.process_limit, o.process_limit_auto);
             else if (key == "--work-file-limit") set_limit(key, arg(), o.work_limit, o.work_limit_auto);
             else if (key == container_option) set_limit(key, arg(), o.container_limit, o.container_auto);
+            else if (key == trades_option) o.closed_trades = trade_count(key, arg());
             else (key == "--chart-bars" ? o.chart_bars : o.aux_bars) =
                 whole(key, arg(), "a whole number of bars", INT32_MAX);
         }
-        else if (key == memory_record_option) {
-            // The file is open since the start.
+        else if (key == memory_record_option || key == files_option) {
+            // Both count since the start.
             if (equals == token.npos && i+1 == argc) invalid_request("error: " + key + " requires a value", 2);
-            arg();
-            o.memory_record = true;
+            const auto value = arg();
+            if (key == memory_record_option) o.memory_record = true;
+            else o.in_memory = says_memory(value);
         }
         else if (key == "--memory-plan") o.memory_plan = true;
         else if (key == "--profile") profile = arg();
@@ -387,23 +461,23 @@ Options options(int argc, char** argv, int output, bool supervised,
         else if (key == "--capabilities-json") o.capabilities = true;
         else if (key == "--metrics-only") {
             o.metrics = equals != token.npos || (i+1 < argc && argv[i+1][0] != '-') ? arg() : "auto";
-            if (o.metrics != "auto" && o.metrics != "legacy") throw Unsupported(key);
+            if (o.metrics != "auto") throw Unsupported(key + " " + o.metrics);
         }
         else if (key == "--warmup") o.warmup = count(0);
         else if (key == "--repeats") o.repeats = count(1);
         else if (key == "--report-sink") o.sink = arg();
         else if (key == "--report-replay") o.replay = true;
         else if (key == "--report-replay-sink") { o.replay = true; o.replay_path = arg(); }
+        else if (key == "--trade-text") {
+            o.trade_text = equals == token.npos && i+1 == argc ? string() : arg();
+            if (o.trade_text.empty()) invalid_request("error: --trade-text path must not be empty", 2);
+        }
         else if (key == "--spill-dir") o.directory = std::filesystem::absolute(arg()).string();
         else if (key == "--run-id") o.identity = arg();
-        else if (key == "--report-mode") {
-            auto mode = arg();
-            if (mode != "FULL") throw Unsupported(mode);
-        }
         else if (key == "--report-sink-format") {
             auto format = arg();
             if (format != "1" && format != "2") throw Unsupported(key);
-            format_two = format == "2";
+            o.blocks = format == "2";
         }
         else if (!supervised && controls.count(key)) arg();
         else throw Unsupported(key);
@@ -447,6 +521,15 @@ Options options(int argc, char** argv, int output, bool supervised,
         invalid_request("error: --profile jailed refuses --report-sink paths; use --report-sink-fd");
     if (o.jailed && !o.directory.empty())
         invalid_request("error: --profile jailed refuses --spill-dir; supply the inherited scratch arena");
+    if (const auto place = env(files_variable); !place.empty()) o.in_memory = says_memory(place);
+    // A closed run has its files in its area, wherever that lies.
+    if (o.jailed) o.in_memory = false;
+    if (o.in_memory && !o.directory.empty())
+        invalid_request(string("error: ") + files_option + " memory cannot be combined with --spill-dir: "
+                        "files in memory are in no folder", 2);
+    if (o.in_memory && env("PF_RUN_QUOTA_MODE") == "managed")
+        invalid_request(string("error: ") + files_option + " memory cannot be combined with a quota of the host: "
+                        "it counts the files on its disk", 2);
     if (o.sink_fd >= 0) {
         if (o.capabilities) invalid_request("error: --report-sink-fd requires execution, not --capabilities-json",2);
         if (o.sink_fd == 5) invalid_request("error: --report-sink-fd 5 collides with PF_SCRATCH_ARENA_FD",2);
@@ -458,11 +541,11 @@ Options options(int argc, char** argv, int output, bool supervised,
         if (o.phase_fd == o.sink_fd)
             invalid_request("error: --report-sink-fd and --run-phase-fd require different descriptors",2);
     }
-    if (format_two)
-        invalid_request("error: --report-sink-format 2 uses the external transcoder; "
-                        "the jailed --report-sink-fd route writes format 1",2);
+    if (o.blocks && o.sink.empty() && !o.rows_out && !o.capabilities)
+        invalid_request("error: --report-sink-format 2 requires --report-sink PATH or --report-sink-fd N",2);
+    if (!o.trade_text.empty()) check_trade_text(o);
     if (!o.metrics.empty() && (o.selected || o.bench || o.outputs || o.capabilities || o.sink_fd >= 0 ||
-        !o.index.empty() || !o.sink.empty() ||
+        !o.index.empty() || !o.sink.empty() || !o.trade_text.empty() ||
         !o.inventory.empty() || o.phase_fd >= 0 || !o.window.keys.empty()))
         throw Unsupported("--metrics-only combination");
     constexpr auto process_name = "PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES";
@@ -472,6 +555,9 @@ Options options(int argc, char** argv, int output, bool supervised,
         set_limit(work_limit_variable, value, o.work_limit, o.work_limit_auto);
     if (const auto value = std::getenv(container_name); value && !o.contained())
         set_limit(container_name, value, o.container_limit, o.container_auto);
+    constexpr auto trades_name = "PINEFORGE_CLOSED_TRADES";
+    if (const auto value = std::getenv(trades_name); value && !o.closed_trades)
+        o.closed_trades = trade_count(trades_name, value);
     if (std::getenv(memory_record_variable)) o.memory_record = true;
     // These two start no run, so there is nothing to limit.
     if (o.capabilities || o.validate_only) {
@@ -496,9 +582,9 @@ Options options(int argc, char** argv, int output, bool supervised,
             {o.bench, "--bench: it repeats the run"},
             {o.replay, "--report-replay: the engine keeps rows for it that have no number"},
             {!o.metrics.empty(), "--metrics-only: the engine keeps the report rows, which have no number"},
+            {!o.trade_text.empty(), "--trade-text: the engine keeps the report rows, which have no number"},
             {o.capabilities, "--capabilities-json"}, {o.validate_only, "--validate-window-only"},
             {o.memory_plan && o.sink_fd >= 0, "--report-sink-fd: a plan writes no rows"},
-            {shared && supervised, "a report channel: it keeps files of its own"},
             {shared && !o.jailed && std::getenv("PF_SCRATCH_ARENA_FD"),
              "a scratch area without --profile jailed: the engine does not count its files beside it"},
             {shared && env("PF_RUN_QUOTA_MODE") == "managed",
@@ -508,7 +594,9 @@ Options options(int argc, char** argv, int output, bool supervised,
                                      o.contained() ? container_option :
                                      o.limited() ? "the process memory limit" :
                                      o.memory_record ? "the memory record" : "--work-file-limit auto")
-                                     + " cannot be combined with " + reason, 2);
+                                     + " cannot be combined with " + reason
+                                     + (string(reason).rfind("--trade-text", 0) == 0
+                                            ? "; run without the limit when you need the texts" : ""), 2);
     }
     if (o.container_auto) {
         o.container_limit = system_limit();
@@ -516,13 +604,12 @@ Options options(int argc, char** argv, int output, bool supervised,
             invalid_request(string("error: ") + container_option + " auto: the system has set no memory limit "
                             "for this container; write its memory in bytes in place of auto", 2);
     }
-    o.feed_limit = feed_limit.value_or(o.compat ? 256 : 0);
+    if (!env("PINEFORGE_TV_COMPAT").empty()) tv_compat_gone("PINEFORGE_TV_COMPAT");
     if (!o.lookback) o.lookback = env_limit("PINEFORGE_LIMIT_TA_LOOKBACK");
     if (!o.array_limit) o.array_limit = env_limit("PINEFORGE_LIMIT_ARRAY_ELEMENTS");
     if (!o.matrix_limit) o.matrix_limit = env_limit("PINEFORGE_LIMIT_MATRIX_ELEMENTS");
     if (!o.map_limit) o.map_limit = env_limit("PINEFORGE_LIMIT_MAP_PAIRS");
     if (!o.inventory_limit) o.inventory_limit = env_limit("PINEFORGE_MAX_INVENTORY_BYTES");
-    if (!o.inventory_limit && o.compat) o.inventory_limit = 8 * 1024 * 1024;
     constexpr auto memory_name = "PINEFORGE_MEMORY_LIMIT_BYTES";
     // The flag wins: beside it the variable is not even checked.
     if (const auto value = std::getenv(memory_name); value && !o.memory_limit)
@@ -540,7 +627,7 @@ Options options(int argc, char** argv, int output, bool supervised,
     o.inputs = pairs(inputs, "inputs");
     o.overrides = pairs(overrides, "overrides");
     if (o.directory.empty() && !o.jailed && !o.capabilities && !o.memory_plan && o.sink_fd < 0)
-        o.directory = scratch();
+        o.directory = o.in_memory ? memory_folder() : scratch();
     look_at_files(o);
     return o;
 }
@@ -549,6 +636,10 @@ Options options(int argc, char** argv, int output, bool supervised,
 
 int main(int argc, char** argv) {
     using namespace pineforge::batch;
+    if (!place_work_files(argc,argv)) {
+        std::perror("pineforge-run: --work-files");
+        return 1;
+    }
     const bool supervised = env("PINEFORGE_REPORT_PRODUCER") == "supervised/v1";
     if (!supervised) {
         int rc = dispatch_channel(argc,argv);
@@ -614,7 +705,7 @@ int main(int argc, char** argv) {
         if (private_writer) private_writer->finish();
         if (!phases.enabled) clock.finish();
         publishing = true;
-        result.publish(output);
+        result.publish([&](string_view bytes) { write_all(output,bytes); });
         phases.advance(4);
         if (phases.enabled) clock.finish();
         closed = result.closed;

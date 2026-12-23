@@ -113,8 +113,7 @@ public:
         if (pine_bar_index() != 1) return;
         // Two different pairs:
         //   ("a<sep>b", "c") and ("a", "b<sep>c").
-        // For US the adapter's exit/replacement strings are identical.
-        // For NUL source_key hashes identical left + NUL + right bytes.
+        // Joined by the separator, both read a<sep>b<sep>c.
         const std::string left = std::string("a") + separator_ + "b";
         const std::string right = std::string("b") + separator_ + "c";
         strategy_order("c", true, 1, 80);
