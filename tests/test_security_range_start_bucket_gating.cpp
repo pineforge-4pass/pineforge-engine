@@ -500,6 +500,13 @@ static void test_default_cut_reads_the_aggregator_clock_on_a_clock_change_date()
                 (failures > before) ? "FAIL" : "ok");
 }
 
+static bool list_monday_off(SplitGateHarness& h, const char* chart) {
+    if (h.add_session_holiday(20250331)) return true;
+    std::fprintf(stderr, "NOT COMPARED %s: expected Monday's holiday to be accepted, got a refusal\n", chart);
+    ++failures;
+    return false;
+}
+
 // NSE:NIFTY 15m from Tue 2025-04-01 09:15 IST: Monday 03-31 was a holiday,
 // so the week's first traded bar IS the range start and TradingView keeps it
 // (famp-sense-nifty15full: "W" first non-na 08-22 09:45Z, the same bar as the
@@ -510,10 +517,11 @@ static void test_default_cut_nse_holiday_monday_keeps_the_week() {
     const auto chart = session_bars(utc_ms(2025, 4, 1, 3, 45), utc_ms(2025, 4, 25, 10, 0),
                                     900'000, 5, nse_open, 330);
     {
-        // The 1m feed also begins on Tuesday: nothing traded on the holiday.
+        // Both feeds start on Tuesday, so the calendar tells us Monday was off.
         const auto aux = session_bars(utc_ms(2025, 4, 1, 3, 45), utc_ms(2025, 4, 25, 10, 0),
                                       60'000, 5, nse_open, 330);
         SplitGateHarness h("W", "D", "60");
+        if (!list_monday_off(h, "15 minutes")) return;
         run_split(h, chart, aux, "15", "Asia/Kolkata", "0915-1530", "index");
         CHECK(!h.completed[0].empty(), "W completed (holiday Monday)");
         if (!h.completed[0].empty())
@@ -620,6 +628,7 @@ static void test_flag_epoch_1d_chart_weekly_from_chart_dailies() {
         }
         const auto aux = session_bars(utc_ms(2025, 4, 1, 3, 45), utc_ms(2025, 5, 10), 60'000, 5, nse_open);
         SplitGateHarness h("W", "D", "M");
+        if (!list_monday_off(h, "daily")) return;
         h.set_syminfo_metadata("security_range_start_ms",
                                static_cast<double>(utc_ms(2025, 4, 1)));
         run_split(h, chart, aux, "1D", "Asia/Kolkata", "0915-1530", "index");

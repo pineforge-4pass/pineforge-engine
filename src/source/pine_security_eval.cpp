@@ -825,19 +825,21 @@ int64_t source::PineStrategyHost::requested_open_ms(
     if (!period) return input_ms;
     int64_t open = internal::TradingCalendarScope::evening_open(input_ms, period->eligible_open_ms, tz, session);
     if (foreign_context_ || unit == CalendarPeriod::DAY) return open;
-    // A holiday can move the first session. The first known print of the
-    // period names it: a finer bar, or else the official bar's own label.
+    // A holiday can move the first session. Trust the first print only if
+    // the same feed has a bar before the period opened. Otherwise the feed
+    // may just start late. Try the finer bars first, then the official labels.
     // A late print within that session does not move its open.
     const auto print_in = [&](const std::vector<Bar>& bars) -> std::optional<int64_t> {
         const auto first = std::lower_bound(bars.begin(), bars.end(), open,
             [](const Bar& bar, int64_t at) { return bar.timestamp < at; });
-        if (first == bars.end() || first->timestamp > input_ms) return std::nullopt;
+        if (first == bars.begin() || first == bars.end() || first->timestamp > input_ms)
+            return std::nullopt;
         return first->timestamp;
     };
     std::optional<int64_t> print;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     const auto row = aux_security_bars_.lower_bound_time(open);
-    if (row < aux_security_bars_.size()) {
+    if (row > 0 && row < aux_security_bars_.size()) {
         const auto stamp = aux_security_bars_.timestamp(row);
         if (stamp <= input_ms) print = stamp;
     }
