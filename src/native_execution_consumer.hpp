@@ -518,6 +518,8 @@ public:
         // A print can move the forming bar without another calculation.
         return has_forming_ ? forming_.close : chart_close;
     }
+    // The input bar in progress, or null. It takes a print after the print's callbacks.
+    const Bar* forming_input() const noexcept { return has_forming_ ? &forming_ : nullptr; }
     // A calculation can share an execution's callback. Present its decision
     // to host reads without changing the anchor commands execute against.
     class CalculationScope {

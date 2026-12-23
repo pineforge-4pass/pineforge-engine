@@ -2724,6 +2724,18 @@ AggregatedBar TimeframeAggregator::complete_pending_partial() {
     return result;
 }
 
+bool TimeframeAggregator::has_pending_bucket() const {
+    return mode_ == Mode::CALENDAR ? sub_bar_count_ > 0 && !current_emitted_complete_
+                                   : has_pending_partial();
+}
+
+AggregatedBar TimeframeAggregator::complete_pending_bucket() {
+    if (mode_ != Mode::CALENDAR || !has_pending_bucket()) return complete_pending_partial();
+    last_completed_bar_ = current_bar_;
+    has_completed_ = current_emitted_complete_ = true;
+    return {current_bar_, true, sub_bar_count_};
+}
+
 bool TimeframeAggregator::is_active() const {
     return mode_ != Mode::PASSTHROUGH;
 }

@@ -30,13 +30,17 @@ struct Probe final : source::PineStrategyHost {
             auto child = make_runtime_security_cursor("240", true, false, false);
             assert(!current_request_read(child).caller_valid);
             int child_deliveries = 0;
-            child.feed({first, 0, 1}, [&](const Bar& value, bool complete) {
+            const auto evaluate = [&](const Bar& value, bool complete) {
                 ++child_deliveries;
                 assert(complete && value.close == first.close);
                 const auto facts = current_request_delivery(child);
                 assert(facts.caller_valid && facts.caller == caller);
                 assert(facts.actual_complete && !facts.eligible);
-            }, [] {});
+            };
+            // As in a run: the row, then the event behind the rows. With lookahead
+            // the child takes its bar there.
+            child.feed({first, 0, 1}, evaluate, [] {});
+            child.feed({{}, 1, 1, false}, evaluate, [] {});
             assert(child_deliveries == 1);
             assert(child.parent_caller == parent);
             const auto binding = current_request_read(child);

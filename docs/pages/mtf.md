@@ -110,6 +110,21 @@ in a `"240"` request with lookahead is true on every chart bar of the day's firs
 four hours. With lookahead off it turns true when that requested bar ends and stays
 true until the next one ends.
 
+A request inside the expression of another one runs as on a chart of the outer
+timeframe, which may also be finer than the run's chart. Without a timeframe it takes
+the outer one's, and a lower-timeframe array holds the bars of the outer bar. With
+lookahead on, it shows the bar in which the outer bar opens: a `"15"` request inside a
+`"60"` one gives the hour's first quarter, and `close[1]` there is the last quarter of
+the hour before. It reads the run's input if those bars divide it, else the first
+auxiliary feed, else the second, with lookahead on too. In a stream it reads the input
+alone.
+
+In a stream the inner request gives for an outer bar that is over what a backtest
+gives, also when rows are missing or the run begins inside that bar. With lookahead
+on, a bar that is not over yet shows the rows so far. On single trades an inner request
+with lookahead counts every trade. One without it, and an array, takes a row when it is
+over; an outer bar that still runs shows that row from the next trade on.
+
 ## Another symbol's bars
 
 A `request.security` of **another** symbol reads that symbol's own bars; no

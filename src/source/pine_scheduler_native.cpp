@@ -613,6 +613,22 @@ void PineScheduler::tick(const Bar& bar, const NativeTickContext& context,
     if (!retained_.is_stream) return;
     input_is_observed_ticks_ = true;
     const auto& interval = context.decision.input_interval;
+    // The run takes this trade into its row only after this call.
+    Bar so_far = bar;
+    if (const auto* before = detail::run_consumer(host).forming_input();
+        before && before->timestamp == interval.open_ms) {
+        so_far = *before;
+        so_far.high = std::max(so_far.high, bar.high);
+        so_far.low = std::min(so_far.low, bar.low);
+        so_far.close = bar.close;
+        so_far.volume += bar.volume;
+    }
+    so_far.timestamp = interval.open_ms;
+    struct FormingRow {
+        const Bar*& held;
+        ~FormingRow() { held = nullptr; }
+    } forming{row_so_far};
+    row_so_far = &so_far;
     if (last_stream_input_open_ms_ == interval.open_ms) {
         for (auto& state : host.security_eval_states_) {
             auto& pine = host.pine_security_state(state.sec_id);

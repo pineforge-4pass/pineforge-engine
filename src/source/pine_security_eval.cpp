@@ -256,6 +256,17 @@ bool source::PineStrategyHost::same_requested_bucket(
         || state.aggregator.bucket_open_ms(previous) == state.aggregator.bucket_open_ms(bar.timestamp);
 }
 
+void source::PineStrategyHost::scope_inner_requests(
+        std::optional<RuntimeCallerScope>& scope, const SecurityEvalState& state,
+        const PineSecurityEvalState& pine, bool complete) {
+    auto& contexts = runtime_contexts();
+    if (foreign_context_ || !contexts.history_enabled()) return;
+    // With lookahead a bar can be given out before its last row has come.
+    const bool whole = pine.lookahead_on && (complete || pine.historical_projection_dispatched
+                                             || reads_request_periods(state.tf, true));
+    scope.emplace(contexts, static_cast<std::uint64_t>(state.sec_id) + 1, whole);
+}
+
 void source::PineStrategyHost::dispatch_requested_slot(
         SecurityEvalState& state, const PineSecurityEvalState& pine, const Bar& bar) {
     // Compare before replacing the prior bar. A slot is open only if this
@@ -271,6 +282,8 @@ void source::PineStrategyHost::dispatch_requested_slot(
     } else {
         state.current_bar = bar;
     }
+    std::optional<RuntimeCallerScope> inner;
+    scope_inner_requests(inner, state, pine, frame.delivery.actual_complete);
     dispatch_security_eval(state, bar, frame.delivery.publication, slot);
 }
 
@@ -886,11 +899,26 @@ bool source::PineStrategyHost::reads_request_periods(const std::string& timefram
         || requested_feed_index(native_security_feeds_, timeframe) >= 0;
 }
 
-// A request inside another one, or on another symbol, keeps its own bars.
+// A request inside one that is known only during the run, or on another symbol,
+// keeps the run's own bars. So does every request inside another in a stream:
+// no finer bars come after its start.
 const std::string& source::PineStrategyHost::runtime_request_rows(
         const std::string& timeframe, bool lookahead) const {
-    return !foreign_context_ && !PineRuntimeSecurityScope::current(*this)
-        && reads_request_periods(timeframe, lookahead) ? security_input_tf_ : input_tf_;
+    if (foreign_context_ || PineRuntimeSecurityScope::current(*this)) return input_tf_;
+    if (!calling_request()) return reads_request_periods(timeframe, lookahead) ? security_input_tf_ : input_tf_;
+    if (scheduler_.retains_stream()) return input_tf_;
+    const int requested = request_clock_seconds(timeframe);
+    const auto divides = [requested](const std::string& rows) {
+        const int seconds = request_clock_seconds(rows);
+        return requested > 0 && seconds > 0 && requested % seconds == 0;
+    };
+    if (divides(input_tf_)) return input_tf_;
+    if (divides(security_input_tf_)) return security_input_tf_;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+    if (aux_security_feed_enabled() && aux_security_finer_feed_enabled()
+        && divides(aux_security_finer_feed_->timeframe())) return aux_security_finer_feed_->timeframe();
+#endif
+    return input_tf_;
 }
 
 bool source::PineStrategyHost::pine_native_fixed_security_clock(

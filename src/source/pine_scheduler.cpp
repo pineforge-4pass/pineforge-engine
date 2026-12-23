@@ -297,6 +297,142 @@ std::int64_t PineStrategyHost::request_row_end(std::int64_t open) const {
         : chart_bar_close_ms(open));
 }
 
+const Bar& PineStrategyHost::official_request_bar(const std::string& timeframe, const Bar& bar) const {
+    const auto* official = official_bars(timeframe);
+    if (!official) return bar;
+    const auto it = std::lower_bound(official->begin(), official->end(), bar.timestamp,
+        [](const Bar& row, std::int64_t stamp) { return row.timestamp < stamp; });
+    return it != official->end() && it->timestamp == bar.timestamp && !outside_request_data(it->timestamp)
+        ? *it : bar;
+}
+
+const Bar* PineStrategyHost::forming_row_of_calling_bar() const {
+    const auto* row = scheduler_.forming_row();
+    return row && row->timestamp < time_close() ? row : nullptr;
+}
+
+void PineStrategyHost::feed_inner_request(PineRuntimeSecurityCursor& cursor,
+        const RuntimeContextEvent& event, const PineRuntimeSecurityCursor::Delivery& publish) {
+    const bool ahead = cursor.lookahead_on;
+    if (ahead && event.has_row) return;  // it takes them when all of them have been given
+    const auto* const calling = calling_request();
+    const auto& tz = cursor.timezone;
+    const auto& session = cursor.session;
+    const auto close_of = [&](std::int64_t stamp, const std::string& timeframe) {
+        return pine_time_close(stamp, timeframe, "", "", timeframe, tz, session);
+    };
+    const bool stream = scheduler_.retains_stream();
+    const bool live = stream || historical_tail_enabled();  // rows still to come don't count
+    // With lookahead a live run gives the calling bar out on its first warmup row, made of
+    // all the warmup rows in it. The run has not accepted those behind the first one yet.
+    const bool warmup_ahead = stream && !event.has_row
+        && pine_security_state(calling->sec_id).historical_projection_dispatched;
+    const std::string& rows_tf = cursor.finer_rows_ ? *cursor.finer_rows_ : input_tf_;
+    auto rows = scheduler_.retained_input();
+    std::size_t end = warmup_ahead ? rows.size() : event.frontier;
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+    if (cursor.finer_rows_) {
+        const auto& finer = cursor.finer_rows_ == &security_input_tf_
+            ? aux_security_bars_ : aux_security_finer_feed_->rows();
+        // An input brings the finer rows up to its end, also those before the first input.
+        if (!event.has_row && !live) end = finer.size();
+        else end = finer.lower_bound_time(end ? close_of(rows[end - 1].timestamp, input_tf_)
+                                              : rows.front().timestamp);
+        rows = {finer.data(), finer.size()};
+    }
+#endif
+    // The row at `index`, if the run knows it. A stream keeps only its first ones here.
+    const auto known = [&](std::size_t index) -> std::optional<Bar> {
+        if (index < rows.size()) return rows[index];
+        if (stream) return runtime_contexts().row(index);
+        return std::nullopt;
+    };
+    const auto trading_days = scoped_trading_days();
+    const HistoricalPeriods periods(cursor.aggregator, cursor.seconds_, cursor.period_, cursor.requested_,
+                                    symbol_calendar_, tz, session);
+    const auto open = calling->open_ms;
+    auto start = open;
+    if (ahead)  // a listed day can open later than its hours say
+        if (const auto* day = dated_session(symbol_calendar_, cursor.chart_open)) start = std::max(start, day->first);
+    // The calling bar's end already bounds the run's own rows, unless they can go beyond it.
+    const bool bounded = !ahead && (cursor.finer_rows_ || cursor.rows_outlast_ || warmup_ahead);
+    const auto limit = !bounded ? std::numeric_limits<std::int64_t>::max()
+        : cursor.chart_open < open ? open : time_close();
+    const auto readable = [&](std::int64_t stamp) {
+        if (ahead) return stamp <= start || (cursor.aggregator.is_active() && !periods.changes(start, stamp));
+        return !bounded || (stamp < limit && (!cursor.rows_outlast_ || close_of(stamp, rows_tf) <= limit));
+    };
+    const auto left_out = [&](std::int64_t stamp) {
+        return request_input_excluded(cursor.timeframe, stamp, &cursor.aggregator, cursor.requested_index >= 0)
+            || (ahead && !periods.holds(stamp, rows_tf));
+    };
+    const auto deliver = [&](const Bar& bar, bool complete) {
+        // The official prices of a bar that is still forming are not known yet.
+        publish(complete || !live ? official_request_bar(cursor.timeframe, bar) : bar, complete);
+    };
+
+    auto& at = cursor.next_row;
+    if (ahead && !live) {
+        while (at < rows.size() && readable(rows[at].timestamp)) {
+            if (left_out(rows[at].timestamp)) {
+                ++at;
+            } else if (!cursor.aggregator.is_active()) {
+                const Bar& row = rows[at++];
+                deliver(row, true);  // each row is a bar of the request
+            } else {
+                std::size_t last = at;
+                Bar whole = periods.collect(rows, at, last, rows_tf);
+                whole.timestamp = periods.label(whole.timestamp);
+                const auto end_of_last = close_of(rows[last].timestamp, rows_tf);
+                deliver(whole, at < rows.size() || periods.closes(rows[last].timestamp, end_of_last));
+            }
+        }
+        return;
+    }
+
+    // `over`: the row is complete. The period of one that still forms goes on.
+    const auto take = [&](TimeframeAggregator& into, const Bar& row, std::optional<std::int64_t> next, bool over) {
+        if (!into.is_active()) {
+            deliver(row, over);
+            return;
+        }
+        auto result = aggregate_request_input(into, row, rows_tf, cursor.timeframe, next, std::nullopt,
+                                              !ahead, symbol_calendar_, tz, session);
+        if (result.current_reached_end) result = into.complete_boundary_input(result);
+        if (result.earlier_completion) deliver(result.earlier_completion->bar, true);
+        if (result.is_complete) deliver(result.bar, over || result.bar.timestamp != into.current().timestamp);
+    };
+    auto row = known(at);
+    while (row && at < end && readable(row->timestamp)) {
+        const auto next = known(++at);
+        if (!left_out(row->timestamp))
+            take(cursor.aggregator, *row, next ? std::optional<std::int64_t>(next->timestamp) : std::nullopt, true);
+        row = next;
+    }
+    if (event.has_row) return;
+
+    const auto* forming = forming_row_of_calling_bar();
+    if (ahead && forming && !row && readable(forming->timestamp) && !left_out(forming->timestamp)) {
+        // Nothing is kept of it here: the row itself comes once it is over.
+        auto with_forming = cursor.aggregator;
+        take(with_forming, *forming, std::nullopt, false);
+        if (with_forming.has_pending_bucket()) deliver(with_forming.current(), false);
+        return;
+    }
+    if (!cursor.aggregator.has_pending_bucket()) return;
+    // The last row of a period can be missing. The period is over all the same when a row of
+    // a later one has come, or with the calling bar.
+    const Bar bar = cursor.aggregator.current();
+    bool over = ahead && row && at < end;
+    if (!over && !forming && request_delivery_stack_.back().delivery.actual_complete
+        && (!row || periods.changes(bar.timestamp, row->timestamp))) {
+        const auto close = close_of(bar.timestamp, cursor.timeframe);
+        over = !is_na(close) && close <= time_close();
+    }
+    if (over) deliver(cursor.aggregator.complete_pending_bucket().bar, true);
+    else if (ahead) deliver(bar, false);
+}
+
 bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor,
         const RuntimeContextEvent& event, const PineRuntimeSecurityCursor::Delivery& publish) {
     if (cursor.lower_array) return false;
@@ -328,15 +464,8 @@ bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor
     const auto chart_rows = request_chart();
     const auto& bars = chart_rows.rows;
 
-    const auto deliver = [&](Bar bar, bool complete) {
-        if (const auto* official = official_bars(cursor.timeframe)) {
-            const auto it = std::lower_bound(official->begin(), official->end(), bar.timestamp,
-                [](const Bar& row, std::int64_t stamp) { return row.timestamp < stamp; });
-            if (it != official->end() && it->timestamp == bar.timestamp
-                && !outside_request_data(it->timestamp))
-                bar = *it;
-        }
-        publish(bar, complete);
+    const auto deliver = [&](const Bar& bar, bool complete) {
+        publish(official_request_bar(cursor.timeframe, bar), complete);
     };
 
     const auto trading_days = scoped_trading_days();

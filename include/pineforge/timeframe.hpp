@@ -828,6 +828,12 @@ public:
         return current;
     }
 
+    /// has_pending_partial and complete_pending_partial for days, weeks and months
+    /// as well: for a caller that knows the period to be over although its last
+    /// input never came.
+    bool has_pending_bucket() const;
+    AggregatedBar complete_pending_bucket();
+
     /// Last completed aggregated bar.
     Bar last_completed() const;
 

@@ -344,6 +344,30 @@ void test_bare_host_week_series() {
     CHECK(host.delivered_before[1] == 149);
 }
 
+// ---- 9. a week that its caller ends ----------------------------------------
+
+void test_week_ended_by_its_caller() {
+    scenario = "W, last bar missing";
+    const std::vector<Bar> bars = sessions({{2025, 6, 16}, {2025, 6, 17}, {2025, 6, 18},
+                                            {2025, 6, 19}, {2025, 6, 20}, {2025, 6, 23}});
+    const std::size_t friday_last = 4 * 25 + 24;
+    TimeframeAggregator week("W", "15", kTz, kSession);
+    CHECK(!week.has_pending_bucket());
+    CHECK(feed_all(week, {bars.begin(), bars.begin() + friday_last}, false).empty());
+    CHECK(week.has_pending_bucket());
+    // The caller knows that the week is over. It ends once, with the bars it has.
+    const AggregatedBar ended = week.complete_pending_bucket();
+    CHECK(ended.is_complete && ended.sub_bar_count == 124);
+    CHECK(same_bar(ended.bar, aggregate(bars, 0, friday_last, ist_ms(2025, 6, 16, 9, 15))));
+    CHECK(same_bar(week.last_completed(), ended.bar));
+    CHECK(!week.has_pending_bucket() && !week.complete_pending_bucket().is_complete);
+    // A late bar joins the week. Neither it nor the next week's first bar ends it again.
+    CHECK(!week.feed(bars[friday_last]).is_complete && !week.has_pending_bucket());
+    const AggregatedBar next = week.feed(bars[friday_last + 1]);
+    CHECK(!next.is_complete && !next.earlier_completion);
+    CHECK(week.has_pending_bucket() && week.current().timestamp == ist_ms(2025, 6, 23, 9, 15));
+}
+
 }  // namespace
 
 int main() {
@@ -355,6 +379,7 @@ int main() {
     test_saturday_session_week();
     test_daily_input_week();
     test_bare_host_week_series();
+    test_week_ended_by_its_caller();
     std::printf("calendar bucket closes once: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

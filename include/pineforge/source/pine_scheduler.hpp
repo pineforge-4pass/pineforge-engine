@@ -183,6 +183,9 @@ public:
                 >= context.script_interval.last_traded_close_ms;
     }
     InputView retained_input() const noexcept { return retained_.bars; }
+    // While a live trade is given to the requests: its row as far as it has come, dated by
+    // the row's opening. Null otherwise. The run accepts the row only when it is over.
+    const Bar* forming_row() const noexcept { return row_so_far; }
     // A cursor groups inputs into chart bars even when the input clock was inferred.
     bool retained_input_is_chart() const noexcept {
         return !input_script_cursor && (retained_.input_tf.empty() || retained_.script_tf.empty()
@@ -316,6 +319,9 @@ private:
     // input indices are answered by the cursor's last result or a rescan.
     // Waived as a cache; the independent consumed-prefix cursor folds below.
     mutable std::unique_ptr<ScriptBucketCursor> input_script_cursor;
+
+    // Null outside tick(), so no state read sees it.
+    const Bar* row_so_far = nullptr;
 
     // @source-state begin
     PineLanguageState language_;

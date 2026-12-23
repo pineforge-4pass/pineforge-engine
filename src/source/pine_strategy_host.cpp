@@ -3606,9 +3606,7 @@ std::string not_loaded_args(const std::string& input_tf, const std::string& requ
 
 std::string source::PineStrategyHost::runtime_security_timeframe(
         const std::string& selected) const {
-    if (!selected.empty()) return selected;
-    const auto* parent = PineRuntimeSecurityScope::current(*this);
-    return parent ? parent->timeframe : script_tf_;
+    return selected.empty() ? calling_timeframe() : selected;
 }
 
 source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_security_cursor(
@@ -3630,7 +3628,8 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
     PineRuntimeSecurityCursor cursor;
     cursor.timeframe = timeframe;
     const auto* parent = PineRuntimeSecurityScope::current(*this);
-    cursor.chart_timeframe = parent ? parent->timeframe : script_tf_;
+    const bool inside = calling_request() != nullptr;  // in a registered request's expression
+    cursor.chart_timeframe = calling_timeframe();
     cursor.timezone = syminfo_.timezone;
     cursor.session = syminfo_.session;
     cursor.lookahead_on = lookahead;
@@ -3642,18 +3641,24 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
     cursor.seconds_ = requested_seconds;
     cursor.period_ = calendar_period_for(timeframe);
     const int input_seconds = internal::tf_to_clock_seconds(input_tf_);
-    const int chart_seconds = internal::tf_to_clock_seconds(cursor.chart_timeframe);
-    const bool beside_chart = reads_feed_beside_chart(requested_seconds);
-    const std::string& rows_tf = beside_chart ? security_input_tf_ : input_tf_;
+    // A calling month has its nominal width, as timeframe.in_seconds gives it.
+    const int chart_seconds = inside ? tf_to_seconds(cursor.chart_timeframe)
+                                     : internal::tf_to_clock_seconds(cursor.chart_timeframe);
+    const int array_seconds = inside ? tf_to_seconds(timeframe) : requested_seconds;
+    const bool beside_chart = !inside && reads_feed_beside_chart(requested_seconds);
+    const std::string& rows_tf = inside ? runtime_request_rows(timeframe, lookahead)
+        : beside_chart ? security_input_tf_ : input_tf_;
+    const int row_seconds = internal::tf_to_clock_seconds(rows_tf);
     cursor.no_loaded_bars = finer_timeframe(timeframe, rows_tf);
     if (lower_array && chart_seconds <= 0 && !cursor.no_loaded_bars)
         throw coded<std::runtime_error>(
             RunFailureCode::request_timeframe_unsupported,
             {{"reason", "lower_tf_script_unknown"}},
             "request.security_lower_tf: script timeframe is unknown");
-    const auto chart_input = parent || selected.empty() ? std::nullopt : std::optional<int>{input_seconds};
-    if (lower_array && chart_seconds > 0 && (requested_seconds <= 0
-        || !lower_tf_fits(requested_seconds, chart_seconds, chart_input)))
+    const auto chart_input = parent || selected.empty() ? std::nullopt
+        : std::optional<int>{inside ? chart_seconds : input_seconds};
+    if (lower_array && chart_seconds > 0 && (array_seconds <= 0
+        || !lower_tf_fits(array_seconds, chart_seconds, chart_input)))
         throw coded<std::runtime_error>(
             RunFailureCode::request_timeframe_unsupported,
             {{"reason", "lower_tf_not_finer_than_script"}, {"script_tf", script_tf_}},
@@ -3661,10 +3666,18 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
     // Rows of the requested timeframe itself need no grouping. Days, weeks and
     // months take rows in minutes by the calendar all the same.
     if (!cursor.no_loaded_bars
-        && (requested_seconds <= 0 || requested_seconds != internal::tf_to_clock_seconds(rows_tf)
+        && (requested_seconds <= 0 || requested_seconds != row_seconds
             || (!lower_array && internal::joined_by_calendar(timeframe, rows_tf))))
-        cursor.aggregator = {timeframe, beside_chart ? rows_tf : runtime_request_rows(timeframe, lookahead),
+        cursor.aggregator = {timeframe,
+                             inside || beside_chart ? rows_tf : runtime_request_rows(timeframe, lookahead),
                              cursor.timezone, cursor.session};
+    if (inside && rows_tf != input_tf_) cursor.finer_rows_ = &rows_tf;
+    // A row can end behind the calling bar when it lasts longer or, within a day, does not
+    // divide it. A request that the rows do not divide either keeps them whole, as that bar does.
+    const int width = tf_to_seconds(rows_tf);
+    const bool exact = row_seconds > 0 && requested_seconds % row_seconds == 0;
+    cursor.rows_outlast_ = inside && width > 0 && chart_seconds > 0
+        && (width > chart_seconds || (exact && chart_seconds < kSecPerDay && chart_seconds % width != 0));
     cursor.aggregator.set_week_count(internal::WeekCount::each_year);
     apply_request_calendar(cursor.aggregator, timeframe);
     install_trading_periods(cursor.aggregator, timeframe);
@@ -3684,14 +3697,15 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
     if (site && (cursor.no_loaded_bars || (!lower_array && !foreign_context_))) {
         try {
             const int sec_id = static_cast<int>(*site);
-            const auto input = native_calendar::parse_timeframe(security_input_tf_);
+            const std::string& finest = inside ? rows_tf : security_input_tf_;
+            const auto input = native_calendar::parse_timeframe(finest);
             if (cursor.no_loaded_bars) {
                 NativeExecutionConsumer::bound(*this).record_live_run_warning(sec_id, kRequestBarsNotLoaded,
                     not_loaded_args(rows_tf, timeframe, syminfo_.tickerid, sec_id));
             } else if (input && native_calendar::compatibility(*input, *cursor.requested_).pairing
                            == native_calendar::TimeframePairing::IndivisibleFixed) {
                 NativeExecutionConsumer::bound(*this).record_live_run_warning(sec_id,
-                    "request_timeframe_not_multiple", not_multiple_args(security_input_tf_, timeframe, sec_id));
+                    "request_timeframe_not_multiple", not_multiple_args(finest, timeframe, sec_id));
             }
         } catch (...) {
             NativeExecutionConsumer::mark_run_warnings_unavailable(*const_cast<PineStrategyHost*>(this));
@@ -3705,7 +3719,17 @@ std::uint64_t source::PineStrategyHost::runtime_security_frontier() const {
     if (service.active_context().serial) return service.callback_frontier();
     // A lazy seal may calculate the preceding chart bar after the next input
     // was admitted. Its timestamp is not part of that chart bar's frontier.
-    return service.frontier_before(chart_time_close());
+    if (!calling_request()) return service.frontier_before(chart_time_close());
+    // A request inside a registered one reads the rows of that one's bar. With lookahead some
+    // of them come later. A chart bar before the forming one does not know the forming one's.
+    auto end = time_close();
+    const auto input = scheduler_.retained_input();
+    const auto accepted = service.accepted_frontier();
+    if (historical_tail_enabled() && accepted && accepted < input.size()) {
+        const auto forming = detail::run_consumer(*this).script_calendar_interval(input.back().timestamp);
+        if (forming && input[accepted - 1].timestamp < forming->open_ms) end = std::min(end, forming->open_ms);
+    }
+    return service.frontier_before(end);
 }
 
 void source::PineRuntimeSecurityCursor::feed(
@@ -3781,8 +3805,11 @@ void source::PineRuntimeSecurityCursor::feed(
     const auto longer = [&] {
         return lookahead_on && PineStrategyHost::longer_timeframe(timeframe, chart_timeframe);
     };
+    const auto* const calling = owner ? owner->calling_request() : nullptr;
     const auto publish = [&](Bar bar, bool complete, bool shown = true) {
         if (!complete && completed_only) return;
+        // While trades come for a running bar, the one before it can come again with each.
+        if (calling && bar.timestamp < slot_open) return;
         slot_new = bar.timestamp != slot_open;
         // The warmup of a live run can have read this period to its end already.
         if (!slot_new && complete && last_request_delivery.actual_complete) return;
@@ -3801,19 +3828,28 @@ void source::PineRuntimeSecurityCursor::feed(
     if (other_) {
         // Every bar of another symbol's feed is complete. Of an array, those before
         // the chart bar only move the expression's history on.
-        if (owner) owner->feed_other_symbol(*this, event.bar.timestamp, begin,
+        if (owner && event.has_row) owner->feed_other_symbol(*this, event.bar.timestamp, begin,
             [&](const Bar& bar, bool shown) { publish(bar, true, shown); });
         return;
     }
     const auto previous_input = prior_input;
-    if (prior_input == std::numeric_limits<std::int64_t>::min()
-        || pineforge::tf_change(prior_input, event.bar.timestamp, chart_timeframe, timezone, session)) {
-        chart_open = event.bar.timestamp;
+    if (!event.has_row && !calling) return;
+    // The bar of a registered request calls the ones inside it. It can hold several days,
+    // begin inside a row or bring none. The event behind the rows opens it then.
+    const bool opens = calling
+        ? chart_open < calling->open_ms && (!event.has_row
+            || session_covered_instant_ms(event.bar.timestamp, timezone, session) >= calling->open_ms)
+        : prior_input == std::numeric_limits<std::int64_t>::min()
+            || pineforge::tf_change(prior_input, event.bar.timestamp, chart_timeframe, timezone, session);
+    if (opens) {
+        chart_open = event.has_row ? event.bar.timestamp : calling->open_ms;
+        if (calling) chart_open = std::max(chart_open, calling->open_ms);
         sub_bar_index = 0;
         begin();
     }
-    prior_input = event.bar.timestamp;
+    if (event.has_row) prior_input = event.bar.timestamp;
     if (no_loaded_bars) return;
+    if (calling) return owner->feed_inner_request(*this, event, publish);
     const bool beside_chart = owner && owner->reads_feed_beside_chart(seconds_);
     if (owner && !beside_chart && owner->request_input_excluded(timeframe, event.bar.timestamp,
                                                                 &aggregator, requested_index >= 0)) return;
@@ -4219,6 +4255,9 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
     // drive: the partition is in force while a site of the chart's own symbol
     // runs (dispatch_pine_request), and the kernel's step opens no such scope.
     if (!chart_day_partition_.empty()) return false;
+    // So does a run with requests known only during it: one of them can stand in
+    // a site's expression and then belongs to that site (dispatch_requested_slot).
+    if (runtime_contexts().history_enabled()) return false;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     if (aux_security_feed_enabled()) return false;
 #endif
@@ -5018,6 +5057,18 @@ void source::PineStrategyHost::scheduler_record_broker_hash() {
 const internal::RequestedBar* source::PineStrategyHost::running_request() const noexcept {
     const auto* bar = internal::tl_requested_bar;
     return bar && &bar->engine == this ? bar : nullptr;
+}
+
+const internal::RequestedBar* source::PineStrategyHost::calling_request() const noexcept {
+    const auto* bar = running_request();
+    return bar && bar->sec_id >= 0 && !foreign_context_ && !PineRuntimeSecurityScope::current(*this)
+        ? bar : nullptr;
+}
+
+const std::string& source::PineStrategyHost::calling_timeframe() const noexcept {
+    if (const auto* parent = PineRuntimeSecurityScope::current(*this)) return parent->timeframe;
+    const auto* bar = calling_request();
+    return bar && !bar->timeframe.empty() ? bar->timeframe : script_tf_;
 }
 
 const std::string& source::PineStrategyHost::session_timeframe() const {

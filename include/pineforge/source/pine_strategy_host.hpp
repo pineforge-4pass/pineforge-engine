@@ -181,6 +181,11 @@ private:
     std::optional<native_calendar::Timeframe> requested_;
     int seconds_ = 0;
     CalendarPeriod period_ = CalendarPeriod::NONE;
+    // A request inside a registered one: the timeframe of the finer rows that it
+    // groups, if it does (security_input_tf_, or the second feed's own), and
+    // whether a row can end behind the requested bar that asks.
+    const std::string* finer_rows_ = nullptr;
+    bool rows_outlast_ = false;
     // Set for a request of another symbol. Copies read on from the same bar.
     std::shared_ptr<PineOtherSymbolRequest> other_;
 };
@@ -1567,6 +1572,9 @@ private:
                                   std::uint64_t chart_caller) noexcept;
     void reset_request_delivery_state() noexcept;
     static bool same_requested_bucket(const SecurityEvalState&, const Bar&);
+    // While the scope lives, a request in the expression belongs to this request.
+    void scope_inner_requests(std::optional<RuntimeCallerScope>&, const SecurityEvalState&,
+                              const PineSecurityEvalState&, bool complete);
     void dispatch_requested_slot(SecurityEvalState&, const PineSecurityEvalState&, const Bar&);
     void dispatch_pine_request(SecurityEvalState&, const Bar&, bool publication,
                                std::int64_t requested_slot, bool actual_complete);
@@ -1772,6 +1780,20 @@ private:
     void read_projected_periods(SecurityEvalState&, PineSecurityEvalState&, bool start);
     bool feed_historical_request(PineRuntimeSecurityCursor&, const RuntimeContextEvent&,
                                  const PineRuntimeSecurityCursor::Delivery&);
+    // The run's own bar of the timeframe for this opening, where it was given
+    // one, or else `bar`.
+    const Bar& official_request_bar(const std::string& timeframe, const Bar& bar) const;
+    // On single trades the run accepts a row only when it is over. This is the row
+    // as far as it has come, when it belongs to the requested bar that calls, or null.
+    const Bar* forming_row_of_calling_bar() const;
+    // One event's step of a request inside a registered one, whose bar calls
+    // it. Without lookahead a period is delivered with its last row, or with
+    // the calling bar's end when that row is missing. With lookahead the
+    // calling bar shows the period that is open when it begins: whole, or in a
+    // live run as far as its rows have come. The periods that begin later wait
+    // for the next calling bar.
+    void feed_inner_request(PineRuntimeSecurityCursor&, const RuntimeContextEvent&,
+                            const PineRuntimeSecurityCursor::Delivery&);
     // When the row of request_chart() that opens at `open` is over. The last chart
     // bar of a day can trade longer than its width.
     std::int64_t request_row_end(std::int64_t open) const;
@@ -1883,6 +1905,8 @@ private:
     // its periods from the run's finer rows through read_request_periods.
     bool reads_request_periods(const std::string& timeframe, bool lookahead) const;
     // The timeframe of the rows that a request known only during the run groups.
+    // Inside a registered request these are the finer rows where the run's own
+    // do not divide it.
     const std::string& runtime_request_rows(const std::string& timeframe, bool lookahead) const;
     // One chart bar's step. Without lookahead it publishes the periods that
     // have ended by the chart bar's end. With lookahead it goes on to the
@@ -2600,6 +2624,11 @@ private:
     // The bar whose request expression is running, null on the chart's own
     // bars. The script's clock and session words speak of it.
     const internal::RequestedBar* running_request() const noexcept;
+    // The bar of a registered request on the chart's symbol, when the request
+    // asked for now is in its expression.
+    const internal::RequestedBar* calling_request() const noexcept;
+    // The timeframe of the bar that asks for a request now.
+    const std::string& calling_timeframe() const noexcept;
     bool reads_requested_bar(std::int64_t open_ms) const;  // whether it opens there
     bool on_first_bar() const;  // of the series being read
     void evaluate_runtime_request(const PineRuntimeSecurityCursor&, const Bar&, bool complete,
