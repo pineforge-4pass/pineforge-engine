@@ -338,11 +338,17 @@ smaller rows opens with its first day that trades, by the hours, the days off an
 the hours of single dates: where Monday is off, a start on Tuesday keeps the week.
 The native and Pine hosts start the report exactly at T. When
 T falls inside a chart period that still trades, the first selected observation
-is the next chart open. Only complete periods before T can warm up the script.
+is the next chart open; to have that period in the range, give its own opening as
+T. Only complete periods before T can warm up the script.
 The last bar of a range is the one that opens last before E, and it is whole, as
 on TradingView: its rows behind E belong to it, so supply them. A bar that is not
 over by its rows is not calculated
 ([The last chart bar](@ref lifecycle_historical_calendar_tail)).
+
+The date range of TradingView's strategy report counts whole days of UTC, and
+its last bar may open at 00:00 UTC of the end date. To run the same bars, give
+00:00 UTC of the start date as T and the first chart open after 00:00 UTC of
+the end date as E.
 
 The runner defaults to no limit on symbol count or total extra-feed count, and
 the binder to none on request-feed inventory bytes. `--max-symbol-feeds N`
