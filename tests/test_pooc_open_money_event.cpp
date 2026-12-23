@@ -78,7 +78,7 @@ public:
             seen.push_back({signed_position_size(),
                 current_equity() + open_profit(mark), mark,
                 recalc, coof_recalc_at_bar_open_, coof_cursor_is_bar_point_});
-            strategy_close_all("SURVIVOR");
+            strategy_close("", "SURVIVOR");
         }
     }
     const TradeLedger& rows() const { return trades_; }

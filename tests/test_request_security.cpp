@@ -474,7 +474,7 @@ void test_request_security_lower_tf_array_rejects_higher_timeframe() {
     );
     require(
         strat.last_error().find(
-            "The timeframe must not be longer than the chart's"
+            "Lower-TF API requires a strictly finer timeframe"
         ) != std::string::npos,
         std::string("Unexpected higher-TF lower-TF-array error: ") + strat.last_error()
     );

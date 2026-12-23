@@ -681,7 +681,7 @@ public:
 };
 
 // --- ATR ---
-
+//
 // The average moves with the calls. The true range reads the close one bar
 // back, never that of the last call: skipped bars move it too.
 class ATR {
@@ -807,7 +807,7 @@ public:
 };
 
 // --- WMA (Weighted Moving Average) ---
-
+//
 // The weights go over the last `length` bars. A bar that skipped the call or gave
 // no number shows the last number given, and a call without a number answers na.
 // The first value waits for `length` numbers.
@@ -1293,7 +1293,7 @@ public:
 };
 
 // --- CCI (Commodity Channel Index) ---
-
+//
 // The mean is that of the last `length` numbers, the deviation from it that of
 // the last `length` bars.
 class CCI {
@@ -1620,7 +1620,7 @@ public:
 };
 
 // --- COG (Center of Gravity) ---
-
+//
 // The weights go over the last `length` bars, the sum they are divided by over
 // the last `length` numbers.
 class COG {
@@ -1732,7 +1732,7 @@ public:
 };
 
 // --- TR (True Range as function) ---
-
+//
 // The range reads the close one bar back, never that of the last call. Where
 // there is none, handle_na decides between high - low and na.
 class TR {

@@ -55,7 +55,7 @@ static bool near(double a, double b, double tol = 1e-6) {
 static const double kNaN = std::numeric_limits<double>::quiet_NaN();
 
 // Build a contiguous run of bars spaced one MINUTE apart (timestamps
-// (i+1)*60000). detect_timeframe() therefore maps this distance to
+// (i+1)*60000). detect_timeframe() therefore maps the median delta to
 // the "1" (1-minute) TF, so the trade-start buffer = 60_000 ms.
 static std::vector<Bar> make_minute_bars(int n, double open, double high,
                                          double low, double close) {

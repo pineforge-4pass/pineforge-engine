@@ -3736,7 +3736,7 @@ public:
             const auto t1 = callsite_close_reserved_qty_.find(731);
             t1_owns_k = t1 != callsite_close_reserved_qty_.end()
                 && t1->second.find("K") != t1->second.end();
-            strategy_close_all("FLAT_RESET");
+            strategy_close("", "FLAT_RESET");
         } else if (bar_index_ == 3) {
             owner_maps_empty_after_flat =
                 callsite_close_reserved_qty_.empty()
@@ -4267,7 +4267,7 @@ public:
             strategy_close("U1", "UDF_INNER_1", na, na, false, 703);
             strategy_close("U2", "UDF_INNER_2", na, na, false, 704);
         } else if (bar_index_ == 3) {
-            strategy_close_all("CLEANUP");
+            strategy_close("", "CLEANUP");
         }
     }
 };
@@ -4331,7 +4331,7 @@ public:
             close_one("L1", "UDF_LOOP_1");
             close_one("L2", "UDF_LOOP_2");
         } else if (bar_index_ == 3) {
-            strategy_close_all("CLEANUP");
+            strategy_close("", "CLEANUP");
         }
     }
 };
@@ -4454,7 +4454,7 @@ public:
         } else if (step == 13) {
             close_site(t, p + "_FINAL_T_SOLE", 311);
         } else if (step == 15) {
-            strategy_close_all(p + "_CLEANUP");
+            strategy_close("", p + "_CLEANUP");
         } else if (step == 16) {
             strategy_cancel_all();
         }

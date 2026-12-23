@@ -115,7 +115,7 @@ public:
                 case Op::EnterLongAdd:  strategy_entry("L2", true); break;
                 case Op::CloseId:       strategy_close("L"); break;
                 case Op::CloseL:        strategy_close("L"); break;
-                case Op::CloseAll:      strategy_close_all(); break;
+                case Op::CloseAll:      strategy_close(""); break;
             }
         }
     }

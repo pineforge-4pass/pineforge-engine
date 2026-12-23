@@ -843,7 +843,7 @@ public:
         if (position_entry_count_ == 1) {
             strategy_entry("B", true);
         } else if (position_entry_count_ == 2) {
-            strategy_close_all("", immediate_);
+            strategy_close("", "", kNaN, kNaN, immediate_);
         }
     }
 

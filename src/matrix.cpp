@@ -1275,7 +1275,7 @@ bool dependent_rows(const Eigen::MatrixXd& m) {
 // name above (see NOTICE). Modified: C++, the mirrors stay in the copy of the
 // input, and the product comes at once. Here, too, the last digits depend on the
 // order of the sums.
-
+//
 // The scale keeps the squares in range.
 double length(double x, double y) {
     const double top = std::max(std::abs(x), std::abs(y));
