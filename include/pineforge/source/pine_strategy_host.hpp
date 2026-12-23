@@ -1838,7 +1838,8 @@ private:
                                        std::optional<std::int64_t> next_input_ms,
                                        bool calling_bar_complete,
                                        bool defer_boundary_input);
-    void scheduler_feed_chart_security(int chart_index, bool evaluates_chart);
+    // `last_row_missing`: the last row of the chart bar never came.
+    void scheduler_feed_chart_security(int chart_index, bool evaluates_chart, bool last_row_missing);
     // The requests whose rows are whole bars: official ones, or the chart's own.
     void publish_native_intrabar_requests(const Bar& chart);
     void feed_native_request_rows(SecurityEvalState&, PineSecurityEvalState&,
@@ -1881,6 +1882,9 @@ private:
     // Whether the requested bar in progress is over by then.
     bool request_bar_ended(const TimeframeAggregator&, const std::string& timeframe,
                            std::int64_t chart_open) const;
+    // The same for a bar longer than the chart's and for one of days, weeks or months,
+    // where the last row of the chart bar is missing.
+    bool request_ends_without_row(const SecurityEvalState&, std::int64_t chart_open) const;
     // Completes the requested bar that its last input left open or, from trades, has ended.
     void finish_pending_request_bar(SecurityEvalState&, bool ended = false);
     // Pine's evaluator step for one request.security site and one evaluator

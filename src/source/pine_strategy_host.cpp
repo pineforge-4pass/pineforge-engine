@@ -4042,6 +4042,16 @@ void source::PineRuntimeSecurityCursor::feed(
     if (aggregate.is_complete && aggregator.is_active()
         && aggregate.bar.timestamp != aggregator.current().timestamp && longer())
         publish(aggregator.current(), false);
+    // The last rows of a chart bar can be missing. A requested bar that is over by the chart
+    // bar's end ends with this row then (PineStrategyHost::request_ends_without_row).
+    if (next && completed_only && !lower_array && aggregator.has_pending_bucket()
+        && *next - aggregator.input_seconds() * 1000 > event.bar.timestamp
+        && pineforge::tf_change(event.bar.timestamp, *next, chart_timeframe, timezone, session)) {
+        const auto trading_days = owner->scoped_trading_days();
+        const auto close = owner->chart_bar_close_ms(event.bar.timestamp);
+        if (!is_na(close) && !aggregator.close_ahead(event.bar.timestamp, close))
+            publish(aggregator.complete_pending_bucket().bar, true);
+    }
 }
 
 namespace {
@@ -4564,12 +4574,18 @@ bool source::PineStrategyHost::scheduler_feed_security_input(
 }
 
 void source::PineStrategyHost::scheduler_feed_chart_security(
-        int chart_index, bool evaluates_chart) {
+        int chart_index, bool evaluates_chart, bool last_row_missing) {
+    // Only a chart bar that the run joins from finer rows can lack one.
+    last_row_missing = last_row_missing && !scheduler_uses_aux_security_feed()
+        && NativeExecutionConsumer::bound(*this).joins_input();
     // A requested bar can be over by the chart bar's end without the input that
     // would have ended it.
     const auto ended = [&](const SecurityEvalState& state) {
-        return pine_security_state(state.sec_id).calling_close_completes_partial
-            && request_bar_ended(state.aggregator, state.tf, scheduler_.current_script_bar()->timestamp);
+        const bool finer = pine_security_state(state.sec_id).calling_close_completes_partial;
+        if (!finer && !last_row_missing) return false;
+        const auto chart_open = scheduler_.current_script_bar()->timestamp;
+        return (finer && request_bar_ended(state.aggregator, state.tf, chart_open))
+            || (last_row_missing && request_ends_without_row(state, chart_open));
     };
     if (!scheduler_uses_aux_security_feed()
         && std::none_of(security_eval_states_.begin(), security_eval_states_.end(),
@@ -4587,8 +4603,11 @@ void source::PineStrategyHost::scheduler_feed_chart_security(
 #else
     (void)chart_index;
 #endif
-    for (auto& state : security_eval_states_)
-        if (ended(state)) finish_pending_request_bar(state);
+    for (auto& state : security_eval_states_) {
+        if (!ended(state)) continue;
+        state.aggregator.complete_pending_bucket();
+        finish_pending_request_bar(state, true);
+    }
     if (!scheduler_uses_aux_security_feed()) publish_lower_tf_arrays();
     if (checkpoint) snapshot_script_state();
 }

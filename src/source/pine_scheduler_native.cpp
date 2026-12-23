@@ -843,8 +843,11 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
         return;
     }
     const bool evaluate_chart = evaluates_chart_at(context.script_bar_open_ms);
+    // A row of a later chart bar waits where this one's own last row never came.
+    const bool last_row_came = awaiting_legacy_script_open_ms_ == context.script_bar_open_ms
+        && !deferred_boundary_input_.active;
     const auto publish_requests = [&] {
-        host.scheduler_feed_chart_security(host.request_chart_index(context), evaluate_chart);
+        host.scheduler_feed_chart_security(host.request_chart_index(context), evaluate_chart, !last_row_came);
     };
     const auto next_source_index = [&] {
         // The count includes bars before the script starts. The high bit of

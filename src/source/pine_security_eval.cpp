@@ -576,11 +576,13 @@ std::optional<std::int64_t> source::PineStrategyHost::chart_bar_known_until(
         std::int64_t chart_open) const {
     const auto close = chart_bar_end(chart_open);
     if (!close) return std::nullopt;
-    // A second feed stands beside the chart's own bars, and those are whole. A live
-    // run can also end a chart bar by the clock, behind its last trade.
+    // A second feed stands beside the chart's own bars, and those are whole. A later row
+    // shows that a chart bar is over. A live run ends one by the clock or by the next
+    // trade, behind its own last trade.
+    const auto held = scheduler_.retained_input();
     const auto* point = scheduler_.retains_stream() ? detail::live_callback_point(*this) : nullptr;
-    if (scheduler_uses_aux_security_feed()
-        || (point && point->decision.coordinate.completion == NativeCompletionKind::Confirmed))
+    if (scheduler_uses_aux_security_feed() || (!held.empty() && held.back().timestamp >= *close)
+        || (point && point->decision.coordinate.completion != NativeCompletionKind::PartialFinalized))
         return close;
     // In a lazy seal the accepted frontier belongs to a later input.
     // Its close must never replace this observable chart's own close.
@@ -597,6 +599,29 @@ bool source::PineStrategyHost::request_bar_ended(
     const auto known = chart_bar_known_until(chart_open);
     return known && timeframe_time_close(aggregator.current().timestamp, timeframe, "", "", timeframe,
                                          syminfo_.timezone, syminfo_.session) <= *known;
+}
+
+// Rows end these bars in aggregate_request_input: the last row of the bar, or the first one
+// behind it. Without a last row the bar is over all the same where its last trading day is,
+// or where the hours cut it short.
+bool source::PineStrategyHost::request_ends_without_row(
+        const SecurityEvalState& state, std::int64_t chart_open) const {
+    const auto& pine = pine_security_state(state.sec_id);
+    const auto& aggregator = state.aggregator;
+    // request_bar_ended answers for the finer bars within a day. Periods that are read
+    // whole end by themselves.
+    if (!aggregator.has_pending_bucket() || pine.lookahead_on || pine.lower_tf_use_input
+        || (pine.calling_close_completes_partial && aggregator.calendar_period() == CalendarPeriod::NONE)
+        || pine_native_fixed_security_clock(state) || reads_request_periods(state.tf, false)) return false;
+    const auto trading_days = scoped_trading_days();
+    const auto known = chart_bar_known_until(chart_open);
+    const auto opening = aggregator.current().timestamp;
+    // The days are the ones that its rows were put together by (pine_feed_security_eval_state).
+    const detail::RequestedDayPartitionScope chart_days(
+        NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
+        !trading_days.daily_feed() || session_grid_policy::night_leg_first(
+            chart_day_partition_.session, chart_day_partition_.tz, opening));
+    return known && !aggregator.close_ahead(opening, *known);
 }
 
 // The requested bar in progress ends with the inputs it has, exactly as a

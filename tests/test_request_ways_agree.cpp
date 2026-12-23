@@ -400,6 +400,114 @@ bool own_timeframe_arrays(bool late) {
     return live(late, arrays) && ok;
 }
 
+// Bars of `width` minutes from `opens` on. Bar i trades as row i does. The ones that
+// `missing` names never came.
+std::vector<Bar> bars_without(const std::vector<int>& missing, int bars, int width, std::int64_t opens) {
+    std::vector<Bar> out;
+    for (int i = 0; i < bars; ++i)
+        if (std::find(missing.begin(), missing.end(), i) == missing.end())
+            out.push_back({price(i), price(i) + 1, price(i) - 1, price(i), 1, opens + i * width * minute});
+    return out;
+}
+
+// Nothing has to trade at the end of a chart bar, so its last row can be missing. With
+// lookahead off a chart bar still sees the last period that has ended by its end
+// (docs/pages/mtf.md): no later row is needed to end that period.
+bool last_rows_missing() {
+    // Each of these rows is the last one of its hour. Two of them also end a bar of 120
+    // minutes, and the last one ends a bar of 240 minutes.
+    const auto fine = bars_without({3, 7, 15}, rows, 15, start);
+    std::vector<Bar> hours;
+    for (const Bar& row : fine) {
+        const auto opens = row.timestamp - row.timestamp % (60 * minute);
+        if (hours.empty() || hours.back().timestamp != opens) {
+            hours.push_back(row);
+            hours.back().timestamp = opens;
+        }
+        Bar& hour = hours.back();
+        hour.high = row.high;
+        hour.close = row.close;
+    }
+    std::vector<Request> ended;
+    add(ended, {"30", false, {{2, 2}, {6, 6}, {10, 11}, {14, 14}, {18, 19}, {22, 23}, {26, 27}, {30, 31}}});
+    add(ended, {"120", false, {none, {0, 6}, {0, 6}, {8, 14}, {8, 14}, {16, 23}, {16, 23}, {24, 31}}});
+    add(ended, {"240", false, {none, none, none, {0, 14}, {0, 14}, {0, 14}, {0, 14}, {16, 31}}});
+    // A bar of three rows can go on behind the chart bar's end. Then it isn't over.
+    auto requests = ended;
+    add(requests, {"45", false, {{0, 2}, {4, 5}, {9, 11}, {12, 14}, {16, 17}, {21, 23}, {24, 26}, {27, 29}}});
+
+    const std::string named = ", the last rows of three chart bars are missing";
+    bool ok = check("one feed of finer bars" + named, requests, [&](Host& host) {
+        host.input = &fine;
+        host.run(fine.data(), count(fine), "15", "60");
+        return true;
+    });
+    ok &= check("a feed beside the chart's bars" + named, requests, [&](Host& host) {
+        host.input = &hours;
+        if (!host.set_aux_security_feed(fine.data(), count(fine), "15")) return false;
+        host.run(hours.data(), count(hours), "60", "60");
+        return true;
+    });
+    // The first two hours are known before the live run begins. The clock ends an hour,
+    // or the next trade does.
+    for (const bool clock : {false, true})
+        ok &= check((clock ? "a live run from trades and the clock" : "a live run from trades") + named, ended,
+                    [&](Host& host) {
+            constexpr std::size_t known = 2 * (chart_rows - 1);
+            std::uint64_t number = 0;
+            bool taken = host.stream_begin(fine.data(), static_cast<int>(known), "15", "60");
+            for (auto i = known; taken && i < fine.size(); ++i) {
+                const Bar& row = fine[i];
+                auto time = row.timestamp;
+                for (const double paid : {row.open, row.high, row.low, row.close}) {
+                    taken = taken && host.stream_push_tick({time, ++number, paid, row.volume / 4});
+                    time += minute;
+                }
+                const auto hour_ends = row.timestamp - row.timestamp % (60 * minute) + 60 * minute;
+                const bool last = i + 1 == fine.size();
+                if (taken && (last || (clock && fine[i + 1].timestamp >= hour_ends)))
+                    taken = host.stream_advance_time(hour_ends);
+            }
+            return taken;
+        });
+
+    // Here the chart's own bars are handed in, and the second hour has no row at all.
+    const auto hole = bars_without({3, 4, 5, 6, 7}, rows, 15, start), whole = bars_of(chart_rows, false);
+    const std::vector<Request> half{{"30", false,
+        {{2, 2}, {2, 2}, {10, 11}, {14, 15}, {18, 19}, {22, 23}, {26, 27}, {30, 31}}}};
+    ok &= check("the chart's own bars and an hour without a row", half, [&](Host& host) {
+        host.input = &hole;
+        if (!host.set_chart_bars(whole.data(), count(whole))) return false;
+        host.run(hole.data(), count(hole), "15", "60");
+        return true;
+    });
+
+    // From Sunday, 20:00. The missing row is the last one of the day and of the week.
+    const auto sunday = bars_without({15}, rows, 15, start + (7 * 1440 - 240) * minute);
+    std::vector<Request> periods;
+    for (const char* period : {"D", "W"})
+        add(periods, {period, false, {none, none, none, {0, 14}, {0, 14}, {0, 14}, {0, 14}, {0, 14}}});
+    ok &= check("one feed of finer bars, a week without its last row", periods, [&](Host& host) {
+        host.input = &sunday;
+        host.run(sunday.data(), count(sunday), "15", "60");
+        return true;
+    });
+
+    // Days on a chart of weeks, from bars of 720 minutes. The first week lacks its last one.
+    const auto weeks = bars_without({13}, 14 * static_cast<int>(chart_bars), 720, start);
+    std::vector<Span> last_days;
+    for (int week = 0; week < static_cast<int>(chart_bars); ++week)
+        last_days.push_back({14 * week + 12, 14 * week + (week ? 13 : 12)});
+    std::vector<Request> days;
+    add(days, {"D", false, last_days});
+    ok &= check("weeks made of finer bars, the first one without its last row", days, [&](Host& host) {
+        host.input = &weeks;
+        host.run(weeks.data(), count(weeks), "720", "W");
+        return true;
+    });
+    return ok;
+}
+
 // The other symbol has all of its rows. The chart bar's own times decide what it
 // shows of them, also when the chart bar trades late. A live run takes no bars of
 // another symbol.
@@ -474,6 +582,7 @@ int main() {
     ok &= empty_hours();
     ok &= own_timeframe_arrays(false);
     ok &= own_timeframe_arrays(true);
+    ok &= last_rows_missing();
     ok &= other_symbol_requests(false);
     ok &= other_symbol_requests(true);
     return ok ? 0 : 1;
