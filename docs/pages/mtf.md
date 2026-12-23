@@ -97,6 +97,10 @@ behind a time puts it on the day before, `F4` four days before. `E1000-1205` beh
 window gives the window with its extended hours, and `A0900` the time from which its
 bars are counted. A comma begins a new count.
 
+Many markets print a last price in the minute behind their close. A window that ends
+after this minute, such as `0845-1346`, has a bar of its own for it at 13:45. Written
+as extended hours, `0845-1345E0845-1346`, the minute belongs to the bar before it.
+
 Windows joined by `U` share one grid, and the break between them counts. So a
 requested bar can open in the break and trade only behind it. With an extended
 close before the break, `time_close` ends such a bar at that close, together with
