@@ -2,6 +2,7 @@
 // the text of its receipt, and PINEFORGE_TEST_CONFIRMED that of the receipt for confirmed bars.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/checked_settings.hpp>
+#include <pineforge/ta.hpp>
 
 #include "../runner/json.hpp"
 
@@ -12,6 +13,7 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -42,6 +44,12 @@ public:
     }
 
     void on_source_bar(const pineforge::Bar& bar) override {
+        ++calculations_;
+        ++kept_.bars;
+        ++kept_.object.bars;
+        kept_.closes.push_back(bar.close);
+        average_ = history_advances_new_bar() ? kept_.average.compute(bar.close)
+                                              : kept_.average.recompute(bar.close);
         // With "Below" the entry waits for a price that far below the close.
         const double below = get_input_double("Below", 0);
         const bool enters = bar_index_ % 4 == 1 && bar.open < requested_;
@@ -60,11 +68,19 @@ public:
     void evaluate_security(int, const pineforge::Bar& bar, bool complete) override {
         if (complete) requested_ = bar.close;
     }
+    void snapshot_script_state() override { aside_ = kept_; }
+    void restore_script_state() override { kept_ = aside_; }
+    void commit_script_state() override { aside_ = kept_; }
 
 private:
     // With "Reads" the size of an entry is the sum of what the symbol's record holds under these
     // names, a text by its length and a number by itself. Without it the declared amount counts.
+    // With "Counts" it is the sum of the three counters of bars, the average of two closes and an
+    // eighth of the calculations.
     double size() const {
+        if (get_input_bool("Counts", false))
+            return kept_.bars + kept_.object.bars + static_cast<double>(kept_.closes.size())
+                + average_ + calculations_ / 8.0;
         const std::string names = get_input_string("Reads", "");
         if (names.empty()) return unset;
         double sum = 0;
@@ -79,6 +95,15 @@ private:
     static constexpr double unset = std::numeric_limits<double>::quiet_NaN();
     // Without a request, or before its first bar, every price is below it.
     double requested_ = std::numeric_limits<double>::infinity();
+    // What the script keeps from bar to bar: a var, a field of an object, an array and an indicator.
+    struct Kept {
+        int bars = 0;
+        struct { int bars = 0; } object;
+        std::vector<double> closes;
+        pineforge::ta::SMA average{2};
+    } kept_, aside_;
+    int calculations_ = 0;  // a varip
+    double average_ = 0;
 };
 
 DeclaredStrategy* host_of(pf_strategy_t state) {

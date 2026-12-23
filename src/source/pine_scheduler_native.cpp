@@ -937,10 +937,13 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
             begin_history_calculation(working, first, closing, host);
         } else {
             if (realtime) {
-                // Publish a single chart slot across all reads of this bar.
+                // Each calculation of a running bar starts from the script as the bar before
+                // left it. One before the close puts back what it has written. Requested values
+                // that trades bring in between stay, and so do a varip and the orders sent.
+                if (!closing) snapshot_coof_script_state(host);
                 language_.is_first_tick_ = first;
                 language_.is_last_tick_ = closing;
-                language_.history_slot_is_new_ = first;
+                language_.history_slot_is_new_ = true;
                 if (!closing) coof_callback_script_open_ = chart.timestamp;
             }
             if (coof) {
@@ -974,7 +977,7 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
                 coof_callback_script_open_ = std::numeric_limits<std::int64_t>::min();
         }
         first = false;
-        if (coof && !closing) restore_coof_script_state(host);
+        if ((coof || realtime) && !closing) restore_coof_script_state(host);
     };
     // A calculation reads the chart as it stands. The link owns the
     // preceding snapshot and the feed owns the current one.

@@ -90,9 +90,7 @@ public:
     bool is_first_tick() const noexcept { return language_.is_first_tick_; }
     bool is_last_tick() const noexcept { return language_.is_last_tick_; }
     bool bar_magnifier_enabled() const noexcept { return retained_.bar_magnifier; }
-    bool history_advances_new_bar() const noexcept {
-        return (history_mode_ || language_.is_first_tick_) && language_.history_slot_is_new_;
-    }
+    bool history_advances_new_bar() const noexcept { return language_.history_slot_is_new_; }
     bool security_series_slot_is_new(int) const noexcept {
         return language_.history_slot_is_new_;
     }

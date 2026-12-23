@@ -2130,6 +2130,9 @@ protected:
     // ordinary-close execution becomes the committed checkpoint. Historical
     // post-C fill recalculations start from it, recompute its current-bar
     // history slot, and are rolled back after their broker effects persist.
+    // On a live bar each calculation before the close stands between a
+    // snapshot and a restore. A script without these hooks keeps what such a
+    // calculation has written.
     virtual void snapshot_script_state() {}
     virtual void restore_script_state() {}
     virtual void commit_script_state() {}

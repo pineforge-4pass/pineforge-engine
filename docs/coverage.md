@@ -1079,11 +1079,14 @@ host can keep values and events of its own for each bar
   before a calculation.
 - **A live feed.** A script that declares `calc_on_every_tick` is calculated on
   the running bar each time the feed marks a state of the chart
-  (`strategy_stream_push_calculation`), and once more at the bar's close. Every
+  (`strategy_stream_push_calculation`), and once more at the bar's close. Each of
+  these calculations starts from the script as the bar before left it, and a
+  `varip` keeps its value. Every
   other script is calculated at the close alone. See
   [Streaming](pages/streaming.md).
-- **Refused.** `pineforge-live` takes no script that declares
-  `calc_on_every_tick`, and no stream takes `calc_on_order_fills`.
+- **Refused.** `pineforge-live` takes a script that declares
+  `calc_on_every_tick` with `--mode ticks` only, and no stream takes
+  `calc_on_order_fills`.
 
 #### Import / export / library system
 

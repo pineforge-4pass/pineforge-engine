@@ -246,11 +246,15 @@ A marker adds no trade or volume. Only a marker matching the last price
 in the running input slot supplies a chart state.
 
 Each matching marker settles orders, even if the last trade is unchanged.
-A script declaring `calc_on_every_tick` then reads the running chart.
+A script declaring `calc_on_every_tick` then reads the running chart. Each of
+its calculations starts from the script as the bar before left it, as on
+TradingView: what the calculation before wrote into a `var`, an array or an
+object goes back, a `varip` keeps it, and an order that was sent stays sent.
 Other scripts calculate only at the close. For those scripts, until the
 first valid marker, each trade stands in for a chart state. A trade alone
-never requests a script read. So without markers a script declaring
-`calc_on_every_tick` has no state between a bar's first trade and its close.
+never requests a script read. `pineforge-live --mode ticks` sends a marker after
+each trade when the script declares `calc_on_every_tick`. In a host that sends
+none, such a script has no state between a bar's first trade and its close.
 
 The first trade still opens the bar. At each state the book visits newly
 extended extremes, farther from the previous state's price first, then

@@ -135,6 +135,16 @@ def switches(root, runner, oracle, library):
         equal(dict(entry_price=104.0, entry_time=BARS[25]["ts_open"] + part,
                    exit_price=110.0, exit_time=BARS[27]["ts_open"] + part),
               {field: last[field] for field in ("entry_price", "entry_time", "exit_price", "exit_time")}, "last trade")
+    # The size of that entry says what the script kept. Each calculation starts from the script as the bar before
+    # left it (docs/order-machine.md: "Pine restores `var` to the end of the preceding bar and keeps `varip`"), so
+    # at the first trade of bar 25 a var, an array and an object's field have counted 26 bars each. The average of
+    # two closes is (102 + 103) / 2. A varip has counted 24 calculations in the warmup, 4 on bar 24 (three trades
+    # and the close) and this one: 3 * 26 + 102.5 + 29 / 8 = 184.125.
+    config["inputs"] = [["Counts", "true"]]
+    declare(calc_on_every_tick=True)
+    last = live(root, runner, library, config, "each-trade-counts", mode="ticks", events=trades)["trades"][-1]
+    equal([BARS[25]["ts_open"] + part, 184.125], [last["entry_time"], last["qty"]], "size of the last trade")
+    config["inputs"] = []
 
     reason = "calc_on_order_fills (a fill starts no calculation in a live run)"
     declare(calc_on_order_fills=True)
