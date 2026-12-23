@@ -581,13 +581,32 @@ bool all_coeffs_finite(const Eigen::MatrixXd& m) {
     return true;
 }
 
+// matrix.sum and matrix.diff pair the cells of two matrices.
+void require_same_size(const NumericMatrix& a, const NumericMatrix& b, const char* function) {
+    const bool rows_fit = a.rows() == b.rows();
+    if (rows_fit && a.columns() == b.columns()) return;
+    matrix_call_error<std::invalid_argument>(
+        function, rows_fit ? "column_count_mismatch" : "row_count_mismatch",
+        "Matrices 'id1' and 'id2' must have an equal number of rows and columns to be added.");
+}
+
 }  // namespace
 
 // ── Arithmetic ──────────────────────────────────────────────────────────────
 
+NumericMatrix NumericMatrix::sum(const NumericMatrix& other) const {
+    const auto& a = require_storage();
+    const auto& b = other.require_storage();
+    require_same_size(*this, other, "matrix.sum");
+    return NumericMatrix(a.generate(a.rows(), a.cols(), [&](int r, int c) {
+        return a.get(r, c) + b.get(r, c);
+    }));
+}
+
 NumericMatrix NumericMatrix::diff(const NumericMatrix& other) const {
     const auto& a = require_storage();
     const auto& b = other.require_storage();
+    require_same_size(*this, other, "matrix.diff");
     return NumericMatrix(a.generate(a.rows(), a.cols(), [&](int r, int c) {
         return a.get(r, c) - b.get(r, c);
     }));
@@ -599,8 +618,8 @@ NumericMatrix NumericMatrix::mult(const NumericMatrix& other) const {
     // Each cell is a row of the first matrix times a column of the second one.
     if (a.cols() != b.rows())
         matrix_call_error<std::invalid_argument>("matrix.mult", "columns_rows_mismatch",
-            "Number of columns in the matrix 'id1' must be equal to the number of rows "
-            "in the matrix (or number of elements in the array) 'id2'.");
+            "The number of columns in the matrix 'id1' must be equal to the number of rows "
+            "in the matrix (or the number of elements in the array) 'id2'.");
     DenseInput left, right;
     // Result, checked before it is worked out, plus the packed operand panels.
     const auto work = a.workspace(detail::matrix_extent(a.rows(), b.cols())

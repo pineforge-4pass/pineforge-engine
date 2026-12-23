@@ -940,7 +940,7 @@ the sequential two-image sequence and its same-image control.
 | Row / column ops | `add_row(idx, values)`, `add_col(idx, values)`, `remove_row`, `remove_col`, `swap_rows`, `swap_columns`                                                             |
 | Transform        | `copy`, `submatrix(from_row, to_row, from_col, to_col)`, `reshape(rows, cols)`, `reverse`, `transpose`, `sort(column, ascending=true)`, `concat(other, horizontal)` |
 | Aggregation      | `avg`, `min`, `max`, `mode`, `sum`                                                                                                                                  |
-| Arithmetic       | `diff`, `mult`, `pow(n)`                                                                                                                                            |
+| Arithmetic       | `sum(other)`, `diff`, `mult`, `pow(n)`                                                                                                                              |
 | Linear algebra   | `det`, `inv`, `pinv`, `rank`, `trace`, `eigenvalues`, `eigenvectors`                                                                                                |
 | Kronecker        | `kron(other)`                                                                                                                                                       |
 | Count            | `elements_count`                                                                                                                                                    |
@@ -977,6 +977,10 @@ The same code applies to `rank` on a matrix with more rows than columns
 and to an index outside the matrix. Only the place of a new row or column
 and the ends of `submatrix` may also lie right behind the last one.
 An empty matrix takes a first row or column of any length.
+
+Two matrices whose sizes don't fit stop the run with `pine_matrix_error`, too:
+`sum` and `diff` need the same number of rows and of columns, `mult` as many
+rows in the second matrix as the first one has columns.
 
 The element type is fixed to `double`. UDT-typed matrices are not
 runtime-supported (see "Not implemented anywhere" below).

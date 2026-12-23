@@ -784,7 +784,9 @@
       "matrix.rank",
       "matrix.sort",
       "matrix.eigenvectors",
-      "matrix.mult"
+      "matrix.mult",
+      "matrix.diff",
+      "matrix.sum"
      ]
     },
     "reason": {
@@ -823,9 +825,10 @@
     "matrix.col: column index out of range",
     "matrix.concat: column count mismatch",
     "matrix.concat: row count mismatch",
+    "matrix.diff: Matrices 'id1' and 'id2' must have an equal number of rows and columns to be added.",
     "matrix.get: column index out of range",
     "matrix.get: row index out of range",
-    "matrix.mult: Number of columns in the matrix 'id1' must be equal to the number of rows in the matrix (or number of elements in the array) 'id2'.",
+    "matrix.mult: The number of columns in the matrix 'id1' must be equal to the number of rows in the matrix (or the number of elements in the array) 'id2'.",
     "matrix.new: negative dimensions",
     "matrix.rank: column index out of range",
     "matrix.remove_col: column index out of range",
@@ -839,6 +842,7 @@
     "matrix.submatrix: from_col must be <= to_col",
     "matrix.submatrix: from_row must be <= to_row",
     "matrix.submatrix: row index out of range",
+    "matrix.sum: Matrices 'id1' and 'id2' must have an equal number of rows and columns to be added.",
     "matrix.swap_columns: column index out of range",
     "matrix.swap_rows: row index out of range",
     "reshape: total element count must match"

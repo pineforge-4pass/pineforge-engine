@@ -435,15 +435,47 @@ static void test_mult_needs_fitting_sizes() {
         const auto other = PineMatrix::new_(rows, 1, 5.0);
         assert(matrix_stop([&] { (void)wide.mult(other); },
                            R"({"function":"matrix.mult","reason":"columns_rows_mismatch"})",
-                           "matrix.mult: Number of columns in the matrix 'id1' must be equal to "
-                           "the number of rows in the matrix (or number of elements in the "
-                           "array) 'id2'."));
+                           "matrix.mult: The number of columns in the matrix 'id1' must be equal "
+                           "to the number of rows in the matrix (or the number of elements in "
+                           "the array) 'id2'."));
     }
     // Three rows fit: each cell is 2 * 5 + 2 * 5 + 2 * 5.
     const auto product = wide.mult(PineMatrix::new_(3, 1, 5.0));
     assert(product.rows() == 2 && product.columns() == 1);
     assert(product.get(0, 0) == 30.0 && product.get(1, 0) == 30.0);
     std::printf("  PASS test_mult_needs_fitting_sizes\n");
+}
+
+// Recorded on TradingView: two matrices of different sizes stop the run, with
+// these words, whether the rows or the columns differ.
+template <class Call>
+static void needs_one_size(const std::string& name, Call call) {
+    const auto words = name + ": Matrices 'id1' and 'id2' must have an equal number of rows and "
+                              "columns to be added.";
+    struct { int rows, columns; const char* reason; } others[] = {
+        {2, 2, "column_count_mismatch"}, {3, 3, "row_count_mismatch"}, {3, 2, "row_count_mismatch"},
+    };
+    for (const auto& size : others) {
+        const auto args = "{\"function\":\"" + name + "\",\"reason\":\"" + size.reason + "\"}";
+        assert(matrix_stop([&] { (void)call(PineMatrix::new_(size.rows, size.columns, 1.0)); },
+                           args.c_str(), words.c_str()));
+    }
+}
+
+static void test_diff_needs_one_size() {
+    const auto wide = PineMatrix::new_(2, 3, 5.0);
+    needs_one_size("matrix.diff", [&](const PineMatrix& other) { return wide.diff(other); });
+    const auto rest = wide.diff(PineMatrix::new_(2, 3, 2.0));
+    assert(rest.rows() == 2 && rest.columns() == 3 && rest.get(1, 2) == 3.0);
+    std::printf("  PASS test_diff_needs_one_size\n");
+}
+
+static void test_sum_needs_one_size() {
+    const auto wide = PineMatrix::new_(2, 3, 5.0);
+    needs_one_size("matrix.sum", [&](const PineMatrix& other) { return wide.sum(other); });
+    const auto sum = wide.sum(PineMatrix::new_(2, 3, 2.0));
+    assert(sum.rows() == 2 && sum.columns() == 3 && sum.get(1, 2) == 7.0);
+    std::printf("  PASS test_sum_needs_one_size\n");
 }
 
 static void test_eigenvalues_missing_element_stops() {
@@ -1100,6 +1132,8 @@ int main() {
     test_pow_overflow();
     test_inv_singular_stops();
     test_mult_needs_fitting_sizes();
+    test_diff_needs_one_size();
+    test_sum_needs_one_size();
     test_eigenvalues_missing_element_stops();
     test_rank_more_rows_than_columns_stops();
     test_pinv_square();
