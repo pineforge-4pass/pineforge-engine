@@ -1,5 +1,6 @@
 // A holiday with trades and the following session make one daily bar,
-// but they are still two bars on a chart in minutes.
+// but they are still two bars on a chart in minutes. The holiday is
+// listed, or the chart's own bars show it beside an auxiliary feed.
 #include <pineforge/na.hpp>
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -7,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -63,17 +65,31 @@ bool same(const Bar& a, const Bar& b) {
         && a.low == b.low && a.close == b.close && a.volume == b.volume;
 }
 
+// The requests then read bars of 12 hours, two in each session.
+bool give_own_bars(Host& host) {
+    std::vector<Bar> halves;
+    for (const auto& bar : minutes) {
+        halves.push_back(bar);
+        halves.push_back(bar);
+        halves.back().timestamp += 12 * 3'600'000;
+    }
+    return host.set_chart_bars(days.data(), static_cast<int>(days.size()))
+        && host.set_aux_security_feed(halves.data(), static_cast<int>(halves.size()), "720");
+}
+
 bool read(Host& host, const std::vector<Bar>& input, const char* from, const char* chart,
-          const std::vector<Bar>& expected) {
+          const std::vector<Bar>& expected, bool listed = true) {
     host.set_syminfo_timezone("UTC");
     host.set_syminfo_session("1700-1600");
-    if (!host.set_syminfo_string("tickerid", "MADEUP:EVENING") || !host.add_session_holiday(20300108)) {
-        std::cerr << "NOT COMPARED: expected the symbol and holiday to be accepted, got a refusal\n";
+    if (!host.set_syminfo_string("tickerid", "MADEUP:EVENING")
+        || !(listed ? host.add_session_holiday(20300108) : give_own_bars(host))) {
+        std::cerr << "NOT COMPARED: expected the symbol and its days to be accepted, got a refusal\n";
         return false;
     }
+    const auto name = std::string(from) + " to " + chart + (listed ? "" : " with the chart's own bars");
     host.run(input.data(), static_cast<int>(input.size()), from, chart);
     if (host.last_run_status() || !host.last_error().empty() || host.rows.size() != expected.size()) {
-        std::cerr << "NOT COMPARED " << from << " to " << chart << ": expected " << expected.size()
+        std::cerr << "NOT COMPARED " << name << ": expected " << expected.size()
                   << " bars without error, got " << host.rows.size() << " and '" << host.last_error() << "'\n";
         return false;
     }
@@ -81,14 +97,14 @@ bool read(Host& host, const std::vector<Bar>& input, const char* from, const cha
         const auto& row = host.rows[i];
         if (!same(row.bar, expected[i]) || row.index != static_cast<int>(i)
             || row.last != static_cast<int>(expected.size()) - 1) {
-            std::cerr << "FAIL " << from << " to " << chart << ": expected bar " << i << " of "
+            std::cerr << "FAIL " << name << ": expected bar " << i << " of "
                       << expected.size() << " at " << expected[i].timestamp << ", volume " << expected[i].volume
                       << "; got bar " << row.index << " of " << row.last + 1 << " at " << row.bar.timestamp
                       << ", volume " << row.bar.volume << '\n';
             return false;
         }
         if (!same(row.requested, row.bar)) {
-            std::cerr << "FAIL " << from << " to " << chart << ": expected the chart request at "
+            std::cerr << "FAIL " << name << ": expected the chart request at "
                       << row.bar.timestamp << " with volume " << row.bar.volume << ", got "
                       << row.requested.timestamp << " with volume " << row.requested.volume << '\n';
             return false;
@@ -98,7 +114,7 @@ bool read(Host& host, const std::vector<Bar>& input, const char* from, const cha
     const auto& next = expected[1];
     if (lots.size() != 1 || lots[0].entry_time_ms != next.timestamp || lots[0].entry_price != next.open
         || lots[0].entry_bar_index != 1 || lots[0].signed_units != 1 || host.closed_trade_count() != 0) {
-        std::cerr << "FAIL " << from << " to " << chart << ": expected one unit on bar 1 at "
+        std::cerr << "FAIL " << name << ": expected one unit on bar 1 at "
                   << next.timestamp << " for " << next.open << ", got " << lots.size() << " open lots\n";
         return false;
     }
@@ -107,10 +123,11 @@ bool read(Host& host, const std::vector<Bar>& input, const char* from, const cha
 }  // namespace
 
 int main() {
-    Host supplied, separate, joined;
+    Host supplied, separate, joined, own;
     if (!read(supplied, days, "1D", "1D", days)
         || !read(separate, minutes, "1440", "1440", minutes)
-        || !read(joined, minutes, "1440", "1D", days)) return 1;
+        || !read(joined, minutes, "1440", "1D", days)
+        || !read(own, minutes, "1440", "1D", days, false)) return 1;
     for (std::size_t i = 0; i < days.size(); ++i) {
         if (supplied.rows[i].until != closes[i] || joined.rows[i].until != supplied.rows[i].until) {
             std::cerr << "FAIL time_close on day " << i << ": expected " << closes[i] << ", supplied "

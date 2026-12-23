@@ -299,6 +299,7 @@ BAR_VIEW_READS = {
         'retained_n_ = retained_.bars.size();',
         'retained_.bars = {};',
         'std::int64_t first_ms = retained_.bars.empty() ? 0 : retained_.bars.front().timestamp;',
+        'return host.cuts_requests_by_chart_bars() && own_bar_joins_days(host, own_chart, retained_.bars);',
         'if (needs_aggregation && !retained_.is_stream && !retained_.bars.empty() && needs_trading_dates()) {',
         'feeds.chart = retained_.bars.data();',
         'feeds.n_chart = static_cast<int>(retained_.bars.size());',

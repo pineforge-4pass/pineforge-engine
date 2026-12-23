@@ -233,6 +233,26 @@ std::size_t rows_until(const PineStrategyHost& host, PineScheduler::InputView ro
     return static_cast<std::size_t>(behind - rows.begin());
 }
 
+// Whether one of the chart's own bars holds prices of two days of the usual hours: the
+// trading on a holiday can count for the next day. The last bar doesn't tell where it ends.
+bool own_bar_joins_days(const PineStrategyHost& host, const ::pineforge::detail::AuxBars& own,
+                        PineScheduler::InputView rows) {
+    const auto& run = detail::run_consumer(host);
+    const Bar* first = rows.begin();
+    for (std::size_t i = 0; i < own.size(); ++i) {
+        const Bar* const behind = std::lower_bound(first, rows.end(), own.timestamp(i),
+            [](const Bar& row, std::int64_t at) { return row.timestamp < at; });
+        // The rows from `first` on belong to the own bar before this one.
+        if (i > 0 && behind != first) {
+            const auto opens = run.script_calendar_interval(first->timestamp);
+            const auto ends = run.script_calendar_interval((behind - 1)->timestamp);
+            if (opens && ends && opens->open_ms != ends->open_ms) return true;
+        }
+        first = behind;
+    }
+    return false;
+}
+
 // Count source callbacks over the supplied batch, including complete pre-roll
 // periods but excluding every contribution to the period cut by the start.
 // The reporting end does not bound the source tail.
@@ -291,7 +311,10 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
         // A trade on a listed holiday opens the following trading day early.
         // Its two sessions belong to one bar even on a chart of single days.
         const auto* openings = host.early_openings();
-        return openings && !openings->holidays.empty();
+        if (openings && !openings->holidays.empty()) return true;
+        // Beside an auxiliary feed the chart's own bars cut the requests. They cut the
+        // input in the same places.
+        return host.cuts_requests_by_chart_bars() && own_bar_joins_days(host, own_chart, retained_.bars);
     };
     if (needs_aggregation && !retained_.is_stream && !retained_.bars.empty() && needs_trading_dates()) {
         MultiDayFeeds feeds;
