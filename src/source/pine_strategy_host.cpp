@@ -5515,8 +5515,17 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
         if (const auto row = row_time(ms)) return *row;
         return pine_time(ms, clock_tf, "", "", clock_tf, sym_tz, sym_session);
     };
+    // Whether the chart bar that opened at `slot` still trades at the minute `t` of the usual hours.
+    // These also hold a date that the list of all trading days leaves out, and the time behind an
+    // early close. A chart of weeks or months gives such a minute the close of its next bar.
+    const auto still_trades = [&](std::int64_t slot, std::int64_t t) {
+        const bool listed = !dates.empty() && t >= dates.front().first && t < dates.back().second;
+        return !(listed && symbol_calendar_day(t) == nullptr)
+            && chart_close_of(t) > t && (is_na(slot) || chart_close_of(slot) > t);
+    };
     // Forward includes the boundary; backward starts one minute before it.
-    // A slot on the wrong side leaves the traded minute itself as the answer.
+    // A slot on the wrong side leaves the traded minute itself as the answer. Forward its bar must
+    // not be over by then, so each step ahead ends behind the whole bar before it.
     const auto traded_slot = [&](std::int64_t boundary, std::int64_t stride,
                                  auto within) -> std::int64_t {
         std::int64_t t = stride > 0 ? boundary : boundary + stride;
@@ -5524,8 +5533,8 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
             if (!session_trades_at(sym_session, sym_tz, t)
                 || internal::TradingCalendarScope::day_off(t, sym_tz, sym_session)) continue;
             const auto slot = chart_slot_of(t);
-            if (is_na(slot) || (stride > 0 ? slot < boundary : slot >= boundary)) return t;
-            return slot;
+            if (!is_na(slot) && (stride > 0 ? slot >= boundary : slot < boundary)) return slot;
+            if (stride < 0 || still_trades(slot, t)) return t;
         }
         return na<std::int64_t>();
     };
