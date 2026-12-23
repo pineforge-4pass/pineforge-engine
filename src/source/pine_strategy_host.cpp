@@ -4333,8 +4333,7 @@ void source::PineStrategyHost::scheduler_feed_chart_security(
     const bool checkpoint = evaluates_chart &&
         (config_.calc_on_order_fills || config_.calc_on_every_history_tick);
     if (checkpoint) restore_script_state();
-    if (native_security_feed_enabled())
-        publish_native_intrabar_requests(*scheduler_.current_script_bar());
+    publish_native_intrabar_requests(*scheduler_.current_script_bar());
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     if (aux_security_feed_enabled()) feed_aux_security_feeds_for_chart_bar(chart_index);
 #else

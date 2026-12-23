@@ -7,7 +7,6 @@
 #include "../native_execution_consumer.hpp"
 #include <pineforge/run_failure.hpp>
 
-#include <pineforge/source/pine_security_timeframe.hpp>
 #include <pineforge/ta.hpp>
 
 #include <algorithm>
@@ -293,21 +292,6 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             RunFailureCode::engine_invariant, {},
             "auxiliary request.security routing requires a calling chart bar");
     }
-    // Only a chart of days, weeks or months can be a request's own series.
-    const auto chart_timeframe = script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay
-        ? std::nullopt : native_calendar::parse_timeframe(script_tf_);
-    const auto rows_timeframe = chart_timeframe
-        ? native_calendar::parse_timeframe(request_chart().timeframe) : std::nullopt;
-    const bool native_calendar_rows = chart_timeframe && rows_timeframe
-        && same_calendar_timeframe(*rows_timeframe, *chart_timeframe);
-    const auto uses_native_chart = [&](const auto& state) {
-        if (!native_calendar_rows) return false;
-        const auto& pine = pine_security_state(state.sec_id);
-        const auto requested_timeframe = native_calendar::parse_timeframe(state.tf);
-        return requested_timeframe
-            && same_calendar_timeframe(*requested_timeframe, *chart_timeframe)
-            && !pine.heikinashi && !pine.lower_tf_array_requested;
-    };
     const std::size_t missing = std::numeric_limits<std::size_t>::max();
     const bool empty_slice = begin == missing || end == missing;
     // The first chart bar also shows a period that began before it.
@@ -327,9 +311,9 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
     for (std::size_t state_index = 0; state_index < security_eval_states_.size();
          ++state_index) {
         auto& state = security_eval_states_[state_index];
-        bool chart_series = uses_native_chart(state);
+        bool chart_series = false;
         bool chart_bucket_input = false;
-        if (use_chart_for_empty_slice && !chart_series) {
+        if (use_chart_for_empty_slice) {
             const auto& site = pine_security_state(state.sec_id);
             if (!state.tf.empty() && !site.heikinashi
                 && !site.lower_tf_array_requested) {
@@ -399,8 +383,9 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
         }
         begin_request_slice(state, request.opening, calling_bar->timestamp);
         request.site = &pine;
-        // A site that the second feed serves takes that feed's bars only.
-        request.served = !pine.finer_feed_served && !uses_native_chart(state);
+        // A site that the second feed serves takes that feed's bars only. One of whole
+        // bars has had its own (publish_native_intrabar_requests).
+        request.served = !pine.finer_feed_served && !pine.uses_native_intrabar_feed();
         request.stepped = false;
     }
 

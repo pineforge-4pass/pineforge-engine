@@ -451,6 +451,15 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
             pine.lower_tf_use_input = true;
             continue;
         }
+        // TradingView has one series for the chart and for a request of its symbol and
+        // timeframe. Without official bars the request takes the chart's (takes_chart_bar).
+        // A live run also shows the bar that still forms.
+        if (!pine.lower_tf_array_requested && intrabar_bars_supplied
+            && is_chart_timeframe(state.tf) && !scheduler_.retains_stream()) {
+            pine.lower_tf_use_input = true;
+            pine.lower_tf_ratio = 1;
+            continue;
+        }
 
         // A site that the second auxiliary feed serves
         // (pine_aux_finer_security.cpp) is not held to the run's input below.
@@ -974,20 +983,24 @@ void source::PineStrategyHost::publish_native_intrabar_requests(const Bar& chart
     for (auto& state : security_eval_states_) {
         auto& pine = pine_security_state(state.sec_id);
         if (!pine.uses_native_intrabar_feed()) continue;
-        // Native preparation clears the indices of non-aggregating sites.
-        if (state.native_feed_index < 0)
-            state.native_feed_index = requested_feed_index(native_security_feeds_, state.tf);
-        const auto index = static_cast<std::size_t>(state.native_feed_index);
-        if (native_security_feeds_changed_ || index >= native_security_feeds_.size())
-            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                "native security feeds changed during the run");
-        const auto& rows = native_security_feeds_[index].bars;
-        if (!chart_close) chart_close = chart_bar_close_ms(chart.timestamp);
-        // Lookahead exposes the first row at the open. The rest advance
-        // requested history before the next open, in the same feed order.
         const auto count = state.feed_count;
-        feed_native_request_rows(state, pine, rows,
-            pine.lookahead_on ? chart.timestamp : *chart_close, pine.lookahead_on);
+        if (pine.takes_chart_bar()) {
+            feed_whole_request_row(state, pine, chart);
+        } else {
+            // Native preparation clears the indices of non-aggregating sites.
+            if (state.native_feed_index < 0)
+                state.native_feed_index = requested_feed_index(native_security_feeds_, state.tf);
+            const auto index = static_cast<std::size_t>(state.native_feed_index);
+            if (native_security_feeds_changed_ || index >= native_security_feeds_.size())
+                throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                    "native security feeds changed during the run");
+            const auto& rows = native_security_feeds_[index].bars;
+            if (!chart_close) chart_close = chart_bar_close_ms(chart.timestamp);
+            // Lookahead exposes the first row at the open. The rest advance
+            // requested history before the next open, in the same feed order.
+            feed_native_request_rows(state, pine, rows,
+                pine.lookahead_on ? chart.timestamp : *chart_close, pine.lookahead_on);
+        }
         if (pine.gaps_on && state.feed_count == count) clear_security(state.sec_id);
     }
 }
@@ -1000,29 +1013,32 @@ void source::PineStrategyHost::feed_native_request_rows(
             [](std::int64_t ms, const Bar& bar) { return ms < bar.timestamp; })
         : std::lower_bound(rows.begin(), rows.end(), security_data_start_ms_,
             [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; });
-    internal::AmbientEmaSeedingScope warmup(
-        NativeExecutionConsumer::bound(*this).pump_ambient(), true);
-    const bool waits = request_waits_for_script(state);
     while (row != rows.end() && (inclusive ? row->timestamp <= boundary : row->timestamp < boundary)) {
-        Bar bar = *row++;
-        // The rows of the bars before the script's first one are passed over for good.
-        if (waits) {
-            ++state.feed_count;
-            pine.last_published_label = bar.timestamp;
-            continue;
-        }
-        // As for inputs, the open of the period decides. A clipped feed can
-        // stamp its first row inside a day that was already open.
-        if (request_input_excluded(state, bar.timestamp)) continue;
-        pine.apply_heikin_ashi(bar, true);
-        state.current_sub_bar_count = 1;
-        ++state.feed_count;
-        pine.last_published_label = bar.timestamp;
-        dispatch_pine_request(state, bar, true, state.eval_complete_count++, true);
-        if (native_security_feeds_changed_)
+        if (feed_whole_request_row(state, pine, *row++) && native_security_feeds_changed_)
             throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                 "native security feeds changed during the run");
     }
+}
+
+bool source::PineStrategyHost::feed_whole_request_row(
+        SecurityEvalState& state, PineSecurityEvalState& pine, Bar bar) {
+    // The rows of the bars before the script's first one are passed over for good.
+    if (request_waits_for_script(state)) {
+        ++state.feed_count;
+        pine.last_published_label = bar.timestamp;
+        return false;
+    }
+    // As for inputs, the open of the period decides. A clipped feed can
+    // stamp its first row inside a day that was already open.
+    if (request_input_excluded(state, bar.timestamp)) return false;
+    pine.apply_heikin_ashi(bar, true);
+    state.current_sub_bar_count = 1;
+    ++state.feed_count;
+    pine.last_published_label = bar.timestamp;
+    internal::AmbientEmaSeedingScope warmup(
+        NativeExecutionConsumer::bound(*this).pump_ambient(), true);
+    dispatch_pine_request(state, bar, true, state.eval_complete_count++, true);
+    return true;
 }
 
 void source::PineStrategyHost::publish_lower_tf_arrays() {
@@ -2644,7 +2660,11 @@ auto source::PineStrategyHost::request_rows(const internal::RequestedBar& bar) c
             const auto& supplied = native_security_feeds_[static_cast<std::size_t>(feed)].bars;
             own.view = {supplied.data(), supplied.size()};
         }
-        if (site->uses_native_intrabar_feed()) return rows;
+        if (site->uses_native_intrabar_feed()) {
+            // The bars of the chart are cut from its rows, never from the feed beside them.
+            if (site->takes_chart_bar()) input.view = request_chart().rows;
+            return rows;
+        }
     }
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // A request made while the script runs is cut from the feed beside the chart

@@ -60,6 +60,13 @@ first one on. With gaps on only the first of them has the value and the others r
 knows only the rows that have arrived, so a live chart bar reads the period up to its
 own end.
 
+A `request.security` of the chart's own symbol and timeframe, also with an empty text
+for the timeframe, gives the chart's own bars: over history each chart bar reads
+itself, with lookahead on or off. The rows that the chart's bars are cut from and the
+bars of an auxiliary feed don't change it. Where `strategy_set_chart_bars` hands the
+chart's bars in, the request has those. Bars installed for this timeframe with
+`strategy_set_native_security_feed` go first.
+
 A request can be longer than the chart's timeframe and no multiple of it, such
 as `"90"` on a 60-minute chart. Its periods can end inside a chart bar, so they
 are built from rows that are finer than the chart and divide the request (the

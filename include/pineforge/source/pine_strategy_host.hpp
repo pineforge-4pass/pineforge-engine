@@ -387,6 +387,9 @@ struct PineSecurityEvalState {
     bool uses_native_intrabar_feed() const noexcept {
         return lower_tf_use_input && !lower_tf_array_requested;
     }
+    // Over history a request of the chart's own timeframe has the chart's bars, whichever
+    // way they came in: each is one row, and it comes with the chart bar's own calculation.
+    bool takes_chart_bar() const noexcept { return uses_native_intrabar_feed() && lower_tf_ratio == 1; }
     int lower_tf_input_aggregation_ratio = 1;
     std::vector<Bar> lower_tf_input_buffer;
     // Plain ``request.security`` with a requested TF strictly finer than
@@ -1785,9 +1788,12 @@ private:
                                        bool calling_bar_complete,
                                        bool defer_boundary_input);
     void scheduler_feed_chart_security(int chart_index, bool evaluates_chart);
+    // The requests whose rows are whole bars: official ones, or the chart's own.
     void publish_native_intrabar_requests(const Bar& chart);
     void feed_native_request_rows(SecurityEvalState&, PineSecurityEvalState&,
                                   const std::vector<Bar>&, int64_t boundary, bool inclusive);
+    // Whether the request took the bar. One before its first bar is left out.
+    bool feed_whole_request_row(SecurityEvalState&, PineSecurityEvalState&, Bar);
     void publish_lower_tf_arrays();
     // Return the number of consumed inputs. History can end a batch
     // with the beginning of a group that the next batch will finish.

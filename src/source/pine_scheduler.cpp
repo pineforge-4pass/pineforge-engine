@@ -299,14 +299,32 @@ std::int64_t PineStrategyHost::request_row_end(std::int64_t open) const {
 
 bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor,
         const RuntimeContextEvent& event, const PineRuntimeSecurityCursor::Delivery& publish) {
-    if (cursor.lower_array || !longer_timeframe(cursor.timeframe, script_tf_)) return false;
+    if (cursor.lower_array) return false;
+    const auto input = scheduler_.retained_input();
+    if (event.index >= input.size() || input[event.index].timestamp != event.bar.timestamp)
+        return false;
+    if (is_chart_timeframe(cursor.timeframe) && native_aggregates_input_bars() && !scheduler_.retains_stream()) {
+        // The chart's own bar comes with the first of its inputs (takes_chart_bar). It is
+        // the one handed in, or else all of its inputs together.
+        const auto& run = NativeExecutionConsumer::bound(*this);
+        const auto hours = run.script_calendar_interval(event.bar.timestamp);
+        if (!hours) return true;
+        const auto own = recorded_chart_bar(run.chart_open_for(hours->open_ms));
+        const auto open = own ? own->timestamp : hours->open_ms;
+        if (cursor.slot_open == open) return true;
+        Bar bar = own ? *own : event.bar;
+        for (auto at = event.index + 1; !own && at < input.size()
+                 && input[at].timestamp < hours->next_period_open_ms; ++at)
+            HistoricalPeriods::merge(bar, input[at]);
+        bar.timestamp = open;
+        publish(bar, true);
+        return true;
+    }
+    if (!longer_timeframe(cursor.timeframe, script_tf_)) return false;
     const bool reads_periods = reads_request_periods(cursor.timeframe, cursor.lookahead_on);
     if (!reads_periods && !cursor.lookahead_on && (cursor.gaps_on || cursor.heikinashi
         || scheduler_.retains_stream() || historical_tail_enabled()
         || (input_tf_ != script_tf_ && !scheduler_.retained_input_is_chart()))) return false;
-    const auto input = scheduler_.retained_input();
-    if (event.index >= input.size() || input[event.index].timestamp != event.bar.timestamp)
-        return false;
     const auto chart_rows = request_chart();
     const auto& bars = chart_rows.rows;
 
@@ -463,7 +481,9 @@ void PineStrategyHost::init_security_eval_states_for_run(
         state.native_feed_index = -1;
         state.native_bars_by_label.clear();
         state.aggregator = TimeframeAggregator();
-        if (pine.uses_native_intrabar_feed()) state.evaluator_input_tf = state.tf;
+        // Each of its rows is a whole bar. The chart's can be cut from finer ones.
+        if (pine.uses_native_intrabar_feed())
+            state.evaluator_input_tf = pine.takes_chart_bar() ? request_chart().timeframe : state.tf;
         if (pine.lower_tf_array_requested && !pine.lower_tf_use_input) continue;
         const int ratio = tf_ratio(state.evaluator_input_tf, state.tf);
         // Rows shorter than the requested bar are put together, also where they don't divide it.
