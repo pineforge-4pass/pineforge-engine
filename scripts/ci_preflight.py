@@ -4424,7 +4424,8 @@ def prebuilt_hosted_diagnostic_findings(workflow: str) -> list[str]:
 # Host UID 1001 and the container's 1001:123 identity remain required.
 # expectation corrected: f02008afa4d3503e3b71531b26853f7e712c9ffe -> dc2f8a2768eed52109d49d1d1098f22201710477, because Docker's image Id is pinned to the recorded config digest, separately from the unchanged registry manifest digest.
 # expectation corrected: dc2f8a2768eed52109d49d1d1098f22201710477 -> a7ecf38c891bc81424a89d8b97e35880cea9bd15, because the configure passes -DEigen3_DIR:PATH= so the cache line it checks is written with its type; the rest of the helper is unchanged.
-RELEASE_BOOKWORM_HELPER_BLOB = 'a7ecf38c891bc81424a89d8b97e35880cea9bd15'
+# expectation corrected: a7ecf38c891bc81424a89d8b97e35880cea9bd15 -> 8e411a2e2cc459bcc2b2631a3b9305318627096a, because the helper can compile the libraries from counts and then packs them only if every C++ test passes with them; without its new last argument it runs the same commands as before.
+RELEASE_BOOKWORM_HELPER_BLOB = '8e411a2e2cc459bcc2b2631a3b9305318627096a'
 # The helper delegates the shipped-archive execution to this exact consumer.
 # This is a source contract, never a native-runtime verdict.
 RELEASE_BOOKWORM_CONSUMER_BLOB = 'd066968913c0d4ff7358e6fd4dde2a794e1be600'

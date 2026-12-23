@@ -136,6 +136,22 @@ check_bookworm_toolchain() {
     grep -Eq '^#define EIGEN_MINOR_VERSION[[:space:]]+0[[:space:]]*$' "$macros"
 }
 
+# Libraries compiled from counts are packed only if the training programs write the same
+# reports with them and every C++ test passes with them. The tests link the very libraries
+# that are packed: cmp stops the release if the build with the tests has changed one.
+check_counted() {
+    local stage=$1 library
+    cmake --build /output/build --target pineforge_profile
+    # More than two thousand programs. Without their names and the functions that they never
+    # call they fit on the runner's disk.
+    cmake /output/build -DPINEFORGE_BUILD_TESTS=ON "-DCMAKE_EXE_LINKER_FLAGS=-s -Wl,--gc-sections"
+    cmake --build /output/build -j 4
+    for library in libpineforge.a libpineforge_kernel.a; do
+        cmp "/output/build/lib/$library" "$stage/lib/$library"
+    done
+    python3 /source/scripts/run_cxx_tests.py --build /output/build --jobs 4
+}
+
 inside_build() {
     [[ $# == 4 ]] || fail "inside build requires version, short SHA, dirty flag and tag"
     local version=$1 short_sha=$2 dirty=$3 tag=$4
@@ -169,6 +185,13 @@ inside_build() {
         -DCMAKE_INSTALL_LIBDIR=lib \
         -DCMAKE_INSTALL_PREFIX="$stage"
     grep -Fx 'Eigen3_DIR:PATH=/usr/share/eigen3/cmake' /output/build/CMakeCache.txt
+    if [[ "$counted" == true ]]; then
+        # These libraries count which way their branches go while the training programs
+        # run. The build below makes them again from the counts.
+        cmake /output/build -DPINEFORGE_PROFILE=count
+        cmake --build /output/build -j 4 --target pineforge_profile
+        cmake /output/build -DPINEFORGE_PROFILE=use
+    fi
     cmake --build /output/build -j 4
     cmake --install /output/build
     python3 /source/scripts/release_version.py check-install --prefix "$stage" --expect "$version"
@@ -178,6 +201,7 @@ inside_build() {
         [[ -s "$stage/lib/$library" && -f "$stage/lib/$library" && ! -L "$stage/lib/$library" ]] \
             || fail "missing installed library: $library"
     done
+    if [[ "$counted" == true ]]; then check_counted "$stage"; fi
 }
 
 inside_consume() {
@@ -262,6 +286,11 @@ consume_archive() {
     return "$consumer_rc"
 }
 
+counted=false
+if [[ "${1:-}" == --inside-counted ]]; then
+    counted=true
+    set -- --inside "${@:2}"
+fi
 if [[ "${1:-}" == --inside ]]; then
     shift
     inside_build "$@"
@@ -280,16 +309,21 @@ if [[ "${1:-}" == --consume ]]; then
     exit "$?"
 fi
 
-[[ $# == 6 ]] || fail "requires workspace, runner temp, emitted SHA, version, tag and dry-run flag"
+[[ $# == 6 || $# == 7 ]] \
+    || fail "requires workspace, runner temp, emitted SHA, version, tag, dry-run flag and, if wanted, counted flag"
 workspace=$1
 runner_temp=$2
 source_sha=$3
 version=$4
 tag=$5
 dry_run=$6
+# true: the libraries are compiled from counts (cmake/PineForgeProfile.cmake) and tested
+# before they are packed. Left out or false: the ordinary build.
+counted=${7-false}
 valid_version "$version"
 [[ "$source_sha" =~ ^[0-9a-f]{40}$ && "$tag" == "v$version" && "$dry_run" =~ ^(true|false)$ ]] \
     || fail "invalid emitted source identity or dry-run flag"
+[[ "$counted" =~ ^(true|false)$ ]] || fail "invalid counted flag"
 shared_directory "$workspace"
 shared_directory "$runner_temp"
 [[ -w "$runner_temp" ]] || fail "runner temp is not writable"
@@ -405,14 +439,24 @@ printf 'set(PINEFORGE_VERSION_GIT_SHA "%s")\nset(PINEFORGE_VERSION_DIRTY %s)\n' 
     "$short_sha" "$dirty" > "$output_dir/identity.cmake"
 shared_directory "$source_dir"
 shared_directory "$output_dir"
+inside=--inside
+test_mounts=()
+if [[ "$counted" == true ]]; then
+    # The C++ tests write below /tmp and /var/tmp, and the image is read-only.
+    inside=--inside-counted
+    mkdir "$run_root/tmp" "$run_root/var-tmp"
+    test_mounts=(--mount "type=bind,source=$run_root/tmp,target=/tmp"
+                 --mount "type=bind,source=$run_root/var-tmp,target=/var/tmp")
+fi
 
 admit_image "$evidence"
 if docker run --rm --pull=never --platform linux/amd64 --network none --user 1001:123 \
     --read-only --cap-drop ALL --security-opt no-new-privileges \
     --mount "type=bind,source=$source_dir,target=/source,readonly" \
     --mount "type=bind,source=$output_dir,target=/output" \
+    "${test_mounts[@]}" \
     --workdir /source "$image" /bin/bash /source/scripts/build_prebuilt_bookworm.sh \
-    --inside "$version" "$short_sha" "$dirty" "$tag" \
+    "$inside" "$version" "$short_sha" "$dirty" "$tag" \
     > "$evidence/builder.stdout" 2> "$evidence/builder.stderr"; then
     build_rc=0
 else

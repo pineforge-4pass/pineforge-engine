@@ -681,3 +681,15 @@ if(PINEFORGE_BUILD_CORPUS_STRATEGIES AND PINEFORGE_CORPUS_PARITY_SUBSET_TARGETS)
     add_dependencies(pineforge_corpus_parity_subset
         ${PINEFORGE_CORPUS_PARITY_SUBSET_TARGETS})
 endif()
+
+# === Libraries compiled from counts ====================================
+# Only with PINEFORGE_PROFILE (cmake/PineForgeProfile.cmake). Behind each library stand
+# the sources of the program that it is counted with. They lie in this repository and
+# make their own bars.
+include(PineForgeProfile)
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    pineforge_profile(pineforge tools/usual_orders.cpp tutorial/macd/generated.cpp)
+else()
+    pineforge_profile(pineforge tools/usual_orders.cpp)
+endif()
+pineforge_profile(pineforge_kernel tools/usual_orders.cpp)
