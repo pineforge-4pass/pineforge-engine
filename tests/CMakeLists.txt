@@ -4143,7 +4143,10 @@ list(APPEND TEST_SOURCES test_native_dormant_book_cost)
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     list(APPEND TEST_SOURCES test_standing_orders_wall test_projected_pending_scaling)
     list(APPEND TEST_SOURCES test_issue858_absent_exit_work_l4d test_k5_script_bar_retirement_l4d)
-    list(APPEND TEST_SOURCES test_abi_layout_probe)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+        # The layout it compares was measured on this machine: no other registers it.
+        list(APPEND TEST_SOURCES test_abi_layout_probe)
+    endif()
     list(APPEND TEST_SOURCES test_live_source_identity_shape)
     list(APPEND TEST_SOURCES test_issue_1424_open_tie_exit_bracket)
     # #1458-#1460, #1463, #1464: pending-order mirror fields read from the
@@ -7808,6 +7811,9 @@ set(PINEFORGE_PR_FAST_TESTS
     test_native_kernel_edge
     test_abi_layout_probe
 )
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+    list(REMOVE_ITEM PINEFORGE_PR_FAST_TESTS test_abi_layout_probe)  # registered on Linux x86_64 only
+endif()
 
 # Contract headers: append after the pre-existing line-pinned registrations.
 # Keep the unit-test inventory in sync; its main registration loop is above.

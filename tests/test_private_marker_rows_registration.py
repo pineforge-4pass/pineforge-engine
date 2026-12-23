@@ -15,7 +15,8 @@ unit test did not run there.
 The rule this test pins
 -----------------------
 Each row stays a pinned private-fixtures row (tests/private_fixture_rows.txt),
-and its registration block in tests/CMakeLists.txt answers two states:
+and its registration block answers two states. The block stands in one of the
+test lists: tests/CMakeLists.txt, or a file of tests/lanes.d that it includes.
 
 * private fixtures absent: the pinned SKIP placeholder, as for every such row
   (the literal, the private_fixtures label, the skip expression);
@@ -28,8 +29,8 @@ reads the marker out of that script, so the two cannot disagree. A profile
 that does not build the source layer registers no row at all, in any state.
 
 Every state is checked for every row of ROWS, one sub-test per row. A block of
-tests/CMakeLists.txt that tests the marker must belong to a row of ROWS, so no
-row follows the rule unchecked. test_publication_witness is the one exception:
+any test list that tests the marker must belong to a row of ROWS, so no row
+follows the rule unchecked. test_publication_witness is the one exception:
 it follows the same marker and has a third state of its own, so
 tests/test_publication_witness_registration.py pins that row.
 
@@ -41,8 +42,8 @@ tree without one of the headers does not build.
 
 How it is checked
 -----------------
-A row's block is cut out of tests/CMakeLists.txt as it stands and configured
-by the real CMake inside a scratch project, once per state. The scratch tree
+A row's block is cut out of its test list as it stands and configured by the
+real CMake inside a scratch project, once per state. The scratch tree
 holds only the files the state names, as stand-ins: the test asks which row is
 registered, and never builds or runs the unit test itself. The real CTest then
 lists the row and runs it. pineforge_add_unit_test is replaced by a stand-in
@@ -50,7 +51,7 @@ that registers a row printing a known line, so "the real unit test was
 registered" is read back from CTest rather than inferred.
 
 The marker comes from the checker script, and the other marker-row inputs
-from the EXISTS guards of tests/CMakeLists.txt. The exit-binding control names
+from the EXISTS guards of the test lists. The exit-binding control names
 two independent inputs so it can detect a guard on the wrong fixture. All
 private stand-ins must be paths in the removed-file inventory.
 
@@ -70,9 +71,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 CMAKELISTS = ROOT / 'tests' / 'CMakeLists.txt'
+TOPIC_LISTS = ROOT / 'tests' / 'lanes.d'
 TWO_WORLD_CHECK = ROOT / 'scripts' / 'check_two_world_registration.py'
 REMOVED_PATHS = ROOT / 'tests' / 'private_fixture_paths.txt'
 
@@ -91,9 +94,11 @@ SKIP_LITERAL = 'SKIP private fixtures not present: '
 SKIP_EXPRESSION = '^' + SKIP_LITERAL
 PRIVATE_LABEL = 'private_fixtures'
 STAND_IN = 'pineforge_add_unit_test stand-in'
-# A file an EXISTS guard of tests/CMakeLists.txt names, relative to tests/. A
-# guard whose path carries a variable reference is not read.
-GUARDED_FILE = re.compile(r'EXISTS "\$\{CMAKE_CURRENT_SOURCE_DIR\}/([^"$]+)"')
+# A file an EXISTS guard of a test list names, relative to tests/. The lists
+# spell that folder in two ways. A guard whose path carries another variable
+# reference is not read.
+GUARDED_FILE = re.compile(
+    r'EXISTS "\$\{(?:CMAKE_CURRENT_SOURCE_DIR\}|PROJECT_SOURCE_DIR\}/tests)/([^"$]+)"')
 # The line that opens a private row's registration block, up to the file its
 # guard tests: it names the row the block registers.
 BLOCK_OPENING = re.compile(r'if\(NOT (\w+) IN_LIST _pf_kernel_absent_rows AND EXISTS "')
@@ -106,7 +111,7 @@ project(private_marker_rows_registration_probe NONE)
 enable_testing()
 add_subdirectory(tests)
 '''
-# What a block reads from the rest of tests/CMakeLists.txt, as stand-ins.
+# What a block reads from the rest of the test lists, as stand-ins.
 PRELUDE = '''set(_pf_kernel_absent_rows @KERNEL_ABSENT@)
 function(pineforge_add_unit_test test_name)
     add_test(NAME ${test_name} COMMAND ${CMAKE_COMMAND} -E echo "@STAND_IN@: ${test_name}")
@@ -153,47 +158,58 @@ def removed_files() -> set[str]:
     return files
 
 
+def registration_lists() -> list:
+    """(list, its lines) for every file that registers rows, in the order CMake
+    reads them: tests/CMakeLists.txt, then the files of tests/lanes.d."""
+    topics = sorted(TOPIC_LISTS.glob('*.cmake'))
+    if not topics:
+        raise AssertionError(f'{TOPIC_LISTS}: holds no test list')
+    return [(path, path.read_text(encoding='utf-8').splitlines())
+            for path in (CMAKELISTS, *topics)]
+
+
 def guarded_private_files(removed: set[str]) -> set[str]:
-    """Every removed file that an EXISTS guard of tests/CMakeLists.txt names:
-    the private files a registration block of that file can key on."""
-    text = CMAKELISTS.read_text(encoding='utf-8')
-    return {'tests/' + path for path in GUARDED_FILE.findall(text)} & removed
+    """Every removed file that an EXISTS guard of a test list names: the
+    private files a registration block can key on."""
+    return {'tests/' + path for _, lines in registration_lists() for line in lines
+            for path in GUARDED_FILE.findall(line)} & removed
 
 
 def marker_guards(marker: str) -> list:
-    """(line number, row) for every line of tests/CMakeLists.txt whose EXISTS
+    """(list, line number, row) for every line of the test lists whose EXISTS
     guard tests the marker. The row is None where the line does not open a
     private row's registration block."""
     relative = marker[len('tests/'):]
     found = []
-    lines = CMAKELISTS.read_text(encoding='utf-8').splitlines()
-    for number, line in enumerate(lines, 1):
-        if line.lstrip().startswith('#') or relative not in GUARDED_FILE.findall(line):
-            continue
-        opening = BLOCK_OPENING.match(line)
-        found.append((number, opening.group(1) if opening else None))
+    for path, lines in registration_lists():
+        for number, line in enumerate(lines, 1):
+            if line.lstrip().startswith('#') or relative not in GUARDED_FILE.findall(line):
+                continue
+            opening = BLOCK_OPENING.match(line)
+            found.append((path, number, opening.group(1) if opening else None))
     return found
 
 
 def row_block(row: str) -> str:
-    """The row's registration block, cut out of tests/CMakeLists.txt as it stands."""
+    """The row's registration block, cut out of its test list as it stands."""
     guard = 'if(NOT ' + row + ' IN_LIST _pf_kernel_absent_rows'
-    lines = CMAKELISTS.read_text(encoding='utf-8').splitlines()
-    starts = [index for index, line in enumerate(lines) if line.startswith(guard)]
+    starts = [(path, lines, index) for path, lines in registration_lists()
+              for index, line in enumerate(lines) if line.startswith(guard)]
     if len(starts) != 1:
         raise AssertionError(
-            f'{CMAKELISTS}: expected one block opening with {guard!r}, '
-            f'found {len(starts)}')
+            f'expected one block opening with {guard!r} in the test lists, found '
+            f'{len(starts)}: ' + ', '.join(f'{path}:{index + 1}' for path, _, index in starts))
+    path, lines, start = starts[0]
     depth = 0
-    for index in range(starts[0], len(lines)):
+    for index in range(start, len(lines)):
         stripped = lines[index].strip()
         if stripped.startswith('if('):
             depth += 1
         elif stripped.startswith('endif('):
             depth -= 1
             if depth == 0:
-                return '\n'.join(lines[starts[0]:index + 1]) + '\n'
-    raise AssertionError(f'{CMAKELISTS}:{starts[0] + 1}: the block never closes')
+                return '\n'.join(lines[start:index + 1]) + '\n'
+    raise AssertionError(f'{path}:{start + 1}: the block never closes')
 
 
 def own_input(row: str) -> str:
@@ -294,7 +310,7 @@ class PrivateMarkerRowsRegistration(unittest.TestCase):
                 'put both on PATH. It never skips.')
         cls.marker = overlay_marker()
         cls.removed = removed_files()
-        # Every other private file an EXISTS guard of tests/CMakeLists.txt names.
+        # Every other private file an EXISTS guard of the test lists names.
         cls.others = tuple(sorted(guarded_private_files(cls.removed) - {cls.marker}))
 
     def setUp(self):
@@ -363,15 +379,15 @@ class PrivateMarkerRowsRegistration(unittest.TestCase):
                                  'the real unit test must not carry the placeholder label')
 
     def test_the_marker_with_every_other_guarded_private_file_registers_the_real_unit_test(self):
-        # The same with every other private file an EXISTS guard of
-        # tests/CMakeLists.txt names in the tree as well. Whichever private
-        # file a block keys on, it is present here, so this state registers
-        # the real unit test whether the block follows the marker or another
-        # private file: more private files never turn a row into a placeholder.
+        # The same with every other private file an EXISTS guard of the test
+        # lists names in the tree as well. Whichever private file a block keys
+        # on, it is present here, so this state registers the real unit test
+        # whether the block follows the marker or another private file: more
+        # private files never turn a row into a placeholder.
         self.assertTrue(
             self.others,
-            'no EXISTS guard of tests/CMakeLists.txt names a private file other '
-            'than the marker, so this state would repeat the previous test')
+            'no EXISTS guard of the test lists names a private file other than '
+            'the marker, so this state would repeat the previous test')
         for name in ROWS:
             with self.subTest(row=name):
                 probe = self.probe(name, private=(self.marker, *self.others))
@@ -452,18 +468,37 @@ class PrivateMarkerRowsRegistration(unittest.TestCase):
         # with a registration test of its own. A row keyed on the marker and
         # listed nowhere would follow the rule unchecked.
         listed = set(ROWS) | set(ROWS_WITH_THEIR_OWN_TEST)
-        for number, row in marker_guards(self.marker):
-            with self.subTest(line=number, row=row):
+        for path, number, row in marker_guards(self.marker):
+            with self.subTest(list=path.name, line=number, row=row):
                 self.assertIsNotNone(
                     row,
-                    f'{CMAKELISTS}:{number} tests the marker in a line that does '
+                    f'{path}:{number} tests the marker in a line that does '
                     'not open a private row\'s block, so this test cannot say '
                     'which row it registers')
                 self.assertTrue(
                     row in listed,
-                    f'{CMAKELISTS}:{number} registers {row} on the marker, and no '
+                    f'{path}:{number} registers {row} on the marker, and no '
                     'registration test lists that row. Once it is confirmed to '
                     'read no private file, add it to ROWS')
+
+    def test_a_block_in_a_topic_list_is_read_like_one_of_the_main_list(self):
+        # A row is registered by the main list or by a file of tests/lanes.d.
+        # The files there spell the tests folder in both ways.
+        tests = Path(self._scratch.name) / 'lists'
+        topic = tests / 'lanes.d' / 'topic.cmake'
+        topic.parent.mkdir(parents=True)
+        guard = 'if(NOT {} IN_LIST _pf_kernel_absent_rows AND EXISTS "{}")\nendif()\n'
+        relative = self.marker[len('tests/'):]
+        (tests / 'CMakeLists.txt').write_text(
+            guard.format('test_main', '${CMAKE_CURRENT_SOURCE_DIR}/' + relative))
+        second = guard.format('test_topic_two', '${PROJECT_SOURCE_DIR}/' + self.marker)
+        topic.write_text(
+            guard.format('test_topic_one', '${CMAKE_CURRENT_SOURCE_DIR}/' + relative) + second)
+        with mock.patch.dict(globals(), CMAKELISTS=tests / 'CMakeLists.txt',
+                             TOPIC_LISTS=topic.parent):
+            self.assertEqual([row for *_, row in marker_guards(self.marker)],
+                             ['test_main', 'test_topic_one', 'test_topic_two'])
+            self.assertEqual(row_block('test_topic_two'), second)
 
 
 if __name__ == '__main__':

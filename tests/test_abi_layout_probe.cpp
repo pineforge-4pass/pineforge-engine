@@ -239,7 +239,9 @@ int main() {
                      member_offset(host, access(HostAdapter{})), 7616);
     return pins_hold ? 0 : 1;
 #else
-    std::printf("abi pins skipped: not linux x86_64 libstdc++\n");
-    return 0;
+    // tests/CMakeLists.txt registers the row on Linux x86_64 only. A build for
+    // anything else has no numbers to compare, and it never passes.
+    std::printf("NOT COMPARED: the layout was measured on Linux x86_64 with GNU libstdc++\n");
+    return 1;
 #endif
 }

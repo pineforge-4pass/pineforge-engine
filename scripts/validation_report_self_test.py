@@ -4,7 +4,8 @@
 The default fixtures are the three probes that exposed distinct stale-report
 paths in July 2026. Pass ``--all`` to audit every initialized validation probe.
 The test compares both tiers and report metrics, so a copied/stale rubric
-cannot silently change the headline or its supporting numbers.
+cannot silently change the headline or its supporting numbers. It fails when one
+of the three probes is missing.
 """
 from __future__ import annotations
 
@@ -32,9 +33,11 @@ def main() -> int:
     args = ap.parse_args()
 
     root = REPO / "corpus" / "validation"
-    if not root.is_dir():
-        print(f"SKIP: validation corpus not found ({root})")
-        return 0
+    missing = sorted(name for name in DRIFT_FIXTURES if not (root / name).is_dir())
+    if missing:
+        print(f"NOT COMPARED: missing in {root}: {', '.join(missing)}; "
+              "run: git submodule update --init corpus")
+        return 1
 
     probes = sorted(
         p for p in root.iterdir()
@@ -42,10 +45,6 @@ def main() -> int:
         and p.name != "symbol-specified"
         and (args.all or p.name in DRIFT_FIXTURES)
     )
-    if not args.all and {p.name for p in probes} != DRIFT_FIXTURES:
-        missing = sorted(DRIFT_FIXTURES - {p.name for p in probes})
-        print(f"SKIP: drift fixtures not found: {', '.join(missing)}")
-        return 0
     mismatches: list[str] = []
     verifier_counts: dict[str, int] = {}
     report_counts: dict[str, int] = {}

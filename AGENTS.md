@@ -86,7 +86,7 @@ exact engine and codegen HEADs for baseline promotion.
 | Command | Run it when the change touches | Why CI skips it |
 | --- | --- | --- |
 | `python3 scripts/test_run_strategy_native_feed.py` | the native higher-timeframe feed path (`native_security_feeds`) of `scripts/run_strategy.py` | same |
-| `python3 scripts/verify_self_test.py` | the grading in `scripts/verify_corpus.py` (without the `corpus/` submodule it prints SKIP and exits 0) | same |
+| `python3 scripts/verify_self_test.py` | the grading in `scripts/verify_corpus.py` (it fails without the `corpus/` submodule) | same |
 | `python3 -I -m pytest -q tests/ownership/test_driver_selftest.py` | `tests/ownership/driver.py` (the self-tests need no codegen or engine, a real probe run does: `tests/ownership/README.md`) | CI runs only `tests/ownership/test_manifest_checker.py` (stage `selected-window-ownership-tests`) |
 | `bash tests/test_entrypoint_indir.sh` | `docker/entrypoint.sh` (the `PINEFORGE_IN_DIR` input dir and the per-run work dir) | no workflow, ctest row or preflight stage names it |
 | `PINEFORGE_PROCESS_MEMORY_SO=build/lib/run_json_process_memory_strategy.so python3 -B -m pytest -v -s -p no:cacheprovider tests/test_run_json_process_memory.py -k grid` | the memory plan or the process memory limit of `docker/run_json.py` | the cases are large, up to ten symbols of 200,000 bars; the ctest row `test_run_json_process_memory` runs two symbols of 100,000 bars |

@@ -13,7 +13,8 @@ is by design (edge-trim + count tolerance), and naming it honestly is part of
 the production-readiness story — see the p100/worst-case disclosure in
 verify_corpus.py / the validation report.
 
-Exit 0 iff every gross corruption is caught (and the baseline passes).
+Exit 0 iff every gross corruption is caught (and the baseline passes). Without
+the corpus there is nothing to corrupt, and the test fails.
 """
 from __future__ import annotations
 
@@ -53,8 +54,8 @@ def write_rows(path: Path, header: list[str], rows: list[list[str]]) -> None:
 
 def main() -> int:
     if not PROBE.is_dir():
-        print(f"SKIP: probe not found ({PROBE}); corpus submodule not initialised?")
-        return 0  # not a failure in a public clone without the corpus
+        print(f"NOT COMPARED: {PROBE} is missing; run: git submodule update --init corpus")
+        return 1
 
     passed = 0
     failed = 0
