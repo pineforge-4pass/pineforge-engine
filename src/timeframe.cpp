@@ -369,8 +369,8 @@ int64_t next_window_edge(const native_calendar::SessionCalendar& cal, int64_t ms
     for (const auto& window : cal.windows()) {
         const auto start = session_grid_policy::offset(cal, window.start_minutes());
         edge(start);
-        edge(start + session_grid_policy::duration(window.start_minutes(), window.end_minutes()));
-        edge(start + session_grid_policy::duration(window.start_minutes(), window.extended_end_minutes()));
+        edge(start + session_grid_policy::grid_minutes(window));
+        edge(start + session_grid_policy::grid_minutes(window, window.extended_end_minutes()));
     }
     return until;
 }
@@ -449,14 +449,17 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
     const int64_t stamp = day * 1440 + stamp_minutes;
     const auto group = window_grid ? session_grid_policy::grid_at(*cal, static_cast<int>(into / 60000), bucket_ms)
                                    : session_grid_policy::Grid{};
-    const int close_minute = window_grid ? group.close
+    int close_minute = window_grid ? group.close
         : cal ? session_grid_policy::regular_end(*cal) : 1440;
+    int extended_minute = window_grid ? group.extended : close_minute;
+    // The grid starts again after 24 hours, and a longer day closes on its last one.
+    if (const auto left = entry ? entry->closes - stamp : 0; left > 0 && left < close_minute)
+        close_minute = extended_minute = static_cast<int>(left);
     const int64_t day_start = session_wall_minute_ms(stamp, tz);
     const auto at_minute = [&](int minute) { return session_wall_minute_ms(stamp + minute, tz); };
     int64_t grid_start = group.open != 0 ? at_minute(group.open) : day_start;
     auto regular_end = at_minute(close_minute);
-    int64_t grid_end = window_grid && group.extended != group.close
-        ? at_minute(group.extended) : regular_end;
+    int64_t grid_end = extended_minute != close_minute ? at_minute(extended_minute) : regular_end;
     if (listed) {
         grid_start = group.open == 0 ? listed->first : std::max(grid_start, listed->first);
         // The listed close ends the day's last group. A group in front of a break ends
@@ -499,8 +502,7 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
             const int start = session_grid_policy::offset(*cal, window.start_minutes());
             if (start < group.open || start >= group.close) continue;
             if (at_minute(start) >= cell_end) break;
-            stop = at_minute(start + session_grid_policy::duration(
-                window.start_minutes(), window.extended_end_minutes()));
+            stop = at_minute(start + session_grid_policy::grid_minutes(window, window.extended_end_minutes()));
             if (*stop <= grid_open || *stop >= cell_end) stop.reset();
         }
     }
@@ -530,8 +532,8 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
             for (const auto& window : cal->windows()) {
                 const auto start = session_grid_policy::offset(*cal, window.start_minutes());
                 edge(start);
-                edge(start + session_grid_policy::duration(window.start_minutes(), window.end_minutes()));
-                edge(start + session_grid_policy::duration(window.start_minutes(), window.extended_end_minutes()));
+                edge(start + session_grid_policy::grid_minutes(window));
+                edge(start + session_grid_policy::grid_minutes(window, window.extended_end_minutes()));
             }
         }
         cell->until = until;
@@ -629,7 +631,7 @@ bool parse_session_breaks(const native_calendar::SessionCalendar* calendar, Sess
     int end[1440]{};
     for (const auto& window : calendar->windows()) {
         const int open = session_grid_policy::offset(*calendar, window.start_minutes());
-        const int close = open + session_grid_policy::duration(window.start_minutes(), window.end_minutes());
+        const int close = open + session_grid_policy::grid_minutes(window);
         end[open] = std::max(end[open], std::min(close, 1440));
         if (close > 1440) end[0] = std::max(end[0], close - 1440);
     }

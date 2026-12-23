@@ -384,15 +384,7 @@ bool civil_window_instance(const SessionWindow& w,
                            int64_t& start_cm,
                            int64_t& end_cm) {
     start_cm = civil_minutes(date, w.start_minutes());
-    if (w.full_day()) {
-        end_cm = civil_minutes(add_days(date, 1), w.start_minutes());
-    } else if (w.wraps()) {
-        end_cm = civil_minutes(add_days(date, 1), w.end_minutes());
-    } else if (w.end_minutes() == 1440) {
-        end_cm = civil_minutes(add_days(date, 1), 0);
-    } else {
-        end_cm = civil_minutes(date, w.end_minutes());
-    }
+    end_cm = start_cm + session_grid_policy::window_minutes(w);
     return end_cm > start_cm;
 }
 
@@ -522,8 +514,7 @@ struct ListedDates {
         ListedDay result{&hours, date, open_date * 1440 + hours.origin_minutes(), 0};
         result.closes = hours.all_day() ? (date + 1) * 1440 : result.opens;
         for (const auto& w : hours.windows())
-            result.closes = std::max(result.closes, result.open_of(w)
-                + session_grid_policy::duration(w.start_minutes(), w.end_minutes()));
+            result.closes = std::max(result.closes, result.open_of(w) + session_grid_policy::window_minutes(w));
         return result;
     }
 
@@ -651,7 +642,7 @@ bool resolve_listed_day(const SessionCalendar& calendar, const CivilDate& tradin
     };
     if (listed.hours->all_day()) trade(date * 1440, 1440);
     for (const auto& w : listed.hours->windows())
-        trade(listed.open_of(w), session_grid_policy::duration(w.start_minutes(), w.end_minutes()));
+        trade(listed.open_of(w), session_grid_policy::window_minutes(w));
     merge_spans(spans);
 
     day.open_date = civil_from_days(floor_div(listed.opens, 1440));
@@ -1277,6 +1268,9 @@ std::optional<PeriodCore> fixed_day_core(const SessionCalendar& cal, const Sessi
         start = *first;
         close = *last;
         extended = *end;
+        // A day of more than 24 hours closes on the last of these grids.
+        if (cal.dated() && day.last_traded_ms > start && day.last_traded_ms < close)
+            close = extended = day.last_traded_ms;
         if (ms >= close && ms < extended) point = close - 1;
         const auto cell = session_grid_policy::counted_cell(&active, group, *anchor, point, bucket, wall);
         if (!cell) return std::nullopt;

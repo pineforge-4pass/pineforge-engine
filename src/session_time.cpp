@@ -709,13 +709,8 @@ bool local_time_in_session_days(const ArgSession& hours, const struct tm& local_
 // Project the selected calendar's regular windows into the argument clock.
 bool read_arg_session(const std::string& text, const native_calendar::SessionCalendar* calendar,
                       ArgSession& out) {
-    // A window runs from its first minute on the day it opens to its last on
-    // the day it closes, both counted back from its date. Where the two days
-    // leave no time between them, as for "1700-0000", it closes at the next
-    // such minute.
     const auto append = [&](int sm, int em, int opens, int closes) {
-        int64_t length = (int64_t{closes} - opens) * 24 * 60 + em - sm;
-        if (length <= 0) length = em <= sm ? em + 24 * 60 - sm : em - sm;
+        const int64_t length = session_grid_policy::window_minutes(sm, em, opens, closes);
         if (length <= 0 || length > ArgSession::kDaysBackLimit * 24 * 60
             || opens < -ArgSession::kDaysBackLimit) return;
         out.windows.push_back({sm, static_cast<int>(length), opens});
@@ -1441,7 +1436,7 @@ bool session_argument_intraday_bar(int64_t bar_ms, const std::string& session,
         // Several entries: the day in force knows when its windows open.
         for (const auto& w : calendar->windows()) {
             const int64_t opens = entry->open_of(w);
-            const int64_t closes = opens + session_grid_policy::duration(w.start_minutes(), w.end_minutes());
+            const int64_t closes = opens + session_grid_policy::window_minutes(w);
             hold(wall_minute_ms(opens, tz), wall_minute_ms(std::min(closes, entry->closes), tz));
         }
         if (calendar->all_day()) hold(wall_minute_ms(entry->opens, tz), wall_minute_ms(entry->closes, tz));
