@@ -4507,8 +4507,6 @@ bool source::PineStrategyHost::scheduler_feed_security_input(
         const Bar& bar, std::int64_t chart_open_ms, bool begins_chart_bar,
         std::optional<std::int64_t> next_input_ms, bool calling_bar_complete,
         bool defer_boundary_input) {
-    // Publish the old caller's slice before staging any input for the next.
-    if (defer_boundary_input && !security_eval_states_.empty()) return true;
     // The requests read a live bar before the script does: note first which day it opens.
     if (auto* openings = scheduler_.retains_stream() ? early_openings() : nullptr)
         internal::TradingCalendarScope::note_early_opening(bar.timestamp, syminfo_, *openings);
@@ -4531,6 +4529,8 @@ bool source::PineStrategyHost::scheduler_feed_security_input(
             }
         }
     }
+    // Publish the old caller's slice before staging any input for the next.
+    if (defer_boundary_input && !security_eval_states_.empty()) return true;
     // A live bar knows only the period so far, also of one that the warmup read to its end.
     if (historical_security_lookahead_projection_active_ && scheduler_.retains_stream() && !stream_warmup_mode_)
         clear_historical_security_lookahead_projections();

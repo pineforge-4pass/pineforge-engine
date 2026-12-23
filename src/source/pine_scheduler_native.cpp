@@ -589,10 +589,13 @@ void PineScheduler::input(
         || (retained_input && input_script_cursor && flags.complete != 0U && flags.boundary == 0U);
     // A clipped close can already have published its last child while
     // the chart callback still waits for the next open to seal the bar.
+    // Behind the retained inputs only the run knows that a chart bar waits.
     const bool boundary = prior_input_script_open_ms_ != std::numeric_limits<std::int64_t>::min()
         && prior_input_script_open_ms_ != context.script_interval.open_ms
-        && (flags.boundary != 0U || awaiting_legacy_script_open_ms_ == prior_input_script_open_ms_)
-        && (!current_script_bar_valid_ || current_script_bar_.timestamp < prior_input_script_open_ms_);
+        && (retained_input
+            ? (flags.boundary != 0U || awaiting_legacy_script_open_ms_ == prior_input_script_open_ms_)
+                && (!current_script_bar_valid_ || current_script_bar_.timestamp < prior_input_script_open_ms_)
+            : detail::run_consumer(host).script_waits(context.script_interval.open_ms));
     if (host.scheduler_feed_security_input(
             bar, context.script_interval.open_ms,
             prior_input_script_open_ms_ != context.script_interval.open_ms,
@@ -1085,6 +1088,7 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
             std::optional<std::int64_t> next;
             if (!retained_.bars.empty() && deferred.bar.timestamp < retained_.bars.back().timestamp)
                 next = deferred.next_input_ms;
+            else if (retained_.is_stream) next = host.due_after(deferred.bar.timestamp);
             // It is the first input of the chart bar that opened with it.
             (void)host.scheduler_feed_security_input(
                 deferred.bar, prior_input_script_open_ms_, true, next,

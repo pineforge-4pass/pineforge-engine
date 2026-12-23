@@ -11430,6 +11430,12 @@ bool NativeExecutionConsumer::seal_stale_script(NativeStrategyHost& engine,
     return true;
 }
 
+bool NativeExecutionConsumer::script_waits(std::int64_t next_open_ms) const noexcept {
+    return script_.has_data && !script_.sealed && script_.key != next_open_ms
+        && ScriptBucketCursor::includes_open(script_period_.source, script_period_.first_ms,
+                                             script_.interval.open_ms);
+}
+
 void NativeExecutionConsumer::seal_script(NativeStrategyHost& engine, NativeCompletionKind kind) {
     if (!script_.has_data || script_.sealed) return;
     // An installed chart partition returns bars beginning inside its input

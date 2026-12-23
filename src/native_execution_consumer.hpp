@@ -526,6 +526,9 @@ public:
     }
     // The input bar in progress, or null. It takes a print after the print's callbacks.
     const Bar* forming_input() const noexcept { return has_forming_ ? &forming_ : nullptr; }
+    // Whether a script bar still waits for its calculation when an input of the one that
+    // opens at `next_open_ms` comes. That input seals it (seal_stale_script).
+    bool script_waits(std::int64_t next_open_ms) const noexcept;
     // A calculation can share an execution's callback. Present its decision
     // to host reads without changing the anchor commands execute against.
     class CalculationScope {

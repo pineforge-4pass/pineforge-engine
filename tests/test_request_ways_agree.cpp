@@ -92,6 +92,8 @@ struct Host final : source::PineStrategyHost {
     // The bars the run is fed with. Where they are set, each request but a finer one
     // with lookahead is made once more, during the run.
     const std::vector<Bar>* input = nullptr;
+    // Buys when the first request is above 115.5 and sells when it is above 125.5.
+    bool trades = false;
     std::vector<InRun> in_run;
     // A generated script keeps a second value of a request, and asks which one to read.
     std::vector<double> current, selected;
@@ -139,6 +141,8 @@ struct Host final : source::PineStrategyHost {
             if (!requests[i].other
                 && current_request_read(static_cast<int>(i)).action == source::PineRequestReadAction::Selected)
                 read[i] = selected[i];
+        if (trades && read[0] > 125.5) strategy_close("A");
+        else if (trades && read[0] > 115.5) strategy_entry("A", true);
         if (!input) return;
         if (in_run.empty()) {
             in_run.reserve(requests.size());
@@ -410,6 +414,15 @@ std::vector<Bar> bars_without(const std::vector<int>& missing, int bars, int wid
     return out;
 }
 
+// The first `known` bars at once and the others one by one. Where bars are `missing`, the
+// caller says before each one that nothing traded up to it (docs/pages/streaming.md).
+bool live_from_bars(Host& host, const std::vector<Bar>& bars, int known, bool missing) {
+    bool taken = host.stream_begin(bars.data(), known, "15", "60");
+    for (auto i = static_cast<std::size_t>(known); taken && i < bars.size(); ++i)
+        taken = (!missing || host.stream_advance_time(bars[i].timestamp)) && host.stream_push_bar(bars[i]);
+    return taken;
+}
+
 // Nothing has to trade at the end of a chart bar, so its last row can be missing. With
 // lookahead off a chart bar still sees the last period that has ended by its end
 // (docs/pages/mtf.md): no later row is needed to end that period.
@@ -471,6 +484,15 @@ bool last_rows_missing() {
             return taken;
         });
 
+    // From bars, the next hour's first row ends an hour without a last one. It isn't a row of
+    // that hour.
+    auto own_rows = ended;
+    add(own_rows, {"15", false, {{2, 2}, {6, 6}, {11, 11}, {14, 14}, {19, 19}, {23, 23}, {27, 27}, {31, 31}}});
+    add(own_rows, {"15", true, {{0, 0}, {4, 4}, {8, 8}, {12, 12}, {16, 16}, {20, 20}, {24, 24}, {28, 28}}});
+    ok &= check("a live run from bars" + named, own_rows, [&](Host& host) {
+        return live_from_bars(host, fine, 2 * (chart_rows - 1), true);
+    });
+
     // Here the chart's own bars are handed in, and the second hour has no row at all.
     const auto hole = bars_without({3, 4, 5, 6, 7}, rows, 15, start), whole = bars_of(chart_rows, false);
     const std::vector<Request> half{{"30", false,
@@ -505,6 +527,72 @@ bool last_rows_missing() {
         host.run(weeks.data(), count(weeks), "720", "W");
         return true;
     });
+    return ok;
+}
+
+// A day from 9:30 to 16:00 ends with a chart bar of half an hour. A live run from bars
+// calculates it only when the next day's first row comes. What it reads ends with its own
+// rows all the same, "whichever way the finer bars come in" (docs/pages/mtf.md).
+bool short_last_bar() {
+    // The first day has 26 rows. The ones behind them are the next day's.
+    const auto two_days = [](const std::vector<int>& missing, int bars) {
+        auto out = bars_without(missing, bars, 15, start + 570 * minute);
+        for (Bar& row : out)
+            if (row.timestamp >= start + 960 * minute) row.timestamp += (1440 - 390) * minute;
+        return out;
+    };
+    const auto play = [](Host& host, const std::vector<Bar>& bars, bool pushed, bool missing) {
+        host.set_syminfo_session("0930-1600");
+        if (pushed) return live_from_bars(host, bars, 2 * chart_rows, missing);
+        host.run(bars.data(), count(bars), "15", "60");
+        return true;
+    };
+    const auto named = [](bool pushed) {
+        return std::string(pushed ? "a live run from bars" : "one feed of finer bars")
+            + ", the day ends with a short chart bar";
+    };
+    bool ok = true;
+    for (const bool whole : {true, false}) {
+        const auto fine = two_days(whole ? std::vector<int>{} : std::vector<int>{25}, 30);
+        const int last = whole ? 25 : 24;
+        const Span half{24, last}, day{0, last};
+        std::vector<Request> requests;
+        add(requests, {"15", false, {{3, 3}, {7, 7}, {11, 11}, {15, 15}, {19, 19}, {23, 23}, {last, last}, {29, 29}}});
+        add(requests, {"15", true, {{0, 0}, {4, 4}, {8, 8}, {12, 12}, {16, 16}, {20, 20}, {24, 24}, {26, 26}}});
+        add(requests, {"30", false, {{2, 3}, {6, 7}, {10, 11}, {14, 15}, {18, 19}, {22, 23}, half, {28, 29}}});
+        add(requests, {"30", true, {{0, 1}, {4, 5}, {8, 9}, {12, 13}, {16, 17}, {20, 21}, half, {26, 27}}});
+        // These end with the day.
+        add(requests, {"120", false, {none, {0, 7}, {0, 7}, {8, 15}, {8, 15}, {16, 23}, half, half}});
+        add(requests, {"D", false, {none, none, none, none, none, none, day, day}});
+        Request array{"15", false, {{0, 3}, {4, 7}, {8, 11}, {12, 15}, {16, 19}, {20, 23}, half, {26, 29}}};
+        array.array = true;
+        requests.push_back(array);
+        for (const bool pushed : {false, true})
+            ok &= check(named(pushed) + (whole ? "" : " that lacks its last row"), requests, [&](Host& host) {
+                if (!pushed) host.input = &fine;
+                return play(host, fine, pushed, !whole);
+            });
+    }
+    // Bought above 115.5 and sold above 125.5. The short bar reads 125, so the next hour
+    // sells, and the row behind it pays.
+    const auto fine = two_days({}, 34);
+    const std::vector<Request> quarter{{"15", false, {}}};
+    for (const bool pushed : {false, true}) {
+        Host host(quarter);
+        host.trades = true;
+        const bool played = play(host, fine, pushed, false) && host.last_error().empty();
+        const int trades = host.trade_count();
+        const Trade trade = trades > 0 ? host.get_trade(0) : Trade{};
+        if (played && trades == 1 && trade.entry_time == fine[20].timestamp && trade.entry_price == price(20)
+            && trade.exit_time == fine[30].timestamp && trade.exit_price == price(30)) continue;
+        std::cerr << "FAIL " << named(pushed) << ": expected 1 trade, from minute "
+                  << (fine[20].timestamp - start) / minute << " for " << price(20) << " to minute "
+                  << (fine[30].timestamp - start) / minute << " for " << price(30) << ", got " << trades
+                  << ", the first from minute " << (trade.entry_time - start) / minute << " for "
+                  << trade.entry_price << " to minute " << (trade.exit_time - start) / minute << " for "
+                  << trade.exit_price << ", error='" << host.last_error() << "'\n";
+        ok = false;
+    }
     return ok;
 }
 
@@ -583,6 +671,7 @@ int main() {
     ok &= own_timeframe_arrays(false);
     ok &= own_timeframe_arrays(true);
     ok &= last_rows_missing();
+    ok &= short_last_bar();
     ok &= other_symbol_requests(false);
     ok &= other_symbol_requests(true);
     return ok ? 0 : 1;
