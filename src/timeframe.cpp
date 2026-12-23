@@ -2279,6 +2279,11 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
         if (!boundary && !interval && !native_periods && !s.confirmation.dated_by_first_bar
             && !trading_session())
             s.period_open = s.agg->bucket_open_ms(input_bar.timestamp);
+        // A week or a month dated by its first day with a bar takes the day of this one,
+        // also where the run lists days off or a date's own hours.
+        if (!interval && !native_periods && cal_period >= CalendarPeriod::WEEK
+            && s.confirmation.dated_by_first_bar && !internal::TradingPeriod::has_dates(atz, asess))
+            s.period_open = session_period_open_ms(input_bar.timestamp, atz, asess, CalendarPeriod::DAY);
         // Finish the old period first, then check the new input against its own end.
         if (boundary && !s.current_emitted_complete) {
             result.earlier_completion = AggregatedBar::Completion{s.current_bar, s.sub_bar_count};
@@ -2628,10 +2633,13 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar, std::optional<int6
         const native_calendar::NativeInterval interval{
             group->open, group->open, *group->last_close, *group->next_open, 0};
         // A list of dates names the period's first day. Without one, a series
-        // dated by its first bar goes by the first day that has one.
-        s.period_open = confirmation.dated_by_first_bar
-                && !internal::TradingPeriod::has_dates(anchor_tz_, anchor_session_)
-            ? bar_label_ms(input_bar.timestamp) : group->open;
+        // dated by its first bar goes by the first day that has one: by the bar
+        // of its own feed there, or by the hours.
+        const int own = native_index(input_bar.timestamp);
+        s.period_open = !confirmation.dated_by_first_bar
+                || internal::TradingPeriod::has_dates(anchor_tz_, anchor_session_) ? group->open
+            : own >= 0 ? native_stamps_[static_cast<std::size_t>(own)]
+            : session_period_open_ms(input_bar.timestamp, anchor_tz_, anchor_session_, CalendarPeriod::DAY);
         return feed_calendar_mode(input_bar, s, cal_period_, input_seconds_, next_input_ms,
                                   calling_close_ms, {}, &interval, end);
     }
