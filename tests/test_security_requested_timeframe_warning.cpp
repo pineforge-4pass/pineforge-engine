@@ -476,6 +476,37 @@ void session_days() {
     require(wrong.empty(), "warnings do not follow the hours:" + wrong);
 }
 
+void session_days_of_another_symbol() {
+    // Two requests share the warning, even when the symbol has no bars to deliver.
+    // If the chart already warned, its hours stay in the message.
+    const struct {
+        const char* chart;
+        const char* requested;
+        const char* expected;
+    } rows[] = {
+        {"24x7", unnamed_days, unnamed_days_warning},
+        {"24x7", "1900-0745,0830-1320:23456", "[]"},
+        {"24x7", "1900-0745U0830-1320", "[]"},
+        {unnamed_days, "1800-0700,0830-1320", unnamed_days_warning},
+    };
+    for (const auto& row : rows) {
+        // A host that has run keeps its chart hours, so each row has its own.
+        SecurityHost host({{1, "5"}, {2, "5"}});
+        host.symbol = "TEST:B";
+        host.set_syminfo_timezone("UTC");
+        host.set_syminfo_session(row.chart);
+        require(host.set_syminfo_string("tickerid", "TEST:A")
+                    && host.set_symbol_facts(host.symbol, "timezone", "UTC")
+                    && host.set_symbol_facts(host.symbol, "session", row.requested)
+                    && host.set_symbol_feed(host.symbol, "5", nullptr, nullptr, 0),
+                "could not set up the requested symbol");
+        run_success(host, monday(19), "5", "5");
+        const auto observed = warnings(host).text;
+        require(observed == row.expected, std::string("chart ") + row.chart + ", requested "
+                    + row.requested + ": expected " + row.expected + ", got " + observed);
+    }
+}
+
 void session_days_each_run() {
     SecurityHost host;
     host.requests.clear();
@@ -921,6 +952,7 @@ int main(int argc, char** argv) {
         {"bars_not_loaded", bars_not_loaded}, {"chosen_bars_not_loaded", chosen_bars_not_loaded},
         {"refused_attempt", refused_attempt}, {"live_stream", live_stream},
         {"session_days", session_days}, {"session_days_each_run", session_days_each_run},
+        {"session_days_of_another_symbol", session_days_of_another_symbol},
         {"session_days_live", session_days_live},
         {"outside_hours", [] {
             chart_hours("0930-1600", five_minute_bars(8 * 60, 17 * 60), outside_warning);

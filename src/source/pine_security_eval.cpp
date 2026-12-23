@@ -12,6 +12,7 @@
  * around the kernel's primitives.
  */
 
+#include "../canonical_json.hpp"
 #include "../engine_internal.hpp"
 #include "../native_calendar_memo.hpp"
 #include "../native_execution_consumer.hpp"
@@ -1866,6 +1867,24 @@ bool run_in_progress(const NativeStrategyHost& host) {
     return host.native_state().kind == NativeLifecycleKind::Running;
 }
 
+void warn_of_requested_hours(const BacktestEngine& host, const SymInfo& symbol) noexcept {
+    if (symbol.session.find(',') == std::string::npos) return;
+    try {
+        const auto* hours = native_calendar::kept_calendar(symbol.session, symbol.timezone);
+        if (!hours || !native_calendar::opens_both_evenings(*hours)) return;
+        // Share the chart's key so the first such session speaks for the run.
+        NativeExecutionConsumer::bound(host).record_live_run_warning(
+            0, "session_days_not_named", [&](const auto& write) {
+                std::string args = "{\"session\":";
+                internal::canonical_json::append_json_string(args, symbol.session);
+                args.push_back('}');
+                write(args);
+            });
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<BacktestEngine&>(host));
+    }
+}
+
 }  // namespace
 
 void source::PineStrategyHost::register_security_eval(
@@ -2055,6 +2074,7 @@ void source::PineStrategyHost::open_foreign_security_site(
                 info.*member = text;
     }
     site.syminfo = std::move(info);
+    warn_of_requested_hours(*this, site.syminfo);
     if (site.dates) {
         auto [it, inserted] = dates.try_emplace(key, site.dates);
         if (inserted) {

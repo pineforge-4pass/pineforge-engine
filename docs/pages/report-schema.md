@@ -478,13 +478,15 @@ value otherwise. In both cases `args` are those of the run failure of the
 same name: `function`, `reason`, `from`, `to`, `account_currency`,
 `symbol_currency` (strings) and `time_ms` (integer, in Unix milliseconds).
 
-`session_days_not_named` is about the hours of the chart's symbol, for example
+`session_days_not_named` is about the hours of the chart's symbol, or of another symbol
+that the script requests, for example
 `1900-0745,0830-1320`: the night before the day comes first, a comma splits the
 two, and no days are named. Friday's evening and Sunday's are then both open. If
 the market trades on Sunday evening, write U in place of the comma:
 `1900-0745U0830-1320`. If the night before Monday trades on Friday evening, keep
 the comma and name the days: `1500-0500,0845-1346:23456`. A run reports this
-once, at its start; `args` holds `session` (string), the hours as written.
+once: for the chart's hours at its start, else for the first such requested symbol.
+`args` holds `session` (string), the hours as written.
 
 `quantity_step_missing` appears once when a Pine strategy's default size after
 overrides is a percent of equity or a cash amount and the run has no quantity
