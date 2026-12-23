@@ -5450,7 +5450,8 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
     const auto* requested = running_request();
     // Beside a second feed the chart's own bars stand for a finer input.
     const auto input = site ? requested_input(*site) : request_chart().rows;
-    const bool input_is_chart = site || (!requested
+    // A request in the chart's own timeframe has the chart's bars.
+    const bool input_is_chart = site || ((!requested || is_chart_timeframe(requested->timeframe))
         && (cuts_requests_by_chart_bars() || scheduler_.retained_input_is_chart()));
     const auto& clock_tf = clock_frame(session_timeframe());
     const int clock_seconds = requested ? requested_session().seconds : script_tf_seconds_;
