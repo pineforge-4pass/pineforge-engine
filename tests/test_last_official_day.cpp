@@ -1,28 +1,38 @@
-// The exchange's daily file ends with the first trading day of a new week or month. That day
-// belongs to the new one, however its bar is stamped: at the day's opening, on the evening
-// before, at midnight of its date at the exchange or in UTC. The old week ends on its own last
-// chart bar, with the close of its own last day.
+// What a week and a month show where the exchange's daily file ends.
 //
 //   w = request.security(syminfo.tickerid, "W", close)
 //   m = request.security(syminfo.tickerid, "M", close)
 //
-// The same with lookahead, where the whole week or month shows from its first chart bar on.
-// The market is invented: every hour closes one higher than the hour before.
+// The file's last day belongs to its own week and month, however its bar is stamped: at the day's
+// opening, on the evening before, at midnight of its date at the exchange or in UTC. So a week
+// before it ends on its own last chart bar, with the close of its own last day.
+// Where the chart goes on behind the file in the same week or month, the days on file don't make
+// that one whole, and the chart's bars do. Where the file's last day is its last trading day, it
+// stays the exchange's.
+//
+// The same with lookahead, which shows a whole week or month from its first chart bar on, and a
+// running one as far as the chart goes.
+// A C++ program's own series keeps the days on file as its last week, also where the chart goes on.
+// The market is invented: every bar of an hour closes one higher than the bar before.
+#include "native_htf_subscriptions_fixture.hpp"
+
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
 namespace {
 using namespace pineforge;
 using Time = std::int64_t;
-constexpr Time hour = 3'600'000;
+constexpr Time minute = 60'000, hour = 60 * minute;
 
 constexpr Time date(int year, int month, int number) {
     return native_calendar::native_civil_days(year, month, number);
@@ -30,29 +40,29 @@ constexpr Time date(int year, int month, int number) {
 
 struct Hours {
     const char *zone, *text;
-    int offset;          // hours from the exchange's winter clock to UTC
-    int evening, night;  // the first hour on the evening before and how many there are
+    int offset;          // minutes from the exchange's winter clock to UTC
+    int evening, night;  // the evening before: its first minute and how many bars it has
     bool apart;          // that evening follows the last trading day: Friday's is Monday's
-    int from, to;        // the hours on the date itself
+    int from, to;        // the minutes on the date itself
     bool mondays = true;
 };
 constexpr char new_york[] = "America/New_York";
-constexpr Hours any_days{new_york, "0400-2000", 5, 0, 0, false, 4, 20};
-constexpr Hours weekdays{new_york, "0400-2000:23456", 5, 0, 0, false, 4, 20};
-constexpr Hours no_mondays{new_york, "0400-2000:3456", 5, 0, 0, false, 4, 20, false};
-constexpr Hours overnight{new_york, "1800-1700", 5, 18, 6, false, 0, 17};
-constexpr Hours night{"UTC", "1700-0100,0900-1500", 0, 17, 8, true, 9, 15};
-constexpr Hours night_weekdays{"UTC", "1700-0100,0900-1500:23456", 0, 17, 8, true, 9, 15};
-constexpr Hours tokyo{"Asia/Tokyo", "0900-1500", -9, 0, 0, false, 9, 15};
+constexpr Hours any_days{new_york, "0400-2000", 300, 0, 0, false, 240, 1200};
+constexpr Hours weekdays{new_york, "0400-2000:23456", 300, 0, 0, false, 240, 1200};
+constexpr Hours no_mondays{new_york, "0400-2000:3456", 300, 0, 0, false, 240, 1200, false};
+constexpr Hours regular{new_york, "0930-1600", 300, 0, 0, false, 570, 960};
+constexpr Hours overnight{new_york, "1800-1700", 300, 1080, 6, false, 0, 1020};
+constexpr Hours night{"UTC", "1700-0100,0900-1500", 0, 1020, 8, true, 540, 900};
+constexpr Hours night_weekdays{"UTC", "1700-0100,0900-1500:23456", 0, 1020, 8, true, 540, 900};
+constexpr Hours tokyo{"Asia/Tokyo", "0900-1500", -540, 0, 0, false, 540, 900};
 
 enum class Stamp { Utc, Exchange, Opening };  // midnight of the date, twice, and the day's opening
 enum class Told { Nobody, Holiday, List, EarlyClose };
-// Which chart bars of a request are compared: none, those before the file's last stamp, or
-// those behind it, too, until the first period ends that the file doesn't hold whole.
+// Which chart bars of a request are compared: none, those before the file's last stamp, or all.
 enum class Compared { None, Before, All };
 
 struct Row {
-    const char* name;
+    std::string name;
     const Hours* hours;
     Stamp stamp;
     Time first, file, chart;    // the first date, the last one of the file and the chart's last
@@ -61,6 +71,8 @@ struct Row {
     Told told = Told::Nobody;   // who says so, or that the chart's last date closes at 13:00
     std::size_t last_bars = 0;  // how many bars the chart's last date has, if not all
     bool joined = false;        // the run joins each chart bar from two of 30 minutes
+    double over = 0;            // how far official closes lie above the chart's
+    bool opening = false;       // the file's last week has to open with its first official bar
 };
 
 // Monday 25 January to Monday 1 March 2027, the first trading day of a week and of a month.
@@ -71,7 +83,7 @@ constexpr Time start_2033 = date(2033, 1, 24), first_of_march = date(2033, 3, 1)
 
 std::vector<Row> rows() {
     const auto all = Compared::All, before = Compared::Before, none = Compared::None;
-    return {
+    std::vector<Row> table{
         {"Monday, midnight UTC, hours without days", &any_days, Stamp::Utc, start, monday, monday},
         {"Monday, midnight UTC", &weekdays, Stamp::Utc, start, monday, monday},
         {"Monday, midnight at the exchange", &weekdays, Stamp::Exchange, start, monday, monday},
@@ -116,39 +128,60 @@ std::vector<Row> rows() {
         {"the file ends on Monday, the chart a week later", &weekdays, Stamp::Utc, start, monday,
          week_later},
     };
+    // The file ends within the week or with it, and the chart with this week or with the next. The
+    // official closes lie half a point above the chart's, so a value tells who made it.
+    const std::pair<const char*, Time> ends[] = {{"Monday", monday}, {"Tuesday", tuesday},
+                                                 {"Thursday", date(2027, 3, 4)}, {"Friday", date(2027, 3, 5)}};
+    for (const Hours* hours : {&regular, &night})
+        for (const auto& [name, file] : ends)
+            for (const bool longer : {false, true}) {
+                Row row{std::string(hours->text) + ", the file ends on " + name + " and the chart on Friday"
+                            + (longer ? " a week later" : ""),
+                        hours, Stamp::Opening, start, file, date(2027, 3, longer ? 12 : 5)};
+                row.over = 0.5;
+                table.push_back(row);
+            }
+    // Stamped at midnight, Monday's official bar lies behind the night that counts for Monday. The
+    // chart's bars from there on lack that night, so the days on file stay that week.
+    Row row{"midnight UTC beside a night apart", &night, Stamp::Utc, start, tuesday, date(2027, 3, 12),
+            none, none};
+    row.over = 0.5;
+    row.opening = true;
+    table.push_back(row);
+    return table;
 }
 
 struct Day {
     Time date, stamp, open, close;
-    double price;  // of its last hour
+    double price;  // of its last bar
 };
 
 struct Market {
-    std::vector<Day> days;
+    std::vector<Day> days;  // ten dates more than the chart and the file have
     std::vector<Bar> chart;
 };
 
 Market invent(const Row& row) {
     const Hours& hours = *row.hours;
-    const auto at = [&](Time on, int number) { return (on * 24 + number + hours.offset) * hour; };
+    const auto at = [&](Time on, int minutes) { return (on * 1440 + minutes + hours.offset) * minute; };
     Market market;
     double price = 100;
     Time before = row.first - 3;  // the Friday before
-    for (Time on = row.first; on <= row.chart; ++on) {
+    for (Time on = row.first; on <= std::max(row.file, row.chart) + 10; ++on) {
         const auto weekday = (on + 3) % 7;  // Monday is 0
         if (weekday > 4 || on == row.off || (weekday == 0 && !hours.mondays)) continue;
         std::vector<Time> opens;
         for (int n = 0; n < hours.night; ++n)
-            opens.push_back(at(hours.apart ? before : on - 1, hours.evening + n));
-        for (int n = hours.from; n < hours.to; ++n) opens.push_back(at(on, n));
+            opens.push_back(at(hours.apart ? before : on - 1, hours.evening + 60 * n));
+        for (int m = hours.from; m < hours.to; m += 60) opens.push_back(at(on, m));
         for (std::size_t n = 0; n < opens.size(); ++n) {
             ++price;
-            if (on == row.chart && row.last_bars && n >= row.last_bars) continue;
+            if (on > row.chart || (on == row.chart && row.last_bars && n >= row.last_bars)) continue;
             market.chart.push_back({price, price, price, price, 1, opens[n]});
         }
         const Time stamp = on > row.file || row.stamp == Stamp::Opening ? opens.front()
             : row.stamp == Stamp::Utc ? on * 24 * hour : at(on, 0);
-        market.days.push_back({on, stamp, opens.front(), opens.back() + hour, price});
+        market.days.push_back({on, stamp, opens.front(), at(on, hours.to), price});
         before = on;
     }
     return market;
@@ -179,18 +212,24 @@ std::vector<std::optional<double>> expected(const Row& row, const Market& market
     for (std::size_t i = 0, day = 0; i < chart.size(); ++i) {
         day = day_from(day, chart[i].timestamp);
         if (compared == Compared::Before && days[day].date >= row.file) break;
+        auto last = day;  // the last trading day of that week or month
+        while (last + 1 < days.size() && held(last + 1) == held(day)) ++last;
+        const double close = days[last].price + (days[last].date <= row.file ? row.over : 0);
         if (ahead) {
-            auto last = day;
-            while (last + 1 < days.size() && held(last + 1) == held(day)) ++last;
-            if (last + 1 == days.size() || days[last].date > row.file) break;
-            if (held(day) != held(0)) result[i] = days[last].price;
+            if (held(day) == held(0)) continue;
+            if (days[last].date <= row.chart) {
+                result[i] = close;
+            } else if (row.file < row.chart) {
+                result[i] = chart.back().close;
+            } else {
+                break;  // the file's last day stands for a week or month that nobody has whole
+            }
             continue;
         }
-        const auto next = i + 1 < chart.size() ? day_from(day, chart[i + 1].timestamp) : day;
-        if (held(next) != held(day)) {
-            if (days[day].date > row.file) break;
+        const bool day_ends = i + 1 == chart.size() || day_from(day, chart[i + 1].timestamp) != day;
+        if (day == last && day_ends) {
             ++ended;
-            value = days[day].price;
+            value = close;
         }
         if (ended > 1) result[i] = value;
     }
@@ -200,6 +239,7 @@ std::vector<std::optional<double>> expected(const Row& row, const Market& market
 struct Requests final : source::PineStrategyHost {
     std::array<double, 4> latest{};
     std::vector<std::array<double, 4>> shown;  // by chart bar
+    std::vector<double> openings;              // of the finished weeks
 
     void configure_security_evaluators() override {
         security_eval_states_.clear();
@@ -208,6 +248,7 @@ struct Requests final : source::PineStrategyHost {
     }
     void evaluate_security(int site, const Bar& bar, bool complete) override {
         if (complete || site % 2 != 0) latest[static_cast<std::size_t>(site)] = bar.close;
+        if (complete && site == 0) openings.push_back(bar.open);
     }
     void on_source_bar(const Bar&) override { shown.push_back(latest); }
 };
@@ -218,24 +259,28 @@ int number(Time on) {
     return static_cast<int>(civil.year * 10000 + civil.month * 100 + civil.day);
 }
 
-bool tell(Requests& host, const Row& row) {
+bool tell(Requests& host, const Row& row, const Market& market) {
     if (row.told == Told::Holiday) return host.add_session_holiday(number(row.off));
     if (row.told == Told::EarlyClose) return host.add_session_correction(number(row.chart), "0400-1300");
     if (row.told == Told::Nobody) return true;
-    // The list goes on behind the chart's end.
-    Row later = row;
-    later.chart += 10;
     std::vector<std::pair<Time, Time>> list;
-    for (const auto& day : invent(later).days) list.emplace_back(day.open, day.close);
+    for (const auto& day : market.days) list.emplace_back(day.open, day.close);
     return host.set_symbol_calendar(std::move(list));
+}
+
+std::vector<Bar> file_of(const Row& row, const Market& market) {
+    std::vector<Bar> official;
+    for (const auto& day : market.days) {
+        const double price = day.price + row.over;
+        if (day.date <= row.file) official.push_back({price, price, price, price, 1, day.stamp});
+    }
+    return official;
 }
 
 bool matches(const Row& row) {
     const auto market = invent(row);
-    std::vector<Bar> official, input;
-    for (const auto& day : market.days)
-        if (day.date <= row.file)
-            official.push_back({day.price, day.price, day.price, day.price, 1, day.stamp});
+    const auto official = file_of(row, market);
+    std::vector<Bar> input;
     for (Bar bar : market.chart) {
         input.push_back(bar);
         if (!row.joined) continue;
@@ -246,7 +291,7 @@ bool matches(const Row& row) {
     host.set_syminfo_timezone(row.hours->zone);
     host.set_syminfo_session(row.hours->text);
     host.set_syminfo_type(row.hours->night ? "futures" : "stock");
-    const bool taken = tell(host, row)
+    const bool taken = tell(host, row, market)
         && host.set_native_security_feed("1D", official.data(), static_cast<int>(official.size()));
     host.run(input.data(), static_cast<int>(input.size()), row.joined ? "30" : "60", "60");
     if (!taken || !host.last_error().empty() || host.shown.size() != market.chart.size()) {
@@ -276,13 +321,53 @@ bool matches(const Row& row) {
                   << ": expected " << *want[first] << ", got "
                   << host.shown[first][static_cast<std::size_t>(site)] << '\n';
     }
-    return ok;
+    if (!row.opening) return ok;
+    const auto first = std::find_if(market.days.begin(), market.days.end(), [&](const Day& day) {
+        return period(true, day.date) == period(true, row.file);
+    });
+    const double want = first->price + row.over;
+    if (std::find(host.openings.begin(), host.openings.end(), want) != host.openings.end()) return ok;
+    std::cerr << "FAIL " << row.name << ": expected a week that opens at " << want << ", got none\n";
+    return false;
+}
+
+// The file ends on Tuesday and the chart on Friday a week later. A program's own series is made of
+// the days that it was given, as docs/pages/native-engine.md says: "A period the supplied bars only
+// partly cover yields a partial bucket". So its week ends with Tuesday's official close.
+bool program_keeps_its_days() {
+    Row row{"a program's own series", &regular, Stamp::Opening, start, tuesday, date(2027, 3, 12)};
+    row.over = 0.5;
+    const auto market = invent(row);
+    auto spec = l6_fixture::base_spec("60", "60", "last-official-day");
+    spec.type = "stock";
+    spec.timezone = row.hours->zone;
+    spec.session = row.hours->text;
+    spec.subscriptions.resize(2);
+    spec.subscriptions[0].tf = "D";
+    spec.subscriptions[0].authoritative_bars = file_of(row, market);
+    spec.subscriptions[1].tf = "W";
+    l6_fixture::SeriesHost host;
+    const bool applied = host.configure_native(spec).status == NativeSetupStatus::Applied;
+    host.run(market.chart.data(), static_cast<int>(market.chart.size()), "60", "60", false, 4,
+             MagnifierDistribution::ENDPOINTS);
+    Time opens = 0;
+    double want = 0, got = 0;
+    for (const auto& day : market.days) {
+        if (day.date == monday) opens = day.open;
+        if (day.date == row.file) want = day.price + row.over;
+    }
+    for (const auto& delivery : host.deliveries)
+        if (delivery.subscription == 1 && delivery.bar.timestamp == opens) got = delivery.bar.close;
+    if (applied && host.last_error().empty() && got == want) return true;
+    std::cerr << "FAIL " << row.name << ", the week of the file's last day: expected " << want << ", got "
+              << got << " and '" << host.last_error() << "'\n";
+    return false;
 }
 
 }  // namespace
 
 int main() {
-    bool ok = true;
+    bool ok = program_keeps_its_days();
     for (const auto& row : rows()) ok = matches(row) && ok;
     return ok ? 0 : 1;
 }

@@ -346,6 +346,8 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
     struct NativePeriods {
         internal::PeriodStamps stamps;
         internal::TradeInstants trade_instants;
+        // In the trading day of the first input bar behind the last bar's own.
+        std::optional<int64_t> behind;
     };
     std::vector<std::optional<internal::NativeFeedPeriod>> keys;
     keys.reserve(native_security_feeds_.size());
@@ -358,6 +360,12 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
     std::size_t selected = keys.size();
     const auto& directory = report_scratch_directory();
     const auto io = scratch_io_policy_for_run();
+    // An instant in the trading day of an input bar, also of one in a night
+    // apart. One ms on, since an input bar at midnight UTC names no date.
+    const auto trading_day_of = [&](int i) {
+        return internal::official_bar_day_ms(input[i] + 1, syminfo_.timezone, syminfo_.session,
+                                             input_bars + i, n_input - i, directory);
+    };
     const auto periods = [&](std::size_t f) -> const NativePeriods& {
         if (selected == f) return *current;
         selected = f;
@@ -389,6 +397,9 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
                 last_in_period = calendar_trade_instant(daily_stamp_calendar_, stamp, last_in_period);
             np.stamps.push_back(stamp);
             np.trade_instants.push_back(last_in_period);
+            if (!last) continue;
+            while (j < n_input && input[j] <= last_in_period) ++j;
+            if (j < n_input) np.behind = trading_day_of(j);
         }
         return np;
     };
@@ -509,7 +520,9 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         // aggregator labels the bucket the chart's first bar of that period
         // opens (a holiday Monday leaves both on Tuesday). Periods the daily
         // feed only partly covers yield partial buckets, exactly as a partly
-        // covered chart would.
+        // covered chart would. Not so the last one, where the input goes on
+        // behind the feed's last day: then the input makes that period. A
+        // program's own series (type_ends_short_periods) keeps the days it has.
         const CalendarPeriod period = state.aggregator.calendar_period();
         if (period != CalendarPeriod::WEEK && period != CalendarPeriod::MONTH) {
             continue;
@@ -522,6 +535,7 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
             const auto& days = native_security_feeds_[i].bars;
             bool open = false;
             int64_t period_open = 0;
+            int64_t first_stamp = 0;
             int64_t label = 0;
             Bar bucket{};
             for (const Bar& day : days) {
@@ -534,6 +548,7 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
                     if (open) state.native_bars_by_label.put(label, bucket);
                     open = true;
                     period_open = key;
+                    first_stamp = day.timestamp;
                     label = bounds ? bounds->open : state.aggregator.bar_label_ms(covered);
                     bucket = day;
                     bucket.timestamp = label;
@@ -544,7 +559,24 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
                 bucket.close = day.close;
                 bucket.volume += day.volume;
             }
-            if (open) state.native_bars_by_label.put(label, bucket);
+            const auto begins = [&](int64_t at) {
+                return internal::joined_period(
+                    internal::session_period_key(at, syminfo_.timezone, syminfo_.session, period),
+                    period, tf_multiplier(state.tf), state.aggregator.week_count()).first;
+            };
+            const auto input_makes_it = [&] {
+                if (!np.behind || NativeExecutionConsumer::bound(*this).type_ends_short_periods())
+                    return false;
+                const auto its_first = begins(*np.behind);
+                if (begins(np.trade_instants[np.trade_instants.size() - 1]) != its_first) return false;
+                // It lacks what trades for that period ahead of the feed's first
+                // stamp, as the night before does beside a stamp of midnight.
+                const Bar* const from = std::lower_bound(input_bars, input_bars + n_input, first_stamp,
+                    [](const Bar& bar, int64_t ms) { return bar.timestamp < ms; });
+                return from == input_bars
+                    || begins(trading_day_of(static_cast<int>(from - input_bars) - 1)) != its_first;
+            };
+            if (open && !input_makes_it()) state.native_bars_by_label.put(label, bucket);
             state.native_feed_index = static_cast<int>(i);
             break;
         }
