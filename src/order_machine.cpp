@@ -3289,8 +3289,11 @@ Fills Machine::observed(double price, const AtTurn& receive, const TieRank& rank
     auto round = arrive(price, Visit::Extreme, leg, fills, receive, rank);
     trade(round, fills, receive, rank, eligible);
     rest_limits();
+    // An order that has met a print is not asked again: the answer can take a look at
+    // its row, which the book may have to read back.
     for (auto& order : state_.orders)
-        if (!eligible || eligible(order)) order.first_leg = Passage::Continuous;
+        if (order.first_leg != Passage::Continuous && (!eligible || eligible(order)))
+            order.first_leg = Passage::Continuous;
     return fills;
 }
 

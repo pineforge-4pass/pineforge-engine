@@ -9356,9 +9356,33 @@ NativeExecutionConsumer::match_book_resident() const noexcept {
         book->assert_aligned(requests_);
         view.active -= static_cast<std::size_t>(book->resident_dormant);
         view.stride = sizeof(native_order::WorkingRequestCore::BookSpill::ResidentMeta);
+        view.spilled = book->alone_spilled;
         if (!book->resident.empty()) view.flags = &book->resident.front().dormant;
     }
     return view;
+}
+
+// Only the entries of the table are looked at; no row is read.
+void NativeExecutionConsumer::match_book_next_spilled(MatchSpilledRow& row) const {
+    using Book = native_order::WorkingRequestCore::BookSpill;
+    const Book& book = *requests_.book_spill_;
+    if (row.seen == book.alone_spilled) {
+        row.priority = std::numeric_limits<std::uint64_t>::max();
+        return;
+    }
+    if (row.at != 0) row.at = book.rows.next_sorted(row.at);
+    else if (const auto first = book.rows.find(native_order::book_key(book.first_alone))) row.at = *first;
+    else row.at = book.rows.first_sorted();
+    for (;; row.at = book.rows.next_sorted(row.at)) {
+        const auto slot = book.rows.get(row.at);
+        book.dead_work += slot.state != 0;
+        if (slot.state != 0 || (slot.dormancy & (Book::kPlain | Book::kMarket)) == 0) continue;
+        row.priority = book.priority_at(row.at);
+        row.incarnation = slot.incarnation;
+        row.market = (slot.dormancy & Book::kMarket) != 0;
+        ++row.seen;
+        return;
+    }
 }
 
 std::uint64_t NativeExecutionConsumer::match_book_projected_reads() const noexcept {

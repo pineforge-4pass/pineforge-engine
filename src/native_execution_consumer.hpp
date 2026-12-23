@@ -3227,9 +3227,19 @@ private:
         const unsigned char* flags = nullptr;
         std::size_t stride = 0;
         std::size_t active = 0;
+        std::uint64_t spilled = 0;  // awake rows in the file that a price finds by themselves
         bool dormant(std::size_t index) const noexcept {
             return flags && flags[index * stride] != 0;
         }
+    };
+    // One of those spilled rows, in the order of the queue. Past the last one
+    // the place lies behind every other. A market order has to be read.
+    struct MatchSpilledRow {
+        std::uint64_t priority = std::numeric_limits<std::uint64_t>::max();
+        std::uint64_t incarnation = 0;
+        std::uint64_t at = 0;
+        std::uint64_t seen = 0;
+        bool market = false;
     };
     // Define these bridges beside BookSpill's implementation. Its archive
     // helpers stay private to native_order.cpp; no public ABI header changes.
@@ -3255,6 +3265,7 @@ private:
     };
     bool match_book_fast_path_ok(const native_order::EvaluationContext&) const noexcept;
     MatchDormantResident match_book_resident() const noexcept;
+    void match_book_next_spilled(MatchSpilledRow& row) const;
     std::uint64_t match_book_projected_reads() const noexcept;
     std::uint64_t match_book_class_guard_failures() const noexcept;
     std::uint64_t match_book_index_poisonings() const noexcept;
@@ -3275,9 +3286,10 @@ private:
     void reset_match_counters() noexcept;
     void open_match_point_epoch();
     bool match_dormant_ = true;
-    // No recovery scan: an eager pass that leaves active rows spilled
-    // stays eager while they remain; class guards are checked anew per point.
-    // Only BookSpill's index poison is permanent until the next run.
+    // An eager pass can leave awake rows in the file. Plain orders go to sleep
+    // at the next price. While a row stays there that takes the whole book
+    // (BookSpill::asked_at_a_price), so does the eager way. Class guards are
+    // checked anew per point; only the index poison lasts until the next run.
     bool match_dormant_was_fast_ = false;
     MatchDormantCounts match_dormant_counts_;
 

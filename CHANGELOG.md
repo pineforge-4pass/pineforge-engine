@@ -22,7 +22,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: a run asks its calendar once for a stretch of bars that follow each other without a break, not for every bar. Runs take less time. Results are unchanged.
 - Changed for native hosts: the decision context of a callback is read where the run keeps it. The reference is valid during the call only; take a copy to keep it.
 - Changed: in a native C++ run a fill or a cancel no longer reads every waiting order. A program that keeps thousands of orders waiting takes less time. Results are unchanged.
-- Changed: in a native C++ run with more than 4,096 waiting orders, exits among them no longer make every bar read the whole book back from the work file. Results are unchanged.
+- Changed: in a native C++ run with more than 4,096 waiting orders, an exit of a single entry or an order that waits for another one no longer makes every price read the whole book back from the work file, unless it is a trailing stop. Results are unchanged.
 - Changed: a script that reads its equity or its net profit no longer goes over all its open lots at every read. Results are unchanged.
 - Changed: a new map no longer writes room for 4,096 pairs, and a changed value in a map is written where it lies. Results are unchanged. A run with a memory area of its own reports less room used.
 - Changed: a series and the window of an indicator of up to 1,024 values lie in one block of memory. Values are unchanged. Build strategies anew against this version's headers.

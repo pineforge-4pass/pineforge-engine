@@ -9,7 +9,7 @@
 // The heap keeps the oldest rows of a large book and a work file the others;
 // the orders asked for are the oldest, so nothing comes back from the file.
 // The buy limits are sent before the lots, and the file holds closes alone: a
-// plain order there would be read at each price, whoever trades.
+// plain order that went there awake would come back at the next price.
 //
 // On that bar the program also sends a sale at the market, which takes the
 // oldest lot. It finds the two closes of that lot and reads no other order.

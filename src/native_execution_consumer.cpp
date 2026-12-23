@@ -8745,9 +8745,25 @@ void NativeExecutionConsumer::match_orders(
             ++match_dormant_counts_.fast;
             match_dormant_was_fast_ = true;
             const auto resident = match_book_resident();
+            // The awake rows in the file take their places among the others.
+            MatchSpilledRow spilled;
+            if (resident.spilled) match_book_next_spilled(spilled);
+            const auto visit_spilled = [&](std::uint64_t until) {
+                for (; spilled.priority < until; match_book_next_spilled(spilled)) {
+                    if (spilled.market) {
+                        visit(*requests_.hold_live({requests_.identity(), spilled.incarnation}));
+                        continue;
+                    }
+                    ++match_dormant_counts_.scanned;
+                    refresh.push_back({spilled.priority, spilled.incarnation});
+                }
+            };
             for (std::size_t i = 0; i < requests_.live_.size(); ++i) {
-                if (!resident.dormant(i)) visit(requests_.live_[i]);
+                if (resident.dormant(i)) continue;
+                if (resident.spilled) visit_spilled(requests_.live_[i].priority());
+                visit(requests_.live_[i]);
             }
+            if (resident.spilled) visit_spilled(std::numeric_limits<std::uint64_t>::max());
         } else {
             ++match_dormant_counts_.eager;
             match_book_note_class_guard_failure(eval);
