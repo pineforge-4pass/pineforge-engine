@@ -2593,6 +2593,9 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar,
                                         std::optional<int64_t> next_input_ms,
                                         std::optional<int64_t> calling_close_ms,
                                         const NativeCloseConfirmation& confirmation) {
+#ifndef NDEBUG
+    ++tz_util::ZoneRestoreScope::full_steps_for_test;
+#endif
     if (several_days() && !has_native_periods() && periods_->input)
         return feed(input_bar, next_input_ms, calling_close_ms, periods_->input->literal(),
                     periods_->target->literal(), confirmation);

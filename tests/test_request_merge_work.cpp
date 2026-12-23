@@ -1,9 +1,11 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include "../src/native_execution_consumer.hpp"
 #include "../src/timezone.hpp"
 
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -116,6 +118,27 @@ std::optional<Asked> run(const Request& request, int minutes) {
     const auto &first = host.asked.front(), &last = host.asked.back();
     return Asked{last.texts - first.texts, last.searches - first.searches, last.lookups - first.lookups};
 }
+
+std::optional<std::int64_t> next_open(const void* bars, std::size_t position) {
+    const auto& all = *static_cast<const std::vector<Bar>*>(bars);
+    return position + 1 < all.size() ? all[position + 1].timestamp : std::numeric_limits<std::int64_t>::max();
+}
+
+// The inputs that build the chart's own bars go the same way. This is how many of
+// them are taken with all the questions about the end of a chart bar.
+std::uint64_t asking_inputs(const char* chart, int minutes) {
+    const auto inputs = bars_of(minutes);
+    NativeRunSpec spec;
+    spec.input_tf = std::to_string(minutes);
+    spec.script_tf = chart;
+    spec.timezone = "UTC";
+    spec.session = "0900-1500:23456";
+    const Scope call;  // as within a run
+    ScriptBucketCursor walk(spec, {}, inputs.front().timestamp, inputs.back().timestamp, {next_open, &inputs});
+    const auto before = Scope::full_steps_for_test;
+    for (const auto& input : inputs) walk.next(input);
+    return Scope::full_steps_for_test - before;
+}
 }  // namespace
 
 int main() {
@@ -145,6 +168,14 @@ int main() {
                 ok = ok && same;
             }
         }
+    }
+    for (const char* chart : {"60", "240", "D"}) {
+        const auto five = asking_inputs(chart, 5), one = asking_inputs(chart, 1);
+        const bool same = five && one && one <= five;
+        (same ? std::cout : std::cerr)
+            << (same ? "" : "FAIL ") << "a chart of " << chart << ": " << five << " asking inputs of five minutes, "
+            << one << " of one, expected no more\n";
+        ok = ok && same;
     }
     return ok ? 0 : 1;
 }

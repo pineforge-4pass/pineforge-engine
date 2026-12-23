@@ -3498,6 +3498,10 @@ private:
     // The calendar of these hours. Each completed bucket asks it once more.
     internal::CalendarBinding calendar_;
     TimeframeAggregator aggregator_;
+    // Which of the inputs to come only merge, as the last full step found it,
+    // and what of the calendar that rests on.
+    MergeRange merges_;
+    internal::CalendarMark mark_;
     std::shared_ptr<TimeframeAggregator::PeriodSource> source_;
     std::int64_t first_ms_ = 0;
     std::optional<std::int64_t> last_ms_;

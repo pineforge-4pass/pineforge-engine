@@ -16966,11 +16966,24 @@ ScriptBucketCursor::Flags ScriptBucketCursor::next(const Bar& bar) {
     if (told) aggregator_.set_early_close_completes(false);
     const auto next_ms = told || (source_ && after_.open && (!last_ms_ || bar.timestamp < *last_ms_))
         ? after_.open(after_.holder, position_) : std::nullopt;
+    // Between the first input of a bucket and its last ones nothing can end, so they
+    // only merge. An input whose successor isn't known has to end in that time.
+    static const internal::TradingSessions no_dates;
+    const auto mark = internal::TradingCalendarScope::mark(no_dates);
+    const bool followed = next_ms && *next_ms > bar.timestamp;
+    if (mark.generation && mark == mark_ && bar.timestamp < merges_.until
+        && aggregator_.merges(merges_, followed ? *next_ms : bar.timestamp + 1)) {
+        aggregator_.merge(bar);
+        ++position_;
+        return last_ = {0U, 0U};
+    }
     // Only with the texts does the aggregator count several months. A bar of
     // several weeks or months that this input has ended is still the current one.
     const AggregatedBar aggregate = several_
         ? aggregator_.feed(bar, next_ms, std::nullopt, input_tf_, script_tf_)
         : aggregator_.feed(bar, next_ms);
+    merges_ = source_ || several_ ? MergeRange{} : aggregate.merges;
+    mark_ = mark;
     const bool complete = aggregate.is_complete
         && includes_open(source_, first_ms_, aggregate.bar.timestamp);
     last_.complete = complete ? 1U : 0U;
@@ -16990,6 +17003,7 @@ void ScriptBucketCursor::reset() {
     aggregator_ = TimeframeAggregator(script_tf_, input_tf_, timezone_, session_);
     aggregator_.set_week_count(weeks);
     if (source_) aggregator_.set_native_period_source(source_);
+    merges_ = {};
     position_ = 0;
     last_ = Flags{};
 }

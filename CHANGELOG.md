@@ -25,6 +25,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: with the bar magnifier on, a run asks the calendar about its finer bars once for each stretch of trading hours. It asked about every bar, several times over. Results are unchanged.
 - Changed: a request that reads the bars of the script's own chart, and a native program's declared series, ask the calendar at the edges of a period and no longer at every bar. Values are unchanged.
 - Changed: a request with lookahead finds the chart bars of its periods without asking the calendar about each one. Values are unchanged.
+- Changed: a chart whose bars are put together from smaller ones asks the calendar only where one of its bars can end. It asked at every smaller bar. Results are unchanged.
 - Changed: a run asks its calendar once for a stretch of bars that follow each other without a break, not for every bar. Runs take less time. Results are unchanged.
 - Changed for native hosts: the decision context of a callback is read where the run keeps it. The reference is valid during the call only; take a copy to keep it.
 - Changed: in a native C++ run a fill or a cancel no longer reads every waiting order. A program that keeps thousands of orders waiting takes less time. Results are unchanged.
