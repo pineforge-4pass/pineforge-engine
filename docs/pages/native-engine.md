@@ -2388,7 +2388,7 @@ the feed's presence rather than on a separate partition field.
 
 One more rule holds with or without authoritative bars and is keyed by the instrument class in
 `spec.type`: an early close (a session-day that ends before its template's end) completes a calendar
-period for the exchange classes (`"stock"`, `"futures"`, `"index"`, `"fund"`), and does **not** for
+period for the exchange classes (`"stock"`, `"futures"`, `"index"`, `"fund"`, `"dr"`), and does **not** for
 `"forex"`, `"cfd"` and `"crypto"`, whose period completes on the next session's first bar instead.
 A series within the day goes by the same rule: the bar that a short day leaves open comes with the
 day's last input for the exchange classes and for no class at all, and with the next session's first

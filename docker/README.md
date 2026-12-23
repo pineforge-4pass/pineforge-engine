@@ -555,17 +555,26 @@ On the chart `session` gives the local trading hours. Hours without days mean Mo
 `session_kind` sets `syminfo.session` to `regular` (default) or `extended`
 through `strategy_set_syminfo_string`.
 
+`type` is the kind of market, the word that a script reads in `syminfo.type`. Every
+market of a crypto exchange, spot, perpetual or index, is `"crypto"`. A commodity that
+is traded as a CFD is `"cfd"`. Everything else is written as its own kind: `"stock"`,
+`"fund"`, `"dr"` (a depositary receipt), `"futures"`, `"forex"` or `"index"`. So
+`syminfo.type == "crypto"` is true for a perpetual contract, too. Without `type` a
+script reads `"crypto"`.
+
 `session_holidays` lists the symbol's days off and `session_corrections` its days
 with other hours. For a US share over November and December 2025:
 
 ```json
-{"mintick": 0.01, "timezone": "America/New_York", "session": "0930-1600",
+{"type": "stock", "mintick": 0.01, "timezone": "America/New_York", "session": "0930-1600",
  "session_holidays": [20251127, 20251225],
  "session_corrections": [[20251128, "0930-1300"], [20251224, "0930-1300"]]}
 ```
 
 Give both lists for all of the run, or neither. Without a list a day ends with
-its last bar. A list is a timetable: the days that it names end at their own
+its last bar; on the types `"crypto"`, `"forex"` and `"cfd"` a day that stops early
+shows its daily value with the first bar of the next trading day instead.
+A list is a timetable: the days that it names end at their own
 time, and all others at the usual one. A short day that the list leaves out
 shows its daily value with the first bar of the next trading day, and no longer
 with its own last bar.

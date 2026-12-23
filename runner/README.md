@@ -984,6 +984,7 @@ takes every field that a backtest's `PINEFORGE_SYMINFO` file takes, for example 
 `currency_rates` or `series_origin_ms`. The market's id, hours and time zone have options of
 their own: `--symbol`, `--session` and `--timezone`. Give the days one by one,
 `--syminfo session_holidays=20260101` and `--syminfo session_corrections=20261127=0930-1300`.
+For `type` use [the words of a backtest's file](../docker/README.md#instrument-metadata-pineforge_syminfo).
 A name that the runner doesn't know, such as `sector`, goes to the strategy as you write it,
 and a notice on stderr says so.
 `qty_step` and `mincontract` must be finite positive numbers. The runner forwards
