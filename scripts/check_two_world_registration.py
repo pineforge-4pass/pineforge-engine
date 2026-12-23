@@ -1088,7 +1088,8 @@ class Machine:
                 values = split_values(arguments(statement))
                 self.vars[values[1]] = ['NOTFOUND']
                 index += 1
-            elif head in ('pineforge_clear_test_labels', 'set_tests_properties',
+            elif head in ('pineforge_add_frame_program',
+                          'pineforge_clear_test_labels', 'set_tests_properties',
                           'target_compile_definitions', 'target_compile_options',
                           'target_link_libraries', 'target_link_options',
                           'set_target_properties', 'target_include_directories',
