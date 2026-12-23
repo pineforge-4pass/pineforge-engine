@@ -6231,12 +6231,18 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
             // Days on file, from a daily feed or a trading calendar, are told apart by
             // their dates. A bar outside the hours is in none of them.
             const bool whole_days = tf_is_daily_or_higher(clock_frame(session_timeframe()));
+            const auto in_hours = [&](std::int64_t ms) {
+                return whole_days || days.holds_chart_open(ms, tz, session);
+            };
             const auto date = [&](std::int64_t ms) {
-                return whole_days || days.holds_chart_open(ms, tz, session) ? days.held_trading_date(ms)
-                                                                            : std::nullopt;
+                return in_hours(ms) ? days.held_trading_date(ms) : std::nullopt;
             };
             const auto before = date(prev_ms), now = date(curr_ms);
             if (before && now) return *before != *now;
+            // The list says when its own days open. A bar inside the hours that none of
+            // them holds has the usual opening, so the dates tell the two apart, too.
+            if ((before || now) && !symbol_calendar().empty() && in_hours(before ? curr_ms : prev_ms))
+                return days.date_in_force(prev_ms, tz, session) != days.date_in_force(curr_ms, tz, session);
         }
         static const std::string none;
         const auto opening = [&](std::int64_t ms) {
