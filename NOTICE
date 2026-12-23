@@ -31,13 +31,17 @@ Apache Commons Math 3.6.1 (https://commons.apache.org/proper/commons-math/)
   which has been released to the public domain.
 
 fdlibm 5.3 (https://www.netlib.org/fdlibm/)
+  pine_asin, pine_acos and pine_atan in include/pineforge/source/pine_math.hpp
+  are a modified form of e_asin.c, e_acos.c and s_atan.c. Their notice:
+
+  ====================================================
   Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
   Developed at SunSoft, a Sun Microsystems, Inc. business.
   Permission to use, copy, modify, and distribute this
   software is freely granted, provided that this notice
   is preserved.
-  pine_asin, pine_acos and pine_atan in include/pineforge/source/pine_math.hpp
-  are a modified form of e_asin.c, e_acos.c and s_atan.c.
+  ====================================================
 
 Optional native live runner dependencies (not part of libpineforge)
 -------------------------------------------------------------------
