@@ -4000,10 +4000,15 @@ void source::PineRuntimeSecurityCursor::feed(
                 const auto days = owner->scoped_trading_days();
                 if (!days.holds_chart_open(chart_open, timezone, session))
                     return AggregatedBar{aggregator.current(), false, 0};
-                // One day ends as for the other requests, which know the next input too.
+                // One day ends as for the other requests, which know the next input too. A row
+                // behind the close in the same chart bar, such as a print at that close, comes
+                // only with the next chart bar. It doesn't keep the day open until then.
                 const auto confirmation = aggregator.native_period_confirmation(
                     timeframe, owner->input_tf_, completed_only);
-                if (next && confirmation.confirm)
+                if (next && confirmation.confirm
+                    && (days.holds_chart_open(*next, timezone, session)
+                        || pineforge::tf_change(event.bar.timestamp, *next, chart_timeframe,
+                                                timezone, session)))
                     return owner->aggregate_request_input(aggregator, event.bar, owner->input_tf_, timeframe,
                         next, std::nullopt, true, owner->symbol_calendar_, timezone, session);
                 return aggregator.feed(event.bar, std::nullopt, std::nullopt, confirmation);
