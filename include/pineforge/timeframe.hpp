@@ -1189,6 +1189,15 @@ struct KeptAnswers {
     // The session days of the last instants.
     FeedCalendar clock;
 };
+// The session day of the bars at hand. In `time` every instant has the same
+// trading date and the same openings of its day, its week and its month: who
+// finds one of them out leaves it here for the bars to come.
+struct KeptDay {
+    KeptAnswers::Stretch time;
+    bool longer = false;              // its week and its month are known to stay, too
+    std::optional<int64_t> opens[3];  // of the day, the week and the month
+    std::optional<int64_t> date;      // in days since the epoch
+};
 // What the bars tell about openings that the hours leave open. Each row is a
 // trading date and the start of its first window with bars, in order of dates.
 struct EarlyOpenings {
@@ -1244,6 +1253,11 @@ public:
     // a bar it leaves empty.
     static std::optional<int64_t> held_in_force(int64_t ms, const std::string& tz,
                                                 const std::string& session);
+    // That date, or the one of the session day that holds `ms`.
+    static int64_t date_in_force(int64_t ms, const std::string& tz, const std::string& session);
+    // The session day of `ms` under the scope in force. Null for the first bar of
+    // a date, and where the calendar has to be asked for every bar.
+    static KeptDay* kept_day(int64_t ms, const std::string& tz, const std::string& session);
     // An input with a dated session supplies its bounds even to a read
     // that passes only a timestamp. Outside that session the usual clock applies.
     void bind_input_day(SessionPeriod day) { input_day_ = day; }

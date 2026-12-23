@@ -6131,6 +6131,11 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
     using Unit = native_calendar::TimeframeUnit;
     const auto& frame = clock_frame(tf);
     const auto period = native_calendar::parse_timeframe(frame);
+    // Most bars follow another one of the same day, and so of the same week and month.
+    if (period && period->is_calendar() && (period->unit() != Unit::Day || period->count() == 1)) {
+        const auto* day = internal::TradingCalendarScope::kept_day(curr_ms, tz, session);
+        if (day && day->time.holds(prev_ms) && (period->unit() == Unit::Day || day->longer)) return false;
+    }
     if (period && period->unit() == Unit::Day
         && tz == syminfo_.timezone && session == syminfo_.session) {
         const auto days = scoped_trading_days(true);

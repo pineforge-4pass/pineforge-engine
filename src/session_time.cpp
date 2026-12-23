@@ -2664,6 +2664,20 @@ int64_t timeframe_time(int64_t bar_ms,
 
     const CalendarPeriod cp = calendar_period_for(tf);
     if (symbol_clock_applies(sess, cp)) {
+        // The bars of one day share its opening, on a chart of shorter bars also
+        // that of its week and of its month.
+        std::optional<int64_t>* kept = nullptr;
+        if (cp == CalendarPeriod::DAY
+            || (tf_multiplier(tf) == 1 && calendar_period_for(chart_tf) < CalendarPeriod::WEEK)) {
+            auto* const day = internal::TradingCalendarScope::kept_day(bar_ms, sym_tz, sym_session);
+            if (day && (cp == CalendarPeriod::DAY || day->longer))
+                kept = &day->opens[static_cast<int>(cp) - static_cast<int>(CalendarPeriod::DAY)];
+        }
+        if (kept && *kept) return **kept;
+        const auto keep = [&](int64_t open) {
+            if (kept) *kept = open;
+            return open;
+        };
         if (cp == CalendarPeriod::DAY) {
             if (!tf_is_daily_or_higher(chart_tf)
                 && !internal::TradingCalendarScope::holds_chart_open(bar_ms, sym_tz, sym_session))
@@ -2676,7 +2690,7 @@ int64_t timeframe_time(int64_t bar_ms,
         int64_t day_close = 0;
         if (cp == CalendarPeriod::DAY
             && wall_clock_day_bar(bar_ms, sym_tz, sym_session, day_open, day_close)) {
-            return day_open;
+            return keep(day_open);
         }
         if (const int count = joined_periods(tf, cp); count > 1)
             return joined_open_ms(bar_ms, sym_tz, sym_session, cp, count);
@@ -2688,7 +2702,7 @@ int64_t timeframe_time(int64_t bar_ms,
             const int64_t traded = first_traded_day_stamp_ms(open, sym_tz, sym_session);
             if (traded <= bar_ms) open = traded;
         }
-        return first_session_open_ms(open, cp, sym_tz, sym_session);
+        return keep(first_session_open_ms(open, cp, sym_tz, sym_session));
     }
     if (sess.empty())
         if (const auto bar = internal::TradingCalendarScope::listed_bar(bar_ms, tf, sym_tz, sym_session))
@@ -2951,7 +2965,9 @@ internal::TradingCalendarScope::TradingCalendarScope(
 internal::TradingCalendarScope::~TradingCalendarScope() { trading_calendar = previous_; }
 
 bool internal::TradingCalendarScope::matches(const std::string& tz, const std::string& session) const {
-    return symbol_ && symbol_->timezone == tz && symbol_->session == session;
+    // Most callers pass the symbol's own texts.
+    const auto same = [](const std::string& a, const std::string& b) { return &a == &b || a == b; };
+    return symbol_ && same(symbol_->timezone, tz) && same(symbol_->session, session);
 }
 
 // The lists of one owner are fixed for an engine call. Their place and length
@@ -3733,6 +3749,132 @@ std::optional<int64_t> internal::TradingCalendarScope::held_in_force(
     return clock->held_trading_date(ms);
 }
 
+namespace {
+// The days at hand of the last few symbols, one record for a thread.
+struct KeptDays {
+    struct Place {
+        internal::CalendarMark mark;  // of generation 0: a free place
+        const void* lists[2] = {};    // the symbol's corrections and holidays
+        uint64_t used_at = 0;
+        int64_t last = 0;             // the instant asked about last
+        int left = 0;                 // how often its date can still be worked out
+        bool every_bar = false;
+        std::uint8_t lengths[2] = {};
+        char texts[96] = {};          // the zone and the hours
+        internal::KeptDay day;
+    };
+    Place places[8];
+    uint64_t clock = 0;
+};
+
+KeptDays& kept_days() noexcept {
+    thread_local KeptDays kept;
+    return kept;
+}
+
+// Until when, from `ms` on, a bar has the trading date of `ms` and opens in the
+// same day, week and month: `ms` itself where that is not known, and nothing for
+// a bar outside the trading hours, which opens no day.
+std::optional<int64_t> day_settled_until(int64_t ms, const std::string& tz, const std::string& session,
+                                         const internal::TradingSessions& dates, bool every_bar,
+                                         internal::FeedCalendar& hours) {
+    auto end = std::numeric_limits<int64_t>::max();
+    if (!every_bar) {
+        std::pair<int64_t, int64_t> window{ms, ms};
+        if (const auto* listed = dated_session(dates, ms)) {
+            window = *listed;
+        } else {
+            const auto* calendar = native_calendar::kept_calendar(session, tz);
+            if (!calendar || !native_calendar::in_session(*calendar, ms,
+                                                          native_calendar::window_calendar_memo(*calendar), &window))
+                return std::nullopt;
+        }
+        end = window.second;
+    }
+    int64_t until = ms;
+    (void)internal::period_open_until(ms, tz, session, CalendarPeriod::DAY, hours, until);
+    // A day on file gives the date of its week and its month.
+    return std::min({end, until, internal::TradingCalendarScope::settled_until(ms, tz, session, CalendarPeriod::WEEK)});
+}
+}  // namespace
+
+internal::KeptDay* internal::TradingCalendarScope::kept_day(
+        int64_t ms, const std::string& tz, const std::string& session) {
+    const auto* clock = trading_calendar;
+    // An input with a day of its own answers by its bounds.
+    if (!clock || clock->input_day_ || !clock->matches(tz, session)) return nullptr;
+    static const TradingSessions none;
+    const auto& dates = clock->days_ ? *clock->days_ : none;
+    const auto now = mark(dates);
+    if (!now.generation || tz.size() + session.size() > sizeof(KeptDays::Place::texts)) return nullptr;
+    // Another symbol can take the place of this one in memory.
+    const auto& symbol = *clock->symbol_;
+    const void* const lists[]{symbol.session_corrections.data(), symbol.session_holidays.data()};
+    const bool every_bar = clock->every_bar_ || symbol.session_kind == "extended";
+    const auto holds = [&](const KeptDays::Place& place) {
+        return place.mark == now && place.every_bar == every_bar && std::equal(lists, lists + 2, place.lists)
+            && place.lengths[0] == tz.size() && place.lengths[1] == session.size()
+            && std::memcmp(place.texts, tz.data(), tz.size()) == 0
+            && std::memcmp(place.texts + tz.size(), session.data(), session.size()) == 0;
+    };
+    // A day has few windows. A caller that goes to and fro between them stops here.
+    constexpr int windows = 4;
+    auto& all = kept_days();
+    KeptDays::Place* place = nullptr;
+    auto* spare = all.places;
+    for (auto& one : all.places) {
+        if (holds(one)) {
+            place = &one;
+            break;
+        }
+        if (one.used_at < spare->used_at) spare = &one;
+    }
+    if (!place) {
+        *spare = {};
+        spare->mark = now;
+        std::copy(lists, lists + 2, spare->lists);
+        spare->used_at = ++all.clock;
+        spare->last = ms;
+        spare->left = windows;
+        spare->every_bar = every_bar;
+        spare->lengths[0] = static_cast<std::uint8_t>(tz.size());
+        spare->lengths[1] = static_cast<std::uint8_t>(session.size());
+        std::memcpy(spare->texts, tz.data(), tz.size());
+        std::memcpy(spare->texts + tz.size(), session.data(), session.size());
+        return nullptr;
+    }
+    place->used_at = ++all.clock;
+    auto& day = place->day;
+    if (day.time.holds(ms)) return &day;
+    // The first bar of a date does not show whether others follow it.
+    const auto before = std::exchange(place->last, ms);
+    if (floor_div(before, kMsPerDay) != floor_div(ms, kMsPerDay)) place->left = windows;
+    else if (before != ms && place->left) {
+        FeedCalendar hours;
+        const auto until = day_settled_until(ms, tz, session, dates, every_bar, hours);
+        if (!until) return nullptr;
+        --place->left;
+        day = {};
+        day.time = {ms, *until};
+        day.longer = !hours.split;
+        if (day.time.holds(ms)) return &day;
+        place->left = 0;
+    }
+    return nullptr;
+}
+
+int64_t internal::TradingCalendarScope::date_in_force(
+        int64_t ms, const std::string& tz, const std::string& session) {
+    auto* const day = kept_day(ms, tz, session);
+    if (day && day->date) return *day->date;
+    // A bar no day on file holds counts its session day on the trading-date
+    // count: the session's shift is one constant, so its own boundaries stay.
+    const auto held = held_in_force(ms, tz, session);
+    const auto date = held ? *held : session_day_index(ms, tz, session) + session_trading_date_shift_days(session);
+    if (day) day->date = date;
+    return date;
+}
+
 int64_t internal::TradingCalendarScope::trading_day_ms(int64_t ms) const {
     if (!symbol_) return na<int64_t>();
     const auto date = held_trading_date(ms);
@@ -3891,7 +4033,7 @@ std::uint64_t detail::session_argument_bytes() noexcept {
     // The rows of the lists lie in a store; the list objects do not.
     constexpr auto days = ArgCache::kDays * (2 * sizeof(DayWindows) + sizeof(Occurrences));
     return growing_slots(ArgCache::kEntries) * sizeof(std::unique_ptr<ArgCache>)
-        + ArgCache::kEntries * (sizeof(ArgCache) + days) + sizeof(KeptQuestions);
+        + ArgCache::kEntries * (sizeof(ArgCache) + days) + sizeof(KeptQuestions) + sizeof(KeptDays);
 }
 
 } // namespace pineforge

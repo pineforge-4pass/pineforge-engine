@@ -460,12 +460,7 @@ double VWAP::compute(double src, double volume, int64_t timestamp_ms,
     saved_cum_pv_sq_ = cum_pv_sq_;
     saved_anchor_day_ = anchor_day_;
     if (is_na(volume)) return na<double>();
-    // A bar no day on file holds counts its session day on the trading-date
-    // count: the session's shift is one constant, so its own boundaries stay.
-    const auto trading_date = internal::TradingCalendarScope::held_in_force(timestamp_ms, tz, session);
-    roll_anchor(trading_date ? *trading_date
-                             : session_day_index(timestamp_ms, tz, session)
-                                   + internal::session_trading_date_shift_days(session));
+    roll_anchor(internal::TradingCalendarScope::date_in_force(timestamp_ms, tz, session));
     add_vwap_sample(src, volume, cum_pv_, cum_pv_sq_, cum_vol_);
     if (cum_vol_ == 0.0) return na<double>();
     return cum_pv_ / cum_vol_;

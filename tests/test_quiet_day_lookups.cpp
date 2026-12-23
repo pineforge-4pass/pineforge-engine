@@ -1,4 +1,5 @@
 #include <pineforge/source/pine_strategy_host.hpp>
+#include <pineforge/ta.hpp>
 
 #include "../src/native_calendar_memo.hpp"
 #include "../src/timezone.hpp"
@@ -12,10 +13,12 @@
 #include <vector>
 
 // What the calendar says about an ordinary day is looked up once, not again for
-// each of its bars: for timeframe.change("D"), for a daily request that is built
-// from finer bars, and for the finer bars that a chart of days or weeks shares
-// out among its own. A symbol that lists a holiday and a short day in each month
-// needs no more lookups than one that lists none. The dates and prices are made up.
+// each of its bars: for timeframe.change("D") and that of a week or a month, for
+// time("D"), time("W") and time("M"), for the day of ta.vwap, for a daily request
+// that is built from finer bars, and for the finer bars that a chart of days or
+// weeks shares out among its own. A symbol that lists a holiday and a short day in
+// each month needs no more lookups than one that lists none. The dates and prices
+// are made up.
 
 namespace {
 using namespace pineforge;
@@ -27,10 +30,18 @@ constexpr std::size_t bars_a_day = 24;       // of 15 minutes, from 09:00 to 15:
 
 // The chart has bars of 15 minutes. The finer ones have 5: the chart is built
 // from them, or they lie beside it.
-enum Shape { Change, FinerInput, FinerFeed };
+enum Shape { Change, FinerInput, FinerFeed, LongerChange, Openings, Average };
 
 const char* name_of(Shape shape) {
-    return shape == Change ? "timeframe.change" : shape == FinerInput ? "finer input" : "finer feed";
+    switch (shape) {
+        case Change: return "timeframe.change";
+        case FinerInput: return "finer input";
+        case FinerFeed: return "finer feed";
+        case LongerChange: return "timeframe.change of a day, a week and a month";
+        case Openings: return "time of a day, a week and a month";
+        case Average: return "ta.vwap";
+    }
+    return "";
 }
 
 class Host final : public source::PineStrategyHost {
@@ -50,24 +61,47 @@ public:
         return ok;
     }
 
-    int days = 0;                        // the changes of the day, or the completed daily bars
+    int days = 0;                        // the days that began, or the completed daily bars
+    int longer = 0;                      // the weeks and months that began
     std::vector<std::uint64_t> lookups;  // as each bar of the chart begins its calculation
 
 private:
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        if (shape_ != Change) register_security_eval(0, "D", input_tf_, false, false);
+        if (shape_ == FinerInput || shape_ == FinerFeed) register_security_eval(0, "D", input_tf_, false, false);
     }
     void evaluate_security(int, const Bar&, bool complete) override { days += complete; }
     void on_source_bar(const Bar& bar) override {
         lookups.push_back(tz_util::ZoneRestoreScope::calendar_lookups_for_test);
-        if (shape_ == Change && last_)
-            days += tf_change(last_, bar.timestamp, "D", syminfo_.timezone, syminfo_.session);
+        const auto change = [&](const char* tf) {
+            return last_ && tf_change(last_, bar.timestamp, tf, syminfo_.timezone, syminfo_.session);
+        };
+        if (shape_ == Change) days += change("D");
+        if (shape_ == LongerChange) {
+            days += change("D");
+            longer += change("W");
+            longer += change("M");
+        }
+        if (shape_ == Openings) {
+            const auto opening = [&](const char* tf, Stamp& before) {
+                const Stamp now = pine_time(bar.timestamp, tf, "", "", "15", syminfo_.timezone, syminfo_.session);
+                return now != std::exchange(before, now);
+            };
+            days += opening("D", opened_[0]);
+            longer += opening("W", opened_[1]);
+            longer += opening("M", opened_[2]);
+        }
+        if (shape_ == Average) {
+            // The price is the number of the bar: only the first of a day is its own average.
+            const auto price = static_cast<double>(lookups.size());
+            days += average_.compute(price, 1, bar.timestamp, syminfo_.timezone, syminfo_.session) == price;
+        }
         last_ = bar.timestamp;
     }
 
     const Shape shape_;
-    Stamp last_ = 0;
+    Stamp last_ = 0, opened_[3] = {};
+    ta::VWAP average_;
 };
 
 // Three weeks from Monday to Friday, far from the listed dates.
@@ -81,7 +115,9 @@ std::vector<Bar> bars_of(int minutes) {
     return bars;
 }
 
-// The lookups from the second bar of the second Wednesday to the last but one.
+// The lookups from the second bar of the second Wednesday to the last but one. What
+// a script asks for by itself is worked out for the day at its second bar: from the
+// third one there.
 std::optional<std::uint64_t> count(Shape shape, bool lists) {
     const auto chart = bars_of(15), finer = bars_of(5);
     const int finer_count = static_cast<int>(finer.size());
@@ -90,15 +126,17 @@ std::optional<std::uint64_t> count(Shape shape, bool lists) {
     if (shape == FinerFeed) ok = host.set_aux_security_feed(finer.data(), finer_count, "5") && ok;
     if (ok && shape == FinerInput) host.run(finer.data(), finer_count, "5", "15");
     else if (ok) host.run(chart.data(), static_cast<int>(chart.size()), "15", "15");
+    const bool asks_longer = shape == LongerChange || shape == Openings;
     if (!ok || host.last_run_status() != 0 || !host.last_error().empty()
-        || host.lookups.size() != chart.size() || host.days < 14) {
+        || host.lookups.size() != chart.size() || host.days < 14 || (asks_longer && host.longer < 2)) {
         std::cerr << "NOT COMPARED " << name_of(shape) << (lists ? ", dates listed" : ", no dates") << ": expected "
-                  << chart.size() << " bars, 14 days or more and no error, got " << host.lookups.size() << " bars, "
-                  << host.days << " days, '" << host.last_error() << "'\n";
+                  << chart.size() << " bars, 14 days or more" << (asks_longer ? ", two weeks or more" : "")
+                  << " and no error, got " << host.lookups.size() << " bars, " << host.days << " days, " << host.longer
+                  << " weeks and months, '" << host.last_error() << "'\n";
         return std::nullopt;
     }
     constexpr std::size_t wednesday = 7 * bars_a_day;
-    return host.lookups[wednesday + bars_a_day - 2] - host.lookups[wednesday + 1];
+    return host.lookups[wednesday + bars_a_day - 2] - host.lookups[wednesday + (shape >= LongerChange ? 2 : 1)];
 }
 
 enum Dates { None, Listed, OnFile };
@@ -226,7 +264,7 @@ int main() {
     ok &= weeks_back(false);
     ok &= weeks_back(true);
     ok &= changed_dates();
-    for (const auto shape : {Change, FinerInput, FinerFeed}) {
+    for (const auto shape : {Change, FinerInput, FinerFeed, LongerChange, Openings, Average}) {
         const auto plain = count(shape, false), listed = count(shape, true);
         if (plain && listed && *plain <= most && *listed <= *plain) continue;
         ok = false;
