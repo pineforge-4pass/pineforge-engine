@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -117,12 +118,14 @@ public:
 
     // Borrow the run's chart until clear_ranges() or the next preparation.
     // Its timestamps must stay valid and fixed. Each open starts a slice;
-    // a fixed period also bounds it, as does the last calendar bar's nominal
-    // period when it has one. Ignore wider coverage outside the chart.
+    // a fixed period also bounds it. The last bar of a chart of days, weeks
+    // or months ends at `chart_end`; without it the bar's nominal period, if
+    // it has one, bounds it. Ignore wider coverage outside the chart.
     // On a refusal no range is left.
     Refusal prepare_ranges(const Bar* chart_bars, int n_chart,
                            const std::string& chart_timeframe,
-                           const std::string& coarser_timeframe);
+                           const std::string& coarser_timeframe,
+                           std::optional<std::int64_t> chart_end = std::nullopt);
     void clear_ranges() noexcept;
     // Forget the borrowed chart and the cursor when the run's batch input is
     // released, and keep the digest, so a state hash read afterwards does not

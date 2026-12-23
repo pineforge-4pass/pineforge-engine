@@ -30,6 +30,7 @@ def steps(length):
 # 31, 29, 31, 30, 31 and 30 days.
 CHARTS = {
     "day": ("1D", "60", HOUR, steps(DAY)),
+    "3_days": ("3D", "60", HOUR, steps(3 * DAY)),
     "week": ("1W", "1D", DAY, steps(7 * DAY)),
     "month": ("1M", "1D", DAY, [START + days * DAY for days in (0, 31, 60, 91, 121, 152, 182)]),
     "45_minutes": ("45", "15", 15 * MINUTE, steps(45 * MINUTE)),
@@ -152,8 +153,47 @@ def cut_end(runner, module, work):
     assert fall == 9, fall
 
 
+# From 09:30 to 16:00, Monday to Friday.
+HOURS_OF_WEEKDAYS = {"timezone": "UTC", "session": "0930-1600:23456"}
+
+
+def at_opening(year_day):
+    """09:30 on this day of 2024. Its days 1 and 32 are Monday, 1 January, and 1 February."""
+    return START + (year_day - 1) * DAY + 9 * HOUR + 30 * MINUTE
+
+
+def listed_days(runner, module, work):
+    """Bars of a week from daily ones. The last Friday is listed as a day off, so the last week
+    ends with its Thursday."""
+    opens = [at_opening(1 + 7 * week) for week in range(7)]
+    rows = [(at_opening(1 + 7 * week + day), price) for week, price in enumerate(PRICES)
+            for day in range(4 if week == 5 else 5)]
+    facts = work / "market.json"
+    facts.write_text(json.dumps({**HOURS_OF_WEEKDAYS, "session_holidays": [20240209]}), encoding="utf-8")
+    options = ["--input-tf", "1D", "--script-tf", "1W", "--syminfo", facts]
+    six_bars(runner, module, options, opens, rows, work / "chart")
+
+
+def stock_3_days(runner, module, work):
+    """A stock's bars of three trading dates. No row stands on Monday, 15 January, so the bar of
+    the 12th goes on until the 17th. Two bars stand before the range, with the price of the first."""
+    bars = [(1, 2, 3), (4, 5, 8), (9, 10, 11), (12, 16, 17), (18, 19, 22), (23, 24, 25), (26, 29, 30),
+            (31, 32, 33)]  # days of the year
+    opens = [at_opening(days[0]) for days in bars[2:]]
+    facts = work / "market.json"
+    facts.write_text(json.dumps({**HOURS_OF_WEEKDAYS, "type": "stock"}), encoding="utf-8")
+    # A day has one row, or its thirteen half hours.
+    for input_tf, count in (("1D", 1), ("30", 13)):
+        rows = [(at_opening(day) + k * 30 * MINUTE, price)
+                for days, price in zip(bars, (PRICES[0], PRICES[0], *PRICES)) for day in days
+                for k in range(count)]
+        compare(runner, module, rows, ["--input-tf", input_tf, "--script-tf", "3D", "--syminfo", facts],
+                [(opens[0], 1, 6), (opens[1], 3, 5)], at_opening(36),
+                [(opens[2], PRICES[2], opens[4], PRICES[4], 1)], work / input_tf)
+
+
 FORMS = {"other_zone": other_zone, "binary_chart": binary_chart, "long_warmup": long_warmup,
-         "cut_end": cut_end}
+         "cut_end": cut_end, "listed_days": listed_days, "stock_3_days": stock_3_days}
 
 
 def run(case, runner, module, planner, work):

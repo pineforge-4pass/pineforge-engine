@@ -227,6 +227,16 @@ inline void handoff(const Bars&, bool) {}
 void resolve_chart(Options&, Inputs&);
 void load_feeds(const Options&, Inputs&);
 void load_info(const Options&, Inputs&);
+// What the symbol's record says about its days, for the plan of a range: each list as
+// install_feeds() sends it to the run. The hours stay texts of the record.
+struct MarketDays {
+    string type;
+    vector<std::int32_t> holidays;
+    vector<pf_session_correction_v1> corrections;
+    vector<int64_t> trading_days; // opening and exclusive close, day by day
+    bool listed() const { return !holidays.empty() || !corrections.empty() || !trading_days.empty(); }
+};
+MarketDays market_days(const Value& info);
 Value install_feeds(const Library&, pf_strategy_t, const Inputs&);
 void note_price_step(const Library&, Inputs&);
 
@@ -373,7 +383,6 @@ struct Window {
     string primary;
     pf_selected_plan_result_v1 plan{};
     explicit Window(const Options&);
-    void admit(const Options&) const;
     void prepare(const Options&, Inputs&);
     void verify(const Run&) const;
 };

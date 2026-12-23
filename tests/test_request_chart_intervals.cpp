@@ -247,6 +247,64 @@ bool last_of_several(const char* row, const char* tf, int days, int bars, const 
     }
     return true;
 }
+
+struct TradingDay { std::int64_t open, close; };
+
+// A second, finer feed ends the last chart bar where the first one does: with that bar's last
+// day, whatever the bar's plain length is. `starts` are the days that open a chart bar, `last`
+// is the day that ends the last one. Rows of later days follow.
+bool last_on_second_feed(const char* row, const char* tf, const char* zone, const char* hours,
+                         const std::vector<TradingDay>& days, std::initializer_list<std::size_t> starts,
+                         std::size_t last) {
+    constexpr auto half = hour / 2;
+    const auto price = [&](std::int64_t t) { return 100. + (t - days.front().open) / half; };
+    std::vector<Bar> chart, first, second;
+    for (const auto i : starts) chart.push_back(candle(days[i].open, 50));
+    for (const auto& [open, close] : days)
+        for (auto t = open; t < close; t += half) {
+            second.push_back(candle(t, price(t)));
+            if ((t - open) % hour == 0) first.push_back(candle(t, price(t)));
+        }
+    CloseReader host("30", false);
+    host.set_syminfo_timezone(zone);
+    host.set_syminfo_session(hours);
+    if (!auxiliary(row, host, first)) return false;
+    if (!host.set_aux_security_finer_feed(second.data(), static_cast<int>(second.size()), "30")) {
+        std::fprintf(stderr, "NOT COMPARED %s: expected an accepted second feed, got '%s'\n",
+                     row, host.last_error().c_str());
+        return false;
+    }
+    host.run(chart.data(), static_cast<int>(chart.size()), tf, tf);
+    if (!aligned(row, host, chart)) return false;
+    const double want = price(days[last].close - half);
+    if (host.reads.back() == want) return true;
+    std::fprintf(stderr, "FAIL %s: last chart bar expected %g from the second feed, got %g\n",
+                 row, want, host.reads.back());
+    return false;
+}
+
+bool ends_with_its_last_day() {
+    const auto weekdays = [](std::initializer_list<int> january) {
+        std::vector<TradingDay> days;
+        for (const int d : january) {
+            const auto midnight = (19'722 + d) * day;  // January 1, 2024 is day 19,723, a Monday
+            days.push_back({midnight + 8 * hour, midnight + 16 * hour});
+        }
+        return days;
+    };
+    // Friday 5 and Monday 8 make the last bar of two days.
+    const bool pair = last_on_second_feed("2D over a weekend", "2D", "UTC", "0800-1600:23456",
+                                          weekdays({1, 2, 3, 4, 5, 8, 9, 10}), {0, 2, 4}, 5);
+    // No trading on Monday 8: the last week opens on Tuesday and ends on Friday 12 all the same.
+    const bool week = last_on_second_feed("1W from Tuesday", "1W", "UTC", "0800-1600:23456",
+                                          weekdays({1, 2, 3, 4, 5, 9, 10, 11, 12, 15, 16}), {0, 5}, 8);
+    // New York sets its clocks back on Sunday, November 3, 2024: a day of 25 hours.
+    constexpr auto sunday = 20'030 * day + 4 * hour;
+    const bool autumn = last_on_second_feed("1D of 25 hours", "1D", "America/New_York", "24x7",
+        {{sunday - day, sunday}, {sunday, sunday + 25 * hour}, {sunday + 25 * hour, sunday + 49 * hour}},
+        {0, 1}, 1);
+    return pair && week && autumn;
+}
 }  // namespace
 
 int main() {
@@ -262,6 +320,7 @@ int main() {
     const bool days = last_of_several("2D", "2D", 2, 7, "1W");
     const bool weeks = last_of_several("2W", "2W", 14, 2, "4W");
     const bool gathered = last_of_several("2D from hours", "2D", 2, 7, "1W", true);
+    const bool second = ends_with_its_last_day();
     return hours && slice && daily && fixed && late && hole && week && intraday
-        && days && weeks && gathered ? 0 : 1;
+        && days && weeks && gathered && second ? 0 : 1;
 }

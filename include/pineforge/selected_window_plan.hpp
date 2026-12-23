@@ -1,9 +1,12 @@
 #pragma once
 
 #include <pineforge/bar.hpp>
+#include <pineforge/timeframe.hpp>
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -28,7 +31,9 @@
 // reaches the script interval's next_period_open, the first input of a later
 // group, and, at the end of the batch, a final input that reaches the script
 // interval's last_traded_close or is the print at the close, a group of its own.
-// A final window group none of them seals is never executed and is not counted.
+// The market's own days (SelectedPlanDays) can end the last group before its
+// usual hours do. A final window group none of them seals is never executed and
+// is not counted.
 //
 // Admission order: the script timeframe, any the native grammar reads,
 // and an explicit input timeframe; T/E/F as signed 53-bit
@@ -58,7 +63,9 @@
 //                        (grammar), session (grammar), calendar (a native
 //                        calendar exception), timeframes (a pairing the
 //                        consumer does not group), rows (no input
-//                        or script interval holds a row, value_ms = its
+//                        or script interval holds a row, or no first row
+//                        gives the pre-roll asked for on a chart whose bars
+//                        the trading dates count; value_ms = the row's
 //                        timestamp).
 //   BoundaryUnaligned    kept for its number. No plan answers it, because a
 //                        bound can lie anywhere.
@@ -113,6 +120,24 @@ struct SelectedPrimaryPlan {
 };
 SelectedPrimaryPlan plan_selected_primary(const Bar* rows, std::size_t count,
                                          const SelectedPlanRequest& request);
+
+// The market's own days, as the run gets them. With them the plan ends the last
+// bar where they leave no trading in it, as the run does. The caller keeps all
+// of it during the call.
+struct SelectedPlanDays {
+    // Its zone and hours are the request's, written out where those are empty
+    // (UTC, 24x7). It carries the days off and the hours of single dates.
+    const SymInfo& symbol;
+    const SessionDates& trading_days;  // every one in order, or none
+    // The bars of a chart that the trading dates count, such as one of three
+    // days from daily bars, made from the rows that a run gets. Empty for
+    // every other chart.
+    std::function<std::shared_ptr<TimeframeAggregator::PeriodSource>(const Bar* rows, std::size_t count)>
+        chart_bars;
+};
+SelectedPrimaryPlan plan_selected_primary_with_days(const Bar* rows, std::size_t count,
+                                                    const SelectedPlanRequest& request,
+                                                    const SelectedPlanDays& days);
 
 // The bounded retained primary count over rows the caller has already
 // retained (any pre-roll trimming happened before them). It is

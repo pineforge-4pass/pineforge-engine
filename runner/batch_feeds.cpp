@@ -2,6 +2,7 @@
 #include "batch.hpp"
 #include "currency_rates.hpp"
 #include "json.hpp"
+#include <pineforge/session_time.hpp>
 #include <cerrno>
 #include <filesystem>
 #include <sstream>
@@ -381,6 +382,49 @@ struct OptionalSetters {
     }
 };
 } // namespace
+
+// What the engine refuses in a list is left out here. The run gets it and says so.
+MarketDays market_days(const Value& si) {
+    MarketDays days;
+    try {
+        sessions(si, [&](const string&, int date, const char* hours) {
+            if (!valid_session_date(date)) return;
+            if (hours) days.corrections.push_back({date, hours});
+            else days.holidays.push_back(date);
+        });
+    } catch (const std::runtime_error& e) { bad_info(e.what()); }
+    std::map<string, double> numbers;
+    other_fields(si, {}, [&](const string& key, const Value& v) {
+        if (v.kind != Value::Kind::String) numbers[key] = v.numeric();
+        else if (key == "type") days.type = v.value;
+    });
+    const auto& runner = si.get("_pineforge_runner_syminfo");
+    if (runner.kind == Value::Kind::Object)
+        for (const auto* type : {&runner.get("type"), &runner.get("strings").get("type")})
+            if (present(*type)) days.type = as_text(*type);
+    const auto& table = si.get("syminfo_metadata");
+    for (const auto& key : table.keys) {
+        try { numbers[key] = as_number(table.at(key)); }
+        catch (const std::runtime_error&) {}
+    }
+    const auto number = [&](const string& key) {
+        const auto at = numbers.find(key);
+        return at == numbers.end() || !std::isfinite(at->second) ? std::optional<int64_t>{} : std::llround(at->second);
+    };
+    auto& stamps = days.trading_days;
+    const auto count = number("symbol_calendar_days").value_or(0);
+    for (int64_t i = 0; i < count; ++i) {
+        const auto open = number("symbol_calendar_open:" + std::to_string(i));
+        const auto close = number("symbol_calendar_close:" + std::to_string(i));
+        if (!open || !close || *open >= *close || (i && stamps.back() > *open)) {
+            stamps.clear();
+            break;
+        }
+        stamps.push_back(*open);
+        stamps.push_back(*close);
+    }
+    return days;
+}
 
 static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in) {
     const auto& si = in.info;

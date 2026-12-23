@@ -9,6 +9,7 @@
 #include <pineforge/source/exit_scratch.hpp>
 #include <pineforge/ta.hpp>
 #include <pineforge/timeframe.hpp>
+#include "counted_dates.hpp"
 #include "multi_day_periods.hpp"
 #include "order_link_hash_prefix.hpp"
 #include "order_link_run.hpp"
@@ -4001,9 +4002,8 @@ void capture_security_timeframe_warnings(
 
 std::shared_ptr<TimeframeAggregator::PeriodSource> source::PineStrategyHost::counted_date_source(
         MultiDayFeeds& feeds, const std::string& timeframe) const {
-    // Beyond the dated roster held dates count if no holiday is listed and no bar spans several dates, else scheduled ones.
-    feeds.exchange_calendar = feeds.exchange_calendar && syminfo_.session_holidays.empty() && (feeds.daily_chart
-        || feeds.n_aux || !tf_is_daily_or_higher(foreign_context_ ? foreign_context_->tf : input_tf_));
+    feeds.exchange_calendar = feeds.exchange_calendar
+        && held_dates_count(feeds, syminfo_, foreign_context_ ? foreign_context_->tf : input_tf_);
     if (scheduler_.retains_stream() && !foreign_context_ && !feeds.scheduled_from) {
         if (auto* run = detail::timeframe_change_state(*this)) feeds.live = &run->live_days;
     }
@@ -4012,86 +4012,22 @@ std::shared_ptr<TimeframeAggregator::PeriodSource> source::PineStrategyHost::cou
     const auto tf = native_calendar::parse_timeframe(timeframe);
     if (!fallback || !tf) return fallback;
     using Source = TimeframeAggregator::PeriodSource;
-    class CountedDates final : public Source {
-    public:
-        CountedDates(const OwnedAllocator<CountedDates>& allocation, const PineStrategyHost& host,
-                     native_calendar::Timeframe tf, std::shared_ptr<Source> ordinary)
-            : allocation_(allocation), host_(host), tf_(std::move(tf)), ordinary_(std::move(ordinary)) {}
-        bool stamp_at(int64_t ms, int64_t& stamp, bool& last) override {
-            const auto scope = host_.scoped_trading_days();
-            ms = filed_open(ms);
-            int64_t next = 0;
-            if (!listed(ms, stamp, next)) {
-                if (!ordinary_->stamp_at(ms, stamp, last)) return false;
-                stamp = opened(stamp);
-                return true;
-            }
-            last = false;
-            return true;
+    struct Market {
+        const PineStrategyHost& host;
+        auto scope() const { return host.scoped_trading_days(); }
+        const SymInfo& symbol() const { return host.syminfo_; }
+        const SessionDates& trading_days() const { return host.symbol_calendar(); }
+        const native_calendar::SessionCalendar* hours() const {
+            const auto& hours = host.calendar_hours();
+            return hours ? &*hours : nullptr;
         }
-        bool period_bounds(int64_t ms, int64_t& open, int64_t& next) override {
-            const auto scope = host_.scoped_trading_days();
-            ms = filed_open(ms);
-            if (listed(ms, open, next)) return true;
-            if (!ordinary_->period_bounds(ms, open, next)) return false;
-            open = opened(open);
-            next = opened(next);
-            return true;
-        }
-        int64_t last_stamp() const override { return ordinary_->last_stamp(); }
-        std::size_t stamps_held() const override { return ordinary_->stamps_held(); }
-        void observe_owned_storage(OwnedStorage& out) const override {
-            if (!out.visit(*this)) return;
-            allocation_.observe_owned_storage(out);
-            if (!allocation_.contains(this, sizeof(*this)))
-                out.incomplete(OwnedStorageUnsupported::allocator);
-            observe_owned_members(out, tf_.literal());
-            pineforge::observe_owned_storage(out, *ordinary_);
-        }
-    private:
-        int64_t filed_open(int64_t ms) const {
-            const auto& symbol = host_.syminfo_;
-            const auto day = internal::TradingCalendarScope::corrected_day(ms, symbol.timezone, symbol.session);
-            return day && day->carried ? day->filed_at : ms;
-        }
-        static int64_t last_of(const PineScheduler::InputView& bars) {
+        int64_t last_bar() const {
+            const auto bars = host.calendar_input();
             return bars.empty() ? std::numeric_limits<int64_t>::max() : bars.back().timestamp;
         }
-        // The dates were counted with the bars up to `last_bar_`. A live run goes on after
-        // them, and trading on a listed day off can open a later period before its hours do.
-        int64_t opened(int64_t open) const {
-            using Days = internal::TradingCalendarScope;
-            const auto &tz = host_.syminfo_.timezone, &session = host_.syminfo_.session;
-            if (open <= last_bar_ || !Days::lists_days(tz, session)) return open;
-            const auto at = session_covered_instant_ms(open, tz, session);
-            const auto early = Days::early_open(at, tz, session, Days::corrected_day(at, tz, session));
-            return std::min(open, early.value_or(open));
-        }
-        bool listed(int64_t ms, int64_t& open, int64_t& next) const {
-            const auto& dates = host_.symbol_calendar();
-            if (dates.empty() || !host_.calendar_hours()) return false;
-            const auto& calendar = *host_.calendar_hours();
-            const auto it = std::upper_bound(dates.begin(), dates.end(), ms,
-                [](int64_t t, const auto& row) { return t < row.first; });
-            if (it == dates.begin()) return false;
-            const auto bounds = dated_period(dates, (it - 1)->first, tf_,
-                                             calendar.timezone(), calendar.literal());
-            if (!bounds) return false;
-            const auto after = std::lower_bound(it, dates.end(), bounds->close,
-                [](const auto& row, int64_t end) { return row.first < end; });
-            if (after == dates.end()) return false;
-            open = bounds->open;
-            next = after->first;
-            return true;
-        }
-        OwnedAllocator<CountedDates> allocation_;
-        const PineStrategyHost& host_;
-        native_calendar::Timeframe tf_;
-        std::shared_ptr<Source> ordinary_;
-        int64_t last_bar_ = last_of(host_.calendar_input());
     };
-    std::shared_ptr<Source> dates =
-        multi_day_detail::make_owned<CountedDates>(*this, *tf, std::move(fallback));
+    std::shared_ptr<Source> dates = multi_day_detail::make_owned<CountedDates<Market>>(
+        Market{*this}, *tf, std::move(fallback));
     const auto* run = detail::run_spec(*this);
     if (!run || foreign_context_ || feeds.scheduled_from || chart_bars_.empty()
         || !internal::same_timeframe(timeframe, run->script_tf)) return dates;

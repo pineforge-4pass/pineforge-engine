@@ -338,11 +338,6 @@ bool accepted_extent(Run& run) {
 }
 } // namespace
 
-static void admit_request(Options& o, Inputs& inputs, const Window& window) {
-    if (o.selected) window.admit(o);
-    resolve_chart(o, inputs);
-}
-
 static std::optional<Report> prepare_inputs(Options& o, Inputs& inputs, Phases& phases, Window& window) {
     phases.advance(0);
     try {
@@ -388,7 +383,7 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
     Inputs& inputs = *kept_inputs;
     std::optional<BarFiles> files;
     if (!o.capabilities) {
-        admit_request(o, inputs, window);
+        resolve_chart(o, inputs);
         if (counted || o.work_limit_auto) {
             files.emplace(o, inputs);
             inputs.csv_rows = files->csv_rows;
@@ -511,7 +506,8 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
         if (!PF_BATCH_OPTION(lib, strategy_set_aux_security_feed))
             throw Failure("--aux-security-feed requires strategy_set_aux_security_feed",
                           "strategy_library_incompatible", object({{"reason","setter_missing"}}));
-        inputs.aux_security = load_aux_security_bars(o.aux_feed, inputs.rows_of(o.aux_feed));
+        if (!inputs.aux_security.count) // else the plan of a range has read it
+            inputs.aux_security = load_aux_security_bars(o.aux_feed, inputs.rows_of(o.aux_feed));
     }
     const auto batch = PF_BATCH_API(lib, run_backtest_full);
     auto invoke = [&](Run& r) {

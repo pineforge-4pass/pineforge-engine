@@ -52,4 +52,16 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER AND UNIX
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_range_programs.py cut_end
             $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:range_closes_strategy>
             $<TARGET_FILE:pineforge_window_plan>)
+    add_test(NAME test_range_3_days
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_range_programs.py 3_days
+            $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:range_closes_strategy>
+            $<TARGET_FILE:pineforge_window_plan>)
+    add_test(NAME test_range_listed_days
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_range_programs.py listed_days
+            $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:range_closes_strategy>
+            $<TARGET_FILE:pineforge_window_plan>)
+    add_test(NAME test_range_stock_3_days
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_range_programs.py stock_3_days
+            $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:range_closes_strategy>
+            $<TARGET_FILE:pineforge_window_plan>)
 endif()

@@ -92,16 +92,6 @@ Window::Window(const Options& o) {
                       "run_request_invalid",object({{"option","bench"}}));
 }
 
-void Window::admit(const Options& o) const {
-    // Other timeframes begin where the clock and the week or month say. A bar of
-    // several days begins where the trading dates before it end.
-    if (primary.size() > 1 && primary.back() == 'D' && o.input_tf != o.script_tf)
-        throw Failure("selected-window mode builds no " + primary + " chart from " + o.input_tf +
-                      " bars: the plan does not know the market's trading dates, and they decide where "
-                      "such a bar begins; pass " + primary + " bars", "window_mode_unsupported",
-                      object({{"capability","selected_window_chart_timeframe"},{"timeframe",primary}}));
-}
-
 namespace {
 string planner_path() {
     namespace fs = std::filesystem;
@@ -146,7 +136,25 @@ void Window::prepare(const Options& o, Inputs& in) {
     plan.struct_size = sizeof plan;
     plan.version = 1;
     check(available(), "incompatible selected planner");
-    auto rc = PF_BATCH_API(planner(),pf_plan_selected_primary_v1)(&request,bars.data(),bars.count,&plan);
+    const auto market = market_days(in.info);
+    // Other timeframes begin where the clock and the week or month say. A bar of several days
+    // is counted by trading dates, also by those of the requests' bars.
+    const bool dated = primary.size() > 1 && primary.back() == 'D' && o.input_tf != o.script_tf;
+    int rc = 0;
+    if (dated || market.listed()) {
+        if (dated && !o.aux_feed.empty())
+            in.aux_security = load_aux_security_bars(o.aux_feed, in.rows_of(o.aux_feed));
+        const auto planned = PF_BATCH_OPTION(planner(),pf_plan_selected_primary_with_days_v1);
+        if (!planned)
+            throw Failure("the selected primary planner library has no pf_plan_selected_primary_with_days_v1, "
+                          "which the market's days need", "window_mode_unsupported",
+                          object({{"capability","selected_window_planner_v1"}}));
+        const pf_selected_plan_days_v1 days{sizeof days,1,market.type.c_str(),
+            market.holidays.data(),market.holidays.size(),market.corrections.data(),market.corrections.size(),
+            market.trading_days.data(),market.trading_days.size()/2,
+            in.aux_security.data(),static_cast<std::uint64_t>(in.aux_security.count)};
+        rc = planned(&request,&days,bars.data(),bars.count,&plan);
+    } else rc = PF_BATCH_API(planner(),pf_plan_selected_primary_v1)(&request,bars.data(),bars.count,&plan);
     if (rc == -2) throw Failure("the selected primary planner ran out of memory","out_of_memory");
     check(!rc, "selected primary planning failed");
     const auto& p = plan;

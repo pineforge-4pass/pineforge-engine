@@ -316,11 +316,11 @@ endforeach()
 # the C bridge over pineforge::plan_selected_primary and nothing else. Its one
 # source is deliberately NOT in PINEFORGE_KERNEL_SOURCES, so neither
 # libpineforge.a nor PineForge::kernel gains a source or a symbol. It links the
-# kernel archive PRIVATE (the planner and the native calendar it stands on), so
-# no source layer, strategy or compiled-strategy export is part of it. PF_API
-# symbols are exported through the same hidden-visibility rule the runtime
-# uses. C++ callers keep linking PineForge::kernel and call the C++ planner
-# directly. Test registration is not here (tests/CMakeLists.txt).
+# kernel archive PRIVATE (the planner and the native calendar it stands on) and
+# includes one header of the source layer, so no source-layer object, strategy or
+# compiled-strategy export is part of it. PF_API symbols are exported through the
+# same hidden-visibility rule the runtime uses. C++ callers keep linking
+# PineForge::kernel. Test registration is not here (tests/CMakeLists.txt).
 add_library(pineforge_window_plan SHARED src/selected_window_plan_c.cpp)
 add_library(PineForge::window_plan ALIAS pineforge_window_plan)
 set_target_properties(pineforge_window_plan PROPERTIES

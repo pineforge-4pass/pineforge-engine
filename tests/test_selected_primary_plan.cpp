@@ -17,12 +17,14 @@
 // executed and is not counted in window_script_bars, though its rows are in
 // window_input_bars.
 
+#include <pineforge/engine.hpp>
 #include <pineforge/selected_window_plan.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <string>
 #include <type_traits>
@@ -884,6 +886,118 @@ void fixture_row_refusals() {
     CHECK(edge.supplied_input_bars == 2);
 }
 
+constexpr std::int64_t kDay = 24 * kHour;
+
+// Hours from 09:30 to 16:00, Monday to Friday.
+void fixture_listed_days_end_the_last_bar() {
+    scenario = "the market's own days end the last bar where the usual hours go on";
+    const std::int64_t opening = 9 * kHour + 30 * kMin;
+    pineforge::SymInfo symbol;
+    symbol.timezone = "UTC";
+    symbol.session = "0930-1600:23456";
+    pineforge::SessionDates listed;
+    const auto window_bars = [&](const std::vector<Bar>& rows, const SelectedPlanRequest& request) {
+        const auto plan = pineforge::plan_selected_primary_with_days(
+            rows.data(), rows.size(), request, {symbol, listed, {}});
+        CHECK(plan.status == SelectedPlanStatus::Ok);
+        CHECK(plan.window_input_bars == rows.size());
+        return plan.window_script_bars;
+    };
+
+    // Two weeks from Monday, 1 January, a row a day. The second one has no Friday, the 12th.
+    std::vector<Bar> days;
+    std::vector<std::pair<std::int64_t, std::int64_t>> dates;
+    for (const int day : {0, 1, 2, 3, 4, 7, 8, 9, 10}) {
+        days.push_back(row_at(kBase + day * kDay + opening));
+        dates.emplace_back(days.back().timestamp, kBase + day * kDay + 16 * kHour);
+    }
+    SelectedPlanRequest request = make_request(kBase, kBase + 14 * kDay, kBase, 0, "1D", "1W");
+    request.session = symbol.session;
+    CHECK(window_bars(days, request) == 1);  // nothing says that Friday is off
+    symbol.session_holidays = {20240112};
+    CHECK(window_bars(days, request) == 2);
+    symbol.session_holidays.clear();
+    dates.emplace_back(kBase + 14 * kDay + opening, kBase + 14 * kDay + 16 * kHour);  // Monday, the 15th
+    listed = dates;
+    CHECK(window_bars(days, request) == 2);
+    listed.clear();
+
+    // The half hours of Thursday, 4 January, until 13:00. The bar of 09:30 goes on until 13:30.
+    const auto half_hours = span(kBase + 3 * kDay + opening, kBase + 3 * kDay + 13 * kHour, 30 * kMin);
+    request = make_request(kBase + 3 * kDay, kBase + 4 * kDay, kBase, 0, "30", "240");
+    request.session = symbol.session;
+    CHECK(window_bars(half_hours, request) == 0);
+    symbol.session_corrections = {{20240104, "0930-1300"}};
+    CHECK(window_bars(half_hours, request) == 1);
+}
+
+// Bars of three days from kBase on, whatever the rows are.
+class ThreeDays final : public pineforge::TimeframeAggregator::PeriodSource {
+public:
+    bool stamp_at(std::int64_t ms, std::int64_t& stamp, bool& last) override {
+        std::int64_t next = 0;
+        last = false;
+        return period_bounds(ms, stamp, next);
+    }
+    std::int64_t last_stamp() const override { return kBase; }
+    std::size_t stamps_held() const override { return 0; }
+    bool period_bounds(std::int64_t ms, std::int64_t& open, std::int64_t& next) override {
+        open = ms - (ms - kBase) % (3 * kDay);
+        next = open + 3 * kDay;
+        return true;
+    }
+};
+
+// A chart of three days from daily rows, 21 days from 1 January. T is the 16th, and two of the
+// five bars before it are wanted: those of the 10th and the 13th.
+void fixture_bars_counted_from_the_rows() {
+    scenario = "the bars of several days are planned over the rows that the run gets";
+    pineforge::SymInfo symbol;
+    symbol.timezone = "UTC";
+    symbol.session = "24x7";
+    const pineforge::SessionDates none{};
+    const SelectedPlanRequest request =
+        make_request(kBase + 15 * kDay, kBase + 21 * kDay, kBase, 2, "1D", "3D");
+    const auto plan_without = [&](std::initializer_list<int> missing) {
+        std::vector<Bar> rows;
+        for (int day = 0; day < 21; ++day) {
+            bool held = true;
+            for (const int gone : missing) held = held && day != gone;
+            if (held) rows.push_back(row_at(kBase + day * kDay));
+        }
+        return pineforge::plan_selected_primary_with_days(rows.data(), rows.size(), request,
+            {symbol, none, [](const Bar*, std::size_t) { return std::make_shared<ThreeDays>(); }});
+    };
+
+    // Without a row on the 10th that bar's first row is the one of the 11th. A run from there has
+    // no bar of the 10th, because it opens before the first row. So the rows start on the 9th.
+    Expect x;
+    x.supplied_input = 20;
+    x.supplied_script = 7;
+    x.available = 5;
+    x.used = 2;
+    x.trimmed = 3;
+    x.trim_index = 8;
+    x.fed_input = 12;
+    x.fed_script = 4;
+    x.preroll_input = 6;
+    x.window_input = 6;
+    x.window_script = 2;
+    x.trim_start = kBase + 9 * kDay;
+    x.preroll_first = kBase + 9 * kDay;
+    x.preroll_last = kBase + 12 * kDay;
+    x.supplied_first = kBase;
+    x.supplied_last = x.fed_last = x.window_last = kBase + 20 * kDay;
+    x.fed_first = kBase + 8 * kDay;
+    x.window_first = kBase + 15 * kDay;
+    expect_ok(plan_without({9}), x);
+
+    // The bar of the 7th has only the row at its open. From there it is a third bar before T, and
+    // from the 11th there is only one.
+    expect_refused(plan_without({7, 8, 9}), SelectedPlanStatus::CalendarUnsupported, "rows", -1,
+                   kBase + 10 * kDay);
+}
+
 }  // namespace
 
 int main() {
@@ -909,6 +1023,8 @@ int main() {
     fixture_bounded_hourly_start();
     fixture_bounds_inside_a_period();
     fixture_row_refusals();
+    fixture_listed_days_end_the_last_bar();
+    fixture_bars_counted_from_the_rows();
     if (failures != 0) {
         std::fprintf(stderr, "test_selected_primary_plan: %d check(s) failed\n", failures);
         return 1;

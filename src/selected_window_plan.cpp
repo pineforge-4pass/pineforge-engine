@@ -19,18 +19,25 @@
 // trimming. Its answer is the groups that opened before
 // T plus the window groups the walk sealed, so for the rows a plan keeps it is
 // that plan's fed_script_bars.
+//
+// With the market's own days (SelectedPlanDays) the walk also ends the last
+// window group where those days end it. A chart whose bars the trading dates
+// count is planned over exactly the rows that the run gets (plan_listed).
 
 #include <pineforge/selected_window_plan.hpp>
 
+#include <pineforge/engine.hpp>
 #include <pineforge/native_calendar.hpp>
 
 #include "native_calendar_memo.hpp"
 #include "native_selected_epoch.hpp"
+#include "timezone.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <new>
 #include <optional>
 #include <string>
@@ -67,6 +74,11 @@ struct Clock {
     nc::Timeframe script_tf;
     bool passthrough = false;
     bool tolerant = true;
+    const SelectedPlanDays* days = nullptr;  // null without the market's own days
+    // The bars of a chart that the trading dates count, and the first row of the
+    // run: a bar that opens before it is no chart bar.
+    std::shared_ptr<TimeframeAggregator::PeriodSource> periods;
+    std::int64_t first_ms = std::numeric_limits<std::int64_t>::min();
 };
 
 // The native session, timezone and timeframe grammar and the pairing. Both
@@ -121,6 +133,15 @@ nc::NativeInterval raw_partition(std::int64_t timestamp) noexcept {
     return nc::NativeInterval{timestamp, timestamp, timestamp, timestamp, timestamp};
 }
 
+// The bar of a chart that the trading dates count, as the consumer's
+// script_interval_at reads it: no raw partition stands in for a missing one.
+std::optional<nc::NativeInterval> counted_bar(const Clock& clock, std::int64_t timestamp) {
+    nc::PeriodBounds bounds;
+    if (!clock.periods->period_bounds(timestamp, bounds.open_ms, bounds.next_open_ms))
+        return std::nullopt;
+    return nc::interval_containing(clock.calendar, clock.script_tf, clock.input_tf, timestamp, bounds);
+}
+
 // The consumer's grouping for one row: input_interval_at(timestamp), then
 // script_interval_at at that input interval's open. FeedTolerant on a
 // Passthrough pairing is the raw partition for both; otherwise a failed lookup
@@ -138,8 +159,12 @@ bool resolve_row(const Clock& clock, nc::SessionDayMemo& memo, std::int64_t time
     if (!held && clock.tolerant) held = raw_partition(timestamp);
     if (!held) return false;
     input = *held;
-    held = nc::chart_for_input(clock.calendar, clock.script_tf, clock.input_tf, input.open_ms, memo);
-    if (!held && clock.tolerant) held = raw_partition(input.open_ms);
+    if (clock.periods) {
+        held = counted_bar(clock, input.open_ms);
+    } else {
+        held = nc::chart_for_input(clock.calendar, clock.script_tf, clock.input_tf, input.open_ms, memo);
+        if (!held && clock.tolerant) held = raw_partition(input.open_ms);
+    }
     if (!held) return false;
     script = *held;
     return true;
@@ -149,8 +174,10 @@ bool resolve_row(const Clock& clock, nc::SessionDayMemo& memo, std::int64_t time
 std::optional<nc::NativeInterval> start_period_at(const Clock& clock, nc::SessionDayMemo& memo,
                                                   std::int64_t start_ms) {
     return nc::start_period_inputs(
-        nc::interval_containing(clock.calendar, clock.script_tf, start_ms, memo), clock.calendar,
-        clock.script_tf, clock.input_tf, clock.tolerant && clock.passthrough, start_ms, memo);
+        clock.periods ? counted_bar(clock, start_ms)
+                      : nc::interval_containing(clock.calendar, clock.script_tf, start_ms, memo),
+        clock.calendar, clock.script_tf, clock.input_tf, clock.tolerant && clock.passthrough,
+        start_ms, memo);
 }
 
 // The consumer's script bucket, replayed without its OHLC aggregate: the same
@@ -160,10 +187,13 @@ std::optional<nc::NativeInterval> start_period_at(const Clock& clock, nc::Sessio
 // delivers. A group's key (what a later row is compared with) and label (what
 // the sealed bar is published under) are separate even though both are the
 // script interval's open_ms here. Classify a group by its published open,
-// even when the first available input is later.
+// even when the first available input is later. One that opens before
+// `first_ms` takes its inputs but is no chart bar.
 class BucketWalk {
 public:
-    explicit BucketWalk(std::int64_t start_ms) noexcept : start_ms_(start_ms) {}
+    explicit BucketWalk(std::int64_t start_ms,
+                        std::int64_t first_ms = std::numeric_limits<std::int64_t>::min()) noexcept
+        : start_ms_(start_ms), first_ms_(first_ms) {}
 
     // Return whether this input opened a new group.
     bool feed(const nc::NativeInterval& input, const nc::NativeInterval& script) noexcept {
@@ -174,7 +204,8 @@ public:
         const bool opened = !open_;
         if (opened) {
             open_ = true;
-            before_ = script.open_ms < start_ms_;
+            counts_ = script.open_ms >= first_ms_;
+            before_ = counts_ && script.open_ms < start_ms_;
             key_ = script_key;
             label_ = script.open_ms;
             script_ = script;
@@ -185,6 +216,8 @@ public:
                 }
                 ++opened_before_;
                 last_before_label_ = label_;
+            } else if (!first_window_label_) {
+                first_window_label_ = label_;
             }
             opened_key_ = key_;
             opened_label_ = label_;
@@ -198,9 +231,11 @@ public:
 
     // pump_batch's closing rule (final_script_session_closed): the final input,
     // the row at `at`, reaches the pending group's last traded close, or it is
-    // the print at the close. Any other pending group is never sealed.
+    // the print at the close, or the market's own days leave no trading behind
+    // it. Any other pending group is never sealed.
     void finish(const Clock& clock, std::int64_t at, nc::SessionDayMemo& memo) {
-        if (open_ && nc::trading_ends_with(clock.calendar, script_, input_, at, memo)) seal();
+        if (open_ && (nc::trading_ends_with(clock.calendar, script_, input_, at, memo)
+                      || ends_by_own_days(clock))) seal();
     }
 
     std::uint64_t opened_before() const noexcept { return opened_before_; }
@@ -209,17 +244,28 @@ public:
     std::int64_t first_key() const noexcept { return first_key_; }
     std::int64_t first_label() const noexcept { return first_label_; }
     std::int64_t last_before_label() const noexcept { return last_before_label_; }
+    std::optional<std::int64_t> first_window_label() const noexcept { return first_window_label_; }
     std::int64_t opened_key() const noexcept { return opened_key_; }
     std::int64_t opened_label() const noexcept { return opened_label_; }
 
 private:
     void seal() noexcept {
-        if (!before_) ++sealed_window_;
+        if (counts_ && !before_) ++sealed_window_;
         open_ = false;
     }
 
+    // A group before T is completed at T, whatever its hours are.
+    bool ends_by_own_days(const Clock& clock) const {
+        if (!clock.days || before_) return false;
+        const auto& symbol = clock.days->symbol;
+        return nc::ends_by_listed_days(clock.days->trading_days, symbol.timezone, symbol.session,
+                                       clock.script_tf.literal(), script_, input_);
+    }
+
     std::int64_t start_ms_;
+    std::int64_t first_ms_;
     bool open_ = false;    // the consumer's script_.has_data && !script_.sealed
+    bool counts_ = false;  // the pending group is a chart bar
     bool before_ = false;  // the pending group's label precedes T
     std::int64_t key_ = 0;
     std::int64_t label_ = 0;
@@ -230,6 +276,7 @@ private:
     std::int64_t first_key_ = 0;
     std::int64_t first_label_ = 0;
     std::int64_t last_before_label_ = 0;
+    std::optional<std::int64_t> first_window_label_;
     std::int64_t opened_key_ = 0;
     std::int64_t opened_label_ = 0;
 };
@@ -276,8 +323,9 @@ std::optional<SelectedPrimaryPlan> walk_rows(const Bar* rows, std::size_t count,
     return std::nullopt;
 }
 
+// `first_open` gets the open of the bar that the first kept row belongs to.
 SelectedPrimaryPlan plan_rows(const Bar* rows, std::size_t count, const SelectedPlanRequest& request,
-                              const Clock& clock) {
+                              const Clock& clock, std::int64_t* first_open = nullptr) {
     using Status = SelectedPlanStatus;
     const std::int64_t start_ms = request.start_ms;
     const std::int64_t end_ms = request.end_ms;
@@ -286,7 +334,7 @@ SelectedPrimaryPlan plan_rows(const Bar* rows, std::size_t count, const Selected
     // Pass 1. The memo starts fresh so pass 2 asks the same questions in the
     // same order and gets the same answers.
     nc::SessionDayMemo memo;
-    BucketWalk walk(start_ms);
+    BucketWalk walk(start_ms, clock.first_ms);
     std::size_t first_window_row = count;  // count: no row at or after T
     if (std::optional<SelectedPrimaryPlan> refused = walk_rows(
             rows, count, clock, memo, walk, fed_start_ms, start_ms, end_ms, first_window_row)) {
@@ -301,16 +349,18 @@ SelectedPrimaryPlan plan_rows(const Bar* rows, std::size_t count, const Selected
 
     // The first kept row: the first row of the first kept pre-T group, or with
     // no kept group the first row at or after T (trim_start is then T itself).
+    // Where the trading dates count the bars, the first row decides which of
+    // them there are: it stays unless a group is trimmed away.
     std::size_t trim_index = first_window_row;
     std::int64_t trim_key = start_ms;
     std::int64_t trim_label = 0;
-    if (used != 0 && trimmed == 0) {
+    if (trimmed == 0 && (used != 0 || clock.periods)) {
         trim_index = 0;
         trim_key = walk.first_key();
         trim_label = walk.first_label();
     } else if (used != 0) {
         memo.reset();
-        BucketWalk again(start_ms);
+        BucketWalk again(start_ms, clock.first_ms);
         bool found = false;
         for (std::size_t i = 0; i < count && !found; ++i) {
             const std::int64_t at = rows[i].timestamp;
@@ -330,6 +380,7 @@ SelectedPrimaryPlan plan_rows(const Bar* rows, std::size_t count, const Selected
         }
         if (!found) return refusal(Status::InternalError, "rows");
     }
+    if (first_open) *first_open = used != 0 ? trim_key : walk.first_window_label().value_or(start_ms);
 
     SelectedPrimaryPlan plan;
     plan.status = Status::Ok;
@@ -358,8 +409,10 @@ SelectedPrimaryPlan plan_rows(const Bar* rows, std::size_t count, const Selected
         plan.supplied_first_data_ms = rows[0].timestamp;
         plan.supplied_last_data_ms = rows[count - 1].timestamp;
     }
-    if (trim_index < count) {
-        plan.fed_first_data_ms = rows[trim_index].timestamp;
+    if (plan.fed_input_bars != 0) {
+        std::size_t first_fed = trim_index;
+        while (nc::in_partial_start_period(start_period, start_ms, rows[first_fed].timestamp)) ++first_fed;
+        plan.fed_first_data_ms = rows[first_fed].timestamp;
         plan.fed_last_data_ms = rows[(plan.window_input_bars ? count
                                      : trim_index + plan.preroll_input_bars) - 1].timestamp;
     }
@@ -372,6 +425,74 @@ SelectedPrimaryPlan plan_rows(const Bar* rows, std::size_t count, const Selected
     // aggregate: only when it is a kept group.
     plan.complete_pending_preroll_at_horizon = used != 0 && walk.pending_before();
     return plan;
+}
+
+// The plan over exactly these rows, with the market's own days in force as they
+// are in the run over them: the rows also show which listed days off were traded.
+SelectedPrimaryPlan plan_listed_rows(const Bar* rows, std::size_t count,
+                                     const SelectedPlanRequest& request, Clock& clock,
+                                     std::int64_t* first_open = nullptr) {
+    const auto& days = *clock.days;
+    internal::EarlyOpenings openings;
+    openings.hours = &clock.calendar;
+    openings.evenings = nc::opens_both_evenings(clock.calendar)
+        && internal::tf_is_shorter_than_day(request.input_tf);
+    internal::TradingCalendarScope::find_early_openings(days.symbol, rows, count, openings);
+    const internal::TradingCalendarScope in_force(nullptr, &days.trading_days, &days.symbol, &openings);
+    // Rows out of order are refused by the walk, which names them.
+    if (days.chart_bars && count != 0
+        && std::adjacent_find(rows, rows + count, [](const Bar& one, const Bar& next) {
+               return next.timestamp <= one.timestamp;
+           }) == rows + count) {
+        clock.periods = days.chart_bars(rows, count);
+        if (!clock.periods)
+            return refusal(SelectedPlanStatus::CalendarUnsupported, "rows", -1, rows[0].timestamp);
+        clock.first_ms = rows[0].timestamp;
+    }
+    return plan_rows(rows, count, request, clock, first_open);
+}
+
+SelectedPrimaryPlan plan_listed(const Bar* rows, std::size_t count, const SelectedPlanRequest& request,
+                                Clock& clock) {
+    using Status = SelectedPlanStatus;
+    const tz_util::ZoneRestoreScope zone_scope;  // keeps the calendar's answers for the whole plan
+    std::int64_t first_open = 0;
+    const SelectedPrimaryPlan whole = plan_listed_rows(rows, count, request, clock, &first_open);
+    if (!clock.periods || whole.status != Status::Ok || whole.trimmed_script_bars == 0
+        || whole.trim_index == count) return whole;
+
+    // The run has no bar that opens before its first row, and where the rows
+    // tell the trading dates, another first row can move every bar behind it.
+    // So plan each start over the rows that the run would get, from the latest
+    // one back. The bars before T grow by one at a time, except where a bar has
+    // its only row at its open and the next one has none there: then no start
+    // gives the number asked for, and the plan names the row.
+    auto first = static_cast<std::size_t>(whole.trim_index);
+    if (first_open < rows[first].timestamp) --first;
+    nc::SessionDayMemo memo;
+    for (;;) {
+        SelectedPrimaryPlan kept = plan_listed_rows(rows + first, count - first, request, clock);
+        if (kept.status != Status::Ok) return kept;
+        if (kept.available_script_bars == whole.used_script_bars) {
+            kept.supplied_input_bars = whole.supplied_input_bars;
+            kept.supplied_script_bars = whole.available_script_bars + kept.window_script_bars;
+            kept.available_script_bars = whole.available_script_bars;
+            kept.trimmed_script_bars = whole.trimmed_script_bars;
+            kept.trim_index = first;
+            kept.supplied_first_data_ms = whole.supplied_first_data_ms;
+            kept.shortfall = whole.shortfall;
+            return kept;
+        }
+        if (kept.available_script_bars > whole.used_script_bars || first == 0) break;
+        // The next start back is the first row of this date, then the last one
+        // of the date before.
+        const auto date = nc::session_day_ordinal(clock.calendar, rows[first].timestamp, memo);
+        auto begins = first;
+        while (date && begins != 0
+               && nc::session_day_ordinal(clock.calendar, rows[begins - 1].timestamp, memo) == date) --begins;
+        first = begins != first ? begins : first - 1;
+    }
+    return refusal(Status::CalendarUnsupported, "rows", -1, rows[whole.trim_index].timestamp);
 }
 
 SelectedRetainedCount retained_refusal(SelectedPlanStatus status, const char* option) {
@@ -411,10 +532,8 @@ SelectedRetainedCount count_rows(const Bar* rows, std::size_t count,
     return counted;
 }
 
-}  // namespace
-
-SelectedPrimaryPlan plan_selected_primary(const Bar* rows, std::size_t count,
-                                         const SelectedPlanRequest& request) {
+SelectedPrimaryPlan plan_primary(const Bar* rows, std::size_t count, const SelectedPlanRequest& request,
+                                 const SelectedPlanDays* days) {
     using Status = SelectedPlanStatus;
     const std::int64_t start_ms = request.start_ms;
     const std::int64_t end_ms = request.end_ms;
@@ -442,13 +561,27 @@ SelectedPrimaryPlan plan_selected_primary(const Bar* rows, std::size_t count,
     if (std::optional<SelectedPrimaryPlan> refused = admit_clock(request, clock)) {
         return std::move(*refused);
     }
+    clock.days = days;
     try {
-        return plan_rows(rows, count, request, clock);
+        return days ? plan_listed(rows, count, request, clock) : plan_rows(rows, count, request, clock);
     } catch (const std::bad_alloc&) {
         throw;
     } catch (...) {
         return refusal(Status::InternalError, "calendar");
     }
+}
+
+}  // namespace
+
+SelectedPrimaryPlan plan_selected_primary(const Bar* rows, std::size_t count,
+                                         const SelectedPlanRequest& request) {
+    return plan_primary(rows, count, request, nullptr);
+}
+
+SelectedPrimaryPlan plan_selected_primary_with_days(const Bar* rows, std::size_t count,
+                                                    const SelectedPlanRequest& request,
+                                                    const SelectedPlanDays& days) {
+    return plan_primary(rows, count, request, &days);
 }
 
 namespace {

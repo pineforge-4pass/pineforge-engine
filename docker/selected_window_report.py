@@ -41,9 +41,9 @@ __all__ = [
     "METERING_BASIS", "POLICY", "REPORT_SHAPE", "SelectedWindowAbi", "SelectedWindowConfigC",
     "SelectedWindowCountsC", "SelectedWindowError", "WIRE_VERSION", "WindowRequest",
     "build_report_window", "calendar_record", "calendar_session", "calendar_timezone",
-    "canonical_timeframe", "capabilities_record", "check_chart_bars", "check_native_counts",
+    "canonical_timeframe", "capabilities_record", "check_native_counts",
     "check_report_placements", "check_selected_curve", "check_selected_sink_curve",
-    "check_unsupported_options",
+    "check_unsupported_options", "counts_trading_dates",
     "refusal_for_plan", "report_shape_full",
     "retained_rows", "support_policy", "timeframe_seconds", "update_rows_hash",
     "validate_request",
@@ -231,18 +231,12 @@ def validate_request(*, policy: Any, window_start_ms: Any, window_end_ms: Any,
     return WindowRequest(start, end, preroll, fed_start, input_tf, primary, seconds)
 
 
-def check_chart_bars(request: WindowRequest) -> None:
-    """Refuse a chart of several days from other bars, before any feed is read. Other
-    timeframes begin where the clock and the week or month say. A bar of several days begins
-    where the trading dates before it end, and the plan does not know them."""
+def counts_trading_dates(request: WindowRequest) -> bool:
+    """Whether the market's trading dates say where the chart's bars begin: a chart of several
+    days that is made from other bars. Other timeframes begin where the clock and the week or
+    month say."""
     primary = request.script_tf
-    if len(primary) > 1 and primary.endswith("D") and request.input_tf != primary:
-        raise SelectedWindowError(
-            "window_mode_unsupported",
-            f"selected-window mode builds no {primary} chart from {request.input_tf} bars: the "
-            "plan does not know the market's trading dates, and they decide where such a bar "
-            f"begins; pass {primary} bars",
-            {"capability": "selected_window_chart_timeframe", "timeframe": primary})
+    return len(primary) > 1 and primary.endswith("D") and request.input_tf != primary
 
 
 def check_unsupported_options(*, selected: bool, report_shape: Any, curve_point_budget: Any,

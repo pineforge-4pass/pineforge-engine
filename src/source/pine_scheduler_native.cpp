@@ -207,23 +207,6 @@ int dual_entry_path(const order_machine::Machine& machine, double tick,
     return up <= down ? 1 : 2; // At the same point buys go first (rule 13).
 }
 
-// Whether the market's own days leave no trading in a chart bar behind `input`.
-bool ends_by_listed_days(const SessionDates& dates, const SymInfo& symbol, const std::string& chart_tf,
-                         const native_calendar::NativeInterval& bar,
-                         const native_calendar::NativeInterval& input) {
-    const auto traded_until = input.last_traded_close_ms;
-    // The list must extend past the input: running out of dates does not
-    // show that the rest of the bar was closed.
-    const auto next = std::upper_bound(dates.begin(), dates.end(), traded_until,
-        [](std::int64_t at, const auto& day) { return at < day.second; });
-    if (next != dates.end() && next->first >= bar.next_period_open_ms) return true;
-    auto close = internal::TradingPeriod::dated_close(
-        input.open_ms, bar.next_period_open_ms, symbol.timezone, symbol.session);
-    if (!close) close = internal::TradingCalendarScope::listed_close(
-        input.open_ms, chart_tf, symbol.timezone, symbol.session);
-    return close && traded_until >= *close;
-}
-
 // How many of its rows a run takes: those of the chart bars that open, by the
 // time that they show, no later than `end_ms`. The last of them is whole, so
 // its rows count also where they come after that time. `periods` are the bars of
@@ -362,8 +345,9 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
             const auto trading_days = host.scoped_trading_days();
             own_tail = (goes_on
                         || own_chart.lower_bound_time(consumer.chart_open_for(bar->open_ms)) < own_chart.size()
-                        || ends_by_listed_days(host.symbol_calendar(), host.syminfo_,
-                                               state.spec->script_tf, *bar, *input))
+                        || native_calendar::ends_by_listed_days(
+                            host.symbol_calendar(), host.syminfo_.timezone, host.syminfo_.session,
+                            state.spec->script_tf, *bar, *input))
                 && consumer.include_batch_script_tail(last_input);
         }
         // A bar that does not calculate has no row among the history's calculations.

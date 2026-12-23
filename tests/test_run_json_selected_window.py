@@ -369,6 +369,7 @@ class FakePlanner:
     the configured plan as a fresh dictionary."""
     constructed = []
     calls = []
+    days = []
     result = None
 
     def __init__(self, library_path):
@@ -378,9 +379,13 @@ class FakePlanner:
         FakePlanner.calls.append((bars, count, kwargs))
         return dict(FakePlanner.result)
 
+    def plan_with_days(self, bars, count, days, **kwargs):
+        FakePlanner.days.append(days)
+        return self.plan(bars, count, **kwargs)
+
     @classmethod
     def reset(cls, result):
-        cls.constructed, cls.calls, cls.result = [], [], result
+        cls.constructed, cls.calls, cls.days, cls.result = [], [], [], result
 
 
 def phase_records(parent):
@@ -1106,18 +1111,13 @@ class AdmissionTests(unittest.TestCase):
     # chart timeframe, with every request" (docs/pages/public-contract.md).
     def test_every_chart_timeframe_proceeds_to_work(self):
         artifact, inventory = write_inventory(self.path, INSIDE)
-        for spelling in ("1", "10", "45", "D", "1D", "W", "1W", "M", "1M"):
+        for spelling in ("1", "10", "45", "D", "1D", "3D", "W", "1W", "M", "1M"):
             with self.subTest(primary=spelling):
                 self.proceeds(selected_argv(artifact, self.ohlcv, inventory, script_tf=spelling))
-        self.proceeds(selected_argv(artifact, self.ohlcv, inventory, script_tf="3D", input_tf="3D"))
-
-    def test_a_chart_of_several_days_asks_for_its_own_bars(self):
-        artifact, inventory = write_inventory(self.path, INSIDE)
-        for input_tf in ("1", "1D"):
-            with self.subTest(input_tf=input_tf):
-                self.refused(selected_argv(artifact, self.ohlcv, inventory, script_tf="3D",
-                                           input_tf=input_tf), "window_mode_unsupported",
-                             {"capability": "selected_window_chart_timeframe", "timeframe": "3D"})
+        for input_tf in ("1D", "3D"):
+            with self.subTest(primary="3D", input_tf=input_tf):
+                self.proceeds(selected_argv(artifact, self.ohlcv, inventory, script_tf="3D",
+                                            input_tf=input_tf))
 
     def test_every_request_proceeds_to_work_and_no_inventory_is_read(self):
         for entries in ([{"kind": "token", "timeframe": "W"}], [{"kind": "unknown"}], INSIDE):
@@ -1364,6 +1364,34 @@ class SelectedRunTests(unittest.TestCase):
         self.assertEqual(doc["report_window"], expected_window(plan, hashes, applied=False))
         self.assertEqual(doc["report_window"]["lookback"], NOT_PRODUCED_LOOKBACK)
         self.assertIsNone(doc["report_window"]["lookback"]["has_unbounded_state"])
+
+    def test_the_plan_gets_the_days_that_the_market_lists(self):
+        facts, requests = self.path / "market.json", self.path / "requests.csv"
+        market = {"timezone": "UTC", "session": "0930-1600", "type": "stock"}
+        listed = {"session_holidays": [20240109], "session_corrections": [[20240104, "0930-1300"]],
+                  "syminfo_metadata": {"symbol_calendar_days": 1, "symbol_calendar_open:0": T,
+                                       "symbol_calendar_close:0": E}}
+        write_ohlcv(requests, csv_rows(3))
+        several_days = ["--script-tf", "3D", "--aux-security-feed", str(requests),
+                        "--aux-security-input-tf", "1"]
+        nothing = ("stock", [], [], [], [])
+        lists = ("stock", [20240109], [(20240104, "0930-1300")], [(T, E)], [])
+        by_trading_dates = ("stock", [], [], [], [F, F + MINUTE, F + 2 * MINUTE])
+        for name, record, extra, expected in (
+                ("no list", market, [], None),
+                ("lists", {**market, **listed}, [], lists),
+                ("bars of several days", market, several_days[:2], nothing),
+                ("and the bars of the requests", market, several_days, by_trading_dates)):
+            with self.subTest(name):
+                facts.write_text(json.dumps(record))
+                status, _, err = self.run_selected(
+                    FakeLib(full_plan(), self.events), full_plan(), writer=False,
+                    extra=["--validate-window-only", "--syminfo", str(facts), *extra])
+                self.assertEqual((status, err), (0, ""))
+                got = [(days.symbol_type, days.holidays, days.corrections, days.trading_days,
+                        [days.security_rows[i].timestamp for i in range(days.security_row_count)])
+                       for days in FakePlanner.days]
+                self.assertEqual(got, [] if expected is None else [expected])
 
     def test_a_planner_refusal_ends_the_run_before_any_strategy_library(self):
         plan = full_plan(status=3, bound=0, value_ms=T + 1, previous_boundary_ms=T,

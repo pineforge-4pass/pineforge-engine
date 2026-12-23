@@ -380,5 +380,16 @@ inline bool counts_agree(const std::string& timeframe) {
 // holidays touch them (session_time.cpp).
 bool writes_own_hours(const std::string& session, const std::string& tz);
 
+// The native instrument vocabulary distinguishes continuous quotes from
+// listed sessions. Compare it as ASCII without copying the run's string.
+inline bool trades_in_listed_sessions(std::string_view kind) noexcept {
+    const auto matches = [kind](std::string_view name) {
+        return std::equal(kind.begin(), kind.end(), name.begin(), name.end(), [](char c, char lower) {
+            return (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c) == lower;
+        });
+    };
+    return !matches("forex") && !matches("cfd") && !matches("crypto");
+}
+
 }  // namespace internal
 }  // namespace pineforge

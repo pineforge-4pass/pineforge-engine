@@ -421,6 +421,25 @@ inline bool trading_ends_with(const SessionCalendar& calendar, const NativeInter
         && day->spans.back().second == script.open_ms;
 }
 
+// Whether the market's own days leave no trading in a chart bar behind `input`,
+// the last one it gets. Asked while a TradingCalendarScope of those days is in
+// force; `dates` is its list of all trading days.
+inline bool ends_by_listed_days(const SessionDates& dates, const std::string& tz,
+                                const std::string& session, const std::string& chart_tf,
+                                const NativeInterval& bar, const NativeInterval& input) {
+    const auto traded_until = input.last_traded_close_ms;
+    // The list must extend past the input: running out of dates does not
+    // show that the rest of the bar was closed.
+    const auto next = std::upper_bound(dates.begin(), dates.end(), traded_until,
+        [](std::int64_t at, const auto& day) { return at < day.second; });
+    if (next != dates.end() && next->first >= bar.next_period_open_ms) return true;
+    auto close = internal::TradingPeriod::dated_close(
+        input.open_ms, bar.next_period_open_ms, tz, session);
+    if (!close)
+        close = internal::TradingCalendarScope::listed_close(input.open_ms, chart_tf, tz, session);
+    return close && traded_until >= *close;
+}
+
 // Value for value what session_day_ordinal(calendar, ms) answers.
 std::optional<int64_t> session_day_ordinal(const SessionCalendar& calendar, int64_t ms,
                                            SessionDayMemo& memo);

@@ -137,7 +137,7 @@ directly, so a Pine-layer symbol reaching one is a link error.
 
 The counts below describe the current API, including recorded outputs and the report sink; recorded outputs are not part of 1.4.0.
 
-The public C surface is **190 `PF_API` declarations** across the eight installed headers that declare any:
+The public C surface is **191 `PF_API` declarations** across the eight installed headers that declare any:
 
 - `<pineforge/pineforge.h>` — **131**: 111 of the 125 runtime implementations (the other fourteen are declared in `execution_observer.h`, `selected_window.h`, `report_sink.h`, `memory_plan.h` and `bar_csv.h`) plus twenty
   per-strategy generated exports (`strategy_declares_bar_magnifier` only in a
@@ -155,8 +155,8 @@ The public C surface is **190 `PF_API` declarations** across the eight installed
   setter/query pair; the report-sink header also supplies the borrowed-fd
   setter `strategy_set_report_sink_fd_v1`, T-summary query
   `strategy_report_sink_summary_v1` and `pf_report_rows_take_v1`, the rows of a report file as JSON.
-- `<pineforge/selected_window_plan.h>` — two: the selected-window planner's
-  version reader and `pf_plan_selected_primary_v1`.
+- `<pineforge/selected_window_plan.h>` — three: the selected-window planner's version reader,
+  `pf_plan_selected_primary_v1` and `pf_plan_selected_primary_with_days_v1`.
 
 `scripts/check_c_abi_runtime.py` pins both export inventories (125 and 43);
 `scripts/check_native_c_api_surface.py` separately pins the host COVERAGE block.

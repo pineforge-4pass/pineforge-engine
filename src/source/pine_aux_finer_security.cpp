@@ -16,7 +16,10 @@
 #include <pineforge/aux_finer_feed.hpp>
 #include <pineforge/run_failure.hpp>
 
+#include <algorithm>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -87,8 +90,22 @@ void source::PineStrategyHost::prepare_aux_security_feed_ranges(
         const Bar* chart_bars, int n_chart, const std::string& chart_tf) {
     prepare_aux_security_chart_ranges(chart_bars, n_chart, chart_tf);
     if (!aux_security_finer_feed_) return;
+    // The last bar of a chart of days, weeks or months ends as on the first feed: before
+    // the first row of a later day, week or month.
+    std::optional<std::int64_t> chart_end;
+    if (const auto period = calendar_period_for(chart_tf); period != CalendarPeriod::NONE) {
+        const auto period_open = [&](std::int64_t at) {
+            return session_period_open_ms(at, syminfo_.timezone, syminfo_.session, period);
+        };
+        const auto last = period_open(aux_security_last_period_ms(chart_bars[n_chart - 1].timestamp));
+        const auto& rows = aux_security_finer_feed_->rows();
+        const Bar* const end = rows.data() + rows.size();
+        const Bar* const later = std::partition_point(rows.data(), end,
+            [&](const Bar& row) { return period_open(row.timestamp) <= last; });
+        chart_end = later == end ? std::numeric_limits<std::int64_t>::max() : later->timestamp;
+    }
     const AuxFinerFeed::Refusal refusal = aux_security_finer_feed_->prepare_ranges(
-        chart_bars, n_chart, chart_tf, aux_security_input_tf_);
+        chart_bars, n_chart, chart_tf, aux_security_input_tf_, chart_end);
     if (refusal == AuxFinerFeed::Refusal::none) return;
     // A bar that maps to no chart bar is an invariant of the two feeds, as it
     // is for the first one (prepare_aux_security_chart_ranges); every other

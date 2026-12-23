@@ -291,11 +291,10 @@ works on every chart timeframe, with every request and with every input
 timeframe that a run without one takes. It takes a text or a binary chart, and
 a market in any time zone: the market's zone dates the bars, and the chart's
 zone (`--chart-tz`) moves none of them. `report_window.calendar` names the
-market's zone. A range over all supplied bars gives
-the trades of the run without a range. One thing is missing:
-`docker/run_json.py` and `pineforge-run` build a chart of several days, such
-as `2D`, only from bars of that timeframe. The plan does not know the market's
-trading dates, so with other bars a range ends in `window_mode_unsupported`.
+market's zone. The plan reads the days that the symbol file lists, as the run
+does: days off, the hours of single dates and trading days can end the last bar
+early. A range over all supplied bars gives
+the trades of the run without a range.
 
 A chart bar belongs to the range in which it opens, so neither T nor E has to
 be a chart open. The native and Pine hosts start the report exactly at T. When
@@ -403,8 +402,9 @@ two headers:
 | `include/pineforge/selected_window.h` | `pf_selected_window_version` (`include/pineforge/selected_window.h:61`) | Selected-window ABI version, currently 1. |
 | `include/pineforge/selected_window.h` | `strategy_set_selected_window_v1` (`include/pineforge/selected_window.h:84`) | Copy pending bounds, or clear selection with a null descriptor, for the next admitted generation. |
 | `include/pineforge/selected_window.h` | `strategy_selected_window_counts_v1` (`include/pineforge/selected_window.h:99`) | Read counts belonging to the latest attempt's successful selected Results generation. |
-| `include/pineforge/selected_window_plan.h` | `pf_selected_plan_version` (`include/pineforge/selected_window_plan.h:115`) | Planner bridge version, currently 1. |
-| `include/pineforge/selected_window_plan.h` | `pf_plan_selected_primary_v1` (`include/pineforge/selected_window_plan.h:132`) | Plan one request over primary rows, without loading or running a strategy. |
+| `include/pineforge/selected_window_plan.h` | `pf_selected_plan_version` (`include/pineforge/selected_window_plan.h:117`) | Planner bridge version, currently 1. |
+| `include/pineforge/selected_window_plan.h` | `pf_plan_selected_primary_v1` (`include/pineforge/selected_window_plan.h:134`) | Plan one request over primary rows, without loading or running a strategy. |
+| `include/pineforge/selected_window_plan.h` | `pf_plan_selected_primary_with_days_v1` (`include/pineforge/selected_window_plan.h:167`) | The same plan for a market that lists days off, hours of single dates or trading days, and for a chart of several days made from other bars. Older planner libraries lack it. |
 
 For direct C use, check the relevant version getter returns 1 and initialize
 each descriptor's `struct_size` and `version` exactly as its header requires.

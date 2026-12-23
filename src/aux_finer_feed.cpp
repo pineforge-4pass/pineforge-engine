@@ -184,7 +184,7 @@ std::size_t AuxFinerFeed::Chart::slice_end(const detail::AuxBars& rows,
 
 AuxFinerFeed::Refusal AuxFinerFeed::prepare_ranges(
         const Bar* chart_bars, int n_chart, const std::string& chart_timeframe,
-        const std::string& coarser_timeframe) {
+        const std::string& coarser_timeframe, std::optional<std::int64_t> chart_end) {
     clear_ranges();
     if (!enabled()) return Refusal::none;
     if (chart_bars == nullptr || n_chart <= 0) return Refusal::no_chart;
@@ -199,13 +199,16 @@ AuxFinerFeed::Refusal AuxFinerFeed::prepare_ranges(
 
     // A chart of a fixed period owns exactly that period from each open. A
     // calendar chart's bars are the partition themselves: each owns the time
-    // up to the next chart bar's open, and its nominal period bounds only the
-    // last one.
+    // up to the next chart bar's open, and the last one the time up to
+    // chart_end. Only without it is the last one's nominal period taken.
     const int chart_seconds = fixed_seconds(chart_timeframe);
     const bool fixed_chart = chart_seconds > 0
         && calendar_period_for(chart_timeframe) == CalendarPeriod::NONE;
-    const Chart chart{chart_bars, static_cast<std::size_t>(n_chart),
-                      static_cast<std::uint64_t>(chart_seconds) * 1000};
+    Chart chart{chart_bars, static_cast<std::size_t>(n_chart),
+                static_cast<std::uint64_t>(chart_seconds) * 1000};
+    if (chart_end && !fixed_chart)
+        chart.period_ms = static_cast<std::uint64_t>(*chart_end)
+            - static_cast<std::uint64_t>(chart_bars[n_chart - 1].timestamp);
     const auto first = bars_.lower_bound_time(chart_bars[0].timestamp);
 
     // Preserve aux_digest's column order without materializing either column.

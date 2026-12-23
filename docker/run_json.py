@@ -2740,10 +2740,11 @@ def _add_price_step_note(diagnostics, note):
 
 
 class _AuxSecurityFeed:
-    """One snapshot of the chart symbol's request bars, reused for every state."""
+    """One snapshot of the chart symbol's request bars, reused for every state. lib is None
+    where the plan needs them and the library, which the run loads later, is not to be had."""
 
     def __init__(self, lib, path: Path, input_tf: str):
-        if not hasattr(lib, "strategy_set_aux_security_feed"):
+        if lib is not None and not hasattr(lib, "strategy_set_aux_security_feed"):
             raise StrategyLibraryError(
                 "strategy library lacks auxiliary request.security feed support "
                 "(strategy_set_aux_security_feed); rebuild it",
@@ -4052,7 +4053,7 @@ def run_failure(lib, strat):
 # The order of a selected run; each step ends the run with its typed failure line:
 #   1. validate the flags and the request: nothing is read, nothing is loaded;
 #   2. open the phase writer (its descriptor is checked before any strategy code loads);
-#   3. ADMISSION of the chart's timeframe and of the bars it is built from, before
+#   3. ADMISSION of the chart's timeframe, before
 #      load_bars, load_symbol_feeds, any ctypes load (the planner included), any strategy
 #      construction and the first phase record;
 #   4. phase preflight; load the primary feed once; plan with the native planner; trim by a
@@ -4249,10 +4250,11 @@ def _read_observation(lib, state) -> dict:
 
 
 def _syminfo_clock(syminfo_path) -> tuple:
-    """(timezone, session) of the --syminfo file as text, "" for an absent or empty member:
-    read as data, with no library, in the shape apply_syminfo reads it (flat or wrapped under
-    "syminfo"; a member that is present is str()-ed, as apply_syminfo sends it). The planner
-    treats "" as UTC and 24x7. A file apply_syminfo would refuse has the same refusal here."""
+    """(timezone, session, the record) of the --syminfo file, the two as text, "" for an absent
+    or empty member: read as data, with no library, in the shape apply_syminfo reads it (flat or
+    wrapped under "syminfo"; a member that is present is str()-ed, as apply_syminfo sends it).
+    The planner treats "" as UTC and 24x7. A file apply_syminfo would refuse has the same
+    refusal here."""
     def unreadable(text, reason):
         return SyminfoError(text, "syminfo_unreadable", {"reason": reason})
 
@@ -4280,7 +4282,61 @@ def _syminfo_clock(syminfo_path) -> tuple:
         except UnicodeEncodeError:
             raise unreadable(f"syminfo.{key} must be UTF-8 text", "value_type") from None
         clock.append(value)
-    return clock[0], clock[1]
+    return clock[0], clock[1], si
+
+
+def _market_days(si, dated, aux_feed):
+    """What the symbol's record says about its days, for the plan: each list as apply_syminfo
+    sends it to the run. None where it changes nothing: no day is listed, and no bar is counted
+    by trading dates (dated). What the engine refuses in a list is left out here. The run gets it
+    and says so."""
+    import selected_window_plan
+
+    holidays, corrections = [], []
+    try:
+        for _key, date, session in _session_rows(si):
+            hours = None if session is None else session.encode()
+            try:
+                datetime(date // 10000, date // 100 % 100, date % 100)
+            except ValueError:
+                continue  # no such date
+            if hours is None:
+                holidays.append(date)
+            else:
+                corrections.append((date, session))
+    except (TypeError, UnicodeError) as error:
+        raise SyminfoError(str(error), "syminfo_unreadable", {"reason": "value_type"}) from None
+    kind, numbers = "", {}
+    for key, value in _other_fields(si, _SYMINFO_CHECKED):
+        if not isinstance(value, str):
+            numbers[key] = value
+        elif key == "type":
+            kind = value
+    runner = si.get("_pineforge_runner_syminfo")
+    if isinstance(runner, dict):
+        strings = runner.get("strings")
+        for member in (runner.get("type"),
+                       strings.get("type") if isinstance(strings, dict) else None):
+            with suppress(UnicodeEncodeError):
+                kind = (str(member).encode().partition(b"\0")[0].decode() if member else "") or kind
+    metadata = si.get("syminfo_metadata")
+    for key, value in metadata.items() if isinstance(metadata, dict) else ():
+        with suppress(TypeError, ValueError, OverflowError):
+            numbers[key] = float(value)
+    days = []
+    with suppress(KeyError, ValueError, OverflowError):  # a day is missing, or no number
+        days = [(round(numbers[f"symbol_calendar_open:{day}"]),
+                 round(numbers[f"symbol_calendar_close:{day}"]))
+                for day in range(round(numbers.get("symbol_calendar_days", 0)))]
+    if (any(opened >= closed for opened, closed in days)
+            or any(before[1] > after[0] for before, after in zip(days, days[1:]))):
+        days = []
+    if not (dated or holidays or corrections or days):
+        return None
+    return selected_window_plan.MarketDays(
+        symbol_type=kind, holidays=holidays, corrections=corrections, trading_days=days,
+        security_rows=aux_feed.bars if aux_feed else None,
+        security_row_count=aux_feed.count if aux_feed else 0)
 
 
 def _write_report(text, phases=None, *, destination=None) -> int:
@@ -4412,8 +4468,8 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
     # 2. The phase transport is checked before any strategy code loads. Validation only runs
     #    no strategy and has no phases.
     phases = None if args.validate_window_only else _open_phases(args.run_phase_fd, always=True)
-    # 3. Admission: the build's support policy against the chart's timeframe, then the bars that
-    #    the chart is built from. The policy takes every request, so their inventory stays
+    # 3. Admission: the build's support policy against the chart's timeframe.
+    #    The policy takes every request, so their inventory stays
     #    unread. A refusal is window_mode_unsupported, before any feed, ctypes library,
     #    strategy or phase record, and keeps its code and detail.
     inventory_limits = ({"max_inventory_bytes": args.max_inventory_bytes}
@@ -4424,7 +4480,6 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             swr.support_policy(), **inventory_limits)
     except request_feed_inventory.InventoryAdmissionError as error:
         raise RunFailure(error.message, error.code, error.detail) from None
-    swr.check_chart_bars(request)
     # Keep admission ahead of all index/feed I/O.
     _resolve_chart_source(args)
     _plan_memory(args, inputs, overrides, bar_magnifier, magnifier_samples)
@@ -4434,16 +4489,25 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
     source_bytes_sha256 = _sha256_file(args.ohlcv)
     if source_bytes_sha256 is None:
         raise _bars_unreadable(f"--ohlcv: {args.ohlcv}: the file cannot be read", "io")
-    timezone_text, session_text = _syminfo_clock(args.syminfo) if args.syminfo else ("", "")
+    timezone_text, session_text, syminfo = (_syminfo_clock(args.syminfo) if args.syminfo
+                                            else ("", "", {}))
+    # A bar of several days is counted by trading dates, also by those of the requests' bars.
+    dated = swr.counts_trading_dates(request)
+    aux_feed = (_AuxSecurityFeed(_reading_library(args.so), args.aux_security_feed,
+                                 args.aux_security_input_tf)
+                if dated and args.aux_security_feed else None)
+    days = _market_days(syminfo, dated, aux_feed)
     import selected_window_plan
     planner = selected_window_plan.SelectedPrimaryPlanner(trusted_planner_path())
-    plan = planner.plan(
-        chart["bars"], n, start_ms=request.start_ms, end_ms=request.end_ms,
+    asked = dict(
+        start_ms=request.start_ms, end_ms=request.end_ms,
         # The plan's field ends at 32 bits. No chart has so many bars.
         fed_start_ms=request.fed_start_ms, preroll_bars=min(request.preroll_bars, 0xFFFFFFFF),
         input_tf=request.input_tf, script_tf=script_tf.decode("utf-8"),
         chart_timezone=args.chart_tz, engine_timezone=timezone_text, session=session_text,
         feed_tolerant=True)
+    plan = (planner.plan(chart["bars"], n, **asked) if days is None
+            else planner.plan_with_days(chart["bars"], n, days, **asked))
     refusal = swr.refusal_for_plan(
         plan, request, timezone=swr.calendar_timezone(timezone_text),
         session=swr.calendar_session(session_text))
@@ -4484,8 +4548,8 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
     if args.outputs:
         require_outputs(lib)
     abi = swr.SelectedWindowAbi(lib)
-    aux_feed = (_AuxSecurityFeed(lib, args.aux_security_feed, args.aux_security_input_tf)
-                if args.aux_security_feed else None)
+    if args.aux_security_feed and aux_feed is None:
+        aux_feed = _AuxSecurityFeed(lib, args.aux_security_feed, args.aux_security_input_tf)
     bar_magnifier, vw_on = _magnifier_settings(lib, bar_magnifier, args.magnifier_volume_weighted)
     syminfo_applied: dict = {}
     price_step_named = False  # by the --syminfo file

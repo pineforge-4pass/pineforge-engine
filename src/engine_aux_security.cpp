@@ -621,16 +621,8 @@ bool BacktestEngine::substitute_native_security_bar(SecurityEvalState& state,
     return true;
 }
 
-// The native instrument vocabulary distinguishes continuous quotes from
-// listed sessions. Compare it as ASCII without copying the run's string.
 bool BacktestEngine::calendar_knows_short_days() const noexcept {
-    const std::string_view kind = syminfo_.type;
-    const auto matches = [kind](std::string_view name) {
-        return std::equal(kind.begin(), kind.end(), name.begin(), name.end(), [](char c, char lower) {
-            return (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c) == lower;
-        });
-    };
-    return !matches("forex") && !matches("cfd") && !matches("crypto");
+    return internal::trades_in_listed_sessions(syminfo_.type);
 }
 
 bool BacktestEngine::feed_defines_sessions(const SessionDates& dates) const noexcept {

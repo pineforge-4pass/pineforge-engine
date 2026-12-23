@@ -271,7 +271,6 @@ struct Fixed {
     int n;
     ta::WMA w{n};
     ta::ALMA a{n};
-    ta::Linreg l{n};
     ta::COG g{n};
     ta::Dev d{n};
     src::PineCci c{n};
@@ -280,11 +279,12 @@ struct Fixed {
     src::PineRoc r{n};
 };
 
+// ta.linreg isn't among them: what its places hold after a change of the length
+// isn't recorded where bars have skipped the call.
 void changing_length() {
     Fixed fixed[] = {{3}, {5}, {7}};
     src::SeriesWma w;
     src::SeriesAlma a;
-    src::SeriesLinreg l;
     src::SeriesCog g;
     src::SeriesDev d;
     src::SeriesCci c;
@@ -299,20 +299,19 @@ void changing_length() {
         const double x = sparse(i);
         const int n = fixed[i++ % 3].n;
         for (auto& f : fixed) {
-            const std::array<double, 9> want{
-                f.w.compute(x), f.a.compute(x), f.l.compute(x, 0), f.g.compute(x),
+            const std::array<double, 8> want{
+                f.w.compute(x), f.a.compute(x), f.g.compute(x),
                 f.d.compute(x), f.c.compute(x), f.p.compute(x), f.m.compute(x), f.r.compute(x)};
             if (f.n != n) continue;
             expect("changing wma", bar, w.compute(x, n), want[0]);
             expect("changing alma", bar, a.compute(x, 0.85, 6, n), want[1]);
-            expect("changing linreg", bar, l.compute(x, 0, n), want[2]);
-            expect("changing cog", bar, g.compute(x, n), want[3]);
-            expect("changing dev", bar, d.compute(x, n), want[4]);
-            expect("changing cci", bar, c.compute(x, n), want[5]);
-            expect("changing percentrank", bar, p.compute(x, n), want[6]);
-            expect("changing mom", bar, m.compute(x, n), want[7]);
-            expect("changing change", bar, change.compute(x, n), want[7]);
-            expect("changing roc", bar, r.compute(x, n), want[8]);
+            expect("changing cog", bar, g.compute(x, n), want[2]);
+            expect("changing dev", bar, d.compute(x, n), want[3]);
+            expect("changing cci", bar, c.compute(x, n), want[4]);
+            expect("changing percentrank", bar, p.compute(x, n), want[5]);
+            expect("changing mom", bar, m.compute(x, n), want[6]);
+            expect("changing change", bar, change.compute(x, n), want[6]);
+            expect("changing roc", bar, r.compute(x, n), want[7]);
         }
     }
 }
