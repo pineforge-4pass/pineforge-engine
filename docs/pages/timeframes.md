@@ -92,9 +92,11 @@ A date with hours of its own is a trading date with exactly these hours, also
 when it is listed as off. Trading on any other date that is off belongs to the
 next trading date.
 
-Bars in minutes count from the day's own opening there. On a day with the hours
-`1100-1600`, `time("240")` gives 11:00 and then 15:00, and `time_close("240")`
-gives 15:00 and 16:00.
+In `time()` and `time_close()`, bars in minutes count from the day's own opening
+there. On a day with the hours `1100-1600`, `time("240")` gives 11:00 and then
+15:00, and `time_close("240")` gives 15:00 and 16:00. A request,
+`timeframe.change()` and a chart that the run joins from shorter bars still count
+them from the usual opening.
 
 One example each, for a market whose Monday begins on Friday evening. `F` and a
 number after a time count the days before the trading date:
