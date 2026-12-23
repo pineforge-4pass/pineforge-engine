@@ -96,6 +96,9 @@ const Row kLog10Edges[] = {
     {-kEndless, kMissing},
     {kMissing, kMissing},
     {std::numeric_limits<double>::denorm_min(), -323.3062153431158},
+    // So close to the middle between two numbers that the first steps can't decide.
+    {3.52, 0.5465426634781311},
+    {9.58, 0.9813655090785445},
 };
 
 void expect(const char* table, double argument, double actual, double expected) {

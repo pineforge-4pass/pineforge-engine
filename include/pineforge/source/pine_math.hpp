@@ -78,6 +78,33 @@ inline TwoPart product(TwoPart a, TwoPart b) {
     return joined(high, std::fma(a.high, b.high, -high) + (a.high * b.low + a.low * b.high));
 }
 
+// The logarithm of part * 2^twos. That of the part, a number near 1, is
+// 2 * (s + s^3 / 3 + s^5 / 5 + ...) with s = (part - 1) / (part + 1). The first
+// terms and the sum are worked out in two parts each: the error is below a
+// hundred-thousandth of the last digit.
+inline double careful_log10(double part, double twos) {
+    const double above = part - 1.0;
+    const TwoPart below = joined(1.0, part);
+    const double quotient = above / below.high;
+    const TwoPart s = joined(quotient, (std::fma(-quotient, below.high, above)
+                                        - quotient * below.low) / below.high);
+    const TwoPart z = product(s, s);
+    const double t = z.high;
+    const double tail =
+        1.0 / 7 + t * (1.0 / 9 + t * (1.0 / 11 + t * (1.0 / 13 + t * (1.0 / 15
+        + t * (1.0 / 17 + t * (1.0 / 19 + t * (1.0 / 21 + t * (1.0 / 23 + t * (1.0 / 25
+        + t * (1.0 / 27))))))))));
+    TwoPart series = sum({0.2, -1.1102230246251566e-17}, product(z, {tail, 0.0}));
+    series = sum({1.0 / 3, 1.850371707708594e-17}, product(z, series));
+    series = sum({1.0, 0.0}, product(z, series));
+    // Times 2 / log(10), and the powers of two times log10(2).
+    const TwoPart part_log =
+        product(product(s, series), {0.8685889638065036, 2.19663930043353e-17});
+    const TwoPart twos_log =
+        product({twos, 0.0}, {0.3010299956639812, -2.8037281277851704e-18});
+    return sum(twos_log, part_log).high;
+}
+
 }  // namespace pine_math_detail
 
 inline double pine_asin(double x) {
@@ -149,39 +176,48 @@ inline double pine_atan(double x) {
     return std::copysign(angle - ((t * (odd + even) - rest) - t), x);
 }
 
-// The number is part * 2^twos with a part near 1, and the logarithm of the part
-// is 2 * (s + s^3 / 3 + s^5 / 5 + ...) with s = (part - 1) / (part + 1). The
-// first terms and the sum are worked out in two parts each: the error is below
-// a hundred-thousandth of the last digit.
+// The series of careful_log10 in fewer steps: an upper half has so few bits that
+// the products of two lose nothing, and only what is small is rounded. The error
+// is below 2^-61 of the result. Where one of 2^-60 could change the last digit,
+// for one number in a hundred, careful_log10 decides.
 inline double pine_log10(double x) {
     using namespace pine_math_detail;
     if (!(x > 0.0) || std::isinf(x)) return std::log10(x);
-    int twos = 0;
-    double part = std::frexp(x, &twos);
+    int exponent = 0;
+    double part = std::frexp(x, &exponent);
     if (part < 0.70710678118654752) {
         part *= 2.0;
-        --twos;
+        --exponent;
     }
-    const double above = part - 1.0;
-    const TwoPart below = joined(1.0, part);
-    const double quotient = above / below.high;
-    const TwoPart s = joined(quotient, (std::fma(-quotient, below.high, above)
-                                        - quotient * below.low) / below.high);
-    const TwoPart z = product(s, s);
-    const double t = z.high;
-    const double tail =
-        1.0 / 7 + t * (1.0 / 9 + t * (1.0 / 11 + t * (1.0 / 13 + t * (1.0 / 15
-        + t * (1.0 / 17 + t * (1.0 / 19 + t * (1.0 / 21 + t * (1.0 / 23 + t * (1.0 / 25
-        + t * (1.0 / 27))))))))));
-    TwoPart series = sum({0.2, -1.1102230246251566e-17}, product(z, {tail, 0.0}));
-    series = sum({1.0 / 3, 1.850371707708594e-17}, product(z, series));
-    series = sum({1.0, 0.0}, product(z, series));
-    // Times 2 / log(10), and the powers of two times log10(2).
-    const TwoPart part_log =
-        product(product(s, series), {0.8685889638065036, 2.19663930043353e-17});
-    const TwoPart twos_log =
-        product({static_cast<double>(twos), 0.0}, {0.3010299956639812, -2.8037281277851704e-18});
-    return sum(twos_log, part_log).high;
+    const double twos = exponent;
+    const double above = part - 1.0, below = part + 1.0;
+    const double s = above / below;
+    const double s_up = upper_half(s), below_up = upper_half(below);
+    const double s_low =
+        ((above - s_up * below_up) - s_up * (part - (below_up - 1.0))) / below;
+    // The logarithm of the part is s * (3 + s^2 + 3 s^4 / 5 + 3 s^6 / 7 + ...) * 2 / 3.
+    const double t = s * s, t2 = t * t, t4 = t2 * t2;
+    const double rest = ((3.0 / 5 + t * (3.0 / 7)) + t2 * (3.0 / 9 + t * (3.0 / 11)))
+        + t4 * (((3.0 / 13 + t * (3.0 / 15)) + t2 * (3.0 / 17 + t * (3.0 / 19)))
+            + t4 * (3.0 / 21 + t * (3.0 / 23)));
+    const double more = t2 * rest + s_low * (s_up + s);
+    const double square = s_up * s_up;
+    const double series_up = upper_half(3.0 + square + more);
+    const double series_low = more - ((series_up - 3.0) - square);
+    const double whole = s_up * series_up;
+    const double whole_low = s_low * series_up + series_low * s;
+    const double log_up = upper_half(whole + whole_low);
+    const double log_low = whole_low - (log_up - whole);
+    // Times 2 / (3 log(10)), and the powers of two times log10(2), each number in two parts.
+    const double twos_up = twos * 0.30102992057800293;
+    const double part_up = 0.28952956199645996 * log_up;
+    const double high = twos_up + part_up;
+    const double low = (part_up - (high - twos_up))
+        + ((9.260570792416325e-08 * log_up + 0.2895296546021679 * log_low)
+           + twos * 7.508597826552624e-08);
+    const double edge = std::fabs(high) * 0x1p-60;
+    const double result = high + (low - edge);
+    return result == high + (low + edge) ? result : careful_log10(part, twos);
 }
 
 }  // namespace pineforge::source
