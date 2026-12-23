@@ -784,36 +784,6 @@ inline double asked_step_count(double units, const SizeStep& step, double* cover
     return count ? static_cast<double>(*count) : std::numeric_limits<double>::infinity();
 }
 
-// Holds the product of a count of steps and a shortest decimal's digits.
-__extension__ typedef unsigned __int128 WideCount;
-
-// The whole steps in `part` out of `whole` of a count of steps. Both count by
-// their shortest digits, so 0.3 out of 100 is 0.3 percent and not the double
-// below it. A share that ends a millionth of a step or less below a whole step
-// has that step. Without a value the share has more steps than a book counts.
-inline std::optional<std::int64_t> share_steps(std::int64_t steps, double part, double whole) noexcept {
-    if (steps <= 0 || !(part > 0)) return 0;
-    if (!std::isfinite(part)) return std::nullopt;
-    const SizeDecimal share(part), all(whole);
-    auto product = WideCount{static_cast<std::uint64_t>(steps)} * share.digits;
-    WideCount one = all.digits;
-    // Bring both to the same power of ten. Past the room for one more digit
-    // the share is out of a book's reach or far below one step.
-    constexpr WideCount room = ~WideCount{0} / 10;
-    for (int p = all.power; p < share.power; ++p) {
-        if (product > room) return std::nullopt;
-        product *= 10;
-    }
-    for (int p = share.power; p < all.power; ++p) {
-        if (one > room) return 0;
-        one *= 10;
-    }
-    auto count = product / one;
-    if (one - product % one <= one / 1'000'000) ++count;
-    if (count > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) return std::nullopt;
-    return static_cast<std::int64_t>(count);
-}
-
 // Spend an order against one holding or against successive FIFO lots.
 // Positive steps belong to the order, negative steps to the surviving lot.
 // A whole lot keeps its booked quantity. The cut charges the order exactly.
