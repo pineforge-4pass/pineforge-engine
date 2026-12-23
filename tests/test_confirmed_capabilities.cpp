@@ -176,7 +176,11 @@ int main() {
         refused(legacy, Json{}, on_closed_bars, "bars", "1", "1", overrides);
         refused(legacy, confirmed, on_closed_bars, "ticks", "1", "1", overrides);
     }
-    refused(legacy, confirmed, "use_bar_magnifier", "bars", "1", "1", {{"use_bar_magnifier", "true"}});
+    // So does an override that asks for another switch.
+    // expectation corrected: use_bar_magnifier refused -> taken, because it works on history only
+    // (docs/strategy-capabilities.md, "It takes true magnifier and historical-tick declarations").
+    admitted(legacy, confirmed, "1", {{"use_bar_magnifier", "true"}});
+    refused(legacy, confirmed, "calc_on_order_fills", "bars", "1", "1", {{"calc_on_order_fills", "true"}});
     // By the same place, a flag that tells history from new bars is taken where only the chart reads
     // it. The library answers it by the run, on ticks too: in a stream barstate.islast is false on
     // every warmup bar and true on every new one (docs/pages/live-surface.md), which
