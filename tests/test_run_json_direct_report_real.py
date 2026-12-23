@@ -148,13 +148,17 @@ def test_memory_does_not_grow_with_the_closed_trades(tmp_path):
     allowed = highest(few).peak + 2 * MIB
     assert middle(more).peak <= allowed, f"{middle(more)}, allowed {allowed}; {highest(few)}"
     # From here on the batch is always full, and nothing may grow with the trades.
+    # expectation corrected: 1 MiB above the highest run with 9,999 trades -> above the highest run
+    # of both shorter kinds. A run with 99 trades can take more than one with 9,999: 128.5 and 128.8
+    # million bytes against 127.6 and 127.9, and 128.8 and 129.2 with 199,998 trades.
     # A run with this many trades takes ten minutes. Only one that lies above gets two more.
-    allowed = highest(more).peak + MIB
+    shorter = highest(few + more)
+    allowed = shorter.peak + MIB
     most = [run(tape, 1)]
     assert most[0].trades >= 199_000, most[0].trades
     if most[0].peak > allowed:
         most += [run(tape, 1), run(tape, 1)]
-    assert middle(most).peak <= allowed, f"{middle(most)}, allowed {allowed}; {highest(more)}"
+    assert middle(most).peak <= allowed, f"{middle(most)}, allowed {allowed}; {shorter}"
 
 
 def test_memory_grows_with_the_bars_by_the_bars_and_the_two_curves_alone(tmp_path):
