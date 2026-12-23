@@ -69,6 +69,50 @@ static void test_multiply() {
     std::printf("  PASS test_multiply\n");
 }
 
+static void test_multiply_adds_in_order() {
+    // Added in another order, each of these sums is 2. Recorded on TradingView.
+    struct Row {
+        const char* name;
+        int rows, inner, columns;
+        int places[4];
+        double cells[4], expected;
+    };
+    const Row table[] = {
+        {"five products", 1, 5, 2, {0, 1, 2, 3}, {1e16, 1, -1e16, 1}, 1},
+        {"one row", 1, 20, 2, {0, 1, 2, 3}, {1e16, 1, -1e16, 1}, 1},
+        {"two rows", 2, 20, 2, {0, 1, 2, 3}, {1e16, 1, -1e16, 1}, 1},
+        {"one column", 2, 160, 1, {0, 16, 17, 32}, {1e16, 1, 1, -1e16}, 0},
+        {"600 products", 2, 600, 2, {0, 310, 311, 599}, {1e16, 1, 1, -1e16}, 0},
+    };
+    int wrong = 0;
+    const auto compare = [&](const char* name, const PineMatrix& product, double expected) {
+        for (int r = 0; r < product.rows(); ++r) {
+            for (int c = 0; c < product.columns(); ++c) {
+                const double value = product.get(r, c);
+                if (value == expected) continue;
+                std::fprintf(stderr, "FAIL: mult, %s [%d,%d]: %.17g, expected %.17g\n",
+                             name, r, c, value, expected);
+                ++wrong;
+            }
+        }
+    };
+    for (const auto& row : table) {
+        auto left = PineMatrix::new_(row.rows, row.inner, 0.0);
+        for (int r = 0; r < row.rows; ++r)
+            for (int i = 0; i < 4; ++i) left.set(r, row.places[i], row.cells[i]);
+        compare(row.name, left.mult(PineMatrix::new_(row.inner, row.columns, 1.0)), row.expected);
+    }
+    // -2^40 + (2^40 + 2^10) * (1 - 2^-30): the product is rounded before it is added.
+    auto left = PineMatrix::new_(2, 2, -0x1p40);
+    left.set(0, 1, 0x1p40 + 0x1p10);
+    left.set(1, 1, 0x1p40 + 0x1p10);
+    auto right = PineMatrix::new_(2, 1, 1.0);
+    right.set(1, 0, 1 - 0x1p-30);
+    compare("a rounded product", left.mult(right), 0);
+    if (wrong) std::abort();
+    std::printf("  PASS test_multiply_adds_in_order\n");
+}
+
 static void test_det_inv() {
     // [1 2; 3 4], det = -2
     auto m = PineMatrix::new_(2, 2, 0.0);
@@ -472,6 +516,7 @@ int main() {
     test_row_col_access();
     test_transpose();
     test_multiply();
+    test_multiply_adds_in_order();
     test_det_inv();
     test_eigenvalues();
     test_eigenvalues_near_singular_symmetric();

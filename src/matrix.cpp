@@ -612,6 +612,23 @@ NumericMatrix NumericMatrix::diff(const NumericMatrix& other) const {
     }));
 }
 
+namespace {
+
+// Each cell adds its products one after the other, starting at zero. The library's
+// own product adds some cells in two halves, and on some processors it adds a
+// product before rounding it.
+void multiply(const Eigen::MatrixXd& a, const Eigen::MatrixXd& b, Eigen::MatrixXd& out) {
+    out.setZero(a.rows(), b.cols());
+    for (Eigen::Index j = 0; j < b.cols(); ++j) {
+        for (Eigen::Index k = 0; k < a.cols(); ++k) {
+            const double factor = b(k, j);
+            for (Eigen::Index i = 0; i < a.rows(); ++i) out(i, j) += a(i, k) * factor;
+        }
+    }
+}
+
+}  // namespace
+
 NumericMatrix NumericMatrix::mult(const NumericMatrix& other) const {
     const auto& a = require_storage();
     const auto& b = other.require_storage();
@@ -621,24 +638,15 @@ NumericMatrix NumericMatrix::mult(const NumericMatrix& other) const {
             "The number of columns in the matrix 'id1' must be equal to the number of rows "
             "in the matrix (or the number of elements in the array) 'id2'.");
     DenseInput left, right;
-    // Result, checked before it is worked out, plus the packed operand panels.
+    // Result, checked before it is worked out, plus both operands.
     const auto work = a.workspace(detail::matrix_extent(a.rows(), b.cols())
                                   + a.cells() + b.cells());
-    return NumericMatrix(Eigen::MatrixXd(a.read_dense(left) * b.read_dense(right)), a);
+    Eigen::MatrixXd result;
+    multiply(a.read_dense(left), b.read_dense(right), result);
+    return NumericMatrix(std::move(result), a);
 }
 
 namespace {
-
-void power_product(const Eigen::MatrixXd& a, const Eigen::MatrixXd& b, Eigen::MatrixXd& out) {
-    const auto n = a.rows();
-    for (Eigen::Index i = 0; i < n; ++i) {
-        for (Eigen::Index j = 0; j < n; ++j) {
-            double sum = 0.0;
-            for (Eigen::Index k = 0; k < n; ++k) sum += a(i, k) * b(k, j);
-            out(i, j) = sum;
-        }
-    }
-}
 
 // Square on the way down, then multiply on the right from the highest bit
 // to the lowest. The order affects rounding and which cells overflow.
@@ -646,11 +654,11 @@ void power_chain(const Eigen::MatrixXd& factor, int remaining,
                  Eigen::MatrixXd& result, Eigen::MatrixXd& product) {
     if (remaining > 1) {
         Eigen::MatrixXd square(factor.rows(), factor.cols());
-        power_product(factor, factor, square);
+        multiply(factor, factor, square);
         power_chain(square, remaining / 2, result, product);
     }
     if (remaining % 2) {
-        power_product(result, factor, product);
+        multiply(result, factor, product);
         result.swap(product);
     }
 }
@@ -1218,12 +1226,12 @@ namespace {
 constexpr double MIN_PIVOT = 1e-11;
 
 // Store the factors below the diagonal. Return the sign of the swaps, or zero
-// for a singular matrix.
+// for a singular matrix. One higher than wide is read as far as its columns go.
 double eliminate(Eigen::MatrixXd& m, std::vector<Eigen::Index>& order) {
     const auto n = m.rows();
     for (Eigen::Index i = 0; i < n; ++i) order[i] = i;
     double sign = 1.0;
-    for (Eigen::Index k = 0; k < n; ++k) {
+    for (Eigen::Index k = 0; k < m.cols(); ++k) {
         // Keep the first maximum, or the diagonal if every candidate is NaN.
         Eigen::Index top = k;
         double best = -std::numeric_limits<double>::infinity();
@@ -1240,10 +1248,10 @@ double eliminate(Eigen::MatrixXd& m, std::vector<Eigen::Index>& order) {
             std::swap(order[top], order[k]);
             sign = -sign;
         }
-        for (Eigen::Index i = k + 1; i < n; ++i) {
-            m(i, k) /= m(k, k);
-            for (Eigen::Index j = k + 1; j < n; ++j)
-                m(i, j) -= m(i, k) * m(k, j);
+        for (Eigen::Index i = k + 1; i < n; ++i) m(i, k) /= m(k, k);
+        for (Eigen::Index j = k + 1; j < m.cols(); ++j) {
+            const double factor = m(k, j);
+            for (Eigen::Index i = k + 1; i < n; ++i) m(i, j) -= m(i, k) * factor;
         }
     }
     return sign;
@@ -1267,6 +1275,17 @@ bool try_inverse(Eigen::MatrixXd m, Eigen::MatrixXd& result) {
         }
     }
     return true;
+}
+
+// Whether m times its transpose shows in its first columns that it has no inverse.
+// With more rows than columns it has none, but with large cells rounding can hide that.
+bool dependent_rows(const Eigen::MatrixXd& m) {
+    const auto some = m.cols() + 1;
+    if (m.rows() <= some) return false;
+    Eigen::MatrixXd columns;
+    multiply(m, m.topRows(some).transpose(), columns);
+    std::vector<Eigen::Index> order(m.rows());
+    return eliminate(columns, order) == 0.0;
 }
 
 // A matrix without an inverse has a pseudoinverse by its singular values. The
@@ -1524,8 +1543,19 @@ NumericMatrix NumericMatrix::pinv() const {
     }
     if (!all_coeffs_finite(matrix))
         return NumericMatrix(s.generate(s.cols(), s.rows(), [](int, int) { return MISSING; }));
-    const long double r = s.rows(), c = s.cols();
-    const auto work = s.workspace(3 * s.cells() + r * r + c * c + 3 * (r + c));
+    const long double r = s.rows(), c = s.cols(), least = std::min(r, c);
+    const auto work = s.workspace(3 * s.cells() + least * least + 3 * (r + c));
+    if (matrix.rows() != matrix.cols() && !dependent_rows(matrix)) {
+        // The transpose times the inverse of m times that transpose.
+        const auto more = s.workspace(2 * r * r);
+        const Eigen::MatrixXd turned = matrix.transpose();
+        Eigen::MatrixXd square, inverse, result;
+        multiply(matrix, turned, square);
+        if (try_inverse(std::move(square), inverse)) {
+            multiply(turned, inverse, result);
+            return NumericMatrix(std::move(result), s);
+        }
+    }
     return NumericMatrix(pseudo_inverse(matrix), s);
 }
 

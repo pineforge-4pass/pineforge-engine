@@ -959,17 +959,25 @@ TradingView's limit for a pair is a fixed 1e-12, and the engine keeps it.
 order, and missing floats and whole numbers come last; descending order is
 that list read backwards. Infinities sort by value.
 
+A cell of a product adds its terms one after the other, from the first to the
+last, so its last digit is the same on every processor.
+
 `pow` uses repeated squaring: for example, the seventh power of `m` is
 `(m × m⁴) × m²`. `pow`, `inv` and `det` calculate with missing and infinite
 cells. A pivot of magnitude below 1e-11 makes a matrix singular:
 `det` then returns 0 even if a cell is missing, and `inv`
 stops the run with `pine_matrix_error` (`matrix.inv`, `singular_matrix`).
+
 For a nonsingular square matrix `pinv` gives the same result as `inv`.
 For any other matrix with a missing or infinite cell, `pinv` swaps the
 dimensions and fills the result with missing cells.
-Otherwise it leaves out the singular values that are only rounding: those not
-greater than the largest one times the longer side times 2^-52, and those not
-greater than 2^-511.
+A matrix `m` that isn't square gives `mᵀ × (m × mᵀ)⁻¹`, unless `m × mᵀ` is
+singular by the same limit. With more rows than columns it always is, but with
+large cells rounding can hide that, and then the result is as coarse as
+TradingView's.
+All others go by their singular values, without those that are only rounding:
+those not greater than the largest one times the longer side times 2^-52, and
+those not greater than 2^-511.
 
 On a square matrix with a missing or infinite cell, `eigenvalues` and
 `eigenvectors` stop the run with `pine_matrix_error` (`missing_element`).

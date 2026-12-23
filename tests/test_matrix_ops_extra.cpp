@@ -588,6 +588,75 @@ static void test_pinv_leaves_rounding_out() {
     assert(wrong == 0 && "pinv leaves out only what is rounding");
 }
 
+// Every digit is recorded on TradingView. A matrix m that isn't square goes by the
+// inverse of m times its transpose. Where that has none, and for a square one without
+// an inverse, the singular values decide.
+static void test_pinv_digits() {
+    struct Case {
+        const char* name;
+        int rows, columns;
+        std::vector<double> cells, inverse;
+    };
+    const Case table[] = {
+        {"one row", 1, 3, {1, 2, 3},
+         {0.07142857142857142, 0.14285714285714285, 0.21428571428571427}},
+        {"one column", 3, 1, {1, 2, 3},
+         {0.07142857142857141, 0.14285714285714288, 0.2142857142857143}},
+        {"two rows", 2, 3, {1, 2, 3, 4, 5, 6},
+         {-0.9444444444444444, 0.4444444444444444, -0.11111111111111116,
+          0.11111111111111116, 0.7222222222222223, -0.22222222222222232}},
+        {"two columns", 3, 2, {1, 4, 2, 5, 3, 6},
+         {-0.944444444444444, -0.11111111111111105, 0.7222222222222219,
+          0.44444444444444425, 0.11111111111111109, -0.2222222222222221}},
+        {"three rows", 3, 4, {0.37, -1.2, 2.05, 0.7, 1.11, 0.4, -0.93, 0.1, -2.6, 3.3, 0.08, 0.9},
+         {0.24515827885263874, 0.6757194071140364, -0.029261320891278475,
+          0.08456258320328242, 0.40598796956973177, 0.23169205104861065,
+          0.3682735509722728, -0.043893050125841736, 0.08297131186903982,
+          0.36543679596471884, 0.4673573365849425, 0.16966565808082001}},
+        {"three columns", 4, 3, {0.37, -1.2, 2.05, 1.11, 0.4, -0.93, -2.6, 3.3, 0.08, 0.5, 0.5, 1.7},
+         {-0.08053212220650209, 0.4498461955483895, -0.13678722593641543,
+          0.34964164144602616, -0.1149772235456461, 0.3161727792381684,
+          0.17694380208346358, 0.3032873463490553, 0.2363345459887256,
+          -0.06936996590443552, 0.05454111210341534, 0.2627275432139495}},
+        {"a dependent row", 3, 4, {1, 2, 3, 4, 2, 4, 6, 8, 1, 0, 1, 0},
+         {-0.009090909090908754, -0.018181818181818347, 0.5909090909090905,
+          0.018181818181818073, 0.03636363636363641, -0.1818181818181818,
+          0.009090909090909323, 0.018181818181818066, 0.40909090909090906,
+          0.03636363636363615, 0.07272727272727282, -0.3636363636363636}},
+        {"a nearly dependent row", 2, 3, {100.1, 200.3, 300.7, 300.3, 600.9, 902.1},
+         {0, 0.0001220703125, 0.0009765625, 0, 0.0009765625, 0.00048828125}},
+        {"a tiny row", 2, 3, {1, 2, 3, 1e-7, 0, 1e-7},
+         {-0.16666666666666669, 8333333.333333334, 0.33333333333333326,
+          -6666666.666666665, 0.16666666666666666, 1666666.6666666674}},
+        {"large cells in two columns", 3, 2, {50000.1, 1200.7, 48000.3, 1100.9, 51000.9, 1300.2},
+         {3.814697265625e-05, 0.0001773834228515625, -0.0001888275146484375,
+          -0.0013576745986938477, -0.007325232028961182, 0.008225232362747192}},
+        {"square, a dependent row", 3, 3, {-1.5, 2.25, 0.75, 3, -4.5, -1.5, 0.3, 0.7, -0.9},
+         {-0.04132635253054103, 0.08265270506108202, 0.28272251308900526,
+          0.05235602094240835, -0.10471204188481677, 0.418848167539267,
+          0.026945898778359553, -0.05389179755671901, -0.6910994764397904}},
+        {"square, a nearly dependent row", 2, 2, {1000.1, 2000.3, 3000.3, 6000.9},
+         {1.999640060790179e-05, 5.9989201823705315e-05, 3.999480065592036e-05,
+          0.00011998440196776097}},
+    };
+    int wrong = 0;
+    for (const Case& row : table) {
+        const int cells = row.rows * row.columns;
+        auto m = PineMatrix::new_(row.rows, row.columns, 0.0);
+        for (int i = 0; i < cells; ++i) m.set(i / row.columns, i % row.columns, row.cells[i]);
+        const auto inverse = m.pinv();
+        assert(inverse.rows() == row.columns && inverse.columns() == row.rows);
+        for (int i = 0; i < cells; ++i) {
+            const double got = inverse.get(i / row.rows, i % row.rows);
+            if (got == row.inverse[i]) continue;
+            std::fprintf(stderr, "FAIL: pinv, %s, cell %d: %.17g, expected %.17g\n",
+                         row.name, i, got, row.inverse[i]);
+            ++wrong;
+        }
+    }
+    assert(wrong == 0 && "pinv gives every recorded digit");
+}
+
 static void test_pinv_non_finite_shape() {
     // Expectation corrected: empty -> 3 x 2 missing cells, because TradingView
     // keeps the inverse shape for square inputs. Apply that rule to a rectangle.
@@ -1138,6 +1207,7 @@ int main() {
     test_rank_more_rows_than_columns_stops();
     test_pinv_square();
     test_pinv_leaves_rounding_out();
+    test_pinv_digits();
     test_pinv_non_finite_shape();
     test_rank_counts();
     test_eigenvalues_non_square_empty();
