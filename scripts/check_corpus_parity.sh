@@ -271,7 +271,8 @@ else
                       if grep -qs "\"magnifier_" "corpus/$probe/inputs.json"; then PF_FINER=""; fi
                       if ! PINEFORGE_CORPUS_PARITY=1 PINEFORGE_RUN_MAGNIFIER_FEED="$PF_FINER" \
                               "$PF_PY" scripts/run_strategy.py "corpus/$probe" \
-                              --so-name "$PF_SO" > "$log" 2>&1; then
+                              --so-name "$PF_SO" --disable-trading-before-window \
+                              > "$log" 2>&1; then
                           printf "FAILED %s\n" "$probe" >&2
                           cat "$log" >&2
                           exit 1

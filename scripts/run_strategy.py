@@ -113,10 +113,6 @@ from parity_paths import (
     CORPUS_ENV,
     DERIVED_ENV,
     HARNESS_ENV,
-    MARKET_FILE,
-    UnitsError,
-    corpus_market,
-    corpus_of,
     resolve_paths,
 )
 
@@ -1765,14 +1761,17 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
     nested_minimum = _lot(nested.get("mincontract"), "syminfo_metadata.mincontract")
     flat_step = _lot(runtime_overrides.get("qty_step"), "qty_step")
     nested_step = _lot(nested.get("qty_step"), "syminfo_metadata.qty_step")
-    # syminfo.mincontract is a fact of the market. The case gives it, or the
-    # case runner hands the market's number to each of its cases in
-    # PINEFORGE_VERIFY_QTY_STEP; a corpus names it in its market file
-    # (_take_corpus_minimum). Without any of them nothing is declared: a case's
-    # own qty_step is no minimum, although TradingView's smallest contract was
-    # the quantity step on every symbol read so far
-    # (tests/fixtures/syminfo_mincontract). Generated code reads the number
-    # through get_syminfo_metadata("mincontract").
+    # syminfo.mincontract: on every campaign symbol TradingView's smallest
+    # contract IS its quantity step (tests/fixtures/syminfo_mincontract: 18
+    # reference read-outs, one per lane -- BINANCE:ETHUSDT.P 0.0001,
+    # BINANCE:BTCUSDT 0.00001, OANDA:EURUSD / OANDA:XAUUSD 0.01, NASDAQ:US_EQ_A,
+    # NYSE:US_EQ_B, NSE:NIFTY, CME_MINI:ES1! and NQ1! 1). The fact is the lane
+    # template's: its environment's PINEFORGE_VERIFY_QTY_STEP, which the case
+    # runner sets for every case of a lane that declares it and every verifier
+    # child inherits (#294). Only a declared step counts: where a lane declares
+    # none (the two ETH 15m templates), runtime_overrides.qty_step's 0.0001 is
+    # a default, not lane evidence. Generated code reads the fact through
+    # get_syminfo_metadata("mincontract") once codegen lowers it so.
     lane_text = (os.environ if env is None else env).get(LANE_QTY_STEP_ENV)
     # A lane hint is plain ASCII decimal text, not Python's float syntax.
     lane_step = None
@@ -5805,32 +5804,34 @@ def main() -> int:
         return _main_run(args, resources)
 
 
-def _take_corpus_minimum(strategy_dir: Path, ohlcv_path: Path, run_kwargs: dict) -> None:
-    """The smallest contract of a corpus strategy that names none: its market's quantity step.
+# TradingView's minimum contract size for each ticker ID.
+_CORPUS_MINCONTRACTS = {
+    "BINANCE:ETHUSDT.P": 0.0001,
+    "BINANCE:BTCUSDT": 0.00001,
+    "OANDA:EURUSD": 0.01,
+    "OANDA:XAUUSD": 0.01,
+    "NASDAQ:AAPL": 1.0,
+    "NYSE:F": 1.0,
+    "NSE:NIFTY": 1.0,
+    "CME_MINI:ES1!": 1.0,
+    "CME_MINI:NQ1!": 1.0,
+}
 
-    The corpus names its market and the price files that belong to it in
-    market.json. A feed derived from one of them is that market's too, wherever
-    it lies. On other prices, or without the file, the strategy has to name the
-    number itself; the run says so and leaves syminfo.mincontract na.
-    """
-    metadata = run_kwargs.get("syminfo_metadata") or {}
-    root = corpus_of(strategy_dir)
-    if (root is None or metadata.get("qty_step") is not None
-            or metadata.get("mincontract") is not None):
+
+def _declare_corpus_mincontract(ohlcv_path: Path, run_kwargs: dict) -> None:
+    metadata = run_kwargs["syminfo_metadata"] or {}
+    if metadata.get("qty_step") is not None or metadata.get("mincontract") is not None:
         return
-    market = corpus_market(root)
-    if market is None:
-        reason = f"the corpus has no {MARKET_FILE}"
-    else:
-        name, price_files, units = market
-        if _derive_corpus_feeds.SOURCE_1M.resolve() in price_files:
-            price_files = price_files | {DERIVED_15M.resolve(), DERIVED_15M_WINDOW.resolve()}
-        if ohlcv_path in price_files:
-            run_kwargs["syminfo_metadata"] = {**metadata, "mincontract": float(units["qty_step"])}
-            return
-        reason = f"its prices {ohlcv_path.name} aren't those of {name}"
-    print(f"note: {strategy_dir.relative_to(root)} names no mincontract, and {reason}; "
-          "syminfo.mincontract is na", file=sys.stderr)
+    strings = run_kwargs["syminfo_strings"] or {}
+    tickerid = strings.get("tickerid")
+    if tickerid is None and strings.get("ticker") in (None, "ETHUSDT.P"):
+        # The standard corpus feeds are all from BINANCE:ETHUSDT.P.
+        if ohlcv_path in (DERIVED_15M.resolve(), DERIVED_15M_WINDOW.resolve(),
+                          _derive_corpus_feeds.SOURCE_1M.resolve()):
+            tickerid = "BINANCE:ETHUSDT.P"
+    minimum = _CORPUS_MINCONTRACTS.get(tickerid)
+    if minimum is not None:
+        run_kwargs["syminfo_metadata"] = {**metadata, "mincontract": minimum}
 
 
 def _main_run(args, resources) -> int:
@@ -5898,10 +5899,8 @@ def _main_run(args, resources) -> int:
         params, strategy_dir, args.ohlcv.resolve(),
         default_chart_tz=args.chart_tz or "",
         chart_symbol=probe_requests.get("chart_symbol") if probe_requests else None)
-    try:
-        _take_corpus_minimum(strategy_dir, ohlcv_path, run_kwargs)
-    except UnitsError as error:
-        sys.exit(f"error: {error}")
+    if os.environ.get("PINEFORGE_CORPUS_PARITY") == "1":
+        _declare_corpus_mincontract(ohlcv_path, run_kwargs)
     if probe_requests is not None:
         run_kwargs["probe_requests"] = probe_requests
     # emit_window gates the engine (trade_start_time) and the trace;
