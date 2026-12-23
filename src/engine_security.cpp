@@ -228,6 +228,12 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
         aggregator.set_early_close_completes(!ahead);
         // Several days end at their own close, not where the next bar leaves them.
         if (ahead && aggregator.counts_days()) next.reset();
+    } else if (next && !data_end_days()) {
+        // A program's bar waits by the type of the symbol. On hours that begin at night the last
+        // whole slot ends a day all the same, once the next input lies behind the day.
+        const auto slot = last_chart_slot_close(bar.timestamp, aggregator.input_seconds(), timezone, session);
+        aggregator.set_early_close_completes(slot && *next >= *slot
+                                             && !aggregator.close_ahead(bar.timestamp, *slot));
     }
     const bool within_day = aggregator.calendar_period() == CalendarPeriod::NONE;
     auto confirmation = within_day ? NativeCloseConfirmation{confirmed}

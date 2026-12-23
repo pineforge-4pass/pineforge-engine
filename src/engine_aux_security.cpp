@@ -235,6 +235,12 @@ std::optional<AggregatedBar> BacktestEngine::next_native_fixed_security_bar(
         int64_t input_ms, std::optional<int64_t> next_input_ms) {
     auto& clock = state.fixed_clock;
     const auto& labels = state.native_bars_by_label;
+    // On hours that begin at night the last whole slot ends a day, as in aggregate_request_input:
+    // the next input shows that the short one behind it has no bar.
+    const auto slot = clock.observed_count && next_input_ms
+        ? internal::last_chart_slot_close(input_ms, state.aggregator.input_seconds(),
+                                          syminfo_.timezone, syminfo_.session) : std::nullopt;
+    if (slot && *next_input_ms >= *slot) horizon_ms = std::max(horizon_ms, *slot);
     while (clock.cursor_ms && *clock.cursor_ms < horizon_ms) {
         if (!clock.observed_count) {
             // Only fixed feeds use this ordered search: preparation proves

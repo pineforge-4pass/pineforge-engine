@@ -1674,6 +1674,54 @@ void test_short_period_by_type() {
     for (const char* type : {"forex", "cfd", "crypto", "Crypto"}) play(type, true);
 }
 
+// On hours that begin a day at night its last whole bar ends it, when none comes in the short
+// rest before the close. That is TradingView's rule for a day (tests/
+// test_issue_1285_last_slot_delivery.cpp), whatever the type, and what ends with the day comes
+// with it: a week, and a bar within the day, be it joined or one of its own. So did 1.16.0 for
+// the day and for bars of its own.
+void test_last_whole_slot_ends_a_day() {
+    // Saturday's day, Sunday's, which ends the week, and Monday's first bar. A day has 56 bars
+    // from 15:00 on the evening before and 20 from 8:45. None comes in its last minute, at 13:45.
+    const auto evening = utc_ms(2024, 1, 12, 15);
+    constexpr int a_day = 76, night = 56;
+    auto bars = quarter_hour_bars(2 * a_day + 1);
+    for (int i = 0; i <= 2 * a_day; ++i) {
+        const int at = i % a_day;
+        bars[static_cast<std::size_t>(i)].timestamp = evening + i / a_day * kDay
+            + (at < night ? at : at + 15) * kQuarter;
+    }
+    std::vector<NativeTimeframeSubscription> series(4);
+    series[0].tf = "420";
+    series[1].tf = "430";  // no whole number of bars: it has its own, from 15:00, 22:10 and 8:45
+    series[2].tf = "D";
+    series[3].tf = "W";
+    auto& own = series[1].authoritative_bars;
+    for (int day = 0; day < 2; ++day)
+        for (const int opens : {0, 430, 1065}) {
+            const double open = 1000.0 + 10.0 * static_cast<double>(own.size());
+            own.push_back({open, open + 5.0, open - 5.0, open + 3.0, 100.0,
+                           evening + day * kDay + opens * kMinute});
+        }
+    const auto joined = [&](int from, int count) {
+        return hand_aggregate(bars, from, count, bars[static_cast<std::size_t>(from)].timestamp);
+    };
+    std::vector<ShortPeriod> wants;
+    for (int day = 0; day < 2; ++day) {
+        const int first = day * a_day, last = first + a_day - 1;
+        const auto at = static_cast<std::size_t>(3 * day);
+        wants.push_back({joined(first, 28), first + 27, false});
+        wants.push_back({own[at], first + 28, false});
+        wants.push_back({joined(first + 28, 28), first + night - 1, false});
+        wants.push_back({own[at + 1], first + night - 1, false});
+        wants.push_back({joined(first + night, 20), last, false});
+        wants.push_back({own[at + 2], last, false});
+        wants.push_back({joined(first, a_day), last, false});
+    }
+    wants.push_back({joined(0, 2 * a_day), 2 * a_day - 1, false});
+    for (const char* type : {"futures", "crypto", "forex", "cfd"})
+        check_short_periods(type, "1500-0500,0845-1346:1234567", "15", series, bars, wants);
+}
+
 // A hole inside one session-day is not a close: the input before it leaves its
 // period open, and the first input after it delivers that period and the
 // unobserved one behind it, in order.
@@ -2658,6 +2706,7 @@ int main(int argc, char** argv) {
     test_fixed_period_session_end_sliver();
     test_fixed_period_early_close_gate();
     test_short_period_by_type();
+    test_last_whole_slot_ends_a_day();
     test_fixed_period_session_hole_is_not_a_close();
     test_fixed_period_late_completion_case(true);
     test_fixed_period_late_completion_case(false);
