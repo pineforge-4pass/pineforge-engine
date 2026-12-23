@@ -15,6 +15,7 @@
 // own, and nothing is asked".
 //
 // The dates, hours and prices are made up.
+#include <pineforge/native_host.hpp>
 #include <pineforge/pineforge.h>
 #include <pineforge/selected_window.h>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -79,6 +80,34 @@ struct Case {
     Stamp high = 0;               // the row at which the order fills
     Stamp end = 0;                // series_end_ms
     bool magnified = false;
+};
+
+// The opens of the bars that a C++ strategy calculates.
+class Program final : public NativeStrategyHost {
+public:
+    std::vector<Stamp> opens;
+
+    explicit Program(const Case& c) {
+        NativeRunSpec spec;
+        spec.identity = {"last-chart-bar", 1};
+        spec.input_tf = c.input_tf;
+        spec.script_tf = c.chart_tf;
+        spec.tickerid = "TEST:LAST";
+        spec.timezone = "UTC";
+        spec.session = c.hours;
+        for (const int date : c.days.off) spec.session_holidays.push_back(20300100 + date);
+        for (const int date : c.days.early) spec.session_corrections.emplace_back(20300100 + date, "0930-1300");
+        spec.initial_capital = 10000;
+        spec.point_value = spec.account_fx = 1;
+        spec.price_tick = 0.01;
+        spec.fee_kind = NativeFeeKind::CashPerExecution;
+        (void)configure_native(spec);
+    }
+
+private:
+    void on_native_bar(const Bar&, const NativeDecisionContext& context) override {
+        opens.push_back(context.script_bar_open_ms);
+    }
 };
 
 // Every price is 100, and at the row `high` it is 200.
@@ -148,6 +177,17 @@ bool run(const Case& c, bool every_tick) {
              std::to_string(c.opens.size()));
     same("lots held", std::to_string(script.live_position_size()), std::to_string(c.high ? 1.0 : 0.0));
     return ok;
+}
+
+bool run_program(const Case& c) {
+    Program program(c);
+    const auto rows = bars_at(c.rows, c.high);
+    program.run(rows.data(), static_cast<int>(rows.size()), c.input_tf, c.chart_tf);
+    const auto got = text(program.opens), expected = text(c.opens);
+    if (program.last_run_status() == 0 && program.last_error().empty() && got == expected) return true;
+    std::printf("FAIL %s, by a C++ strategy: calculated bars %s, expected %s, and the error '%s'\n", c.name,
+                got.c_str(), expected.c_str(), program.last_error().c_str());
+    return false;
 }
 
 // The rows of `step` minutes from `from` until before `until`.
@@ -260,6 +300,17 @@ int main() {
          {{}, {7}, {}}},
         {"a calendar's short day on an hour chart", "30", "60", stock, rows(30, at(7, 930), at(7, 1300)),
          short_day, false, {{}, {7}, {7, 8}}},
+        {"a short day without its last half hour", "30", "60", stock, rows(30, at(7, 930), at(7, 1230)),
+         {at(7, 930), at(7, 1030), at(7, 1130)}, false, {{}, {7}, {}}},
+        // The row of 13:00 is a print at the early close.
+        {"a print at an early close", "1", "60", stock, rows(1, at(7, 1130), at(7, 1301)),
+         {at(7, 1130), at(7, 1230)}, false, {{}, {7}, {}}},
+        {"a print at an early close, a bar of its own", "1", "30", stock, rows(1, at(7, 1230), at(7, 1301)),
+         {at(7, 1230), at(7, 1300)}, false, {{}, {7}, {}}},
+
+        // No trade came for eight minutes, and the row of 10:09 ends its bar.
+        {"a last row behind a hole", "1", "5", all_day, {at(7, 1000), at(7, 1001), at(7, 1009)},
+         {at(7, 1000), at(7, 1005)}, false},
 
         // The chart's own bar of the 8th, or the one of the 9th alone.
         {"the bar itself was handed in", "60", "1D", all_day, rows(60, at(7, 0), at(8, 1200)),
@@ -299,6 +350,8 @@ int main() {
     for (const auto& c : cases) {
         failures += !run(c, false);
         if (c.every_tick) failures += !run(c, true);
+        // A C++ strategy lists its days off and its short days too.
+        if (c.days.calendar.empty() && !(c.days.off.empty() && c.days.early.empty())) failures += !run_program(c);
     }
     failures += !goes_on("an end set for a live run", true);
     failures += !goes_on("an end set for a run over a range", false);

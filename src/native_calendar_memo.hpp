@@ -449,6 +449,10 @@ inline constexpr int64_t kNothingSaid = std::numeric_limits<int64_t>::min();
 int64_t next_open_with_bars(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& input_tf,
                             int64_t expected, int64_t previous, int64_t at, SessionDayMemo& memo,
                             int64_t quiet = kNothingSaid);
+// The same as trading_ends_with above, by the hours and by the days that `symbol`
+// lists: a day off, or a date with hours of its own.
+bool trading_ends_with(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& script,
+                       const NativeInterval& input, std::optional<int64_t> print, SessionDayMemo& memo);
 
 // Whether `calendar`'s zone is UTC, as the memo decided once for it and the
 // memo-free calendar decides at every resolution. A UTC calendar is integer

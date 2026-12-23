@@ -259,8 +259,8 @@ public:
         return (bar - 1)->timestamp;
     }
     std::int64_t chart_open_for(std::int64_t script_open) const;
-    // Whether the repeating calendar leaves trading in the chart bar of a
-    // batch's last input, behind that input. Such a bar is not calculated.
+    // Whether trading is left in the chart bar of a batch's last input, behind
+    // that input (script_trading_ends). Such a bar is not calculated.
     bool script_tail_open(std::int64_t final_input_ms) const;
     // Run-begin opt-in: calculate that bar all the same. A host asks for it
     // when it knows that the bar is over: it holds the whole bar or a later
@@ -1676,7 +1676,14 @@ private:
     // was to seal or the sealed calculation succeeded.
     bool seal_stale_script(NativeStrategyHost& engine, std::int64_t script_key);
     void seal_script(NativeStrategyHost& engine, NativeCompletionKind kind);
-    bool final_script_session_closed() const noexcept;
+    // Whether the hours, and outside a range the days that the run lists, leave no
+    // trading in a chart bar behind `input`. `print`: the time of its only input.
+    bool script_trading_ends(const native_calendar::NativeInterval& script,
+                             const native_calendar::NativeInterval& input,
+                             std::optional<std::int64_t> print) const;
+    // The same for the bar that is still open and its last input. Without
+    // `listed_days` the hours alone decide.
+    bool final_script_session_closed(bool listed_days = true) const noexcept;
     // Whether the chart bar that holds a run's last input is calculated.
     bool last_script_runs(const native_calendar::NativeInterval& script,
                           const native_calendar::NativeInterval& input, std::int64_t stamp) const;

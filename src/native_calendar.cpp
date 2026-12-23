@@ -3719,6 +3719,26 @@ int64_t next_open_with_bars(const SessionCalendar& calendar, const SymInfo& symb
     return expected;
 }
 
+bool trading_ends_with(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& script,
+                       const NativeInterval& input, std::optional<int64_t> print, SessionDayMemo& memo) {
+    const auto by_hours = [&] { return trading_ends_with(calendar, script, input, print, memo); };
+    if (symbol.session_corrections.empty() && symbol.session_holidays.empty()) return by_hours();
+    bool listed = false;
+    {
+        const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
+        if (const auto day = internal::TradingCalendarScope::corrected_day(
+                input.eligible_open_ms, calendar.timezone(), calendar.literal())) {
+            // Trading on a day off has no hours of its own. The usual ones end it.
+            if (day->carried) return by_hours();
+            listed = true;
+        }
+    }
+    // A bar behind the close of a usual day has at most a print at that close.
+    if (!listed && script.last_traded_close_ms <= script.eligible_open_ms) return by_hours();
+    return next_open_with_bars(calendar, symbol, *parse_timeframe("1"), input.next_period_open_ms,
+                               input.open_ms, script.next_period_open_ms, memo) >= script.next_period_open_ms;
+}
+
 bool utc_calendar(const SessionCalendar& calendar, SessionDayMemo& memo) {
     return memo.state(calendar).utc;
 }

@@ -2161,7 +2161,9 @@ Each confirmed input is attributed **wholly** to the script period that
 contains its input open (OHLC/volume are not split across a calendar
 boundary). Script calculation time is not earlier than the latest included
 contributor close. A trailing coarser script bucket is calculated at batch
-end when its final contributor reaches the calendar's last-traded close.
+end when its final contributor reaches the calendar's last-traded close, or
+when the days that the run lists leave no trading in it behind that input. A
+selected window goes by the hours alone.
 Input that stops inside the interval leaves its bucket unfinished.
 
 Session strings: empty or `"24x7"`; comma-separated `HHMM-HHMM` windows;
@@ -2953,7 +2955,7 @@ print. At or after the end of a forming bar, it closes that bar. It can also
 complete a script bucket that already has data. `stream_end(false)` invents no callback or fill. On a
 tick stream it calculates a pending script bucket whose trading is over by the time floor, by the hours and
 the listed dates, whether or not its last inputs had a print. On bars the bucket's final contributor has to
-reach the calendar's last-traded close. `stream_end(true)` may partial-finalize an existing forming observed
+reach the end of that trading. `stream_end(true)` may partial-finalize an existing forming observed
 input as well. Neither synthesizes a missing input or completes a bucket whose session is still open.
 
 On a confirmed-bar stream `stream_advance_time(ms)` says that nothing traded

@@ -168,12 +168,18 @@ const std::vector<Row> rows{
      tuesday({{at(9, 1540), 104}, {at(9, 1600), 107}, {at(9, 1600)}}), 1, true, {100, 110, 90, 107, 36, at(9, 930)}},
     {"a trade at the close", by_day, "30", "240", morning, tuesday({{at(9, 1540), 104}, {at(9, 1600), 107}}),
      3, true, {95, 107, 95, 107, 4, at(9, 1330)}},
+    {"finished bars until the close of a listed short day", by_day, "30", "D", morning,
+     {{at(9, 1100), 100}, {at(9, 1130), 100}, {at(9, 1200), 100}, {at(9, 1230), 100}},
+     1, true, {100, 103, 98, 100, 34, at(9, 930)}, {}, {20010109, "0930-1300"}, true},
 
     {"a trade in the last minute", by_day, "30", "D", morning, tuesday({{at(9, 1559), 106}, {at(9, 1600)}}),
      1, true, {100, 110, 90, 106, 35, at(9, 930)}},
     {"a trade after the close", by_day, "30", "D", morning,
      tuesday({{at(9, 1559), 106}, {at(9, 1600)}, {at(9, 1610), 120}}), 1, true, {100, 110, 90, 106, 35, at(9, 930)}},
     {"a day that isn't over", by_day, "30", "D", morning, tuesday({{at(9, 1530)}}), 1, false},
+    // Trades can still come in an evening beside a day off.
+    {"a week before days off, up to an evening", from_evening, "30", "W", night,
+     tuesday({{at(9, 1645), 101}, {at(9, 1700)}}), 0, false, {}, {20010110, 20010111, 20010112}},
     {"a feed that merely stops", by_day, "30", "D", morning, tuesday({}), 1, false},
     {"a day that is its own input and isn't over", by_day, "D", "D", {{at(8, 930), at(8, 930)}},
      tuesday({{at(9, 1530)}}), 1, false},

@@ -11356,13 +11356,24 @@ void NativeExecutionConsumer::seal_script(NativeStrategyHost& engine, NativeComp
     ++next_script_index_;
 }
 
-bool NativeExecutionConsumer::final_script_session_closed() const noexcept {
+bool NativeExecutionConsumer::script_trading_ends(
+        const native_calendar::NativeInterval& script, const native_calendar::NativeInterval& input,
+        std::optional<std::int64_t> print) const {
+    // A range ends as its plan says, and the plan knows the hours alone.
+    if (selected_epoch_.admitted_selected || !downcast_host_)
+        return native_calendar::trading_ends_with(calendar_, script, input, print, calendar_memo_);
+    return native_calendar::trading_ends_with(calendar_, downcast_host_->syminfo_, script, input, print,
+                                              calendar_memo_);
+}
+
+bool NativeExecutionConsumer::final_script_session_closed(bool listed_days) const noexcept {
     if (!script_.has_data || script_.sealed || !last_accepted_input_) return false;
     std::optional<std::int64_t> print;
     if (script_.first_index == script_.last_index) print = script_.first_source_time_ms;
     try {
         // A nominally unfinished bucket can be complete at the calendar's
         // final traded input; a feed that merely stops mid-interval is not.
+        if (listed_days) return script_trading_ends(script_.interval, *last_accepted_input_, print);
         return native_calendar::trading_ends_with(calendar_, script_.interval, *last_accepted_input_,
                                                   print, calendar_memo_);
     } catch (...) {
@@ -11381,7 +11392,7 @@ bool NativeExecutionConsumer::last_script_runs(
     return run_is_stream_ || batch_script_tail_
         || (selected_epoch_.admitted_selected && selected_preroll(script.open_ms))
         || input.next_period_open_ms >= script.next_period_open_ms
-        || native_calendar::trading_ends_with(calendar_, script, input, stamp, calendar_memo_);
+        || script_trading_ends(script, input, stamp);
 }
 
 std::optional<native_calendar::NativeInterval> NativeExecutionConsumer::cut_start_period() const {
@@ -13968,10 +13979,12 @@ bool NativeExecutionConsumer::stream_end(NativeStrategyHost& engine, bool finali
         }
         if (!check_abort_or_projection(engine, NativeFailureOperation::Stream)) return false;
         const bool heard = input_mode_ != InputMode::Unselected || time_said_;
-        if (heard && input_mode_ != InputMode::ConfirmedBars && !finalize_last_bar(engine)) return false;
+        // Without finished bars the time last said ends the bar on a listed day too.
+        const bool timed = heard && input_mode_ != InputMode::ConfirmedBars;
+        if (timed && !finalize_last_bar(engine)) return false;
         const bool seal_session_tail = finalize_partial_input_bar || heard;
         if ((finalize_partial_input_bar && has_forming_)
-            || (seal_session_tail && final_script_session_closed())) {
+            || (seal_session_tail && final_script_session_closed(!timed))) {
             PumpScope pump(*this);
             if (finalize_partial_input_bar && has_forming_) {
                 auto forming_interval = native_calendar::interval_containing(
@@ -13983,7 +13996,7 @@ bool NativeExecutionConsumer::stream_end(NativeStrategyHost& engine, bool finali
                     }
                 }
             }
-            if (seal_session_tail && final_script_session_closed()) {
+            if (seal_session_tail && final_script_session_closed(!timed)) {
                 processing_input_ = true;
                 seal_script(engine, NativeCompletionKind::Confirmed);
                 processing_input_ = false;
