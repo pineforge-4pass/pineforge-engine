@@ -1406,13 +1406,13 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
     f.b(source_configuration_.configured); f.b(source_prepare_failed_);
     if (source_configuration_.history_ticks_set_aside) f.s("history-ticks-set-aside/v1");
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    // The auxiliary feed and its chart ranges never change during a run;
-    // their digest is taken when they are set (refresh_aux_security_digest:
+    // The auxiliary feed and its chart ranges never change during a run; the
+    // first hash after they were set takes their digest (aux_security_digest:
     // aux_security_bars_, aux_security_input_tf_, aux_security_chart_begin_,
     // aux_security_chart_end_).
     f.u(aux_security_bars_.size()); f.s(aux_security_input_tf_);
     f.u(aux_security_chart_begin_.size()); f.u(aux_security_chart_end_.size());
-    f.u(aux_security_digest_);
+    f.u(aux_security_digest());
     // The second feed, only when installed: a run without it keeps its hash.
     if (aux_security_finer_feed_) {
         f.s("aux-finer-feed/v1");

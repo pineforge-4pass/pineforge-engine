@@ -60,16 +60,19 @@ bool source::PineStrategyHost::install_aux_security_feed(const Bar* bars, int n,
             return false;
         }
     }
-    aux_security_bars_ = {bars, static_cast<std::size_t>(n), input_tf, copy};
+    aux_security_bars_ = {bars, static_cast<std::size_t>(n), copy};
     aux_security_input_tf_ = input_tf;
     clear_aux_security_chart_ranges();
     clear_run_failure(*this);
     return true;
 }
 
-void source::PineStrategyHost::refresh_aux_security_digest() {
-    aux_security_digest_ = ::pineforge::detail::aux_digest(
-        aux_security_bars_, aux_security_chart_begin_, aux_security_chart_end_);
+std::uint64_t source::PineStrategyHost::aux_security_digest() const {
+    if (!aux_security_digest_)
+        aux_security_digest_ = ::pineforge::detail::aux_digest(
+            aux_security_bars_, aux_security_input_tf_,
+            aux_security_chart_begin_, aux_security_chart_end_);
+    return aux_security_digest_;
 }
 
 bool source::PineStrategyHost::source_aux_security_feed_enabled() const {
@@ -85,7 +88,7 @@ void source::PineStrategyHost::source_aux_security_input_view(
 void source::PineStrategyHost::clear_aux_security_chart_ranges() {
     aux_security_chart_begin_.clear();
     aux_security_chart_end_.clear();
-    refresh_aux_security_digest();
+    aux_security_digest_ = 0;
 }
 
 void source::PineStrategyHost::prepare_aux_security_chart_ranges(
@@ -128,7 +131,7 @@ void source::PineStrategyHost::prepare_aux_security_chart_ranges(
         report_scratch_directory(), scratch_io_policy_for_run());
     const auto publish = [&] {
         ranges.finish(aux_security_chart_begin_, aux_security_chart_end_);
-        refresh_aux_security_digest();
+        aux_security_digest_ = 0;
     };
     TimeframeAggregator chart_router(chart_tf, aux_security_input_tf_,
                                      syminfo_.timezone, syminfo_.session);

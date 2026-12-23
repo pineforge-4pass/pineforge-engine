@@ -40,7 +40,7 @@ class AuxBars {
 public:
     AuxBars() = default;
     // Without a copy the caller keeps the rows alive and unchanged.
-    AuxBars(const Bar* bars, std::size_t count, const std::string& timeframe, bool copy);
+    AuxBars(const Bar* bars, std::size_t count, bool copy);
 
     std::size_t size() const noexcept { return count_; }
     bool empty() const noexcept { return !count_; }
@@ -53,17 +53,19 @@ public:
 
     // The copy; empty when the rows are the caller's.
     const std::vector<Bar>& copied() const noexcept;
-    // One word over the bars and their timeframe.
-    std::uint64_t digest() const noexcept { return digest_; }
+    // One word over the bars. It reads every one of them, so it is taken when
+    // someone asks and kept: a run without a state hash needs none.
+    std::uint64_t digest() const;
 
 private:
     std::shared_ptr<const std::vector<Bar>> copy_;
     const Bar* rows_ = nullptr;
     std::size_t count_ = 0;
-    std::uint64_t digest_ = 0;
+    mutable std::uint64_t digest_ = 0;  // 0: not taken
 };
 
-std::uint64_t aux_digest(const AuxBars&, const AuxOffsets&, const AuxOffsets&);
+std::uint64_t aux_digest(const AuxBars&, const std::string& timeframe,
+                         const AuxOffsets&, const AuxOffsets&);
 
 // Both inputs are ordered. Emit each completed pair once, including
 // the missing pair for every chart interval the walk skipped.

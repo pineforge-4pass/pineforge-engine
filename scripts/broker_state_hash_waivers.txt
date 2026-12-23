@@ -2,6 +2,7 @@
 # or report output rather than durable next-decision state. The native request
 # core and every source-adapter/scheduler durable field are hashed; each reason
 # below explains why this particular generic carrier is not a second omission.
+aux_security_digest_ # Derived: one word over the auxiliary feed's bars, their timeframe and the chart's ranges, none of which changes during a run. The hash folds it through aux_security_digest() (src/source/pine_state_hash.cpp), which takes it when the first hash asks for it; 0 says that it isn't taken yet.
 bar_index_ # Feed cursor reconstructed from delivered bars; it is not an independently mutable broker decision.
 bars_in_market_ # Diagnostic/report counter; no admission, matching, or settlement branch reads it.
 broker_state_hash_recording_ # Opt-in output-recording switch; it changes collected reports, never the next execution decision.

@@ -2249,11 +2249,11 @@ protected:
     std::string aux_security_input_tf_;
     ::pineforge::detail::AuxOffsets aux_security_chart_begin_;
     ::pineforge::detail::AuxOffsets aux_security_chart_end_;
-    // The retired-row compaction: the four above as the extension folds them, digested
-    // whenever they are set (never during a run): the fold reads one word
-    // instead of every auxiliary bar.
-    std::uint64_t aux_security_digest_ = 1469598103934665603ULL;
-    void refresh_aux_security_digest();
+    // One word over the four above, so that a state hash doesn't read every
+    // auxiliary bar. The first hash after one of them was set takes it (0: not
+    // taken), and most runs have no hash. None of the four changes during a run.
+    mutable std::uint64_t aux_security_digest_ = 0;
+    std::uint64_t aux_security_digest() const;
     // The second, finer feed (pine_aux_finer_security.cpp): the feed, and
     // whether its slice is the one being fed.
     std::shared_ptr<AuxFinerFeed> aux_security_finer_feed_;

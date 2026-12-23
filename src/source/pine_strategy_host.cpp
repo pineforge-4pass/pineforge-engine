@@ -301,10 +301,6 @@ source::PineStrategyHost::PineStrategyHost()
         this, hooks, [](void* owner) noexcept {
             static_cast<PineStrategyHost*>(owner)->adapter_.release_run_results();
         });
-#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    // A fresh host folds its empty feed as one cleared at a run's end does.
-    refresh_aux_security_digest();
-#endif
 }
 
 struct source::PineStrategyHost::RequestedSession {
@@ -1051,7 +1047,7 @@ bool source::PineStrategyHost::set_chart_bars(const Bar* bars, int n) {
         note_run_failure(*this, "strategy_set_chart_bars", error);
         return false;
     }
-    chart_bars_ = {bars, static_cast<std::size_t>(n), "", true};
+    chart_bars_ = {bars, static_cast<std::size_t>(n), true};
     clear_run_failure(*this);
     return true;
 }
