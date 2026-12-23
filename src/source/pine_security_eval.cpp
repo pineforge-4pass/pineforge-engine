@@ -1261,8 +1261,10 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     // A bound site takes its rows at the chart callback, independently
     // of the first or last available input bar.
     if (pine.no_loaded_bars || pine.uses_native_intrabar_feed() || pine.takes_chart_bar()) return;
+    using Rest = RequestInputs::Rest;
     auto& request = request_inputs(state);
     request.site = &pine;
+    request.rest = Rest::ask;
     const bool chart_input = !scheduler_uses_aux_security_feed()
         && !NativeExecutionConsumer::bound(*this).joins_input();
     // The previous contributor must see the next held chart opening,
@@ -1276,6 +1278,8 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
                                      : !chart_input || held(input_bar.timestamp);
         if (!counts) {
             request.periods.merges = {};
+            // The close of the chart bar answers for all of its bars.
+            if (close_ms) request.rest = Rest::nothing;
             return;
         }
         if (chart_input && !close_ms && next_ms && !held(*next_ms)) {
@@ -1293,13 +1297,16 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
 #endif
     if (pine.lower_tf_array_requested) {
         pine.lower_tf_input_buffer.push_back(input_bar);
+        request.rest = Rest::collect;
         return;
     }
     // Most inputs only merge. The last whole step said how far that goes, and
     // it stands as long as the calendar can't answer otherwise.
     request.periods.under(internal::TradingCalendarScope::mark(symbol_calendar_));
     if (merge_request_input(state, request, input_bar, calling_bar_complete, next_ms)) return;
-    request.periods.merges = {};
+    // Another step can still go on with the merge alone in place of its questions.
+    const bool joins = joins_bucket(state, request, input_bar, next_ms);
+    const auto merges = std::exchange(request.periods.merges, {});
     // Load earlier native rows only before the first input or delivery.
     // Empty slices can already have published rows before the feed starts.
     const auto native = static_cast<std::size_t>(state.native_feed_index);
@@ -1379,7 +1386,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         return;
     }
 
-    if (reads_request_periods(state.tf, pine.lookahead_on)) {
+    if (reads_request_periods(state, request)) {
         auto stamp = input_bar.timestamp;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
         if (aux_security_feed_enabled()) {
@@ -1419,6 +1426,8 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
             dispatch_pine_request(state, bar, true, state.eval_complete_count - 1, true);
         });
         state.feed_count += static_cast<std::int64_t>(rows);
+        // The chart bar's first row has read them all.
+        if (state.feed_count) request.rest = Rest::nothing;
         return;
     }
 
@@ -1462,24 +1471,33 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         } while (next_projection());
     };
     // The live bars of a run go on from those of its warmup, so the aggregator takes these too.
-    if (read_ahead && !scheduler_.retains_stream()) return read_final();
+    if (read_ahead && !scheduler_.retains_stream()) {
+        read_final();
+        // The chart bar's later inputs are only counted. In a forming period one can move the value.
+        const auto& held = pine.historical_projections;
+        if (!outside_request_data(input_bar.timestamp)) request.rest = Rest::count;
+        request.counted_until = held.size() < 2 || held.front().is_complete
+            ? std::numeric_limits<int64_t>::max() : held[1].first_child_ms;
+        return;
+    }
 
     const std::string& feed_tf = security_input_tf_.empty() ? input_tf_ : security_input_tf_;
     // A request in days has returned above when the hours do not hold its chart bar.
     const bool open_is_held = close_ms || chart_input;
-    AggregatedBar ab = aggregate_request_input(state.aggregator, input_bar, feed_tf, state.tf,
-        next_ms, close_ms, !pine.lookahead_on, symbol_calendar_, syminfo_.timezone, syminfo_.session,
-        open_is_held, &request.periods);
+    AggregatedBar ab = joins
+        ? AggregatedBar{state.aggregator.merge(input_bar), false, state.aggregator.merged_bars(), false,
+                        std::nullopt, merges}
+        : aggregate_request_input(state.aggregator, input_bar, feed_tf, state.tf,
+            next_ms, close_ms, !pine.lookahead_on, symbol_calendar_, syminfo_.timezone, syminfo_.session,
+            open_is_held, &request.periods);
     if (!pine.lookahead_on)
         NativeExecutionConsumer::bound(*this).note_late_end(*this, state.sec_id, state.tf, state.aggregator,
                                                             ab, input_bar.timestamp);
-    // A request that shows its bucket in progress needs the whole step for each
-    // input. So does a day whose chart bar is looked up by the input. One whose
-    // close is looked up is judged there.
-    const bool only_buckets = !pine.lookahead_on;
-    if (only_buckets
-        && (open_is_held || state.aggregator.calendar_period() != CalendarPeriod::DAY)
-        && (state.aggregator.target_seconds() != kSecPerDay || request.periods.target.holds(input_bar.timestamp)))
+    // A day whose chart bar is looked up by the input needs the whole step for each of
+    // them. One whose close is looked up is judged there; with lookahead none is.
+    if ((open_is_held || state.aggregator.calendar_period() != CalendarPeriod::DAY)
+        && (pine.lookahead_on || state.aggregator.target_seconds() != kSecPerDay
+            || request.periods.target.holds(input_bar.timestamp)))
         request.periods.merges = ab.merges;
     if (!ab.sub_bar_count && state.aggregator.calendar_period() == CalendarPeriod::DAY) return;
     if (ab.current_reached_end && chart_input && state.evaluator_input_tf == feed_tf) {
@@ -1521,7 +1539,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
                 >= session_close;
         if (next_session || reaches_close) {
             ab = state.aggregator.complete_pending_partial();
-        } else if (only_buckets && input_seconds > 0) {
+        } else if (input_seconds > 0) {
             // A later input that stays short of this close doesn't end the cell either.
             const auto last = std::min(same_day, session_close) - input_seconds * int64_t{1000};
             request.periods.merges = ab.merges;

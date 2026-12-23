@@ -167,6 +167,7 @@ void source::PineStrategyHost::feed_aux_security_finer_for_chart_bar(int chart_i
         release_held_request_rows(state);
         begin_request_slice(state, state.aggregator.bucket_open_ms(bars[begin].timestamp),
                             scheduler_.current_script_bar()->timestamp);
+        request.rest = RequestInputs::Rest::ask;
     }
     for (std::size_t i = begin; i < end; ++i) {
         const auto& bar = bars[i];
@@ -175,9 +176,10 @@ void source::PineStrategyHost::feed_aux_security_finer_for_chart_bar(int chart_i
         for (auto& state : security_eval_states_) {
             auto& request = request_inputs(state);
             if (!request.served) continue;
-            if (request.stepped && merge_request_input(state, request, bar, i + 1 == end, next)) continue;
+            if (feed_settled_input(state, request, bar, i + 1 == end, next)) continue;
             feed_request_row(state, bar, i + 1 == end, next, close);
-            request.stepped = request.periods.mark.generation != 0;
+            // A row that is held back took no step, and the next one waits behind it.
+            request.stepped = request.site->deferred_aux.empty() && request.periods.mark.generation != 0;
         }
     }
 }

@@ -11,7 +11,8 @@
 // A request on a finer feed asks the calendar at the edges of a stretch. The bars
 // between them join its bucket and ask nothing: one-minute bars need no more
 // questions than five-minute bars of the same hours, whether or not the symbol has
-// a list of trading days. The dates and prices are made up.
+// a list of trading days, and with lookahead as without it. The dates and prices
+// are made up.
 
 namespace {
 using namespace pineforge;
@@ -26,25 +27,29 @@ struct Asked {
     std::uint64_t texts = 0, searches = 0, lookups = 0;
 };
 
+// When a request reads a period: once it has ended, or whole with its first bar,
+// there with gaps or without them.
+enum class Reads { ended, whole, gapped };
+
 class Host final : public source::PineStrategyHost {
 public:
-    explicit Host(const char* request) : request_(request) {
+    Host(const char* request, Reads reads) : request_(request), reads_(reads) {
         set_syminfo_timezone("UTC");
         set_syminfo_session("0900-1500:23456");
     }
 
     std::vector<Asked> asked;  // so far, as each bar of the chart begins its calculation
-    int completed = 0;
-    double volume = 0;         // of the completed buckets
+    int periods = 0;           // that the request has read
+    double volume = 0;         // of all of them
 
 private:
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        register_security_eval(0, request_, input_tf_, false, false);
+        register_security_eval(0, request_, input_tf_, reads_ != Reads::ended, reads_ == Reads::gapped);
     }
     void evaluate_security(int, const Bar& bar, bool complete) override {
-        if (!complete) return;
-        ++completed;
+        if (reads_ == Reads::ended && !complete) return;
+        ++periods;
         volume += bar.volume;
     }
     void on_source_bar(const Bar&) override {
@@ -53,6 +58,7 @@ private:
     }
 
     const char* const request_;
+    const Reads reads_;
 };
 
 template<class Visit>
@@ -72,8 +78,9 @@ std::vector<Bar> bars_of(int minutes) {
 
 struct Request {
     const char* timeframe;
-    int completed;       // in a week
-    bool listed = true;  // the symbol has a list of its days
+    int periods;  // in a week
+    bool listed;  // the symbol has a list of its days
+    Reads reads;
 };
 
 // What the hours from the first to the last bar of the chart ask, with finer bars of `minutes`.
@@ -84,16 +91,18 @@ std::optional<Asked> run(const Request& request, int minutes) {
     each_day(weeks + 1, [&](std::int64_t midnight) {
         days.emplace_back(midnight + opens * minute, midnight + closes * minute);
     });
-    Host host(request.timeframe);
+    Host host(request.timeframe, request.reads);
     const bool taken = (!request.listed || host.set_symbol_calendar(days))
         && host.set_aux_security_feed(finer.data(), static_cast<int>(finer.size()), std::to_string(minutes));
     if (taken) host.run(chart.data(), static_cast<int>(chart.size()), "60", "60");
+    // A period that is read whole with its first bar is put together from the chart's bars.
+    const auto volume = static_cast<double>(request.reads == Reads::ended ? finer.size() : chart.size());
     if (!taken || host.last_run_status() != 0 || !host.last_error().empty() || host.asked.size() != chart.size()
-        || host.completed != weeks * request.completed || host.volume != static_cast<double>(finer.size())) {
+        || host.periods != weeks * request.periods || host.volume != volume) {
         std::cerr << "NOT COMPARED " << request.timeframe << " from bars of " << minutes << ": expected "
-                  << chart.size() << " bars, " << weeks * request.completed << " completed with a volume of "
-                  << finer.size() << " and no error, got " << host.asked.size() << " bars, " << host.completed
-                  << " completed with " << host.volume << ", '" << host.last_error() << "'\n";
+                  << chart.size() << " bars, " << weeks * request.periods << " periods with a volume of "
+                  << volume << " and no error, got " << host.asked.size() << " bars, " << host.periods
+                  << " periods with " << host.volume << ", '" << host.last_error() << "'\n";
         return std::nullopt;
     }
     const auto &first = host.asked.front(), &last = host.asked.back();
@@ -102,23 +111,29 @@ std::optional<Asked> run(const Request& request, int minutes) {
 }  // namespace
 
 int main() {
+    constexpr struct { const char* timeframe; int periods; } requests[] = {
+        {"120", 15}, {"240", 10}, {"1440", 5}, {"D", 5}, {"W", 1}};
+    constexpr const char* names[] = {"", ", with lookahead", ", with lookahead and gaps"};
     bool ok = true;
-    for (const auto& request : {Request{"120", 15}, Request{"240", 10}, Request{"1440", 5}, Request{"D", 5},
-             Request{"W", 1}, Request{"120", 15, false}, Request{"240", 10, false}, Request{"1440", 5, false},
-             Request{"D", 5, false}, Request{"W", 1, false}}) {
-        const auto five = run(request, 5), one = run(request, 1);
-        if (!five || !one) {
-            ok = false;
-            continue;
+    for (const bool listed : {true, false}) {
+        for (const auto reads : {Reads::ended, Reads::whole, Reads::gapped}) {
+            for (const auto& [timeframe, periods] : requests) {
+                const Request request{timeframe, periods, listed, reads};
+                const auto five = run(request, 5), one = run(request, 1);
+                if (!five || !one) {
+                    ok = false;
+                    continue;
+                }
+                const bool same = one->texts <= five->texts && one->searches <= five->searches
+                    && one->lookups <= five->lookups;
+                (same ? std::cout : std::cerr)
+                    << (same ? "" : "FAIL ") << timeframe << (listed ? "" : ", no list")
+                    << names[static_cast<int>(reads)] << ": texts read, days searched and calendars looked up: "
+                    << five->texts << ", " << five->searches << ", " << five->lookups << " with bars of five minutes, "
+                    << one->texts << ", " << one->searches << ", " << one->lookups << " with bars of one, expected no more\n";
+                ok = ok && same;
+            }
         }
-        const bool same = one->texts <= five->texts && one->searches <= five->searches
-            && one->lookups <= five->lookups;
-        (same ? std::cout : std::cerr)
-            << (same ? "" : "FAIL ") << request.timeframe << (request.listed ? "" : ", no list")
-            << ": texts read, days searched and calendars looked up: "
-            << five->texts << ", " << five->searches << ", " << five->lookups << " with bars of five minutes, "
-            << one->texts << ", " << one->searches << ", " << one->lookups << " with bars of one, expected no more\n";
-        ok = ok && same;
     }
     return ok ? 0 : 1;
 }

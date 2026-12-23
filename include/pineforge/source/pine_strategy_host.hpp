@@ -1878,10 +1878,17 @@ private:
     // What the calendar answered for the last inputs of a request, and what
     // holds for all the finer bars of one chart bar.
     struct RequestInputs {
+        // What a whole step has settled for the chart bar's later bars: each asks for
+        // itself, is only counted, joins an array's rows, or does nothing.
+        enum class Rest { ask, count, collect, nothing };
+
         internal::KeptPeriods periods;
         PineSecurityEvalState* site = nullptr;
         bool served = false;   // the bars that come now are this request's
         bool stepped = false;  // it took a whole step for this chart bar
+        Rest rest = Rest::ask;
+        std::int64_t counted_until = 0;     // Rest::count holds for the bars before it
+        std::optional<bool> reads_periods;  // reads_request_periods, one answer for the run
         // Where the bucket opens that holds the first finer bar of a chart bar,
         // and up to when that stands for later chart bars.
         int64_t opening = 0, opening_until = std::numeric_limits<int64_t>::min();
@@ -1892,11 +1899,17 @@ private:
         if (at >= request_inputs_.size()) request_inputs_.resize(security_eval_states_.size());
         return request_inputs_[at];
     }
+    // Whether an input only merges into the bucket in progress.
+    static bool joins_bucket(const SecurityEvalState& state, const RequestInputs& request, const Bar& bar,
+                             std::optional<int64_t> next) {
+        return next && *next > bar.timestamp && state.aggregator.merges(request.periods.merges, *next);
+    }
     // The step of an input that only merges into the bucket in progress. False,
-    // and nothing done, when the input takes the whole step.
+    // and nothing done, when the input takes the whole step. With lookahead it
+    // always does: the expression reads the bucket after each input.
     bool merge_request_input(SecurityEvalState& state, const RequestInputs& request, const Bar& bar,
                              bool calling_bar_complete, std::optional<int64_t> next) {
-        if (!next || *next <= bar.timestamp || !state.aggregator.merges(request.periods.merges, *next)
+        if (request.site->lookahead_on || !joins_bucket(state, request, bar, next)
             || (calling_bar_complete && request.site->calling_close_completes_partial)) return false;
         ++state.feed_count;
         state.current_bar = state.aggregator.merge(bar);
@@ -1909,6 +1922,25 @@ private:
     // chart bar opens (begin_request_slice).
     void clear_gapped_request(const SecurityEvalState& state, const PineSecurityEvalState& pine) {
         if (pine.gaps_on && !pine.calling_close_completes_partial) clear_security(state.sec_id);
+    }
+    // merge_request_input for a later bar of a chart bar, with all that an earlier one has settled.
+    bool feed_settled_input(SecurityEvalState& state, const RequestInputs& request, const Bar& bar,
+                            bool calling_bar_complete, std::optional<int64_t> next) {
+        switch (request.rest) {
+        case RequestInputs::Rest::ask:
+            return request.stepped && merge_request_input(state, request, bar, calling_bar_complete, next);
+        case RequestInputs::Rest::count:
+            if (bar.timestamp >= request.counted_until) return false;
+            ++state.feed_count;
+            ++state.current_sub_bar_count;
+            return true;
+        case RequestInputs::Rest::collect:
+            request.site->lower_tf_input_buffer.push_back(bar);
+            return true;
+        case RequestInputs::Rest::nothing:
+            return true;
+        }
+        return false;
     }
     // A chart bar opens with the row at `first_row_ms`. The period that holds this
     // row is the one that a longer request with lookahead reads on the whole chart
@@ -1925,6 +1957,14 @@ private:
     // Whether such a request, registered or known only during the run, takes
     // its periods from the run's finer rows through read_request_periods.
     bool reads_request_periods(const std::string& timeframe, bool lookahead) const;
+    // The same for a registered request, worked out once a run. Inside another request's
+    // delivery, or once a native feed has changed, the answer can differ and isn't kept.
+    bool reads_request_periods(const SecurityEvalState& state, RequestInputs& request) const {
+        if (!request_delivery_stack_.empty() || native_security_feeds_changed_)
+            return reads_request_periods(state.tf, request.site->lookahead_on);
+        if (!request.reads_periods) request.reads_periods = reads_request_periods(state.tf, request.site->lookahead_on);
+        return *request.reads_periods;
+    }
     // The timeframe of the rows that a request known only during the run groups.
     // Inside a registered request these are the finer rows where the run's own
     // do not divide it.

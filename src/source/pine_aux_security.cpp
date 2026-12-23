@@ -350,9 +350,12 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
         begin_request_slice(state, request.opening, calling_bar->timestamp);
         request.site = &pine;
         // A site that the second feed serves takes that feed's bars only. One of whole
-        // bars has had its own (publish_native_intrabar_requests).
-        request.served = !pine.finer_feed_served && !pine.uses_native_intrabar_feed();
+        // bars has had its own (publish_native_intrabar_requests), an array of the chart's
+        // own timeframe takes the chart bar itself, and one without any bar takes none.
+        request.served = !pine.finer_feed_served && !pine.no_loaded_bars
+            && !pine.uses_native_intrabar_feed() && !pine.takes_chart_bar();
         request.stepped = false;
+        request.rest = RequestInputs::Rest::ask;
     }
 
     // Keep the native chart slice intact across session and date boundaries.
@@ -373,13 +376,13 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             auto& request = request_inputs_[state_index];
             if (!request.served) continue;
             // The calendar stands for the whole chart bar. After the first step
-            // a bar that only merges asks it nothing.
-            if (request.stepped && merge_request_input(state, request, aux_bar, calling_bar_complete, next))
-                continue;
+            // most bars ask it nothing.
+            if (feed_settled_input(state, request, aux_bar, calling_bar_complete, next)) continue;
             feed_request_row(state, aux_bar, calling_bar_complete, next, close);
-            // Array elements belong to the chart slice only.
+            // Array elements belong to the chart slice only. A row that is held back
+            // took no step, and the next one waits behind it.
             request.stepped = !request.site->lower_tf_array_requested
-                && request.periods.mark.generation != 0;
+                && request.site->deferred_aux.empty() && request.periods.mark.generation != 0;
         }
     }
 
