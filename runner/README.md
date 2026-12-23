@@ -1108,6 +1108,11 @@ period at an earlier bar than the run did. So a script with a request needs a sh
 day in the list before that day's last bar comes, and a day off before the last bar
 ahead of it.
 
+Some markets state hours that close a little behind the end of their last bar, such as
+`0845-1346` with bars of 15 minutes that end at 13:45. The minute that is left counts as
+the beginning of another bar, that bar never comes, and the run stops at the end of the
+first day. Write the later close as an extended one: `--session 0845-1345E0845-1346`.
+
 Repeat `--input TITLE=VALUE` and `--override KEY=VALUE` for strategy settings.
 Those setters belong to the compiled strategy; it must validate unsupported
 settings, and what it refuses stops the run before the ledger exists.
