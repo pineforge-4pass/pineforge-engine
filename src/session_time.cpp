@@ -2685,6 +2685,13 @@ int64_t timeframe_time(int64_t bar_ms,
             if (const auto day = internal::TradingCalendarScope::input_day(bar_ms, sym_tz, sym_session);
                 day && tf_multiplier(tf) == 1)
                 return day->open;
+            // The list of all trading days says when each of them opens, as it says when it
+            // closes. The hours of a single date have their opening below. A daily chart that
+            // the run joins from shorter bars asks for the opening that its own bar has.
+            if (!tf_is_daily_or_higher(chart_tf)
+                && !internal::TradingCalendarScope::corrected_day(bar_ms, sym_tz, sym_session))
+                if (const auto day = internal::TradingCalendarScope::listed_bar(bar_ms, tf, sym_tz, sym_session))
+                    return day->open;
         }
         int64_t day_open = 0;
         int64_t day_close = 0;

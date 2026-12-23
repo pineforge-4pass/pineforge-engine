@@ -6409,6 +6409,13 @@ std::int64_t source::PineStrategyHost::pine_time(
     const auto& asked = tf.empty() ? chart : clock_frame(tf);
     if (is_na(own) || sym_tz != syminfo_.timezone || sym_session != syminfo_.session) return own;
     if (!shows_text_period(bar_ms, asked, session, tz)) return na<std::int64_t>();
+    // The list of all trading days also says when a daily bar opens that came as one. A bar
+    // that the run joins from shorter ones keeps its own opening.
+    if (session.empty() && calendar_period_for(asked) == CalendarPeriod::DAY && tf_is_daily_or_higher(chart)
+        && !native_aggregates_input_bars()
+        && !internal::TradingCalendarScope::corrected_day(bar_ms, sym_tz, sym_session))
+        if (const auto day = internal::TradingCalendarScope::listed_bar(bar_ms, asked, sym_tz, sym_session))
+            return day->open;
     if (session.empty() && tf_is_monthly(asked) && tf_multiplier(asked) == 1) {
         const auto& hours = calendar_hours();
         if (!hours || hours->dated() || hours->declared_days() || hours->all_day()
