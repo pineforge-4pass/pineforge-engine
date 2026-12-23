@@ -3447,7 +3447,7 @@ std::optional<SessionPeriod> internal::TradingCalendarScope::listed_bar(
     const auto day = filed ? SessionDates::value_type{filed->bounds.open, filed->bounds.close} : *row;
     if (ms < day.first || ms >= day.second) return std::nullopt;
     if (tf->is_calendar()) return SessionPeriod{day.first, day.second};
-    return dated_period(SessionDates{}, day, ms, *tf, tz, filed ? filed->hours : session);
+    return dated_period(SessionDates{}, day, ms, *tf, tz, filed ? filed->hours : session, nullptr, true);
 }
 
 bool internal::TradingCalendarScope::CorrectedDay::trades_at(int64_t ms, const std::string& tz) const {

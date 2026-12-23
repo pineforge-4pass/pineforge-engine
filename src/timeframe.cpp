@@ -360,6 +360,7 @@ struct IntradayClock {
     const std::string& session;
     const native_calendar::SessionCalendar* schedule = nullptr;
     bool hours_end_bars = false;  // TimeframeAggregator::set_hours_end_bars
+    bool whole_bars = false;      // dated_period
 
     const native_calendar::SessionCalendar* calendar() {
         if (!schedule) schedule = native_calendar::kept_calendar(session, zone);
@@ -490,6 +491,10 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
             // A close inside the hours' extension lengthens the last bar, as the hours do.
             if (listed->second <= regular_end || listed->second > grid_end) regular_end = listed->second;
             grid_end = listed->second;
+        } else if (anchor.whole_bars && window_grid && !breaks && group.extended == group.close
+                   && session_grid_policy::joined_over_night(*cal)) {
+            // The day goes on behind these 24 hours, so the pause before that cuts no bar.
+            regular_end = grid_end = listed->second;
         } else {
             const auto close = window_grid || (cal && cal->windows().size() > 1)
                 ? std::min(grid_end, listed->second) : listed->second;
@@ -586,8 +591,8 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
 IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, const std::string& tz,
                                const std::string& session, const internal::PeriodStamps* late_opens,
                                int64_t prefix_open_ms, const SessionDates::value_type* listed = nullptr,
-                               internal::BarGrid* grid = nullptr) {
-    IntradayClock anchor{tz, session};
+                               internal::BarGrid* grid = nullptr, bool whole_bars = false) {
+    IntradayClock anchor{tz, session, nullptr, false, whole_bars};
     return intraday_bucket(ms, bucket_sec, anchor, late_opens, prefix_open_ms, listed, nullptr, grid);
 }
 
@@ -1159,12 +1164,12 @@ static int64_t opening_session_day(int64_t open, const std::string& tz, const st
 
 std::optional<SessionPeriod> dated_period(const SessionDates& dates, const SessionDates::value_type& listed,
         int64_t ms, const native_calendar::Timeframe& tf, const std::string& tz, const std::string& session,
-        internal::BarGrid* grid) {
+        internal::BarGrid* grid, bool whole_bars) {
     const auto* day = &listed;
     if (grid) *grid = {};
     if (tf.is_fixed()) {
         const auto cell = intraday_bucket(ms, fixed_seconds(tf), tz, session, chart_late_day_opens(tz, session),
-                                          ms, day, grid);
+                                          ms, day, grid, whole_bars);
         return SessionPeriod{cell.open_ms, cell.session_end_ms()};
     }
     // The same period answers for every listed instant before `until`.

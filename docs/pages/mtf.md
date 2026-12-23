@@ -100,7 +100,13 @@ of 12:00 both end at 12:05. With lookahead off, the chart bar that reaches this 
 shows the later one, with all of its trades. A stream shows it after the break,
 when these trades have arrived.
 
-`time_close` is the end of the bar's last trading, on the chart and in a request
+Without an extended close the bar in front of such a break keeps its full length: on
+`1830F-0316U1015-1431` the `"15"` bar of 03:15 ends at 03:30, and only that of 14:30
+ends with the day, at 14:31. The hours of a date can go back over a holiday that
+trades, as `1830F4-0316F3U1015F-1431FU1830F-0316U1015-1431` do. Then the holiday's bar
+of 14:30 is in front of a break, too, and `time_close` ends it at 14:45.
+
+Elsewhere `time_close` is the end of the bar's last trading, on the chart and in a request
 alike. On a day that the run lists with hours of its own that is the end of those
 hours: with hours to 13:00 the `"60"` bar of 12:30 ends at 13:00. The other days
 keep the usual end.

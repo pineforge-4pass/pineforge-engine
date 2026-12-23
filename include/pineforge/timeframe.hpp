@@ -592,10 +592,12 @@ std::optional<SessionPeriod> dated_period(const SessionDates& dates, int64_t ms,
     const native_calendar::Timeframe& tf, const std::string& tz, const std::string& session);
 // The same for a caller that has found the listed `day` of `ms` already. `grid`
 // takes the answers for later instants, as far as they are known without
-// another question; it stays empty where they are not.
+// another question; it stays empty where they are not. `whole_bars` asks for the end
+// that time_close shows. Where U joins a night and a day, a pause inside a longer day
+// then cuts no bar. Else a bar ends there with its trading, where a request has it.
 std::optional<SessionPeriod> dated_period(const SessionDates& dates, const SessionDates::value_type& day,
     int64_t ms, const native_calendar::Timeframe& tf, const std::string& tz, const std::string& session,
-    internal::BarGrid* grid = nullptr);
+    internal::BarGrid* grid = nullptr, bool whole_bars = false);
 
 namespace internal {
 // What an answer of the calendar rests on beside the instant: the engine call,
@@ -1285,7 +1287,7 @@ public:
                                                      std::optional<int64_t> trading_date = std::nullopt);
     // The bar that holds `ms`, by the hours of a day that the run lists: a
     // date with hours of its own, else a day on the list of all trading days.
-    // Bars within the day count from that day's opening. A week or a month
+    // Bars within the day count from its opening, as time_close shows them. A week or a month
     // closes with its last day, which only the list of all days names. Empty on
     // every other day, for trading outside the day's hours and for several
     // days, weeks or months.

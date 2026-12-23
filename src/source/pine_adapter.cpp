@@ -2639,8 +2639,7 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
             const auto span = native_calendar::cycle_certificate(*schedule, timestamp, memo);
             until = span ? std::min(until, span->next_origin_ms) : timestamp;
         }
-    } else if (listed && calendar->windows().size() > 1 && !session_grid_policy::has_restart(*calendar)
-               && native_calendar::extends_past_midnight(*calendar)) {
+    } else if (listed && session_grid_policy::joined_over_night(*calendar)) {
         // Joined by U over a night, trading on a holiday goes on in the evening of the
         // next trading date. On TradingView the first flag and the fill limit do so.
         day = listed->date - internal::session_trading_date_shift_days(session);

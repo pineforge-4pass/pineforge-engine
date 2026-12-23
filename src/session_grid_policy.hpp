@@ -202,6 +202,12 @@ inline bool has_restart(const native_calendar::SessionCalendar& cal) {
     return false;
 }
 
+// Whether U joins a night and a day to one session. Trading on a holiday then goes on
+// in the evening of the next trading date.
+inline bool joined_over_night(const native_calendar::SessionCalendar& cal) {
+    return cal.windows().size() > 1 && !has_restart(cal) && native_calendar::extends_past_midnight(cal);
+}
+
 // Whether a night stands apart from the day part behind it. Joined by U, both
 // are one trading day.
 inline bool night_leg_first(std::string_view session, std::string_view timezone, std::int64_t ms) {
