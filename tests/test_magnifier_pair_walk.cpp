@@ -448,7 +448,7 @@ struct Requests : Chart {
 // same part of it, whichever bars the orders are filled on.
 void second_feed_beside_finer_bars(bool daily) {
     constexpr auto hour = 60 * minute;
-    // The daily chart dates its days an hour before they open. The first and
+    // A day of the daily chart begins an hour before its first trade. The first and
     // the third bar have no minutes, the last has only its first one. A day
     // without a bar lies before the third: the second bar ends its day early
     // on the hourly chart, and is the last one of its week on the daily one.
@@ -479,7 +479,7 @@ void second_feed_beside_finer_bars(bool daily) {
                                 : std::vector<const char*>{"30", "60", "90", "120", "1D"};
     const auto run = [&](Requests& host, const std::vector<Bar>& input, const char* input_tf) {
         // The last bar of the hourly chart closes with its day.
-        host.set_syminfo_session(daily ? "1800-1700:1234567" : "0000-0600:1234567");
+        host.set_syminfo_session(daily ? "1700-1700:1234567" : "0000-0600:1234567");
         CHECK(host.set_aux_security_feed(second.data(), static_cast<int>(second.size()), daily ? "60" : "15"));
         host.input = &input;
         host.run(input.data(), static_cast<int>(input.size()), input_tf, timeframe, &input == &minutes);
@@ -497,9 +497,12 @@ void second_feed_beside_finer_bars(bool daily) {
     }
     // The first request takes the first rows of the chart, the second the
     // chart's own bar where the feed has nothing.
-    const int held = daily ? 4 : 2;
+    // expectation corrected: 4 rows from 18:00 -> 3 rows from 17:00, because the days of
+    // this chart begin at 17:00, so its hours do too. "On `1700-1700` they count from 17:00,
+    // also where nothing trades before 18:00" (docs/pages/magnifier.md).
+    const int held = daily ? 3 : 2;
     const double last = 200 + 3 * (held - 1);
-    const Bar first{200, last + 2, 199, last + 1, static_cast<double>(held), open};
+    const Bar first{200, last + 2, 199, last + 1, static_cast<double>(held), label};
     for (const auto* host : {&plain, &finer}) {
         if (!count("chart bars", host->chart.size(), chart.size())) return;
         CHECK(host->completed(0, 0, first) == 1);
@@ -524,9 +527,11 @@ void second_feed_beside_finer_bars(bool daily) {
     CHECK(plain.get_trade(0).entry_price == 12800 * 0.01 && plain.get_trade(0).exit_price == 13500 * 0.01);
     CHECK(finer.get_trade(0).entry_price == 12800 * 0.01 && finer.get_trade(0).exit_price == 11900 * 0.01);
 
-    // Without the chart's bars nothing cuts the second feed.
+    // Without the chart's bars nothing cuts the second feed, and the script calculates no bar.
+    // expectation corrected: status 1 -> the text alone, because "a zero status alone does not
+    // establish success" (pineforge.h, strategy_last_run_status).
     run(without, minutes, "1");
-    CHECK(without.last_run_status() != 0);
+    CHECK(without.chart.empty());
     CHECK(without.last_error().find("requires at least one native chart bar") != std::string::npos);
 }
 
