@@ -1140,6 +1140,8 @@ namespace internal {
 /// Compare the intraday bucket keys of two known timestamps on the symbol clock.
 bool intraday_bucket_changes(int64_t prev_ms, int64_t curr_ms, int secs,
                              const std::string& tz, const std::string& session);
+/// Up to where the instants from `ms` on surely have its key; `ms` where each has to be compared.
+int64_t intraday_bucket_until(int64_t ms, int secs, const std::string& tz, const std::string& session);
 
 /// session_period_open_ms(ms, tz, session, CalendarPeriod::DAY) without the masked overnight
 /// interval open: the day stamp of the session-day holding `ms` (the native daily partition's

@@ -1578,6 +1578,15 @@ bool internal::intraday_bucket_changes(int64_t prev_ms, int64_t curr_ms, int sec
     return different_buckets(prev_ms, curr_ms, secs, tz, session, late_opens);
 }
 
+int64_t internal::intraday_bucket_until(int64_t ms, int secs, const std::string& tz, const std::string& session) {
+    IntradayClock anchor{tz, session};
+    FeedCell cell;
+    cell.until = ms;
+    intraday_bucket(ms, secs, anchor, chart_late_day_opens(tz, session), ms, nullptr, &cell);
+    // The zone's offset or the hours in force can change before the cell ends.
+    return cell.offset || cell.active ? ms : cell.until;
+}
+
 // ─── TimeframeAggregator ───────────────────────────────────────────────────────
 
 TimeframeAggregator::TimeframeAggregator()

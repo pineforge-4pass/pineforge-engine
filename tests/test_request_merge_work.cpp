@@ -12,8 +12,9 @@
 // between them join its bucket and ask nothing: one-minute bars need no more
 // questions than five-minute bars of the same hours, whether or not the symbol has
 // a list of trading days, and with lookahead as without it. That goes too for the
-// bars of a month that began before the data, which the request leaves out. The
-// dates and prices are made up.
+// bars of a month that began before the data, which the request leaves out, and for
+// a request with lookahead that reads ahead in the chart's own bars. The dates and
+// prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -82,11 +83,15 @@ struct Request {
     int periods;  // in a week
     bool listed;  // the symbol has a list of its days
     Reads reads;
+    bool own;     // the bars are the chart's own
 };
 
-// What the hours from the first to the last bar of the chart ask, with finer bars of `minutes`.
+// What the hours from the first to the last bar of the chart ask, with bars of `minutes`
+// beside those of the chart or in their place.
 std::optional<Asked> run(const Request& request, int minutes) {
-    const auto chart = bars_of(60), finer = bars_of(minutes, friday);
+    const int width = request.own ? minutes : 60;
+    const auto name = std::to_string(width);
+    const auto chart = bars_of(width), finer = bars_of(minutes, friday);
     // The list goes on after the last bar: a week that ends it has no known end.
     SessionDates days;
     each_day(friday, weeks + 1, [&](std::int64_t midnight) {
@@ -94,11 +99,12 @@ std::optional<Asked> run(const Request& request, int minutes) {
     });
     Host host(request.timeframe, request.reads);
     const bool taken = (!request.listed || host.set_symbol_calendar(days))
-        && host.set_aux_security_feed(finer.data(), static_cast<int>(finer.size()), std::to_string(minutes));
-    if (taken) host.run(chart.data(), static_cast<int>(chart.size()), "60", "60");
+        && (request.own
+            || host.set_aux_security_feed(finer.data(), static_cast<int>(finer.size()), std::to_string(minutes)));
+    if (taken) host.run(chart.data(), static_cast<int>(chart.size()), name, name);
     // A period that is read whole with its first bar is put together from the chart's bars.
-    const int width = request.reads == Reads::ended ? minutes : 60;
-    const double volume = request.periods ? weeks * 5 * (closes - opens) / width : 0;
+    const int read = request.reads == Reads::ended ? minutes : width;
+    const double volume = request.periods ? weeks * 5 * (closes - opens) / read : 0;
     if (!taken || host.last_run_status() != 0 || !host.last_error().empty() || host.asked.size() != chart.size()
         || host.periods != weeks * request.periods || host.volume != volume) {
         std::cerr << "NOT COMPARED " << request.timeframe << " from bars of " << minutes << ": expected "
@@ -115,12 +121,15 @@ std::optional<Asked> run(const Request& request, int minutes) {
 int main() {
     constexpr struct { const char* timeframe; int periods; } requests[] = {
         {"120", 15}, {"240", 10}, {"1440", 5}, {"D", 5}, {"W", 1}, {"M", 0}};
-    constexpr const char* names[] = {"", ", with lookahead", ", with lookahead and gaps"};
+    constexpr struct { const char* name; Reads reads; bool own; } ways[] = {
+        {"", Reads::ended, false}, {", with lookahead", Reads::whole, false},
+        {", with lookahead and gaps", Reads::gapped, false},
+        {", with lookahead in the chart's bars", Reads::whole, true}};
     bool ok = true;
     for (const bool listed : {true, false}) {
-        for (const auto reads : {Reads::ended, Reads::whole, Reads::gapped}) {
+        for (const auto& [name, reads, own] : ways) {
             for (const auto& [timeframe, periods] : requests) {
-                const Request request{timeframe, periods, listed, reads};
+                const Request request{timeframe, periods, listed, reads, own};
                 const auto five = run(request, 5), one = run(request, 1);
                 if (!five || !one) {
                     ok = false;
@@ -130,7 +139,7 @@ int main() {
                     && one->lookups <= five->lookups;
                 (same ? std::cout : std::cerr)
                     << (same ? "" : "FAIL ") << timeframe << (listed ? "" : ", no list")
-                    << names[static_cast<int>(reads)] << ": texts read, days searched and calendars looked up: "
+                    << name << ": texts read, days searched and calendars looked up: "
                     << five->texts << ", " << five->searches << ", " << five->lookups << " with bars of five minutes, "
                     << one->texts << ", " << one->searches << ", " << one->lookups << " with bars of one, expected no more\n";
                 ok = ok && same;
