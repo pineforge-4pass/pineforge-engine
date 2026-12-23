@@ -5822,10 +5822,13 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
         const auto at = chart_open_past(open, past_close(open, tf_close_of(inside)));
         open = adjacent_open(at, next_chart_open, std::greater<>{});
     }
-    if (close && daily_chart && timeframe_bars_back > 0) {
+    if (close && daily_chart && timeframe_bars_back > 0 && tf_period >= CalendarPeriod::WEEK
+        && tf_multiplier(requested_tf) == 1) {
         // The first daily bar of a week or a month can be stamped before that period opens, as at
         // midnight. Its instant lies in the period before then, but it has the close of its own.
-        // So the period before is the one of the nearest chart bar with another close.
+        // So the period before is the one of the nearest chart bar with another close. Several weeks
+        // or months go by their openings below: beside the exchange's own days, chart bars in the
+        // same one can show different closes.
         for (int k = 0; k < timeframe_bars_back; ++k) {
             const auto later_close = tf_close_of(inside), opening = tf_open_of(inside);
             if (is_na(later_close)) return later_close;
