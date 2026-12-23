@@ -297,7 +297,10 @@ early. A range over all supplied bars gives
 the trades of the run without a range.
 
 A chart bar belongs to the range in which it opens, so neither T nor E has to
-be a chart open. The native and Pine hosts start the report exactly at T. When
+be a chart open. A bar of several days, weeks or months that the run joins from
+smaller rows opens with its first day that trades, by the hours, the days off and
+the hours of single dates: where Monday is off, a start on Tuesday keeps the week.
+The native and Pine hosts start the report exactly at T. When
 T falls inside a chart period that still trades, the first selected observation
 is the next chart open. Only complete periods before T can warm up the script.
 The last bar of a range is the one that opens last before E, and it is whole, as

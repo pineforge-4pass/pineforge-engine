@@ -2164,7 +2164,7 @@ contributor close. A trailing coarser script bucket is calculated at batch
 end when its final contributor reaches the calendar's last-traded close, or
 when the days that the run lists leave no trading in it behind that input. Both
 hold in a selected window too.
-Input that stops inside the interval leaves its bucket unfinished.
+Input that stops inside the interval leaves its bucket unfinished. A bucket of several days, weeks or months shows the opening of its first day that trades, by the hours and by the days that the run lists.
 
 Session strings: empty or `"24x7"`; comma-separated `HHMM-HHMM` windows;
 `2400` as a legal end; overnight wrap; equal start/end as a full day from

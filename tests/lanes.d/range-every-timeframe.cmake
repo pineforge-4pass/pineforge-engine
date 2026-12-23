@@ -3,6 +3,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     pineforge_add_unit_test(test_range_start)
     list(APPEND TEST_SOURCES test_last_chart_bar)
     pineforge_add_unit_test(test_last_chart_bar)
+    list(APPEND TEST_SOURCES test_joined_bar_first_day)
+    pineforge_add_unit_test(test_joined_bar_first_day)
 endif()
 
 # A range over each kind of chart, request, market and file, through both programs.

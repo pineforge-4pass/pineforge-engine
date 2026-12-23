@@ -940,6 +940,50 @@ void fixture_listed_days_end_the_last_bar() {
     CHECK(window_bars(minutes, request) == 1);
 }
 
+// Two weeks from Monday, 1 January, a row a day. Monday, the 8th, has none.
+void fixture_first_day_opens_the_bar() {
+    scenario = "a bar of several days opens with its first day that trades";
+    const std::int64_t opening = 9 * kHour + 30 * kMin;
+    const std::int64_t tuesday = kBase + 8 * kDay;
+    pineforge::SymInfo symbol;
+    symbol.timezone = "UTC";
+    symbol.session = "0930-1600:23456";
+    const pineforge::SessionDates none{};
+    std::vector<Bar> rows;
+    for (const int day : {0, 1, 2, 3, 4, 8, 9, 10, 11}) rows.push_back(row_at(kBase + day * kDay + opening));
+    const auto plan = [&](std::int64_t start, std::int64_t end) {
+        SelectedPlanRequest request = make_request(start, end, kBase, 2, "1D", "1W");
+        request.session = symbol.session;
+        return pineforge::plan_selected_primary_with_days(rows.data(), rows.size(), request,
+                                                          {symbol, none, {}});
+    };
+
+    // Nothing says that Monday is off. The week opened there, and a start on Tuesday cuts it.
+    CHECK(plan(tuesday, tuesday + 4 * kDay).status == SelectedPlanStatus::Ok);
+    CHECK(plan(tuesday, tuesday + 4 * kDay).window_script_bars == 0);
+
+    symbol.session_holidays = {20240108};
+    const auto whole = plan(tuesday, tuesday + 4 * kDay);
+    CHECK(whole.status == SelectedPlanStatus::Ok);
+    CHECK(whole.used_script_bars == 1);
+    CHECK(whole.preroll_input_bars == 5);
+    CHECK(whole.window_script_bars == 1);
+    CHECK(whole.window_input_bars == 4);
+    CHECK(whole.window_first_data_ms == tuesday + opening);
+    CHECK(plan(tuesday + opening, tuesday + 4 * kDay).window_script_bars == 1);
+    CHECK(plan(tuesday + opening + kMin, tuesday + 4 * kDay).window_script_bars == 0);
+
+    // As warm-up both weeks show their first days.
+    const auto before = plan(kBase + 14 * kDay, kBase + 21 * kDay);
+    CHECK(before.used_script_bars == 2);
+    CHECK(before.preroll_first_bar_ms == kBase + opening);
+    CHECK(before.preroll_last_bar_ms == tuesday + opening);
+
+    // With an end before Tuesday's opening the week is behind it.
+    expect_refused(plan(kBase, tuesday), SelectedPlanStatus::FeedRangeInvalid, "rows", 1,
+                   tuesday + opening, kBase, tuesday);
+}
+
 // Bars of three days from kBase on, whatever the rows are.
 class ThreeDays final : public pineforge::TimeframeAggregator::PeriodSource {
 public:
@@ -1033,6 +1077,7 @@ int main() {
     fixture_bounds_inside_a_period();
     fixture_row_refusals();
     fixture_listed_days_end_the_last_bar();
+    fixture_first_day_opens_the_bar();
     fixture_bars_counted_from_the_rows();
     if (failures != 0) {
         std::fprintf(stderr, "test_selected_primary_plan: %d check(s) failed\n", failures);

@@ -228,11 +228,20 @@ public:
     static DayLabels resolve_day_labels(const native_calendar::SessionCalendar& calendar,
         const native_calendar::Timeframe& timeframe, const Bar* input, int count,
         std::size_t days, const std::function<std::int64_t(std::size_t)>& stamp);
+    // The chart bars of these inputs that open with a later day than their period
+    // (native_calendar::first_day_open).
+    static DayLabels first_day_labels(const native_calendar::SessionCalendar& calendar,
+        const native_calendar::Timeframe& input_tf, const native_calendar::Timeframe& chart,
+        const SymInfo* symbol, const Bar* input, int count, native_calendar::SessionDayMemo& memo);
+    // One table of them all: the chart's own bars lead, then the daily feed, then
+    // `joined`, the first_day_labels. A bar belongs to the range in which it opens
+    // by the calendar and by `joined`. An own bar or a stamp of the feed on the
+    // other side of a bound would move it, so that one is left out. `range` can be null.
+    static DayLabels merge_day_labels(const DayLabels& own, const DayLabels& feed,
+        const DayLabels& joined, const pf_selected_window_config_v1* range);
     static std::int64_t chart_label(const DayLabels& labels, std::int64_t open);
-    // A bar belongs to the range in which it opens by the calendar. A stamp on the
-    // other side of a bound would move it, so such a bar keeps its calendar open.
-    static void keep_opens_in_range(DayLabels& labels, const pf_selected_window_config_v1& range);
-    // The labels of this run's chart bars. They take effect after the host's begin.
+    // The labels of this run's chart bars. Weeks and months have them before the
+    // host's begin, days only after it: it can still hand in the feed that dates them.
     DayLabels run_day_labels(const BacktestEngine& engine, const Bar* input, int count) const;
     // The source and a daily request can label the same calendar
     // interval differently. Keep their clocks independent.
@@ -1568,10 +1577,11 @@ private:
         std::int64_t timestamp) const;
     // The chart's own bars or the installed daily feed date the script's D bars
     // (prepare_day_labels, native_execution_consumer.cpp): per bar a stamp
-    // labels, the bar's calendar open and that stamp, ascending in both. Empty
-    // -- every label the calendar's -- unless an intraday input aggregates into
-    // "D" script bars with one of the two installed. Derived from them at
-    // begin, never folded, as the feed store's own period stamps are not.
+    // labels, the bar's calendar open and that stamp, ascending in both. A bar of
+    // several days made from smaller ones has a label when its first days do not
+    // trade. Empty -- every label the calendar's -- in every other run. Derived
+    // from the bars at begin and as a live bar opens, never folded, as the feed
+    // store's own period stamps are not.
     DayLabels day_labels_;
     struct ScriptPeriod {
         std::shared_ptr<TimeframeAggregator::PeriodSource> source;
@@ -1583,6 +1593,9 @@ private:
     int batch_inputs_ = -1;  // every one that was handed in
     int batch_inputs(int n) const noexcept { return batch_inputs_ < 0 ? n : std::min(n, batch_inputs_); }
     void prepare_day_labels(const NativeStrategyHost& engine, const Bar* input_bars, int n_input);
+    // The label of a live chart bar that the input at `input_ms` opens. Asked
+    // before the first lookup of that bar, so its label never moves.
+    void label_live_bar(std::int64_t input_ms);
     std::int64_t calendar_open_for(std::int64_t label) const;
     // The instant a lookup by `timestamp` reads the calendar at: a label a
     // stamp moved before its bar's calendar open names that bar, so it reads

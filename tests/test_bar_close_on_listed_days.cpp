@@ -272,9 +272,8 @@ const std::vector<Row> charts{
      at(on(4, 1), 930), at(on(6, 30), 1600), at(on(6, 27), 1600)},
     {"the first five months", "5M", by_day, {}, on(1, 1), on(7, 3), at(on(1, 1), 930),
      at(on(5, 30), 1600), at(on(5, 30), 1600)},
-};
-// Supplied as it is. 1 June is a Sunday, and a joined bar is named by its first day.
-const std::vector<Row> supplied{
+    // 1 June is a Sunday, so these months open with Monday, 2 June. docs/pages/streaming.md:
+    // "carries the opening of its first day with trading by session and lists".
     {"five months", "5M", by_day, {}, on(1, 1), on(11, 4), at(on(6, 2), 930),
      at(on(10, 31), 1600), at(on(10, 31), 1600)},
 };
@@ -284,5 +283,5 @@ int main() {
     bool ok = check_all(rows, {OnChart, Requested, Lookahead});
     ok &= check_all(counted, {OnChart, Joined, Requested, Lookahead});
     ok &= check_all(charts, {OnChart, Joined});
-    return check_all(supplied, {OnChart}) && ok ? 0 : 1;
+    return ok ? 0 : 1;
 }

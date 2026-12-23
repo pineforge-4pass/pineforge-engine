@@ -384,13 +384,14 @@ inline int64_t lower_cut(const SessionCalendar& calendar, const Timeframe& paren
 }
 
 // The period holding T, bounded by the stamps of its inputs, for
-// in_partial_start_period. A crossing bar goes with its new owner. An input
+// in_partial_start_period. None where its chart bar shows a time from T on
+// (`opens`): that bar is whole. A crossing bar goes with its new owner. An input
 // that is a chart bar of its own contributes to no other, so from T on it is whole.
 inline std::optional<NativeInterval> start_period_inputs(
-        std::optional<NativeInterval> period, const SessionCalendar& calendar,
+        std::optional<NativeInterval> period, int64_t opens, const SessionCalendar& calendar,
         const Timeframe& chart, const Timeframe& input, bool own_bars,
         int64_t start_ms, SessionDayMemo& memo) {
-    if (!period || period->open_ms >= start_ms) return std::nullopt;
+    if (!period || opens >= start_ms) return std::nullopt;
     period->next_period_open_ms = own_bars ? start_ms
         : lower_cut(calendar, chart, input, period->next_period_open_ms, memo);
     period->open_ms = lower_cut(calendar, chart, input, period->open_ms, memo);
@@ -472,6 +473,18 @@ int64_t next_open_with_bars(const SessionCalendar& calendar, const SymInfo& symb
 // lists: a day off, or a date with hours of its own.
 bool trading_ends_with(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& script,
                        const NativeInterval& input, std::optional<int64_t> print, SessionDayMemo& memo);
+
+// Whether smaller bars make chart bars of several days. The first days of such a
+// bar can be without trading.
+inline bool joins_days(const Timeframe& input, const Timeframe& chart) {
+    return chart.is_calendar() && (chart.unit() != TimeframeUnit::Day || chart.count() > 1)
+        && compatibility(input, chart).pairing != TimeframePairing::Passthrough;
+}
+// The time that such a bar shows: the opening of its first day that trades, by the
+// hours and by the days that `symbol` lists, or null. `first` is the time of its
+// first input. Where that one comes before such a day, the calendar's opening stays.
+int64_t first_day_open(const SessionCalendar& calendar, const SymInfo* symbol,
+                       const NativeInterval& bar, int64_t first);
 
 // Whether `calendar`'s zone is UTC, as the memo decided once for it and the
 // memo-free calendar decides at every resolution. A UTC calendar is integer

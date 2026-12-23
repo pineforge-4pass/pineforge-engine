@@ -3739,6 +3739,20 @@ bool trading_ends_with(const SessionCalendar& calendar, const SymInfo& symbol, c
                                input.open_ms, script.next_period_open_ms, memo) >= script.next_period_open_ms;
 }
 
+int64_t first_day_open(const SessionCalendar& calendar, const SymInfo* symbol,
+                       const NativeInterval& bar, int64_t first) {
+    auto open = bar.eligible_open_ms;
+    if (symbol && !(symbol->session_corrections.empty() && symbol->session_holidays.empty())) {
+        // The first input can show that a day off trades.
+        internal::EarlyOpenings openings;
+        internal::TradingCalendarScope::note_early_opening(first, *symbol, openings);
+        const internal::TradingCalendarScope dates(nullptr, nullptr, symbol, &openings);
+        open = internal::TradingCalendarScope::first_traded_open(
+            open, bar.next_period_open_ms, calendar.timezone(), calendar.literal());
+    }
+    return open <= first ? std::max(open, bar.open_ms) : bar.open_ms;
+}
+
 bool utc_calendar(const SessionCalendar& calendar, SessionDayMemo& memo) {
     return memo.state(calendar).utc;
 }

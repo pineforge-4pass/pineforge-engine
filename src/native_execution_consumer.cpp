@@ -3668,33 +3668,86 @@ NativeExecutionConsumer::script_interval_resolved(std::int64_t timestamp) const 
 // take an input of another bar. A lookup by a moved label is the bar's own
 // (day_label_origin): its intervals, its sub-bars and its session day are the
 // calendar's. No daily feed, a calendar or raw-label input, or a script
-// timeframe other than one day: no label moves, and no calendar lookup is made.
+// timeframe other than one day: the feed moves no label, and no calendar lookup
+// is made for it.
 // The chart's own bars, where the host gives them, date their days before the
-// feed. They date the weeks and months of a chart in the same way.
+// feed. They date the weeks and months of a chart in the same way. A bar of
+// several days without either opens with its first day that trades
+// (first_day_labels).
 NativeExecutionConsumer::DayLabels NativeExecutionConsumer::run_day_labels(
         const BacktestEngine& engine, const Bar* input_bars, int n_input) const {
-    DayLabels labels;
-    if (!script_tf_.valid() || !input_tf_.is_fixed() || uses_raw_label_partition()) return labels;
-    const auto& chart = active_bar_views_.chart_labels;
-    const auto feed = internal::native_feed_period(script_tf_) == internal::daily_feed_period
+    if (!script_tf_.valid() || uses_raw_label_partition()) return {};
+    const auto feed = input_tf_.is_fixed()
+            && internal::native_feed_period(script_tf_) == internal::daily_feed_period
         ? resolve_day_labels(engine, calendar_, script_tf_, input_bars, n_input) : DayLabels{};
-    std::set_union(chart.begin(), chart.end(), feed.begin(), feed.end(), std::back_inserter(labels),
-                   [](const auto& a, const auto& b) { return a.first < b.first; });
-    if (selected_epoch_.admitted_selected && !run_is_stream_)
-        keep_opens_in_range(labels, selected_epoch_.admitted_window);
+    // The bars of a period source open with their first trading date already.
+    const auto joined = script_period_.source ? DayLabels{}
+        : first_day_labels(calendar_, input_tf_, script_tf_, listed_symbol(), input_bars, n_input,
+                           calendar_memo_);
+    const bool ranged = selected_epoch_.admitted_selected && !run_is_stream_;
+    return merge_day_labels(active_bar_views_.chart_labels, feed, joined,
+                            ranged ? &selected_epoch_.admitted_window : nullptr);
+}
+
+NativeExecutionConsumer::DayLabels NativeExecutionConsumer::merge_day_labels(
+        const DayLabels& own, const DayLabels& feed, const DayLabels& joined,
+        const pf_selected_window_config_v1* range) {
+    const auto both = [](const DayLabels& leading, const DayLabels& other) {
+        DayLabels all;
+        std::set_union(leading.begin(), leading.end(), other.begin(), other.end(), std::back_inserter(all),
+                       [](const auto& a, const auto& b) { return a.first < b.first; });
+        return all;
+    };
+    auto labels = both(own, feed);
+    const auto side = [range](std::int64_t at) { return at < range->start_ms ? 0 : at < range->end_ms ? 1 : 2; };
+    if (range) labels.erase(std::remove_if(labels.begin(), labels.end(), [&](const auto& entry) {
+        return side(chart_label(joined, entry.first)) != side(entry.second); }), labels.end());
+    labels = both(labels, joined);
+    labels.erase(std::remove_if(labels.begin(), labels.end(),
+        [](const auto& entry) { return entry.first == entry.second; }), labels.end());
     return labels;
+}
+
+NativeExecutionConsumer::DayLabels NativeExecutionConsumer::first_day_labels(
+        const native_calendar::SessionCalendar& calendar, const native_calendar::Timeframe& input_tf,
+        const native_calendar::Timeframe& chart, const SymInfo* symbol, const Bar* input, int count,
+        native_calendar::SessionDayMemo& memo) {
+    DayLabels labels;
+    if (!input || count <= 0 || !native_calendar::joins_days(input_tf, chart)) return labels;
+    const auto* const end = input + count;
+    for (const auto* bar = input; bar != end;) {
+        const auto period = native_calendar::interval_containing(calendar, chart, bar->timestamp, memo);
+        if (!period) {
+            ++bar;
+            continue;
+        }
+        const auto label = native_calendar::first_day_open(calendar, symbol, *period, bar->timestamp);
+        if (label != period->open_ms && (labels.empty() || labels.back().first < period->open_ms))
+            labels.emplace_back(period->open_ms, label);
+        bar = std::lower_bound(bar + 1, end, period->next_period_open_ms,
+            [](const Bar& row, std::int64_t at) { return row.timestamp < at; });
+    }
+    return labels;
+}
+
+void NativeExecutionConsumer::label_live_bar(std::int64_t input_ms) {
+    const auto* running = std::get_if<NativeRunning>(&state_);
+    if (!running || running->phase != NativeRunPhase::Realtime || has_forming_
+        || script_period_.source || uses_raw_label_partition()
+        || !native_calendar::joins_days(input_tf_, script_tf_)) return;
+    const auto bar = native_calendar::interval_containing(calendar_, script_tf_, input_ms, calendar_memo_);
+    if (!bar || (last_accepted_input_ && last_accepted_input_->open_ms >= bar->open_ms)
+        || (!day_labels_.empty() && day_labels_.back().first >= bar->open_ms)) return;
+    const auto label = native_calendar::first_day_open(calendar_, listed_symbol(), *bar, input_ms);
+    if (label == bar->open_ms) return;
+    day_labels_.emplace_back(bar->open_ms, label);
+    clock_.clear();
 }
 
 void NativeExecutionConsumer::prepare_day_labels(const NativeStrategyHost& engine,
                                                  const Bar* input_bars, int n_input) {
     day_labels_ = run_day_labels(engine, input_bars, n_input);
     if (!day_labels_.empty()) clock_.clear();
-}
-
-void NativeExecutionConsumer::keep_opens_in_range(DayLabels& labels, const pf_selected_window_config_v1& range) {
-    const auto side = [&range](std::int64_t at) { return at < range.start_ms ? 0 : at < range.end_ms ? 1 : 2; };
-    labels.erase(std::remove_if(labels.begin(), labels.end(), [&side](const auto& entry) {
-        return side(entry.first) != side(entry.second); }), labels.end());
 }
 
 NativeExecutionConsumer::DayLabels NativeExecutionConsumer::resolve_day_labels(
@@ -3743,7 +3796,9 @@ NativeExecutionConsumer::DayLabels NativeExecutionConsumer::resolve_day_labels(
             calendar, timeframe, *covered, memo);
         if (!interval || interval->open_ms <= last_open) continue;
         last_open = interval->open_ms;
-        if (interval->open_ms == label) continue;
+        // A week or month that shows its period's opening keeps it, whatever its
+        // first day that trades is.
+        if (interval->open_ms == label && timeframe.unit() == native_calendar::TimeframeUnit::Day) continue;
         if (input_bars != nullptr && n_input > 0) {
             const std::int64_t from = std::min(label, interval->open_ms);
             const std::int64_t to = std::max(label, interval->open_ms);
@@ -4478,6 +4533,10 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     host_state_.reset();
     hours_end_series_bars_ = true; // The host can say otherwise in on_native_run_begin.
     provision_run_command_scratch_for_run(); // Both command stores are run-owned before the callback.
+    // The host's begin asks how many chart bars run and when the last one opens.
+    // No feed that it hands in dates a week or a month.
+    const bool weeks = script_tf_.is_calendar() && script_tf_.unit() != native_calendar::TimeframeUnit::Day;
+    if (weeks) prepare_day_labels(engine, begin_bars, begin_n);
     if (auto* host = native_host(engine)) {
         in_callback_ = true;
         in_run_begin_ = true;
@@ -4529,7 +4588,7 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     }
     // Every feed this run reads is installed by now, the host's and the
     // declared series' alike: the daily feed's stamps label the D bars.
-    prepare_day_labels(engine, begin_bars, begin_n);
+    if (!weeks) prepare_day_labels(engine, begin_bars, begin_n);
     return true;
 }
 
@@ -11398,8 +11457,10 @@ bool NativeExecutionConsumer::last_script_runs(
 std::optional<native_calendar::NativeInterval> NativeExecutionConsumer::cut_start_period() const {
     if (!selected_epoch_.admitted_selected || run_is_stream_) return std::nullopt;
     const auto start = selected_epoch_.admitted_window.start_ms;
-    return native_calendar::start_period_inputs(script_period_.source ? script_interval_at(start)
-            : native_calendar::interval_containing(calendar_, script_tf_, start, calendar_memo_),
+    const auto period = script_period_.source ? script_interval_at(start)
+        : native_calendar::interval_containing(calendar_, script_tf_, start, calendar_memo_);
+    if (!period) return std::nullopt;
+    return native_calendar::start_period_inputs(period, chart_label(day_labels_, period->open_ms),
         calendar_, script_tf_, input_tf_, uses_raw_label_partition(), start, calendar_memo_);
 }
 
@@ -12719,6 +12780,7 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
             }
         }
     }
+    label_live_bar(bar.timestamp);
     NativeInputContext input_context;
     if (!read_script_interval(interval->open_ms, input_context.script_interval)) {
         processing_input_ = false;
@@ -13705,6 +13767,7 @@ bool NativeExecutionConsumer::deliver_tick(NativeStrategyHost& engine, const Tra
         processing_input_ = false;
         return false;
     }
+    label_live_bar(tick.timestamp);
     // A script bar that its own last input never sealed is calculated before
     // this print opens the next one, in the confirmed path's order
     // (consume_confirmed_input): the point below is built after that

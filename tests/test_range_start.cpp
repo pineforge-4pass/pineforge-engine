@@ -5,7 +5,9 @@
 // docs/pages/public-contract.md: "a start inside a period that still trades
 // runs from the first whole period after it", "A period whose trading has
 // ended by T is whole and can warm up the script", and "The last bar of a range
-// is the one that opens last before E, and it is whole".
+// is the one that opens last before E, and it is whole". docs/pages/streaming.md:
+// "A bar of days, weeks or months carries the opening of its first day with
+// trading by session and lists".
 //
 // Each case runs the engine over all of its rows, with one calculation a bar and
 // with one at every tick of the history. The planner's counts have to be the
@@ -72,6 +74,7 @@ struct Case {
     std::int64_t rows_before, bars_before, rows_inside, bars_inside;
     bool sub_bars, every_tick;
     std::vector<std::int64_t> chart = {};  // the opens of the chart's own bars
+    std::vector<std::int32_t> off = {};    // the days off, as YYYYMMDD
 };
 
 std::vector<Bar> bars_at(const std::vector<std::int64_t>& stamps) {
@@ -89,6 +92,7 @@ void run(const Case& c, bool every_tick) {
     auto handle = static_cast<pf_strategy_t>(&host);
     strategy_set_syminfo_timezone(handle, "UTC");
     strategy_set_syminfo_session(handle, c.session);
+    for (const auto date : c.off) same(name, "day off", host.add_session_holiday(date), true);
     if (!daily.empty())
         same(name, "daily feed", host.set_native_security_feed(
             "D", daily.data(), static_cast<int>(daily.size())), true);
@@ -138,7 +142,13 @@ void check(const Case& c) {
     request.script_tf = c.chart_tf;
     request.session = c.session;
     request.restart_periods_each_year = true;  // as the run counts them
-    const auto plan = plan_selected_primary(rows.data(), rows.size(), request);
+    SymInfo market;
+    market.timezone = "UTC";
+    market.session = c.session;
+    market.session_holidays = c.off;
+    const SessionDates none{};
+    const auto plan = c.off.empty() ? plan_selected_primary(rows.data(), rows.size(), request)
+        : plan_selected_primary_with_days(rows.data(), rows.size(), request, {market, none, {}});
     same(c.name, "plan status", static_cast<int>(plan.status), 0);
     same(c.name, "planned rows before", static_cast<std::int64_t>(plan.preroll_input_bars), c.rows_before);
     same(c.name, "planned bars before", static_cast<std::int64_t>(plan.used_script_bars), c.bars_before);
@@ -318,6 +328,39 @@ int main() {
            monday + 15 * minute, monday + 60 * minute,
            {monday, monday + 15 * minute, monday + 30 * minute, monday + 45 * minute},
            10, 1, 45, 3, false, false});
+
+    // The weekdays of May and June 2024. 1 June is a Saturday, so June opens with
+    // Monday, the 3rd, and a start on that day keeps all of its 20 days. May has 23.
+    std::vector<std::int64_t> two_months;
+    for (int d = 121; d < 182; ++d)
+        if (d % 7 < 5) two_months.push_back(monday + d * day + half_past_nine);
+    check({"a month that begins on a Saturday", "1D", "1M", "0930-1600", two_months, {},
+           monday + 154 * day, monday + 182 * day,
+           {monday + 121 * day + half_past_nine, monday + 154 * day + half_past_nine},
+           23, 1, 20, 1, false, false});
+
+    // Three weeks from 8 January, and Monday, the 15th, is off. The second week
+    // opens with Tuesday, so a start on Tuesday keeps it whole: 5 days before the
+    // start, then 4 and 5. The days have 13 rows each.
+    std::vector<std::int64_t> three_weeks;
+    for (int d = 7; d < 26; ++d)
+        for (int i = 0; d % 7 < 5 && d != 14 && i < 13; ++i)
+            three_weeks.push_back(monday + d * day + half_past_nine + i * 30 * minute);
+    const std::vector<std::int64_t> opens{monday + 7 * day + half_past_nine, monday + 15 * day + half_past_nine,
+                                          monday + 21 * day + half_past_nine};
+    check({"a week whose Monday is off", "30", "1W", "0930-1600", three_weeks, {},
+           monday + 15 * day, monday + 26 * day, opens, 65, 1, 117, 2, false, true, {}, {20240115}});
+
+    // The chart's own bar of that week is stamped on the day off. That stamp lies
+    // before the start, and the bar's trades must not: it opens with Tuesday too.
+    check({"a chart's own bar stamped on the day off", "30", "1W", "0930-1600", three_weeks, {},
+           monday + 15 * day, monday + 26 * day, opens, 65, 1, 117, 2, false, true,
+           {opens[0], monday + 14 * day + half_past_nine, opens[2]}, {20240115}});
+
+    // Only that week, from the instant at which it opens.
+    check({"a range of one week whose Monday is off", "30", "1W", "0930-1600",
+           {three_weeks.begin() + 65, three_weeks.begin() + 117}, {},
+           opens[1], monday + 19 * day, {opens[1]}, 0, 0, 52, 1, false, true, {}, {20240115}});
 
     if (failures == 0) std::printf("test_range_start: all cases passed\n");
     return failures == 0 ? 0 : 1;

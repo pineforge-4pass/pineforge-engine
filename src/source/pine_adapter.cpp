@@ -948,7 +948,7 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
             const auto& rows = pine->chart_bars_;
             const auto chart = native_calendar::parse_timeframe(spec.script_tf);
             const auto input = native_calendar::parse_timeframe(spec.input_tf);
-            if (chart && input && input->is_fixed()
+            if (chart && input && (input->is_fixed() || native_calendar::joins_days(*input, *chart))
                 && internal::native_feed_period(*chart) != internal::native_feed_period(*input)) {
                 const auto cal = run_calendar(spec);
                 // A chart of several days is cut at the stamps themselves.
@@ -957,7 +957,7 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
                 if (cal && labelled) chart_labels = NativeExecutionConsumer::resolve_day_labels(
                     *cal, *chart, args.bars, args.n, rows.size(),
                     [&rows](std::size_t i) { return rows.timestamp(i); });
-                if (args.bar_magnifier) {
+                if (args.bar_magnifier && input->is_fixed()) {
                     // A price anywhere between consecutive chart stamps is
                     // enough. Only bars with no input need a separate turn.
                     // An input that trades across a stamp belongs to the later bar.
@@ -1038,27 +1038,47 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         const bool retained = pine && &pine->adapter_ == this;
         if (!retained) standalone.emplace().capture_begin(args);
         auto input = (retained ? pine->scheduler_ : *standalone).retained_input();
-        // The driver's daily labels date its history even without a separate chart's prices.
+        // The driver's labels date its history even without a separate chart's prices.
         // This preview uses the same input; each calculation still checks its own bar.
         NativeExecutionConsumer::DayLabels labels;
+        // A bar of the chart's own keeps its prices also where a range leaves out its stamp.
+        ChartLookup shown;
+        if (chart_lookup) shown = [&](std::int64_t open) {
+            auto bar = chart_lookup(open);
+            if (bar) bar->timestamp = NativeExecutionConsumer::chart_label(labels, open);
+            return bar;
+        };
         // The period of the chart that the start of a range cuts.
         pf_selected_window_config_v1 range{};
         std::optional<native_calendar::NativeInterval> cut;
-        if (pine) {
-            const auto chart = native_calendar::parse_timeframe(spec.script_tf);
-            const auto source = native_calendar::parse_timeframe(spec.input_tf);
-            const auto cal = run_calendar(spec);
-            if (cal && chart && source && source->is_fixed()
-                && internal::native_feed_period(*chart) == internal::daily_feed_period)
-                labels = NativeExecutionConsumer::resolve_day_labels(
-                    *pine, *cal, *chart, input.data(), static_cast<int>(input.size()));
-            if (cal && chart && source && NativeExecutionConsumer::selected_window_pending(*pine, &range)) {
-                native_calendar::SessionDayMemo memo;
+        const auto chart = native_calendar::parse_timeframe(spec.script_tf);
+        const auto source = native_calendar::parse_timeframe(spec.input_tf);
+        const auto cal = run_calendar(spec);
+        if (pine && cal && chart && source) {
+            const int count = static_cast<int>(input.size());
+            NativeExecutionConsumer::DayLabels feed, joined;
+            if (source->is_fixed() && internal::native_feed_period(*chart) == internal::daily_feed_period)
+                feed = NativeExecutionConsumer::resolve_day_labels(*pine, *cal, *chart, input.data(), count);
+            native_calendar::SessionDayMemo memo;
+            // A batch cuts a chart of several days at the dates that trade.
+            if (native_calendar::joins_days(*source, *chart)
+                && (args.is_stream || chart->unit() != native_calendar::TimeframeUnit::Day)) {
+                auto market = staged.syminfo;
+                market.timezone = timezone;
+                market.session = session;
+                joined = NativeExecutionConsumer::first_day_labels(
+                    *cal, *source, *chart, &market, input.data(), count, memo);
+            }
+            const bool ranged = NativeExecutionConsumer::selected_window_pending(*pine, &range);
+            labels = NativeExecutionConsumer::merge_day_labels(chart_labels, feed, joined,
+                                                               ranged ? &range : nullptr);
+            const auto period = ranged
+                ? native_calendar::interval_containing(*cal, *chart, range.start_ms, memo) : std::nullopt;
+            if (period) {
                 const auto pairing = native_calendar::compatibility(*source, *chart).pairing;
                 cut = native_calendar::start_period_inputs(
-                    native_calendar::interval_containing(*cal, *chart, range.start_ms, memo), *cal, *chart,
+                    period, NativeExecutionConsumer::chart_label(labels, period->open_ms), *cal, *chart,
                     *source, pairing == native_calendar::TimeframePairing::Passthrough, range.start_ms, memo);
-                NativeExecutionConsumer::keep_opens_in_range(labels, range);
             }
         }
         const auto* run = host_ ? &detail::run_consumer(*host_) : nullptr;
@@ -1069,7 +1089,7 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         visit_history_tick_window(input.data(), static_cast<int>(input.size()), spec.input_tf,
             spec.script_tf, session, timezone,
             spec.intrabar.lower() && !internal::same_timeframe(spec.input_tf, spec.script_tf),
-            chart_lookup, chart_only, [&](HistoryTickCoverage& row) {
+            shown, chart_only, [&](HistoryTickCoverage& row) {
                 // A bar that is cut does not run, so it has no row. A first piece
                 // that crosses the bar's open begins before it.
                 const auto& first = row.available_from_ms;

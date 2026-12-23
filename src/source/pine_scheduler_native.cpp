@@ -996,7 +996,7 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
 std::int64_t PineScheduler::chart_time(std::int64_t open_ms, const PineStrategyHost& host) const {
     // A bar of days, weeks or months opens with the first of its dates that trades.
     // The bars of a feed carry that label, and the ticks go on behind them. A bar
-    // made of a finer input keeps the opening of its period, as with closed bars.
+    // made of a finer input has its label from the run, as with closed bars.
     if (!retained_.is_stream || !input_is_observed_ticks_ || host.native_aggregates_input_bars()
         || host.chart_clock_.period.value_or(CalendarPeriod::NONE) == CalendarPeriod::NONE) return open_ms;
     const auto slot = detail::run_consumer(host).script_calendar_interval(open_ms);

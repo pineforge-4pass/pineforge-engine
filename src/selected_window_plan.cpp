@@ -171,23 +171,35 @@ bool resolve_row(const Clock& clock, nc::SessionDayMemo& memo, std::int64_t time
     return true;
 }
 
+// The time that a chart bar shows, by the first of its rows, as the consumer
+// labels it (first_day_labels).
+std::int64_t bar_label(const Clock& clock, const nc::NativeInterval& bar, std::int64_t first_row_ms) {
+    if (clock.periods || !nc::joins_days(clock.input_tf, clock.script_tf)) return bar.open_ms;
+    return nc::first_day_open(clock.calendar, clock.symbol, bar, first_row_ms);
+}
+
 // The script period that holds T, as in_partial_start_period reads it.
 std::optional<nc::NativeInterval> start_period_at(const Clock& clock, nc::SessionDayMemo& memo,
+                                                  const Bar* rows, std::size_t count,
                                                   std::int64_t start_ms) {
-    return nc::start_period_inputs(
-        clock.periods ? counted_bar(clock, start_ms)
-                      : nc::interval_containing(clock.calendar, clock.script_tf, start_ms, memo),
-        clock.calendar, clock.script_tf, clock.input_tf, clock.tolerant && clock.passthrough,
-        start_ms, memo);
+    const auto period = clock.periods ? counted_bar(clock, start_ms)
+        : nc::interval_containing(clock.calendar, clock.script_tf, start_ms, memo);
+    if (!period) return std::nullopt;
+    const Bar* const first = std::lower_bound(rows, rows + count, period->open_ms,
+        [](const Bar& row, std::int64_t at) { return row.timestamp < at; });
+    const auto opens = first == rows + count ? period->open_ms
+                                             : bar_label(clock, *period, first->timestamp);
+    return nc::start_period_inputs(period, opens, clock.calendar, clock.script_tf, clock.input_tf,
+                                   clock.tolerant && clock.passthrough, start_ms, memo);
 }
 
 // The consumer's script bucket, replayed without its OHLC aggregate: the same
 // has-data / key / interval / last-accepted-input state that contribute_input,
 // seal_stale_script, seal_script and pump_batch's closing rule read, so the
 // groups it opens and the callbacks it seals are the ones a batch run
-// delivers. A group's key (what a later row is compared with) and label (what
-// the sealed bar is published under) are separate even though both are the
-// script interval's open_ms here. Classify a group by its published open,
+// delivers. A group's key (what a later row is compared with) is the script
+// interval's open_ms, its label (what the sealed bar is published under) is
+// bar_label. Classify a group by its published open,
 // even when the first available input is later. One that opens before
 // `first_ms` takes its inputs but is no chart bar.
 class BucketWalk {
@@ -196,10 +208,10 @@ public:
                         std::int64_t first_ms = std::numeric_limits<std::int64_t>::min()) noexcept
         : start_ms_(start_ms), first_ms_(first_ms) {}
 
-    // Return whether this input opened a new group. `stamp` is the input's row and `next` the
+    // Return whether this input opened a new group. `at` is the input's row and `next` the
     // row behind it, if there is one.
     bool feed(const nc::NativeInterval& input, const nc::NativeInterval& script,
-              const Clock& clock, nc::SessionDayMemo& memo, std::int64_t stamp, const Bar* next) {
+              const Clock& clock, nc::SessionDayMemo& memo, std::int64_t at, const Bar* next) {
         const std::int64_t script_key = script.open_ms;
         // seal_stale_script: the first input of a later group seals a pending
         // one (LazyComplete) before it contributes.
@@ -207,10 +219,10 @@ public:
         const bool opened = !open_;
         if (opened) {
             open_ = true;
-            counts_ = script.open_ms >= first_ms_;
-            before_ = counts_ && script.open_ms < start_ms_;
+            label_ = bar_label(clock, script, at);
+            counts_ = label_ >= first_ms_;
+            before_ = counts_ && label_ < start_ms_;
             key_ = script_key;
-            label_ = script.open_ms;
             script_ = script;
             if (before_) {
                 if (opened_before_ == 0) {
@@ -230,7 +242,7 @@ public:
         // period open seals the group (Confirmed), unless a session cut the bar
         // short and the next row still belongs to it.
         if (input.next_period_open_ms >= script_.next_period_open_ms
-            && !continues(clock, memo, stamp, next))
+            && !continues(clock, memo, at, next))
             seal();
         return opened;
     }
@@ -320,7 +332,7 @@ std::optional<SelectedPrimaryPlan> walk_rows(const Bar* rows, std::size_t count,
                                              std::size_t& first_window_row) {
     using Status = SelectedPlanStatus;
     first_window_row = count;  // count: no row at or after T
-    const auto start_period = start_period_at(clock, memo, start_ms);
+    const auto start_period = start_period_at(clock, memo, rows, count, start_ms);
     std::int64_t last_fed_ms = 0;
     for (std::size_t i = 0; i < count; ++i) {
         const std::int64_t at = rows[i].timestamp;
@@ -336,12 +348,12 @@ std::optional<SelectedPrimaryPlan> walk_rows(const Bar* rows, std::size_t count,
         if (!resolve_row(clock, memo, at, input, script)) {
             return refusal(Status::CalendarUnsupported, "rows", -1, at);
         }
+        walk.feed(input, script, clock, memo, at, i + 1 < count ? &rows[i + 1] : nullptr);
         // The bar that opens last before the end is whole, so its rows can lie
         // at or after the end.
-        if (at >= end_ms && script.open_ms >= end_ms) {
+        if (at >= end_ms && walk.opened_label() >= end_ms) {
             return refusal(Status::FeedRangeInvalid, "rows", 1, at, floor_ms.value_or(0), end_ms);
         }
-        walk.feed(input, script, clock, memo, at, i + 1 < count ? &rows[i + 1] : nullptr);
         last_fed_ms = at;
         if (first_window_row == count && at >= start_ms) first_window_row = i;
     }
@@ -371,7 +383,7 @@ SelectedPrimaryPlan plan_rows(const Bar* rows, std::size_t count, const Selected
     const std::uint64_t used = std::min<std::uint64_t>(request.preroll_bars, available);
     const std::uint64_t trimmed = available - used;
     const std::uint64_t window_script = walk.sealed_window();
-    const auto start_period = start_period_at(clock, memo, start_ms);
+    const auto start_period = start_period_at(clock, memo, rows, count, start_ms);
 
     // The first kept row: the first row of the first kept pre-T group, or with
     // no kept group the first row at or after T (trim_start is then T itself).
@@ -397,7 +409,7 @@ SelectedPrimaryPlan plan_rows(const Bar* rows, std::size_t count, const Selected
                 return refusal(Status::InternalError, "rows", -1, at);
             }
             if (again.feed(input, script, clock, memo, at, i + 1 < count ? &rows[i + 1] : nullptr)
-                && script.open_ms < start_ms && again.opened_before() == trimmed + 1) {
+                && again.opened_label() < start_ms && again.opened_before() == trimmed + 1) {
                 found = true;
                 trim_index = i;
                 trim_key = again.opened_key();

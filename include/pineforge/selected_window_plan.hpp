@@ -23,8 +23,10 @@
 // input interval at the row's timestamp, then the script interval at that input
 // interval's open, both from native_calendar and its session-day memo. A fixed
 // input that does not divide the chart goes to the interval it last trades in. A
-// group's key and its published label are both the script interval's open_ms
-// and are held separately. A FeedTolerant request on a Passthrough pairing
+// group's key is the script interval's open_ms, and so is its label, the time
+// that the chart bar shows. Only a bar of several days joined from smaller rows
+// shows its first day that trades, by the hours and the market's own days.
+// A FeedTolerant request on a Passthrough pairing
 // groups on each row's own timestamp; otherwise a failed interval lookup falls
 // back to that raw partition under FeedTolerant and is a refusal without it. The
 // groups a run executes follow the consumer's three seal rules: an input that
@@ -45,7 +47,7 @@
 // a script's clock times are shown in and decides nothing here. preroll_bars is
 // any number: the rows before T say how many of them there are.
 // T, E and F can lie inside a chart period. A period belongs to the window in
-// which it opens.
+// which it opens, by its label.
 // A chart period that still trades at T is cut by it: skip that period,
 // preserving earlier pre-roll. One whose trading has ended by T is whole.
 // The period that opens last before E is whole too, so its rows can lie at or
