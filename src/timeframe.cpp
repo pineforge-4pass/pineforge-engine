@@ -1976,6 +1976,12 @@ AggregatedBar feed_ratio_mode(const Bar& input_bar, FeedState s,
             if (input_seconds <= 0 || (boundary && target_seconds <= input_seconds)) return false;
             if (reaches_close(input_bar.timestamp, input_seconds * 1000, input_bucket.end_ms))
                 return true;
+            // A confirmed input can span a pause. Its trading minutes then
+            // reach farther than its width on the wall clock. Use the same
+            // session close as the chart, without passing a later input.
+            if (s.confirmation.confirm && (!has_later_input || *next_input_ms >= input_bucket.end_ms)
+                && session_intraday_bucket_end_ms(ms, input_seconds, atz, asess) >= input_bucket.end_ms)
+                return true;
             // A pending predecessor changes delivery order, not when this cell ends.
             if (closed_by_caller(input_bucket)) return true;
             if (!anchor.trading_session()) return false;
