@@ -25,6 +25,13 @@ stand at other times than usual although the file lists no holiday or other sess
 bars of that period, by the market's hours. The finer bars can also come from a market that is
 open round the clock: those outside the hours are left out. That way one file shows other hours
 and longer periods. Hours with a comma need the market's own bars.
+--feed-finer says so too, but leaves it to the library to put them together: both runs get the
+finer bars, a live run one after the other, and one live run also starts inside a bar of the
+chart. Where bars are missing within the market's hours, a live run is told before the next one
+that nothing traded until then, unless the hours have a comma. Both runs end with a whole bar of
+the chart; what the file has behind it is left out. Where a pause follows each bar of the chart,
+as the night does on a daily one, a live run finishes the last bar only at its end, and only the
+report after it is compared.
 NAMES.txt has one name a line; without it every library of the folder runs.
 
 A line has five parts with a tab between them: the name, the verdict, what the run over all
@@ -109,6 +116,12 @@ def time_of_day(text):
     return timedelta(hours=int(text[:2]), minutes=int(text[2:4]))
 
 
+def trading_hours(session):
+    """Each part of the hours by its opening and its length, without an extended open or close."""
+    return [(time_of_day(opens), (time_of_day(closes) - time_of_day(opens)) % DAY or DAY)
+            for opens, closes in re.findall(r"(?:^|[,US])(\d{4})-(\d{4})", session)]
+
+
 class Market:
     """When the chart's market trades: round the clock in UTC, or as a --market file says."""
 
@@ -121,14 +134,13 @@ class Market:
         # Bars are counted from the session's opening, and anew after a pause that no U joins.
         self.openings = [time_of_day(hours) for hours in re.split("[,S]", session)
                          if hours[:4].isdigit()] or [timedelta()]
-        # Each part of the hours by its opening and its length, without an extended open or close.
-        self.windows = [(time_of_day(opens), (time_of_day(closes) - time_of_day(opens)) % DAY or DAY)
-                        for opens, closes in re.findall(r"(?:^|[,US])(\d{4})-(\d{4})", session)]
+        self.windows = trading_hours(session)
         self.length = max(((opens - self.openings[0]) % DAY + length for opens, length in self.windows),
                           default=DAY)
         self.night_apart = "," in session
-        self.listed = {*self.facts.get("session_holidays", []),
-                       *(date for date, _ in self.facts.get("session_corrections", []))}
+        # The hours of each listed day; a day off has none.
+        self.listed = {**{date: [] for date in self.facts.get("session_holidays", [])},
+                       **{date: trading_hours(hours) for date, hours in self.facts.get("session_corrections", [])}}
 
     def local(self, time):
         return datetime.fromtimestamp(time / 1000, self.zone).replace(tzinfo=None)
@@ -155,8 +167,25 @@ class Market:
         date = self.date(moment)
         if not self.windows or self.night_apart or int(f"{date:%Y%m%d}") in self.listed:
             return True
-        return date.weekday() < 5 and any(moment - self.opened(moment, [opens]) < length
-                                          for opens, length in self.windows)
+        return self.due(moment)
+
+    def due(self, moment):
+        """Whether the hours say that the market is open, on a listed day that day's own."""
+        date = self.date(moment)
+        hours = self.listed.get(int(f"{date:%Y%m%d}"), self.windows if date.weekday() < 5 else [])
+        return not self.windows or any(moment - self.opened(moment, [opens]) < length for opens, length in hours)
+
+    def missing(self, end, opens):
+        """Whether the market was open between the end of a bar and the opening of the next, by its hours.
+        Hours with a comma never say so: they don't tell which evening belongs to a Monday."""
+        if end >= opens or self.night_apart:
+            return False
+        closed, opened = self.local(end), self.local(opens)
+        midnight = closed.replace(hour=0, minute=0, second=0, microsecond=0)
+        # A market that is closed at the bar's end can only have been open after an opening in between.
+        clocks = {clock for hours in (self.windows, *self.listed.values()) for clock, _ in hours}
+        openings = (midnight + day * DAY + clock for day in range((opened - midnight).days + 1) for clock in clocks)
+        return self.due(closed) or any(closed < opening < opened and self.due(opening) for opening in openings)
 
 
 class Library(Strategy):
@@ -208,7 +237,7 @@ class Library(Strategy):
         self.check(read(handle, text, size.value, ctypes.byref(size), None, 0))
         return json.loads(text.value)
 
-    def registered_periods(self, bars, period):
+    def registered_periods(self, bars, periods):
         """The period of each request of the confirmed-bar receipt in a live run that has begun, None where
         the script works it out on each bar. Only a library whose script leaves one to the run tells them."""
         read = getattr(self.library, "strategy_requested_periods_receipt", None)
@@ -218,7 +247,7 @@ class Library(Strategy):
         handle = self.create()
         try:
             self.require(handle, self.library.strategy_stream_begin(
-                handle, bars, len(bars) // 3, period, period), Refused)
+                handle, bars, len(bars) // 3, *periods), Refused)
             return self.read_receipt(handle, read)["periods"]
         finally:
             self.library.strategy_free(handle)
@@ -271,11 +300,11 @@ class Library(Strategy):
         if result != 0 or code:
             raise failure(f"{decoded(code)}: {decoded(self.library.strategy_get_last_error(handle))}")
 
-    def whole(self, bars, period):
-        """The report of one run over all bars."""
+    def whole(self, bars, periods):
+        """The report of one run over all bars. The periods are the bars' own and the chart's."""
         handle, report = self.create(), ReportC()
         try:
-            self.library.run_backtest_full(handle, bars, len(bars), period, period, 0, 4, 3,
+            self.library.run_backtest_full(handle, bars, len(bars), *periods, 0, 4, 3,
                                            ctypes.byref(report))
             self.require(handle, 0, Refused)
             return self.snapshot(handle, report)
@@ -283,34 +312,42 @@ class Library(Strategy):
             self.library.report_free(ctypes.byref(report))
             self.library.strategy_free(handle)
 
-    def order_actions(self, handle, bar):
-        """What a live run hands out after this bar, for a broker; the library lets go of it then."""
-        rows = []
+    def order_actions(self, handle, before):
+        """What a live run hands out after a step, for a broker; the library lets go of it then. `before`
+        says how many bars of the chart were finished ahead of the step."""
+        rows, last = [], self.library.strategy_script_bars_processed(handle) - 1
         for index in range(self.library.strategy_stream_order_actions_len(handle)):
             action = StreamAction()
             self.check(self.library.strategy_stream_order_action_get(handle, index, ctypes.byref(action)))
             row = scalar(action)
             del row["sequence"]  # It counts from the beginning of its own live run.
+            # From finer bars a step can finish two bars of the chart, or none. An action that belongs to
+            # neither shows the nearest one.
             rows.append({**row, "order_id": decoded(row["order_id"]), "comment": decoded(row["comment"]),
-                         "after_bar": bar})
+                         "after_bar": max(before, min(row["bar_index"], last))})
         if rows:
             self.library.strategy_stream_order_actions_clear(handle)
         return rows
 
-    def live(self, bars, place, period):
-        """The report of one live run with its order actions, first as a live runner reads it and then
-        after the run's end."""
-        handle, actions = self.create(), []
+    def live(self, bars, place, periods, gaps):
+        """One live run: how many bars of the chart were finished when it began, and then its report with its
+        order actions, first as a live runner reads it and then after the run's end."""
+        handle, actions, finished = self.create(), [], self.library.strategy_script_bars_processed
         try:
-            self.require(handle, self.library.strategy_stream_begin(handle, bars, place, period, period),
-                         Refused)
+            self.require(handle, self.library.strategy_stream_begin(handle, bars, place, *periods), Refused)
+            yield finished(handle)
             for index in range(place, len(bars)):
+                before = finished(handle)
+                if index in gaps:
+                    self.require(handle, self.library.strategy_stream_advance_time(
+                        handle, bars[index].timestamp), Stopped)
                 self.require(handle, self.library.strategy_stream_push_bar(
                     handle, ctypes.byref(bars[index])), Stopped)
-                actions += self.order_actions(handle, index)
+                actions += self.order_actions(handle, before)
             yield "before the end", {**self.read_report(handle), "actions": actions}
+            before = finished(handle)
             self.require(handle, self.library.strategy_stream_end(handle, 0), Stopped)
-            actions += self.order_actions(handle, len(bars))
+            actions += self.order_actions(handle, before)
             yield "after the end", {**self.read_report(handle), "actions": actions}
         finally:
             self.library.strategy_free(handle)
@@ -462,13 +499,32 @@ def put_together(rows, period, market):
              "volume": sum(float(part["volume"]) for part in parts)} for parts in list(bars.values())[1:]]
 
 
-def examine(library, bars, chart, shift):
+def handed_in(rows, period, market):
+    """What both runs get with --feed-finer: the finer bars and their period, the places before which bars
+    are missing, and whether only the end of a live run finishes the last bar of the chart."""
+    rows = [row for row in rows if market.trades(market.local(int(row["timestamp"])))]
+    times = [int(row["timestamp"]) for row in rows]
+    steps = Counter(later - earlier for earlier, later in zip(times, times[1:]))
+    width = max(steps, key=steps.get, default=0)
+    gaps = {place for place in range(1, len(times)) if market.missing(times[place - 1] + width, times[place])}
+    bars = [requested_bar(time, period, market) for time in times]
+    ends = [place for place in range(1, len(times)) if bars[place] != bars[place - 1] and place not in gaps]
+    if not ends:
+        raise SystemExit(f"the file has no whole bar of the period {period}")
+    # A bar of the chart that the next one follows at once is finished by its own last row.
+    at_once = [place for place in ends if times[place] == times[place - 1] + width]
+    end = (at_once or ends)[-1]
+    unit, letter = next(pair for pair in ((86400000, "D"), (60000, ""), (1000, "S")) if width % pair[0] == 0)
+    return rows[:end], f"{width // unit}{letter}", {place for place in gaps if place < end}, not at_once
+
+
+def examine(library, bars, given, chart, gaps, waits, shift):
     """What a strategy asks for, what its run over all bars did, and where each live run parts from it."""
-    times = [bar.timestamp for bar in bars]
+    times, both = [bar.timestamp for bar in bars], (given.encode(), chart.encode())
     receipt = library.receipt("strategy_capabilities_receipt")
     requests = library.receipt("strategy_confirmed_bar_receipt")["requests"]
     try:
-        for request, period in zip(requests, library.registered_periods(bars, chart.encode())):
+        for request, period in zip(requests, library.registered_periods(bars, both)):
             request["registered"] = period
     except Refused:
         pass  # The runs below are refused, too, and give the words.
@@ -484,21 +540,27 @@ def examine(library, bars, chart, shift):
         if value is True and name not in ("timeframe_gaps", "dynamic_requests"):
             yield "need", name
     try:
-        whole = library.whole(bars, chart.encode())
+        whole = library.whole(bars, both)
         yield "trades", len(whole["closed_trades"])
         yield "plotted", sum(part.startswith("plotted") for part in whole)
         # A period nobody knows before the run counts as an hour.
-        periods = {period_of(request, chart) or "60" for request in requests} or {chart}
+        periods = {period_of(request, chart) or "60" for request in requests}
+        if given != chart or not periods:
+            periods.add(chart)
         live_bars = shifted(bars) if shift else bars
         earlier = None
         for name, place in places(times, periods, library.market).items():
             found = []
-            expected = {**whole, **fills(whole, place)}
-            if earlier is not None:
-                expected["actions"] = [action for action in earlier if action["bar_index"] >= place]
             try:
-                for reading, report in library.live(live_bars, place, chart.encode()):
+                live = library.live(live_bars, place, both, gaps)
+                began = next(live)
+                expected = {**whole, **fills(whole, began)}
+                if earlier is not None:
+                    expected["actions"] = [action for action in earlier if action["bar_index"] >= began]
+                for reading, report in live:
                     actions = report["actions"]
+                    if waits and reading == "before the end":
+                        continue
                     first, *others = differences(expected, {**report, **handed_out(actions)}) or [None]
                     if first:
                         found.append({"read": reading, **first, "also": [other["path"] for other in others]})
@@ -550,7 +612,9 @@ def main():
     parser.add_argument("--bars", type=Path, required=True)
     parser.add_argument("--period", required=True)
     parser.add_argument("--market", type=Path)
-    parser.add_argument("--from-finer", action="store_true")
+    finer = parser.add_mutually_exclusive_group()
+    finer.add_argument("--from-finer", action="store_true")
+    finer.add_argument("--feed-finer", action="store_true")
     parser.add_argument("--names", type=Path)
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--limit", type=float, default=600, help="seconds for each strategy")
@@ -559,12 +623,15 @@ def main():
     arguments = parser.parse_args()
     market = Market(arguments.market)
     rows = read_bars(arguments.bars, market)  # A tape with a gap ends the program here, not every strategy.
+    given, gaps, waits = arguments.period, (), False
     if arguments.from_finer:
         rows = put_together(rows, arguments.period, market)
+    if arguments.feed_finer:
+        rows, given, gaps, waits = handed_in(rows, arguments.period, market)
     if arguments.strategy:
         library = Library(arguments.libraries / f"{arguments.strategy}.so", market)
         bars = chart_bar_array(library, rows)
-        for record in examine(library, bars, arguments.period, arguments.shift_close):
+        for record in examine(library, bars, given, arguments.period, gaps, waits, arguments.shift_close):
             print(json.dumps(record), flush=True)
         return
     names = ([name.removesuffix(".so") for name in arguments.names.read_text().split()] if arguments.names

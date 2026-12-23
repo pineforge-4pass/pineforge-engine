@@ -14,7 +14,7 @@ import textwrap
 import time
 
 from live_request_equivalence import (
-    Market, differences, fills, handed_out, places, put_together, unlisted_days,
+    Market, differences, fills, handed_in, handed_out, places, put_together, unlisted_days,
 )
 from native_live_equivalence_e2e import (
     Strategy, first_difference, live_action, ordered_delivery_effects,
@@ -367,6 +367,29 @@ class HarnessContract(unittest.TestCase):
                 bars = put_together(tape, period, Market(file))
             self.assertEqual([[(int(row["timestamp"]) - start) // 1800000, *(float(row[field]) for field in (
                 "open", "high", "low", "close", "volume"))] for row in bars], expected)
+
+    def test_finer_bars_are_handed_in_up_to_a_whole_bar_of_the_chart(self):
+        def quarters(day, first, last):
+            # Day 0 is Monday, 5 January 2026. Bar 0 of a day opens at 09:30 UTC, bar 25 at 15:45.
+            return [{"timestamp": str(1767605400000 + day * 86400000 + n * 900000)} for n in range(first, last + 1)]
+
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "market.json"
+            file.write_text(json.dumps({"timezone": "UTC", "session": "0930-1600",
+                                        "session_corrections": [[20260106, "0930-1300"]]}))
+            market = Market(file)
+        # Tuesday closes early, as the file says. Wednesday lacks its bar of 12:00, so that of 12:15 is
+        # bar 50 of the tape. Thursday has two bars so far.
+        tape = (quarters(0, 0, 25) + quarters(1, 0, 13) + quarters(2, 0, 9) + quarters(2, 11, 25)
+                + quarters(3, 0, 1))
+        # The last hour that the next one follows at once is Wednesday's from 14:30 on. A bar that opens
+        # at Monday's close is left out.
+        self.assertEqual(handed_in(tape[:26] + quarters(0, 26, 26) + tape[26:], "60", market),
+                         (tape[:63], "15", {50}, False))
+        # On a daily chart a night follows each bar.
+        self.assertEqual(handed_in(tape, "D", market), (tape[:65], "15", {50}, True))
+        # Without its bar of 15:45 Wednesday isn't whole.
+        self.assertEqual(handed_in(tape[:64] + tape[65:], "D", market), (tape[:40], "15", set(), True))
 
     def test_report_differences_come_in_the_order_of_their_bars(self):
         def report(plotted, exit_price):

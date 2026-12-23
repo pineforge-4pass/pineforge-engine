@@ -144,7 +144,8 @@ strategies once over all bars and then live from several starting places, one of
 them inside a bar of each requested period, and compares every number and every
 text of the two reports, to the last bit. The order actions have to be the
 entries and exits of the trades in the run over all bars, each handed out with
-its own bar.
+its own bar. With `--feed-finer` both runs get finer bars than the chart's, and
+the library puts the chart's bars together.
 
 A live run takes `process_orders_on_close=true` on closed bars, from the script or
 from `--override`, with every kind of order, alone or beside requests and `varip`,
