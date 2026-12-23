@@ -190,16 +190,26 @@ bool check(const Row& row, Way way, std::size_t known = 0) {
     }
     ok = ok && play(script, row, rows, way, known) && script.last_error().empty();
     // The first bar's order fills as the second bar opens, and the next one as the third opens.
-    Stamp in = way == EveryTick ? row.labels[1] : 0, out = way == EveryTick ? row.labels[2] : 0;
+    // docs/pages/streaming.md: "A market order created at the preceding close fills at the first
+    // subsequent trade." A run that goes live by trades inside a bar gets that trade later.
+    const auto fills = [&](std::size_t bar) {
+        const auto opens = row.labels[bar];
+        if (way != LiveTrades) return opens;
+        const auto live = rows[known].timestamp;
+        const bool filled_before = bar + 1 < row.labels.size() && live >= row.labels[bar + 1];
+        return filled_before ? opens : std::max(opens, live);
+    };
+    const Stamp buys = fills(1), sells = fills(2);
+    Stamp in = way == EveryTick ? buys : 0, out = way == EveryTick ? sells : 0;
     if (way != EveryTick && script.trade_count() > 0) {
         in = script.get_trade(0).entry_time;
         out = script.get_trade(0).exit_time;
     }
-    if (ok && script.bars == want && in == row.labels[1] && out == row.labels[2]) return true;
+    if (ok && script.bars == want && in == buys && out == sells) return true;
     std::cerr << (ok ? "FAIL " : "NOT COMPARED ") << row.name << " [" << row.period << " from " << row.input << "; "
               << way_names[way] << "; from row " << known << "]: expected the bars" << text(want) << " and a trade from "
-              << row.labels[1] << " to " << row.labels[2] << ", got" << text(script.bars) << " and " << in << " to "
-              << out << ", '" << script.last_error() << "'\n";
+              << buys << " to " << sells << ", got" << text(script.bars) << " and " << in << " to " << out << ", '"
+              << script.last_error() << "'\n";
     return false;
 }
 
