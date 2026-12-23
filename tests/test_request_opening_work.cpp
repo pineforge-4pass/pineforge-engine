@@ -7,12 +7,14 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Where the bucket of a request opens is asked once for all the chart bars that
 // begin in it: chart bars of five minutes ask no more often than chart bars of
 // fifteen minutes over the same hours. And while an opening is said to stand,
-// every later instant has it. The dates and prices are made up.
+// every later instant has it. An array of a longer time frame than its inputs
+// asks for the hours and not for each input. The dates and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -24,7 +26,7 @@ constexpr int opens = 9 * 60, closes = 15 * 60;     // from Monday to Friday
 
 class Host final : public source::PineStrategyHost {
 public:
-    explicit Host(const char* request) : request_(request) {
+    Host(const char* request, bool array) : request_(request), array_(array) {
         set_syminfo_timezone("UTC");
         set_syminfo_session("0900-1500:23456");
     }
@@ -36,7 +38,8 @@ public:
 private:
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        register_security_eval(0, request_, input_tf_, false, false);
+        if (array_) register_security_lower_tf_eval(0, request_, input_tf_);
+        else register_security_eval(0, request_, input_tf_, false, false);
     }
     void evaluate_security(int, const Bar& bar, bool complete) override {
         if (complete) volume += bar.volume;
@@ -47,6 +50,7 @@ private:
     }
 
     const char* const request_;
+    const bool array_;
 };
 
 std::vector<Bar> bars_of(int minutes) {
@@ -59,10 +63,12 @@ std::vector<Bar> bars_of(int minutes) {
     return bars;
 }
 
-std::optional<std::uint64_t> asked(const char* request, int chart_minutes) {
-    const auto chart = bars_of(chart_minutes), finer = bars_of(1);
-    Host host(request);
-    const bool taken = host.set_aux_security_feed(finer.data(), static_cast<int>(finer.size()), "1");
+std::optional<std::uint64_t> asked(const char* request, int chart_minutes, int finer_minutes = 1,
+                                   bool array = false) {
+    const auto chart = bars_of(chart_minutes), finer = bars_of(finer_minutes);
+    Host host(request, array);
+    const bool taken = host.set_aux_security_feed(finer.data(), static_cast<int>(finer.size()),
+                                                  std::to_string(finer_minutes));
     const auto timeframe = std::to_string(chart_minutes);
     if (taken) host.run(chart.data(), static_cast<int>(chart.size()), timeframe, timeframe);
     if (!taken || host.last_run_status() != 0 || !host.last_error().empty() || host.bars != chart.size()
@@ -85,7 +91,12 @@ bool few_questions() {
                 << " times on bars of fifteen minutes, " << *five << " on bars of five, expected no more\n";
         ok = ok && same;
     }
-    return ok;
+    const auto five = asked("15", 60, 5, true), one = asked("15", 60, 1, true);
+    const bool same = five && one && *one <= *five;
+    if (five && one)
+        (same ? std::cout : std::cerr) << (same ? "" : "FAIL ") << "an array of 15: asked " << *five
+            << " times for inputs of five minutes, " << *one << " for inputs of one, expected no more\n";
+    return ok && same;
 }
 
 struct Market {
@@ -126,9 +137,59 @@ bool right_answers() {
     std::cout << answers << " openings, " << wrong << " wrong\n";
     return answers && !wrong;
 }
+
+// An array asks of every input when its own bar ends, and where the bucket opens
+// that holds the last instant of it. Every three minutes over eleven days in
+// spring and in autumn, with a change of the clock in New York, Havana and
+// London, on and off the inputs' own grid: the cells of both time frames give
+// what the calendar gives.
+bool right_cells() {
+    const Scope call;
+    int wrong = 0, answers = 0;
+    bool kept_everywhere = true;
+    for (const auto& market : {Market{"UTC", "24x7"}, Market{"America/New_York", "24x7"},
+                               Market{"America/Havana", "24x7"}, Market{"America/New_York", "0930-1600:23456"},
+                               Market{"America/New_York", "1800-1700:23456"}, Market{"Europe/London", "0800-1630"},
+                               Market{"America/New_York", "0930-1600:2345,1000-1300:6"},
+                               Market{"Asia/Taipei", "1500-0500,0845-1345:23456"},
+                               Market{"Asia/Shanghai", "0930-1130S1300-1500"},
+                               Market{"UTC", "0930-1200A0900E0920-1206U1300-1600E1300-1611"},
+                               Market{"UTC", "0900-1100#20300308/0900-1130U1230-1530"}}) {
+        int kept = 0;
+        for (const auto from : {monday + 2 * day_ms, monday + 236 * day_ms + minute}) {
+            for (const auto& [input, bucket] : {std::pair{1, 5}, std::pair{1, 60}, std::pair{5, 45},
+                                                std::pair{15, 240}}) {
+                const auto end_of = [&, seconds = input * 60](std::int64_t at, auto&... cells) {
+                    return session_intraday_bucket_end_ms(at, seconds, market.zone, market.session, cells...);
+                };
+                const TimeframeAggregator request(std::to_string(bucket), std::to_string(input), market.zone,
+                                                  market.session);
+                internal::BarGrid own, buckets;
+                for (auto at = from; at < from + 11 * day_ms; at += 3 * minute) {
+                    const auto expected_end = end_of(at), expected = request.bucket_open_ms(expected_end - 1);
+                    const bool known = own.holds(at);
+                    const auto end = known ? own.at(at).close : end_of(at, own);
+                    const bool placed = buckets.holds(end - 1);
+                    const auto open = placed ? buckets.at(end - 1).open : request.bucket_open_ms(end - 1, buckets);
+                    kept += known && placed;
+                    ++answers;
+                    if (end == expected_end && open == expected) continue;
+                    if (++wrong <= 10)
+                        std::cerr << "FAIL " << market.zone << ' ' << market.session << ' ' << input << " in " << bucket
+                                  << " at " << at << ": expected " << expected_end << " and " << expected << ", got "
+                                  << end << " and " << open << '\n';
+                }
+            }
+        }
+        if (!kept) std::cerr << "FAIL " << market.zone << ' ' << market.session << ": every input asks\n";
+        kept_everywhere = kept_everywhere && kept;
+    }
+    std::cout << answers << " inputs, " << wrong << " wrong\n";
+    return answers && !wrong && kept_everywhere;
+}
 }  // namespace
 
 int main() {
-    const bool right = right_answers();
-    return few_questions() && right ? 0 : 1;
+    const bool right = right_answers(), cells = right_cells();
+    return few_questions() && right && cells ? 0 : 1;
 }

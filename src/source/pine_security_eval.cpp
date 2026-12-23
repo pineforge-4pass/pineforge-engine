@@ -1191,19 +1191,36 @@ std::size_t source::PineStrategyHost::publish_lower_tf_range(
         NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
         foreign_context_ == nullptr);
     pine.lower_tf_sub_bar_index = publish ? 0 : -1;
+    const auto count = static_cast<std::size_t>(pine.lower_tf_input_aggregation_ratio);
+    const bool calendar = count > 1 && state.aggregator.calendar_period() != CalendarPeriod::NONE;
+    // The hours are asked once for all children up to their next edge.
+    auto& kept = request_inputs(state).periods;
+    if (count > 1) kept.under(internal::TradingCalendarScope::mark(symbol_calendar_));
     // Each child belongs to the interval
     // (open, close] containing its close. The final traded millisecond
     // locates that interval on the session clock.
     const auto input_close = [&](const Bar& child) {
-        return timeframe_time_close(child.timestamp, state.evaluator_input_tf,
-            "", "", state.evaluator_input_tf, syminfo_.timezone, syminfo_.session);
+        using Days = internal::TradingCalendarScope;
+        const auto ms = child.timestamp;
+        if (kept.input.holds(ms)) return kept.input.at(ms).close;
+        const auto& tf = state.evaluator_input_tf;
+        const auto& tz = syminfo_.timezone;
+        const auto& session = syminfo_.session;
+        const auto seconds = internal::tf_to_clock_seconds(tf);
+        if (seconds <= 0 || seconds >= kSecPerDay) return timeframe_time_close(ms, tf, "", "", tf, tz, session);
+        // A listed day has bars of its own, and the usual hours answer up to the next one.
+        if (const auto listed = Days::listed_bar(ms, tf, tz, session, &kept.input)) return listed->close;
+        const auto close = session_intraday_bucket_end_ms(ms, seconds, tz, session, kept.input);
+        if (!symbol_calendar_.empty()) kept.input = {};
+        else kept.input.until = std::min(kept.input.until, Days::unchanged_until(ms, tz, session));
+        return close;
     };
     const auto bucket = [&](const Bar& child) {
         const auto close = input_close(child);
-        return state.aggregator.bucket_open_ms(is_na(close) ? child.timestamp : close - 1);
+        const auto last = is_na(close) ? child.timestamp : close - 1;
+        return kept.target.holds(last) ? kept.target.at(last).open
+                                       : state.aggregator.bucket_open_ms(last, kept.target);
     };
-    const auto count = static_cast<std::size_t>(pine.lower_tf_input_aggregation_ratio);
-    const bool calendar = count > 1 && state.aggregator.calendar_period() != CalendarPeriod::NONE;
     // All elements of the batch share a caller. A nested callback can
     // advance the catalog, so only extend a still-adjacent run in place.
     std::optional<PineRequestDeliveryScope> scope;

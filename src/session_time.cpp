@@ -3433,7 +3433,9 @@ internal::TradingCalendarScope::corrected_day(
 }
 
 std::optional<SessionPeriod> internal::TradingCalendarScope::listed_bar(
-        int64_t ms, const std::string& timeframe, const std::string& tz, const std::string& session) {
+        int64_t ms, const std::string& timeframe, const std::string& tz, const std::string& session,
+        BarGrid* grid) {
+    if (grid) *grid = {};
     const auto* clock = trading_calendar;
     if (!clock || !clock->matches(tz, session)) return std::nullopt;
     const auto* row = clock->days_ && !clock->days_->empty() ? dated_session(*clock->days_, ms) : nullptr;
@@ -3447,7 +3449,10 @@ std::optional<SessionPeriod> internal::TradingCalendarScope::listed_bar(
     const auto day = filed ? SessionDates::value_type{filed->bounds.open, filed->bounds.close} : *row;
     if (ms < day.first || ms >= day.second) return std::nullopt;
     if (tf->is_calendar()) return SessionPeriod{day.first, day.second};
-    return dated_period(SessionDates{}, day, ms, *tf, tz, filed ? filed->hours : session, nullptr, true);
+    const auto bar = dated_period(SessionDates{}, day, ms, *tf, tz, filed ? filed->hours : session,
+                                  filed ? nullptr : grid, true);
+    if (grid) grid->until = std::min(grid->until, unchanged_until(ms, tz, session));
+    return bar;
 }
 
 bool internal::TradingCalendarScope::CorrectedDay::trades_at(int64_t ms, const std::string& tz) const {

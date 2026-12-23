@@ -447,6 +447,10 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
             cell->active = nullptr;
             cell->until = close;
         }
+        if (grid) {
+            const int64_t next = midnight + kMsPerDay;
+            *grid = {ms, next, midnight, bucket_ms, midnight, next, next};
+        }
         return {{day, ordinal}, open, close, close, midnight + kMsPerDay};
     }
     std::optional<native_calendar::OpenedDay> entry;  // one of several
@@ -564,16 +568,18 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
         cell->until = until;
     }
     // A cell that is cut has not the width of the others: it is no cell of a grid.
-    if (grid && listed && !early && !stop && ms >= std::max(origin, grid_start) && ms < grid_end
+    if (grid && (listed || cal) && !early && !stop && !observed_prefix
+        && ms >= std::max(origin, grid_start) && ms < grid_end
         && grid_end <= std::numeric_limits<int64_t>::max() - std::max(bucket_ms, kMsPerDay)) {
         auto until = entry ? std::min(grid_end, entry->until_ms) : grid_end;
-        // Hours of one window take all their cells from the listed day. Others
-        // read the minute of the day, which moves with the clock only while
-        // the zone keeps its offset.
-        if (window_grid || (cal && cal->windows().size() > 1)) {
+        // Hours of one window take all their cells from the listed day. Others,
+        // and days that no list names, read the minute of the day, which moves
+        // with the clock only while the zone keeps its offset.
+        if (!listed || window_grid || (cal && cal->windows().size() > 1)) {
             until = std::min(until, ms + (kMsPerDay - into));
             if (window_grid) until = next_window_edge(*cal, ms, into, until);
-            if (!is_utc_tz(tz)) until = std::min(until, native_calendar::offset_until(*schedule, ms));
+            if (!is_utc_tz(tz)) until = std::min(until, std::max(
+                local_offset_until(ms, tz), native_calendar::offset_until(*schedule, ms)));
         }
         // A count that stops for a pause is known for this cell only.
         const bool pauses = window_grid && cal->windows().size() > 1
@@ -627,6 +633,13 @@ int64_t session_intraday_bucket_end_ms(int64_t ms, int64_t bucket_sec,
                                        const std::string& tz,
                                        const std::string& session) {
     return chart_intraday_bucket(ms, bucket_sec, tz, session).session_end_ms();
+}
+
+int64_t session_intraday_bucket_end_ms(int64_t ms, int64_t bucket_sec, const std::string& tz,
+                                       const std::string& session, internal::BarGrid& grid) {
+    grid = {};
+    return intraday_bucket(ms, bucket_sec, tz, session, chart_late_day_opens(tz, session), ms,
+                           nullptr, &grid).session_end_ms();
 }
 
 namespace {
@@ -2985,6 +2998,19 @@ int64_t TimeframeAggregator::bucket_open_ms(int64_t ms, int64_t& until) const {
         if (end - 1 > ms && bucket_open_ms(end - 1) == open) until = end;
     }
     return open;
+}
+
+int64_t TimeframeAggregator::bucket_open_ms(int64_t ms, internal::BarGrid& grid) const {
+    grid = {};
+    if (mode_ != Mode::RATIO) return bucket_open_ms(ms);
+#ifndef NDEBUG
+    ++tz_util::ZoneRestoreScope::buckets_asked_for_test;
+#endif
+    const native_calendar::CalendarUse use(calendar_, anchor_session_, anchor_tz_);
+    IntradayClock anchor{anchor_tz_, anchor_session_, nullptr, hours_end_bars_};
+    return intraday_bucket(ms, target_seconds_, anchor, &native_late_opens_,
+                           sub_bar_count_ > 0 && observed_first_ms_ <= ms ? observed_first_ms_ : ms,
+                           nullptr, nullptr, &grid).open_ms;
 }
 
 int64_t TimeframeAggregator::bucket_open_ms(int64_t ms) const {

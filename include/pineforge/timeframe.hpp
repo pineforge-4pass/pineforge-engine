@@ -598,6 +598,9 @@ std::optional<SessionPeriod> dated_period(const SessionDates& dates, int64_t ms,
 std::optional<SessionPeriod> dated_period(const SessionDates& dates, const SessionDates::value_type& day,
     int64_t ms, const native_calendar::Timeframe& tf, const std::string& tz, const std::string& session,
     internal::BarGrid* grid = nullptr, bool whole_bars = false);
+// The end of the bar that holds `ms`, as above, with such a `grid`.
+int64_t session_intraday_bucket_end_ms(int64_t ms, int64_t bucket_sec, const std::string& tz,
+                                       const std::string& session, internal::BarGrid& grid);
 
 namespace internal {
 // What an answer of the calendar rests on beside the instant: the engine call,
@@ -1056,6 +1059,10 @@ public:
     /// than `ms` where that is not known. A period of days, weeks or months is
     /// asked twice for it, which pays when more inputs of the day follow.
     int64_t bucket_open_ms(int64_t ms, int64_t& until) const;
+    /// The same, and the openings for later instants as far as the hours tell
+    /// them without another question. `grid` stays empty where they do not, and
+    /// for periods of days, weeks or months.
+    int64_t bucket_open_ms(int64_t ms, internal::BarGrid& grid) const;
 
     /// Timestamp of the bar that starts with the input at `ms`.
     /// RATIO uses bucket_open_ms, the session grid opening, even if the
@@ -1291,9 +1298,11 @@ public:
     // Bars within the day count from its opening, as time_close shows them. A week or a month
     // closes with its last day, which only the list of all days names. Empty on
     // every other day, for trading outside the day's hours and for several
-    // days, weeks or months.
+    // days, weeks or months. `grid` takes the answers for later instants of a
+    // day on the list; it stays empty on a date with hours of its own.
     static std::optional<SessionPeriod> listed_bar(int64_t ms, const std::string& timeframe,
-                                                   const std::string& tz, const std::string& session);
+                                                   const std::string& tz, const std::string& session,
+                                                   BarGrid* grid = nullptr);
     static std::optional<int64_t> listed_close(int64_t ms, const std::string& timeframe,
                                                const std::string& tz, const std::string& session) {
         const auto bar = listed_bar(ms, timeframe, tz, session);
