@@ -71,6 +71,14 @@ int request_timeframe_seconds(const std::string& tf, bool lower_tf_array_request
     return requested_seconds;
 }
 
+// Whether whole rows make up each bar of `timeframe`. A month is made of whole days,
+// however many it has.
+bool rows_divide(const std::string& rows, const std::string& timeframe) {
+    const int row = tf_to_seconds(rows), bar = tf_to_seconds(timeframe);
+    if (row <= 0 || bar <= 0) return false;
+    return (tf_is_monthly(timeframe) && !tf_is_monthly(rows) ? kSecPerDay : bar) % row == 0;
+}
+
 [[noreturn]] void missing_security_feed(const std::string& symbol, const std::string& tf,
                                        const RunFailureArgs& args = {}) {
     throw coded<std::runtime_error>(
@@ -376,6 +384,14 @@ bool source::PineStrategyHost::request_needs_session_close(const std::string& ti
 }
 
 void source::PineStrategyHost::check_chart_bound(const std::string& tf) const {
+    if (script_tf_.empty()) {
+        throw coded<std::runtime_error>(
+            RunFailureCode::request_timeframe_unsupported,
+            {{"reason", "lower_tf_script_unknown"}},
+            "request.security_lower_tf: script timeframe is unknown — cannot validate '"
+            + tf + "' against script TF"
+        );
+    }
     if (!finer_timeframe(script_tf_, tf)) return;
     throw coded<std::runtime_error>(
         RunFailureCode::request_timeframe_unsupported,
@@ -446,7 +462,7 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
         // complete. Coarser requests use the native feed on their own
         // completion clock.
         if (!pine.lower_tf_array_requested && native_security_feed_enabled()
-            && ((!is_calendar_month && (script_seconds == -1 || requested_seconds < script_seconds))
+            && (finer_timeframe(state.tf, script_tf_) || (script_seconds == -1 && !is_calendar_month)
                 || internal::native_feed_period(state.tf) == internal::native_feed_period(script_tf_))
             && requested_feed_index(native_security_feeds_, state.tf) >= 0) {
             pine.lower_tf_use_input = true;
@@ -488,8 +504,7 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
 #else
             const auto& source_tf = input_tf;
 #endif
-            const int source_seconds = internal::tf_to_clock_seconds(source_tf);
-            if (requested_seconds % source_seconds != 0) {
+            if (!rows_divide(source_tf, state.tf)) {
                 throw coded<std::runtime_error>(
                     RunFailureCode::request_timeframe_unsupported,
                     {{"reason", "lower_tf_not_multiple_of_input"}, {"input_tf", input_tf}},
@@ -500,9 +515,10 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
             }
             pine.lower_tf_requested = true;
             pine.lower_tf_use_input = true;
-            pine.lower_tf_input_aggregation_ratio = requested_seconds / source_seconds;
-            pine.lower_tf_ratio = script_seconds / requested_seconds;
-            pine.lower_tf_seconds = requested_seconds;
+            // A month counts with its usual length here. The calendar groups its rows.
+            pine.lower_tf_seconds = tf_to_seconds(state.tf);
+            pine.lower_tf_input_aggregation_ratio = pine.lower_tf_seconds / tf_to_seconds(source_tf);
+            pine.lower_tf_ratio = script_seconds / pine.lower_tf_seconds;
         } else if (finer_timeframe(state.tf, script_tf_)
                    || (scheduler_.retains_stream() && straddles_chart_bars(state.tf))) {
             // Of the finer bars that close in a chart bar the script reads the
@@ -536,9 +552,10 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
 
 
 // A month has no fixed length. Its usual one tells which of two timeframes is shorter.
+// One that is too long to count in seconds has -1 and is longer than any other.
 bool source::PineStrategyHost::finer_timeframe(const std::string& timeframe, const std::string& than) {
-    const int seconds = tf_to_seconds(timeframe);
-    return seconds > 0 && seconds < tf_to_seconds(than);
+    const int seconds = tf_to_seconds(timeframe), other = tf_to_seconds(than);
+    return seconds > 0 && (seconds < other || other < 0);
 }
 
 bool source::PineStrategyHost::longer_timeframe(const std::string& timeframe, const std::string& chart) {
@@ -908,16 +925,11 @@ const std::string& source::PineStrategyHost::runtime_request_rows(
     if (foreign_context_ || PineRuntimeSecurityScope::current(*this)) return input_tf_;
     if (!calling_request()) return reads_request_periods(timeframe, lookahead) ? security_input_tf_ : input_tf_;
     if (scheduler_.retains_stream()) return input_tf_;
-    const int requested = request_clock_seconds(timeframe);
-    const auto divides = [requested](const std::string& rows) {
-        const int seconds = request_clock_seconds(rows);
-        return requested > 0 && seconds > 0 && requested % seconds == 0;
-    };
-    if (divides(input_tf_)) return input_tf_;
-    if (divides(security_input_tf_)) return security_input_tf_;
+    if (rows_divide(input_tf_, timeframe)) return input_tf_;
+    if (rows_divide(security_input_tf_, timeframe)) return security_input_tf_;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     if (aux_security_feed_enabled() && aux_security_finer_feed_enabled()
-        && divides(aux_security_finer_feed_->timeframe())) return aux_security_finer_feed_->timeframe();
+        && rows_divide(aux_security_finer_feed_->timeframe(), timeframe)) return aux_security_finer_feed_->timeframe();
 #endif
     return input_tf_;
 }
@@ -2739,7 +2751,6 @@ auto source::PineStrategyHost::request_rows(const internal::RequestedBar& bar) c
         return rows;
     }
     const auto& tf = bar.timeframe.empty() ? script_tf_ : bar.timeframe;
-    const int seconds = request_clock_seconds(tf);
     const auto* site = bar.sec_id >= 0 ? &pine_security_state(bar.sec_id) : nullptr;
     if (site) {
         const int feed = requested_feed_index(native_security_feeds_, tf);
@@ -2756,13 +2767,12 @@ auto source::PineStrategyHost::request_rows(const internal::RequestedBar& bar) c
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // A request made while the script runs is cut from the feed beside the chart
     // when it is shorter than the chart's bars, else from the run's input.
-    if (site ? aux_security_feed_enabled() : reads_feed_beside_chart(seconds)) {
+    if (site ? aux_security_feed_enabled() : reads_feed_beside_chart(tf)) {
         finer.column = site && site->finer_feed_served ? &aux_security_finer_feed_->rows()
                                                        : &aux_security_bars_;
         // A chart bar without such rows stands in for them, except in a
         // request shorter than the chart's bars.
-        if (seconds > 0 && (script_tf_seconds_ <= 0 || seconds < script_tf_seconds_))
-            return rows;
+        if (finer_timeframe(tf, script_tf_)) return rows;
     }
 #endif
     input.view = bar.sec_id >= 0 ? request_chart().rows : scheduler_.retained_input();

@@ -565,13 +565,11 @@ bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor
     return true;
 }
 
-bool PineStrategyHost::reads_feed_beside_chart(int requested_seconds) const noexcept {
+bool PineStrategyHost::reads_feed_beside_chart(const std::string& timeframe) const {
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
-    // A chart of months counts with its usual length.
-    return !foreign_context_ && aux_security_feed_enabled() && requested_seconds > 0
-        && requested_seconds < tf_to_seconds(script_tf_);
+    return !foreign_context_ && aux_security_feed_enabled() && finer_timeframe(timeframe, script_tf_);
 #else
-    (void)requested_seconds;
+    (void)timeframe;
     return false;
 #endif
 }

@@ -219,6 +219,11 @@ void factory_validation() {
     factory_error([&] { unknown.make_runtime_security_cursor("3", false, false, false); },
         RunFailureCode::run_options_rejected, "{\"option\":\"input_timeframe\"}",
         "request.security cannot infer input timeframe; pass input_tf explicitly");
+    // Another symbol has bars of its own, but nobody can say what is longer than this chart.
+    factory_error([&] {
+        unknown.make_runtime_security_cursor("FABLE:OTHER", std::string("3"), false, false, true);
+    }, RunFailureCode::request_timeframe_unsupported, "{\"reason\":\"lower_tf_script_unknown\"}",
+        "request.security_lower_tf: script timeframe is unknown — cannot validate '3' against script TF");
 
     Host host;
     host.prepare("1", "6");
@@ -249,7 +254,8 @@ void factory_validation() {
     for (const std::string selected : {"6", ""})
         pristine(host.make_runtime_security_cursor(selected, false, false, true),
                  "6", "6", false, false, true, false);
-    for (const std::string selected : {"12", "M"}) {
+    // An int can't hold the seconds of 818 months.
+    for (const std::string selected : {"12", "M", "818M"}) {
         factory_error([&] {
             host.make_runtime_security_cursor(selected, false, false, true);
         }, RunFailureCode::request_timeframe_unsupported,

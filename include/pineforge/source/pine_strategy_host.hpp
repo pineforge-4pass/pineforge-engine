@@ -1715,9 +1715,9 @@ private:
     // share the trading dates of their symbols.
     using SymbolDates = std::map<std::string, std::shared_ptr<const internal::TradingSessions>>;
     void open_foreign_security_site(int sec_id, ForeignSecuritySite& site, SymbolDates& dates) const;
-    // Refuses an array of a longer timeframe than the chart's, and no other.
-    // Recorded on TradingView: a chart of five minutes gives one element for
-    // five minutes, the chart bar itself, and refuses ten.
+    // Refuses an array of a longer timeframe than the chart's, or on a chart of
+    // unknown timeframe. Recorded on TradingView: a chart of five minutes gives
+    // one element for five minutes, the chart bar itself, and refuses ten.
     void check_chart_bound(const std::string& tf) const;
     void validate_lower_tf_literal(const std::string& requested_tf,
                                    const std::string& input_tf) const;
@@ -1813,7 +1813,7 @@ private:
     std::int64_t request_row_end(std::int64_t open) const;
     // A request chosen in the run that is finer than the chart's own bars is
     // cut from the feed beside them, if the run has one.
-    bool reads_feed_beside_chart(int requested_seconds) const noexcept;
+    bool reads_feed_beside_chart(const std::string& timeframe) const;
     void feed_rows_beside_chart(PineRuntimeSecurityCursor&, std::uint64_t chart_index,
                                 const PineRuntimeSecurityCursor::Delivery&);
     void clear_historical_security_lookahead_projections();

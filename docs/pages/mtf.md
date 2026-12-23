@@ -431,8 +431,8 @@ chart-symbol and named-symbol arrays and whichever way the bars came in. An
 array of the chart's own timeframe has one element, the chart bar itself.
 
 - For the chart symbol, the target must be a whole multiple of the evaluator
-  input. A target finer than that input has no loaded bars, so its array is
-  empty.
+  input. A month counts as one where the input divides a day. A target finer
+  than the input has no loaded bars, so its array is empty.
 - A named request reads its installed timeframe directly. The chart
   input's grouping rules do not apply to that feed.
 - `lookahead` and `gaps` must be off (TV does not expose them on this

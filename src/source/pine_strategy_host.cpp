@@ -3713,7 +3713,7 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
     cursor.period_ = calendar_period_for(timeframe);
     // A calling month has its nominal width, as timeframe.in_seconds gives it.
     const int chart_seconds = tf_to_seconds(cursor.chart_timeframe);
-    const bool beside_chart = !inside && reads_feed_beside_chart(requested_seconds);
+    const bool beside_chart = !inside && reads_feed_beside_chart(timeframe);
     const std::string& rows_tf = inside ? runtime_request_rows(timeframe, lookahead)
         : beside_chart ? security_input_tf_ : input_tf_;
     const int row_seconds = internal::tf_to_clock_seconds(rows_tf);
@@ -3930,7 +3930,7 @@ void source::PineRuntimeSecurityCursor::feed(
     if (event.has_row) prior_input = event.bar.timestamp;
     if (no_loaded_bars) return;
     if (calling) return owner->feed_inner_request(*this, event, publish);
-    const bool beside_chart = owner && owner->reads_feed_beside_chart(seconds_);
+    const bool beside_chart = owner && owner->reads_feed_beside_chart(timeframe);
     if (owner && !beside_chart && owner->request_input_excluded(timeframe, event.bar.timestamp,
                                                                 &aggregator, requested_index >= 0)) return;
     if (beside_chart) {

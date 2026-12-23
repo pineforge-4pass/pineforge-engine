@@ -207,6 +207,18 @@ void monthly_charts() {
     Arrays sundays(2);
     for (int d = 7; d <= 305; d += 7) sundays[d <= 152 ? 0 : 1].push_back(d);
     Twins(ten_months, "1W").check("1D", "5M", sundays);
+
+    // A month is an element too. In 2024 the months of the first quarter end on days 31, 60
+    // and 91, those of the second on days 121, 152 and 182.
+    const auto half_year = rows(182, day);
+    const Arrays month_ends{{31, 60, 91}, {121, 152, 182}};
+    Twins(half_year, "1M").check("1D", "3M", month_ends);
+    const std::vector<Bar> quarters{
+        {1, 91, 1, 91, 91, monday}, {92, 182, 92, 182, 91, monday + 91 * day}};
+    Twins parts(quarters, "1M");
+    if (!parts.set_aux_security_feed(half_year.data(), static_cast<int>(half_year.size()), "1D"))
+        throw std::runtime_error("NOT COMPARED: daily feed installed 0/1: " + parts.last_error());
+    parts.check("3M", "3M", month_ends);
 }
 
 void chart_timeframe() {

@@ -42,6 +42,7 @@ struct Feed {
     std::vector<Bar> fives{};  // rows of five minutes beside the chart
     int known = 3;             // the rows that a live run on finished bars begins with
     std::vector<Bar> minutes{};  // rows of one minute beside those of five
+    const char* beside = "5";    // the timeframe of `fives`, where it is another one
 };
 
 // A live run begins inside the first outer bar. Then each row comes as a finished bar, as
@@ -149,7 +150,7 @@ bool play(Host& host, const Feed& feed, Way way) {
     const auto& rows = feed.rows;
     const int count = static_cast<int>(rows.size());
     if (!feed.fives.empty()
-        && !host.set_aux_security_feed(feed.fives.data(), static_cast<int>(feed.fives.size()), "5")) return false;
+        && !host.set_aux_security_feed(feed.fives.data(), static_cast<int>(feed.fives.size()), feed.beside)) return false;
     if (!feed.minutes.empty() && !host.set_aux_security_finer_feed(
             feed.minutes.data(), static_cast<int>(feed.minutes.size()), "1")) return false;
     if (way == Way::Batch || way == Way::FormingEnd) {
@@ -298,6 +299,12 @@ int main() {
     // Two hours are no multiple of a chart bar of 45 minutes. The finer rows end them on time.
     run({"two hours in an hour and a half", {"90"}, {"120"}, {"", "24 na", "48 24", "72 48"}},
         {bars_of(8, 45, 9), "45", "24x7", bars_of(72, 5)}, Way::Batch);
+    // Two quarters of a leap year have 91 days each. Their months end on days 31, 60 and 91,
+    // and on days 121, 152 and 182.
+    const Feed half_year{bars_of(2, 91 * 1440, 91), "3M", "24x7", bars_of(182, 1440), 3, {}, "1D"};
+    run({"a quarter's months beside days", {"3M"}, {"1M"}, {"91 60", "182 152"}}, half_year, Way::Batch);
+    run({"an array of a quarter's months beside days", {"3M"}, {"1M", false, false, true},
+         {"31 60 91", "121 152 182"}}, half_year, Way::Batch);
 
     // Twenty minutes later the finer rows begin, so the first chart bar has none.
     auto late = split;

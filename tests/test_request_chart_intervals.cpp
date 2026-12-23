@@ -376,6 +376,50 @@ bool beside_months() {
     }
     return ok;
 }
+
+// On a chart of quarters a month is a shorter request like any other: it reads the hours beside
+// the chart, also when it is made during the run, and its official bars where they are handed in.
+bool months_of_quarters() {
+    // January 1 to July 1, 2024
+    constexpr std::int64_t opens[]{19'723, 19'754, 19'783, 19'814, 19'844, 19'875, 19'905};
+    const std::vector<Bar> chart{candle(opens[0] * day, 50), candle(opens[3] * day, 51)};
+    std::vector<Bar> hours, official;
+    for (auto t = opens[0] * day; t < opens[6] * day; t += hour)
+        hours.push_back(candle(t, 100. + (t - opens[0] * day) / hour));
+    for (int month = 0; month < 6; ++month) official.push_back(candle(opens[month] * day, 70 + month));
+    // The last hour before a day: 100 plus the hours since January 1, less one.
+    const auto before = [&](std::int64_t date) { return 99. + (date - opens[0]) * 24; };
+
+    const struct {
+        const char* name;
+        bool ahead, in_run, own;
+        double first, second;
+    } rows[]{
+        {"beside hours", false, false, false, before(opens[3]), before(opens[6])},
+        {"beside hours, made during the run", false, true, false, before(opens[3]), before(opens[6])},
+        // The third month of each quarter closes with it, and the first one opens with it.
+        {"official", false, false, true, 72, 75},
+        {"official, lookahead", true, false, true, 70, 73},
+    };
+    bool ok = true;
+    for (const auto& row : rows) {
+        CloseReader host("1M", row.ahead);
+        host.in_run = row.in_run;
+        if (!row.own && !auxiliary(row.name, host, hours)) return false;
+        if (row.own && !host.set_native_security_feed("1M", official.data(), static_cast<int>(official.size()))) {
+            std::fprintf(stderr, "NOT COMPARED %s: expected accepted official months, got '%s'\n",
+                         row.name, host.last_error().c_str());
+            return false;
+        }
+        host.run(chart.data(), static_cast<int>(chart.size()), "3M", "3M");
+        if (!aligned(row.name, host, chart)) return false;
+        if (host.reads[0] == row.first && host.reads[1] == row.second) continue;
+        std::fprintf(stderr, "FAIL months of quarters, %s: expected %g and %g, got %g and %g\n", row.name,
+                     row.first, row.second, host.reads[0], host.reads[1]);
+        ok = false;
+    }
+    return ok;
+}
 }  // namespace
 
 int main() {
@@ -393,6 +437,7 @@ int main() {
     const bool gathered = last_of_several("2D from hours", "2D", 2, 7, "1W", true);
     const bool second = ends_with_its_last_day();
     const bool months = beside_months();
+    const bool quarters = months_of_quarters();
     return hours && slice && daily && fixed && late && hole && week && intraday
-        && days && weeks && gathered && second && months ? 0 : 1;
+        && days && weeks && gathered && second && months && quarters ? 0 : 1;
 }
