@@ -761,7 +761,7 @@ arrays are rejected by the transpiler.
 and throws when:
 
 - a request exists but `input_tf` is empty, or
-- a `request.security_lower_tf` TF is not finer than the chart, or is coarser than the handed-in bars and no whole multiple of them.
+- a `request.security_lower_tf` TF is longer than the chart's, or is coarser than the handed-in bars and no whole multiple of them.
 
 Beyond that, the runtime checks the symbol argument only for another
 symbol's site (no installed feed fails the run, naming the symbol and the

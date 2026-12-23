@@ -9,7 +9,7 @@ paths, and they have different rules:
 | Surface | Pine call | Direction | Bars source |
 | --- | --- | --- | --- |
 | **Upward (HTF)** | `request.security(sym, "60", expr)` | target TF **coarser** than input | aggregated from input or auxiliary feed bars |
-| **Downward (LTF)** | `request.security_lower_tf(sym, "1", expr)` | target TF **finer** than the chart | the **handed-in bars** inside each chart bar, in order (empty array if none): for the chart symbol input or auxiliary feed bars, for another symbol its installed feed bars |
+| **Downward (LTF)** | `request.security_lower_tf(sym, "1", expr)` | target TF **finer** than the chart, or the chart's own | the **handed-in bars** inside each chart bar, in order (empty array if none): for the chart symbol input or auxiliary feed bars, for another symbol its installed feed bars |
 | **Another symbol** | `request.security("TVC:DXY", "15", expr)` | any TF | **the other symbol's own bars**, installed before the run |
 
 For the chart symbol, the array holds input or auxiliary bars, as they are or
@@ -423,9 +423,9 @@ per `sec_id` beside it.
 
 ### Validation rules
 
-The requested timeframe must be **strictly finer** than the chart for
-both chart-symbol and named-symbol arrays. The chart timeframe sets this
-bound even when the chart is built from finer input bars.
+The requested timeframe must be **no longer** than the chart's, for both
+chart-symbol and named-symbol arrays and whichever way the bars came in. An
+array of the chart's own timeframe has one element, the chart bar itself.
 
 - For the chart symbol, the target must be a whole multiple of the evaluator
   input. A target finer than that input has no loaded bars, so its array is
@@ -439,7 +439,7 @@ Violations raise at run-time with a precise diagnostic, e.g.:
 
 ```
 request.security_lower_tf: requested timeframe '30' must be finer than script
-timeframe '15'. Lower-TF API requires a strictly finer timeframe.
+timeframe '15'. The timeframe must not be longer than the chart's.
 ```
 
 ### Length of the array

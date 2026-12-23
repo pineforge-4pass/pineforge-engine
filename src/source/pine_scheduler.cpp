@@ -452,7 +452,6 @@ void PineStrategyHost::feed_inner_request(PineRuntimeSecurityCursor& cursor,
 
 bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor,
         const RuntimeContextEvent& event, const PineRuntimeSecurityCursor::Delivery& publish) {
-    if (cursor.lower_array) return false;
     const auto input = scheduler_.retained_input();
     if (event.index >= input.size() || input[event.index].timestamp != event.bar.timestamp)
         return false;
@@ -470,7 +469,7 @@ bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor
         publish(bar, true);
         return true;
     }
-    if (!longer_timeframe(cursor.timeframe, script_tf_)) return false;
+    if (cursor.lower_array || !longer_timeframe(cursor.timeframe, script_tf_)) return false;
     const bool reads_periods = reads_request_periods(cursor.timeframe, cursor.lookahead_on);
     if (!reads_periods && !cursor.lookahead_on && (cursor.gaps_on || cursor.heikinashi || scheduler_.retains_stream()
         || historical_tail_enabled() || NativeExecutionConsumer::bound(*this).joins_input())) return false;
@@ -652,8 +651,8 @@ void PineStrategyHost::init_security_eval_states_for_run(
         state.native_bars_by_label.clear();
         state.aggregator = TimeframeAggregator();
         // Each of its rows is a whole bar. The chart's can be cut from finer ones.
-        if (pine.uses_native_intrabar_feed())
-            state.evaluator_input_tf = pine.takes_chart_bar() ? request_chart().timeframe : state.tf;
+        if (pine.takes_chart_bar()) state.evaluator_input_tf = request_chart().timeframe;
+        else if (pine.uses_native_intrabar_feed()) state.evaluator_input_tf = state.tf;
         if (pine.lower_tf_array_requested && !pine.lower_tf_use_input) continue;
         const int ratio = tf_ratio(state.evaluator_input_tf, state.tf);
         // Rows shorter than the requested bar are put together, also where they don't divide it.

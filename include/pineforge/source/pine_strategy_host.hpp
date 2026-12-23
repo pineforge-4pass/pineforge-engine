@@ -396,7 +396,10 @@ struct PineSecurityEvalState {
     }
     // Over history a request of the chart's own timeframe has the chart's bars, whichever
     // way they came in: each is one row, and it comes with the chart bar's own calculation.
-    bool takes_chart_bar() const noexcept { return uses_native_intrabar_feed() && lower_tf_ratio == 1; }
+    // An array has them in a live run too. Such a site joins no rows (lower_tf_seconds).
+    bool takes_chart_bar() const noexcept {
+        return lower_tf_use_input && lower_tf_ratio == 1 && lower_tf_seconds == 0;
+    }
     int lower_tf_input_aggregation_ratio = 1;
     std::vector<Bar> lower_tf_input_buffer;
     // Plain ``request.security`` with a requested TF strictly finer than
@@ -1089,7 +1092,7 @@ protected:
     // the tape has no row. A key nobody installed fails the read closed,
     // naming it.
     double recorded_series_value(const std::string& key) const;
-    // An explicit request can read the chart's own input bar as one child.
+    // An array of the chart's own timeframe has one element, the chart bar itself.
     void register_security_lower_tf_eval(int sec_id, const std::string& requested_tf,
                                          const std::string& input_tf);
     // A named feed supplies its own bars inside each chart bar. Ignoring an
@@ -1712,12 +1715,10 @@ private:
     // share the trading dates of their symbols.
     using SymbolDates = std::map<std::string, std::shared_ptr<const internal::TradingSessions>>;
     void open_foreign_security_site(int sec_id, ForeignSecuritySite& site, SymbolDates& dates) const;
-    // An explicit request for the chart itself reads its one candle,
-    // including when the run assembles it from shorter rows.
-    static bool lower_tf_fits(int requested, int chart, bool allow_equal) noexcept {
-        return requested < chart || (requested == chart && allow_equal);
-    }
-    void check_chart_bound(const std::string& tf, int requested_seconds, bool allow_equal) const;
+    // Refuses an array of a longer timeframe than the chart's, and no other.
+    // Recorded on TradingView: a chart of five minutes gives one element for
+    // five minutes, the chart bar itself, and refuses ten.
+    void check_chart_bound(const std::string& tf) const;
     void validate_lower_tf_literal(const std::string& requested_tf,
                                    const std::string& input_tf) const;
     // The site's payload on the next bar of its feed, in the requested
@@ -1857,8 +1858,10 @@ private:
                           std::optional<std::int64_t> next_ms,
                           std::optional<std::int64_t> close_ms = std::nullopt);
     void release_held_request_rows(SecurityEvalState&, bool body_has_run = true);
-    // Up to when the chart bar that opened at `chart_open` is known: up to its end, or up
-    // to that of the last input where the run's bars stop before it.
+    // The end of the chart bar that opened at `chart_open`, also of one that opens in a
+    // break, and up to when that bar is known: up to its end, or up to that of the last
+    // input where the run's bars stop before it.
+    std::optional<std::int64_t> chart_bar_end(std::int64_t chart_open) const;
     std::optional<std::int64_t> chart_bar_known_until(std::int64_t chart_open) const;
     // Whether the requested bar in progress is over by then.
     bool request_bar_ended(const TimeframeAggregator&, const std::string& timeframe,

@@ -3699,7 +3699,6 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
     }
     PineRuntimeSecurityCursor cursor;
     cursor.timeframe = timeframe;
-    const auto* parent = PineRuntimeSecurityScope::current(*this);
     const bool inside = calling_request() != nullptr;  // in a registered request's expression
     cursor.chart_timeframe = calling_timeframe();
     cursor.timezone = syminfo_.timezone;
@@ -3712,34 +3711,21 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
     cursor.requested_ = std::move(requested);
     cursor.seconds_ = requested_seconds;
     cursor.period_ = calendar_period_for(timeframe);
-    const int input_seconds = internal::tf_to_clock_seconds(input_tf_);
     // A calling month has its nominal width, as timeframe.in_seconds gives it.
-    const int chart_seconds = inside ? tf_to_seconds(cursor.chart_timeframe)
-                                     : internal::tf_to_clock_seconds(cursor.chart_timeframe);
-    const int array_seconds = inside ? tf_to_seconds(timeframe) : requested_seconds;
+    const int chart_seconds = tf_to_seconds(cursor.chart_timeframe);
     const bool beside_chart = !inside && reads_feed_beside_chart(requested_seconds);
     const std::string& rows_tf = inside ? runtime_request_rows(timeframe, lookahead)
         : beside_chart ? security_input_tf_ : input_tf_;
     const int row_seconds = internal::tf_to_clock_seconds(rows_tf);
     cursor.no_loaded_bars = finer_timeframe(timeframe, rows_tf);
-    if (lower_array && chart_seconds <= 0 && !cursor.no_loaded_bars
-        && !(tf_is_monthly(cursor.chart_timeframe) && requested_seconds > 0))
-        throw coded<std::runtime_error>(
-            RunFailureCode::request_timeframe_unsupported,
-            {{"reason", "lower_tf_script_unknown"}},
-            "request.security_lower_tf: script timeframe is unknown");
-    // Inside a registered request the calling request's own timeframe is the chart here.
-    const bool allow_equal = !parent && !selected.empty()
-        && (inside || input_seconds == chart_seconds || is_chart_timeframe(timeframe));
-    if (lower_array && chart_seconds > 0 && (array_seconds <= 0
-        || !lower_tf_fits(array_seconds, chart_seconds, allow_equal)))
+    if (lower_array && finer_timeframe(cursor.chart_timeframe, timeframe))
         throw coded<std::runtime_error>(
             RunFailureCode::request_timeframe_unsupported,
             {{"reason", "lower_tf_not_finer_than_script"}, {"script_tf", script_tf_}},
             "request.security_lower_tf: requested timeframe must be finer than the chart timeframe");
     // Rows of the requested timeframe itself need no grouping. Days, weeks and
     // months take rows in minutes by the calendar all the same.
-    if (!cursor.no_loaded_bars
+    if (!cursor.no_loaded_bars && !internal::same_timeframe(timeframe, rows_tf)
         && (requested_seconds <= 0 || requested_seconds != row_seconds
             || (!lower_array && internal::joined_by_calendar(timeframe, rows_tf))))
         cursor.aggregator = {timeframe,
@@ -3770,7 +3756,8 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
     const auto site = runtime_contexts().creating_template();
     if (site && (cursor.no_loaded_bars || (!lower_array && !foreign_context_))) {
         // Inside another request the bars aren't the chart's.
-        if (!parent && !cursor.no_loaded_bars) cursor.warned_site_ = static_cast<int>(*site);
+        if (!PineRuntimeSecurityScope::current(*this) && !cursor.no_loaded_bars)
+            cursor.warned_site_ = static_cast<int>(*site);
         try {
             const int sec_id = static_cast<int>(*site);
             const std::string& finest = inside ? rows_tf : security_input_tf_;
@@ -3974,16 +3961,15 @@ void source::PineRuntimeSecurityCursor::feed(
         if (held.size() > 1 && event.index < held.size() - 1
             && held[event.index].timestamp == event.bar.timestamp)
             next = held[event.index + 1].timestamp;
-        // The last input of the chart being evaluated reads its own
-        // candle, including a short final session. Earlier chart bars
-        // caught up by this call still build their own prices below.
-        if (lower_array && !heikinashi && seconds_ == owner->script_tf_seconds_
-            && parent.open_ms <= event.bar.timestamp && event.bar.timestamp < parent.close_ms
-            && owner->is_chart_timeframe(timeframe)) {
-            if (const auto* chart = owner->scheduler_.current_script_bar()) {
-                if (!next || *next >= parent.close_ms) publish(*chart, true);
-                return;
-            }
+        // A live run keeps only the rows of its warmup. An array of the chart's own timeframe
+        // needs none of them there: it takes the chart bar itself as soon as that is over.
+        // Earlier chart bars caught up by this call still build their own prices below.
+        const auto* const chart = owner->scheduler_.current_script_bar();
+        if (lower_array && owner->scheduler_.retains_stream() && owner->native_aggregates_input_bars()
+            && owner->is_chart_timeframe(timeframe) && chart && chart->timestamp <= event.bar.timestamp) {
+            const auto known = owner->chart_bar_known_until(chart->timestamp);
+            if (known && known >= owner->chart_bar_end(chart->timestamp)) publish(*chart, true);
+            return;
         }
     }
 

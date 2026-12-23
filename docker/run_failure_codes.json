@@ -1334,7 +1334,7 @@
     "request.security: requested timeframe '{requested}' is finer than input '{input}'. Use request.security_lower_tf for sub-input timeframes.",
     "request.security_lower_tf: requested timeframe '{requested}' is not an integer divisor of input '{input}' (ratio {ratio} is non-integer; chart bars cannot be evenly subdivided)",
     "request.security_lower_tf: requested timeframe '{requested}' is not an integer multiple of input '{input}' (cannot aggregate raw input bars to requested TF)",
-    "request.security_lower_tf: requested timeframe '{requested}' must be finer than script timeframe '{script}'. Lower-TF API requires a strictly finer timeframe.",
+    "request.security_lower_tf: requested timeframe '{requested}' must be finer than script timeframe '{script}'. The timeframe must not be longer than the chart's.",
     "request.security_lower_tf: requested timeframe '{requested}' must evenly divide script timeframe '{script}' (script_tf must be an integer multiple of requested TF)",
     "request.security_lower_tf: script timeframe is unknown — cannot validate '{requested}' against script TF"
    ],

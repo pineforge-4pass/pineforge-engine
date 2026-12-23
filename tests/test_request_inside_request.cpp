@@ -214,6 +214,7 @@ int main() {
     each_way({"an array of a finer timeframe", hour, {"15", false, false, true},
               {"1 2 3 4", "5 6 7 8", "9 10 11 12"}}, quarters);
     each_way({"an array of its own timeframe", hour, {"60", false, false, true}, {"4", "8", "12"}}, quarters);
+    each_way({"an array that names no timeframe", hour, {"", false, false, true}, {"4", "8", "12"}}, quarters);
     // Eight hours, so two bars of four hours.
     each_way({"a longer timeframe", hour, {"240"},
               {"", "", "", "16 na", "16 na", "16 na", "16 na", "32 16"}}, eight_hours);

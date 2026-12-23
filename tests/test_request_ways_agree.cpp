@@ -59,20 +59,22 @@ struct Request {
     std::vector<Span> reads;  // the bar that each chart bar reads
     bool gaps = false, heikinashi = false;
     bool other = false;       // of the other symbol
-    bool array = false;       // request.security_lower_tf: every row of the span is an element
+    bool array = false;       // request.security_lower_tf: the span holds its elements,
+    int element = 1;          // each of so many rows
 };
 
 // With gaps on only a new requested bar has a value. The prices only rise, so a
 // Heikin-Ashi bar of the rows a to b closes at
 // (open + high + low + close) / 4 = (a + (b + 1) + (a - 1) + b) / 4 = (a + b) / 2.
-// An array counts with the sum of its elements.
+// An array counts with the sum of its elements, each with the price of its last row.
 double expected(const Request& request, std::size_t bar) {
     const Span span = request.reads[bar];
     if (span.first < 0 || (request.gaps && bar > 0 && request.reads[bar - 1].first == span.first))
         return std::numeric_limits<double>::quiet_NaN();
     const double level = request.other ? other_level : 0;
     double sum = 0;
-    for (int row = span.first; row <= span.last; ++row) sum += level + price(row);
+    for (int row = span.first; row <= span.last; ++row)
+        if ((row + 1) % request.element == 0) sum += level + price(row);
     if (request.array) return sum;
     return level + (request.heikinashi ? (price(span.first) + price(span.last)) / 2 : price(span.last));
 }
@@ -105,8 +107,10 @@ struct Host final : source::PineStrategyHost {
         for (std::size_t i = 0; i < requests.size(); ++i) {
             const auto& request = requests[i];
             const int id = static_cast<int>(i);
-            if (request.array)
+            if (request.array && request.other)
                 register_security_lower_tf_eval(id, other_symbol, request.timeframe, input_tf_);
+            else if (request.array)
+                register_security_lower_tf_eval(id, request.timeframe, input_tf_);
             else if (request.other)
                 register_security_eval(id, other_symbol, request.timeframe, input_tf_, request.ahead,
                                        request.gaps, false);
@@ -145,7 +149,7 @@ struct Host final : source::PineStrategyHost {
                         other_symbol, request.timeframe, request.ahead, request.gaps, request.array)});
                 else if (!request.ahead || std::stoi(request.timeframe) > 60)
                     in_run.push_back({i, make_runtime_security_cursor(
-                        request.timeframe, request.ahead, request.gaps, false, request.heikinashi)});
+                        request.timeframe, request.ahead, request.gaps, request.array, request.heikinashi)});
             }
         }
         // Each one takes the bars of the run up to the chart bar's end.
@@ -190,7 +194,7 @@ bool check(const std::string& way, const std::vector<Request>& requests,
             if (got == want || (std::isnan(got) && std::isnan(want))) continue;
             std::cerr << "FAIL " << way << ", " << request.timeframe << (request.ahead ? ", lookahead" : "")
                       << (request.gaps ? ", gaps" : "") << (request.heikinashi ? ", Heikin-Ashi" : "")
-                      << (in_run ? ", made during the run" : "")
+                      << (request.array ? ", array" : "") << (in_run ? ", made during the run" : "")
                       << ", chart bar " << (entry.first - start) / minute << ": expected " << want
                       << ", got " << got << '\n';
             ok = false;
@@ -365,6 +369,27 @@ bool empty_hours() {
     return ok;
 }
 
+// An array of the chart's own timeframe holds one element, the chart bar itself. The empty
+// text names the same timeframe.
+bool own_timeframe_arrays(bool late) {
+    const auto hours = bars_of(chart_rows, late);
+    std::vector<Request> arrays;
+    for (const char* timeframe : {"60", ""}) {
+        Request array{timeframe, false,
+                      {{0, 3}, {4, 7}, {8, 11}, {12, 15}, {16, 19}, {20, 23}, {24, 27}, {28, 31}}};
+        array.array = true;
+        array.element = chart_rows;
+        arrays.push_back(array);
+    }
+    bool ok = check(std::string("the chart's bars alone") + rows_name(late), arrays, [&](Host& host) {
+        host.input = &hours;
+        host.run(hours.data(), count(hours), "60", "60");
+        return true;
+    });
+    ok &= over_history(late, arrays, arrays);
+    return live(late, arrays) && ok;
+}
+
 // The other symbol has all of its rows. The chart bar's own times decide what it
 // shows of them, also when the chart bar trades late. A live run takes no bars of
 // another symbol.
@@ -390,6 +415,10 @@ bool other_symbol_requests(bool late) {
     add_other("240", false, {none, none, none, {0, 15}, {0, 15}, {0, 15}, {0, 15}, {16, 31}});
     Request array{"15", false, {{0, 3}, {4, 7}, {8, 11}, {12, 15}, {16, 19}, {20, 23}, {24, 27}, {28, 31}}};
     array.other = array.array = true;
+    // One of the chart's own timeframe has one element here, too.
+    Request own = array;
+    own.timeframe = "60";
+    own.element = chart_rows;
 
     const auto hand_in = [](Host& host) {
         for (const int width : {1, 2, 4, 16}) {
@@ -402,7 +431,7 @@ bool other_symbol_requests(bool late) {
         return true;
     };
     bool ok = true;
-    for (const auto& list : {values, std::vector<Request>{array}}) {
+    for (const auto& list : {values, std::vector<Request>{array, own}}) {
         const std::string what = std::string(list.front().array ? "another symbol's array, " : "another symbol, ");
         ok &= check(what + "the chart's bars alone" + rows_name(late), list, [&](Host& host) {
             host.input = &hours;
@@ -433,6 +462,8 @@ int main() {
     ok &= longer_requests(false);
     ok &= longer_requests(true);
     ok &= empty_hours();
+    ok &= own_timeframe_arrays(false);
+    ok &= own_timeframe_arrays(true);
     ok &= other_symbol_requests(false);
     ok &= other_symbol_requests(true);
     return ok ? 0 : 1;

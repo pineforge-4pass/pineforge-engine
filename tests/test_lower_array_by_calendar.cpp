@@ -220,6 +220,15 @@ void chart_timeframe() {
     if (!beside.set_aux_security_feed(minutes.data(), 3, "1"))
         throw std::runtime_error("NOT COMPARED: minute feed installed 0/1: " + beside.last_error());
     beside.check("5", "5", {{5}, {10}});
+    // January 2024 closes with day 31 and February with day 60. A month is its own only
+    // child too, joined from days or handed in, also where the request names no timeframe.
+    const auto days = rows(60, day);
+    const std::vector<Bar> months{
+        {1, 31, 1, 31, 31, monday}, {32, 60, 32, 60, 29, monday + 31 * day}};
+    for (const char* month : {"1M", ""}) {
+        Twins(days, month).check("1D", "1M", {{31}, {60}});
+        Twins(months, month).check("1M", "1M", {{31}, {60}});
+    }
 }
 } // namespace
 

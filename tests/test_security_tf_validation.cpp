@@ -180,7 +180,7 @@ void test_security_lower_tf_not_finer_rejected() {
     strat.add_security_lower_tf("60", "15");
     auto err = run_with(strat, "15");
     assert(!err.empty());
-    expect_contains(err, "Lower-TF API requires a strictly finer timeframe",
+    expect_contains(err, "The timeframe must not be longer than the chart's",
                     "test_security_lower_tf_not_finer_rejected");
     std::cout << "test_security_lower_tf_not_finer_rejected passed.\n";
 }
@@ -293,17 +293,16 @@ void test_security_calendar_month_accept() {
     std::cout << "test_security_calendar_month_accept passed.\n";
 }
 
-// 14. Calendar months remain invalid for request.security_lower_tf.
+// 14. A month is longer than a chart bar of fifteen minutes.
+// expectation corrected: refused at registration as an invalid literal -> refused by the run as
+// longer than the chart's timeframe, because a month names a timeframe, and a chart of months
+// takes it. Recorded on TradingView: a chart of five minutes refuses ten.
 void test_security_lower_tf_calendar_month_rejected() {
     ValidationHarness strat;
-    const auto failure =
-        capture_registration_failure(strat, true, "M", "15");
-    expect_request_timeframe_failure(
-        failure.message, failure.code, failure.args,
-        "request.security_lower_tf", "M",
-        "test_security_lower_tf_calendar_month_rejected");
-    assert(strat.evaluator_count() == 0);
-    assert(strat.pine_state_count() == 0);
+    strat.add_security_lower_tf("M", "15");
+    const auto err = run_with(strat, "15");
+    expect_contains(err, "requested timeframe 'M' must be finer than script timeframe '15'",
+                    "test_security_lower_tf_calendar_month_rejected");
     std::cout << "test_security_lower_tf_calendar_month_rejected passed.\n";
 }
 

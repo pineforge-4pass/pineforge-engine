@@ -326,7 +326,7 @@ void preparation_rows(const std::vector<pineforge::Bar>& five) {
                    {"request_timeframe_unsupported",
                     R"({"reason":"lower_tf_not_finer_than_script","script_tf":"5"})",
                     "request.security_lower_tf: requested timeframe '60' must be finer than script "
-                    "timeframe '5'. Lower-TF API requires a strictly finer timeframe.",
+                    "timeframe '5'. The timeframe must not be longer than the chart's.",
                     0, 0});
     }
 }

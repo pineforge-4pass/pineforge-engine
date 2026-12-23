@@ -157,7 +157,7 @@ def table_c(bars, n):
     print("  the input gives an empty array, as on TradingView without such bars.")
     print()
     print('  Call: run_backtest_full(.., input_tf=b"15", script_tf=<a>, ..)')
-    print("  (the lower-TF target must be strictly finer than script_tf")
+    print("  (the lower-TF target must be no longer than script_tf")
     print("   and a whole multiple of input_tf.)")
     print()
     print(f"{'script_tf':>10} {'sc_s':>5} {'sc_bars':>8} {'sec_feeds':>10} "

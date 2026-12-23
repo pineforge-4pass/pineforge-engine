@@ -35,7 +35,7 @@ rangePct = input.float(0.5, "Range threshold (% of bar close)", minval=0.0)
 // === Lower-TF sub-bar closes for the current chart bar ===
 //
 // PF only supports lookahead=off, gaps=off on this builtin (TV does
-// not expose them anyway). Target TF "15" must be finer than the chart
+// not expose them anyway). Target TF "15" must be no longer than the chart's
 // and a whole multiple of the input feed's TF.
 sub = request.security_lower_tf(syminfo.tickerid, "15", close)
 

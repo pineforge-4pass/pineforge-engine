@@ -8,7 +8,7 @@
   "to": {
     "version": null,
     "unreleased": true,
-    "catalogSha256": "045f03abbbbc08529fa6155a45357d292e84a2807d827d2cd5f072cd1cd7e3aa"
+    "catalogSha256": "ff3359b9f29d4dab876a358b8156f8b1b71d66bf0e9029b41491d64ed4295e7b"
   },
   "catalogSchema": {
     "before": "pineforge-run-failure-catalog/v1",
@@ -370,6 +370,35 @@
           "afterPresent": true,
           "before": "The requested report mode cannot be provided for this run. Two causes: the host has no provider bridge for the mode and contract (run_json), or the native kernel refuses a SUMMARY_ONLY run that configures a selected window or an execution observer without a report sink at begin, because that capture has no exact trade rows. Remedy for the second cause: drop the window or the observer, or select FULL; bounded capture uses STREAMED with a sink.",
           "after": "The requested report mode cannot be provided for this run. Two causes: the host has no provider bridge for the mode and contract, or the native kernel refuses a SUMMARY_ONLY run that configures a selected window or an execution observer without a report sink at begin, because that capture has no exact trade rows. Remedy for the second cause: drop the window or the observer, or select FULL; bounded capture uses STREAMED with a sink."
+        }
+      ]
+    },
+    {
+      "code": "request_timeframe_unsupported",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "english",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "request.security lower TF emulation could not synthesize bars for requested {requested} from input timeframe {input}",
+            "request.security: requested timeframe '{requested}' is finer than input '{input}'. Use request.security_lower_tf for sub-input timeframes.",
+            "request.security_lower_tf: requested timeframe '{requested}' is not an integer divisor of input '{input}' (ratio {ratio} is non-integer; chart bars cannot be evenly subdivided)",
+            "request.security_lower_tf: requested timeframe '{requested}' is not an integer multiple of input '{input}' (cannot aggregate raw input bars to requested TF)",
+            "request.security_lower_tf: requested timeframe '{requested}' must be finer than script timeframe '{script}'. Lower-TF API requires a strictly finer timeframe.",
+            "request.security_lower_tf: requested timeframe '{requested}' must evenly divide script timeframe '{script}' (script_tf must be an integer multiple of requested TF)",
+            "request.security_lower_tf: script timeframe is unknown — cannot validate '{requested}' against script TF"
+          ],
+          "after": [
+            "request.security lower TF emulation could not synthesize bars for requested {requested} from input timeframe {input}",
+            "request.security: requested timeframe '{requested}' is finer than input '{input}'. Use request.security_lower_tf for sub-input timeframes.",
+            "request.security_lower_tf: requested timeframe '{requested}' is not an integer divisor of input '{input}' (ratio {ratio} is non-integer; chart bars cannot be evenly subdivided)",
+            "request.security_lower_tf: requested timeframe '{requested}' is not an integer multiple of input '{input}' (cannot aggregate raw input bars to requested TF)",
+            "request.security_lower_tf: requested timeframe '{requested}' must be finer than script timeframe '{script}'. The timeframe must not be longer than the chart's.",
+            "request.security_lower_tf: requested timeframe '{requested}' must evenly divide script timeframe '{script}' (script_tf must be an integer multiple of requested TF)",
+            "request.security_lower_tf: script timeframe is unknown — cannot validate '{requested}' against script TF"
+          ]
         }
       ]
     },

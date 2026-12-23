@@ -242,9 +242,13 @@ void factory_validation() {
         }, RunFailureCode::request_timeframe_invalid, "{\"api\":\"" + api + "\"}",
            api + ": invalid timeframe literal '2147483648S'");
     }
-    // expectation corrected: "6" refused -> accepted, because the chart's
-    // own six-minute candle is one element even with a one-minute input.
-    pristine(host.make_runtime_security_cursor("6", false, false, true), "6", "6", false, false, true, false);
+    // expectation corrected: "6" refused -> accepted, and "" too, as below on a chart of three
+    // minutes, because an array takes the chart's own timeframe however the bars came in.
+    // Recorded on TradingView: a chart of five minutes gives one element for five minutes,
+    // the chart bar itself, and refuses ten.
+    for (const std::string selected : {"6", ""})
+        pristine(host.make_runtime_security_cursor(selected, false, false, true),
+                 "6", "6", false, false, true, false);
     for (const std::string selected : {"12", "M"}) {
         factory_error([&] {
             host.make_runtime_security_cursor(selected, false, false, true);
@@ -261,19 +265,18 @@ void factory_validation() {
 
     Host same;
     same.prepare("3", "3", 180000);
-    factory_error([&] { same.make_runtime_security_cursor("", false, false, true); },
-        RunFailureCode::request_timeframe_unsupported,
-        "{\"reason\":\"lower_tf_not_finer_than_script\",\"script_tf\":\"3\"}",
-        "request.security_lower_tf: requested timeframe must be finer than the chart timeframe");
+    pristine(same.make_runtime_security_cursor("", false, false, true),
+             "3", "3", false, false, true, false);
     auto enclosing = same.make_runtime_security_cursor("3", false, false, false);
     {
         PineRuntimeSecurityScope scope(same, enclosing);
-        for (const std::string selected : {"", "3"}) {
-            factory_error([&] { same.make_runtime_security_cursor(selected, false, false, true); },
-                RunFailureCode::request_timeframe_unsupported,
-                "{\"reason\":\"lower_tf_not_finer_than_script\",\"script_tf\":\"3\"}",
-                "request.security_lower_tf: requested timeframe must be finer than the chart timeframe");
-        }
+        for (const std::string selected : {"", "3"})
+            pristine(same.make_runtime_security_cursor(selected, false, false, true),
+                     "3", "3", false, false, true, false);
+        factory_error([&] { same.make_runtime_security_cursor("6", false, false, true); },
+            RunFailureCode::request_timeframe_unsupported,
+            "{\"reason\":\"lower_tf_not_finer_than_script\",\"script_tf\":\"3\"}",
+            "request.security_lower_tf: requested timeframe must be finer than the chart timeframe");
     }
 
     auto valid = host.make_runtime_security_cursor("3", true, true, false, true);

@@ -265,9 +265,6 @@ BAR_VIEW_READS = {
         # The parent of a later body can be a retired chart caller.
         'const auto& bars = request_caller_ids_.bars();',
         ': bar.timestamp >= parent.open_ms && bar.timestamp < parent.close_ms);',
-        # An array of the chart's own timeframe compares times alone, and gives the chart bar.
-        '&& parent.open_ms <= event.bar.timestamp && event.bar.timestamp < parent.close_ms',
-        'if (!next || *next >= parent.close_ms) publish(*chart, true);',
         # same_symbol_sites_routable compares a feed's first open with the data
         # window and with the first requested open; it reads no price or close.
         'if (!feed.bars.empty() && outside_request_data(feed.bars.front().timestamp)) return false;',
