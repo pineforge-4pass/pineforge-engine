@@ -22,8 +22,13 @@ from pf_bars import convert_csv
 BARS = 50_000
 GIB = 1 << 30
 LIMITS = (GIB // 16, GIB // 4, GIB, 8 * GIB)
-# The peak of a child counts the process that starts it, so a small one starts it.
+# The peak of a child counts the process that starts it, so a small one starts it. It also
+# holds the child on one processor: Linux counts a process's pages on each processor that it
+# runs on and adds a processor's count to the figure only in batches, so a run that is moved
+# about reads more or less than it holds.
 STARTER = """import os, sys
+if hasattr(os, "sched_setaffinity"):
+    os.sched_setaffinity(0, {max(os.sched_getaffinity(0))})
 child = os.posix_spawn(sys.argv[2], sys.argv[2:], os.environ)
 _, status, usage = os.wait4(child, 0)
 with open(sys.argv[1], "w") as out:
