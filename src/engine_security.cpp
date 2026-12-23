@@ -112,6 +112,8 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
         bool confirmed, const SessionDates& dates,
         const std::string& timezone, const std::string& session, bool open_is_held,
         internal::KeptPeriods* kept) {
+    // Until when the hours hold the openings of later inputs as they hold this one's.
+    auto held_until = std::numeric_limits<int64_t>::max();
     // An intraday chart contributes whole bars to a request in days.
     // Finer observations inherit their caller's open, even at the final
     // traded instant of a clipped bar. Extended charts retain their own
@@ -136,6 +138,7 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
         }
         if (open && !TradingCalendarScope::holds_chart_open(*open, timezone, session))
             return {aggregator.current(), false, 0};
+        held_until = open ? TradingCalendarScope::chart_open_until(*open, timezone, session) : bar.timestamp;
     }
     // The listed day of the input is looked up once for all the questions below.
     const auto* day = dates.empty() || !aggregator.is_active() ? nullptr
@@ -156,7 +159,7 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
             // listed day, a bar can only merge: its horizon is that opening.
             MergeRange merges;
             if (periods && periods->holds(bar.timestamp) && frames.input && frames.input->is_fixed())
-                merges.until = std::min({period->close, periods->until, day->second});
+                merges.until = std::min({period->close, periods->until, day->second, held_until});
             const auto child = frames.input
                 ? period_at(kept ? &kept->input : nullptr, *frames.input, bar.timestamp) : std::nullopt;
             if (child) {
@@ -225,6 +228,7 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
         : aggregator.feed(bar, next, caller_close, input, target, confirmation);
     // Between the listed days the next input can lie on one of them, and is asked for there.
     if (!dates.empty()) result.merges = {};
+    result.merges.until = std::min(result.merges.until, held_until);
     return result;
 }
 
@@ -253,7 +257,7 @@ void BacktestEngine::evaluate_security_completion(
 
 AggregatedBar BacktestEngine::aggregate_security_input(
         SecurityEvalState& state, const Bar& input_bar, const std::string& feed_tf,
-        bool confirmed, std::optional<int64_t> next) {
+        bool confirmed, std::optional<int64_t> next, const internal::EarlyOpenings* keeper) {
     // With lookahead a value shows from its bar's first input on and never waits for the last.
     const bool waits = confirmed;
     // An input on a finer feed cannot confirm the chart's own end.
@@ -264,7 +268,7 @@ AggregatedBar BacktestEngine::aggregate_security_input(
                                          == script_tf_seconds_);
     // A directly subscribed series runs outside the host's calculation
     // scope. Its own symbol supplies the schedule, not any enclosing run.
-    TradingCalendarScope trading_days(nullptr, &daily_stamp_calendar_, &syminfo_);
+    TradingCalendarScope trading_days(nullptr, &daily_stamp_calendar_, &syminfo_, nullptr, keeper);
     // Only the word "regular" keeps a bar out of a day.
     if (syminfo_.session_kind != "regular") trading_days.count_every_bar();
     // A known successor can identify the last input of a short session.

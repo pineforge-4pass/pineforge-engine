@@ -2073,10 +2073,12 @@ protected:
                                   const std::string& feed_tf, bool confirmed = false,
                                   std::optional<int64_t> next = std::nullopt);
     // A subscription takes both completed prices in order and evaluates
-    // each at delivery. A direct feed evaluates them immediately.
+    // each at delivery. A direct feed evaluates them immediately. `keeper`
+    // holds what the calendar has answered from one input to the next.
     AggregatedBar aggregate_security_input(SecurityEvalState&, const Bar&,
                                             const std::string& feed_tf, bool confirmed,
-                                            std::optional<int64_t> next);
+                                            std::optional<int64_t> next,
+                                            const internal::EarlyOpenings* keeper = nullptr);
     // `open_is_held`: the caller has seen that the hours hold the opening of
     // the chart bar this input belongs to. `kept`: the request's own answers
     // of the calendar, which the caller has put under the mark of this moment.

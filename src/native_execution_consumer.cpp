@@ -629,6 +629,13 @@ struct NativeExecutionWindows {
     std::int64_t last_auxiliary_ms = 0;
     bool reads_auxiliary = false;
     std::size_t resident_series = 0;
+    // What the calendar has answered for the inputs of the series, and what
+    // those answers rest on. Only a run with series has it.
+    struct SeriesCalendar {
+        internal::EarlyOpenings answers;
+        internal::CalendarMark mark;
+    };
+    std::unique_ptr<SeriesCalendar> series_calendar;
     std::size_t series_count() const noexcept { return resident_series + series.count; }
     std::size_t projection_size() const noexcept { return projection.count + projection_tail.size(); }
     void clear_projection() noexcept {
@@ -11812,6 +11819,8 @@ bool NativeExecutionConsumer::begin_timeframe_subscriptions(
         // zero for the whole population that registers none.
         subscription_states_base_ = engine.security_eval_states_.size();
         auto& windows = *requests_.instance_->windows;
+        windows.series_calendar = std::make_unique<detail::NativeExecutionWindows::SeriesCalendar>();
+        windows.series_calendar->answers.hours = &calendar_;
         const auto bytes = requests_.instance_->policy.subscription_cache_bytes;
         const auto limit = windows.series.allowance<TimeframeSubscription>(
             bytes, spec.subscriptions.size());
@@ -12227,6 +12236,14 @@ bool NativeExecutionConsumer::feed_fixed_subscription(
     return drain(horizon_ms) && !failed();
 }
 
+#ifndef NDEBUG
+static thread_local std::uint64_t series_steps = 0;
+
+std::uint64_t NativeExecutionConsumer::debug_series_steps() noexcept {
+    return series_steps;
+}
+#endif
+
 // Deliver the older bucket before advancing the expression to the next one.
 // A boundary input is the first contributor to the new bucket, even when
 // that bucket also finishes on this input.
@@ -12235,26 +12252,44 @@ bool NativeExecutionConsumer::feed_aggregated_subscription(
         NativeStrategyHost& engine, TimeframeSubscription& subscription, int index,
         const Bar& input, std::optional<std::int64_t> next, Completed&& completed) {
     auto& state = engine.security_eval_states_[static_cast<std::size_t>(subscription.sec_id)];
+    const auto start = [&] {
+        subscription.bucket_first_index = index;
+        subscription.bucket_first_ms = input.timestamp;
+    };
+    // Most inputs only join the bucket. The last whole step said how far that goes.
+    if (next && *next > input.timestamp && state.aggregator.merges(subscription.merges, *next)) {
+        if (subscription.bucket_first_index < 0) start();
+        ++state.feed_count;
+        state.current_bar = state.aggregator.merge(input);
+        state.current_sub_bar_count = state.aggregator.merged_bars();
+        return true;
+    }
+#ifndef NDEBUG
+    ++series_steps;
+#endif
+    const auto& calendar = *requests_.instance_->windows->series_calendar;
+    // Until when the hours hold the openings of later inputs as they hold this one's.
+    auto held_until = std::numeric_limits<std::int64_t>::max();
     // Under the word "regular" a bar that opens outside the hours is in no day,
     // week or month and says nothing about the end of one. With a chart width of
     // its own the engine asks for the chart's bar instead (aggregate_request_input).
     const auto& symbol = engine.syminfo_;
     if (symbol.session_kind == "regular" && engine.script_tf_seconds_ <= 0
         && state.aggregator.calendar_period() != CalendarPeriod::NONE) {
-        const internal::TradingCalendarScope hours(nullptr, nullptr, &symbol);
+        const internal::TradingCalendarScope hours(nullptr, nullptr, &symbol, nullptr, &calendar.answers);
         const auto counts = [&](std::int64_t open) {
             return internal::TradingCalendarScope::holds_chart_open(open, symbol.timezone, symbol.session);
         };
         if (!counts(input.timestamp)) return true;
+        held_until = internal::TradingCalendarScope::chart_open_until(
+            input.timestamp, symbol.timezone, symbol.session);
         if (next && !counts(*next)) next.reset();
     }
-    const auto start = [&] {
-        subscription.bucket_first_index = index;
-        subscription.bucket_first_ms = input.timestamp;
-    };
     if (subscription.bucket_first_index < 0) start();
     const auto result = engine.aggregate_security_input(
-        state, input, state.evaluator_input_tf, !subscription.lookahead, next);
+        state, input, state.evaluator_input_tf, !subscription.lookahead, next, &calendar.answers);
+    subscription.merges = result.merges;
+    subscription.merges.until = std::min(subscription.merges.until, held_until);
     const auto finish = [&](const Bar& bar, int count, NativeCompletionKind kind) {
         const int first = subscription.bucket_first_index;
         const auto stamp = subscription.bucket_first_ms;
@@ -12410,6 +12445,18 @@ bool NativeExecutionConsumer::pump_timeframe_subscriptions(
         if (subscription.gaps) engine.clear_security(subscription.sec_id);
     };
     auto& live = *requests_.instance_->windows;
+    // How far the inputs of a series only join its bucket stands until the
+    // calendar can answer otherwise.
+    {
+        auto& calendar = *live.series_calendar;
+        const internal::TradingCalendarScope trading_days(
+            nullptr, &engine.daily_stamp_calendar_, &engine.syminfo_, nullptr, &calendar.answers);
+        const auto mark = internal::TradingCalendarScope::mark(engine.daily_stamp_calendar_);
+        if (!mark.generation || !(mark == calendar.mark)) {
+            for (auto& subscription : subscriptions_) subscription.merges = {};
+            calendar.mark = mark;
+        }
+    }
     auto consumed = std::numeric_limits<std::size_t>::max();
     const bool ok = live.visit_series(subscriptions_, [&](TimeframeSubscription& subscription) {
         if (subscription.instrument) {

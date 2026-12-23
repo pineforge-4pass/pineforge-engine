@@ -816,6 +816,8 @@ public:
     // these static functions add no consumer state or layout difference.
     static std::uint64_t debug_closed_row_fold_work() noexcept;
     static void reset_debug_closed_row_fold_work() noexcept;
+    // The inputs of declared series that took a whole step, per thread.
+    static std::uint64_t debug_series_steps() noexcept;
 #endif
     // NativeStrategyHost::native_closed_rows_amended: the rows from `first` on
     // changed after they were final; the next read folds them again.
@@ -1380,6 +1382,9 @@ private:
         // opens one.
         int bucket_first_index = -1;
         std::int64_t bucket_first_ms = 0;
+        // How far the inputs to come only join that bucket, by the last whole
+        // step. A spilled row doesn't carry it, and its next input asks again.
+        MergeRange merges;
         // lookahead_on: the whole series, resolved at begin over the
         // historical input (a stream's is its warmup), each bucket keyed to
         // the input index it is delivered on.

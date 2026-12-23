@@ -2963,8 +2963,10 @@ internal::KeptAnswers* internal::TradingCalendarScope::kept_answers() const {
         || hours->timezone() != symbol_->timezone) return nullptr;
     const auto& corrections = symbol_->session_corrections;
     const auto& holidays = symbol_->session_holidays;
-    const void* const lists[]{corrections.data(), holidays.data(), days_ ? days_->begin() : nullptr};
-    const std::size_t sizes[]{corrections.size(), holidays.size(), days_ ? days_->size() : 0};
+    // An empty list of days is none: the answers stay for a question that comes without one.
+    const auto* const days = days_ && !days_->empty() ? days_ : nullptr;
+    const void* const lists[]{corrections.data(), holidays.data(), days ? days->begin() : nullptr};
+    const std::size_t sizes[]{corrections.size(), holidays.size(), days ? days->size() : 0};
     auto& answers = keeper_->answers;
     if (answers.generation != generation || !std::equal(lists, lists + 3, answers.lists)
         || !std::equal(sizes, sizes + 3, answers.sizes)) {
@@ -3672,6 +3674,16 @@ bool internal::TradingCalendarScope::holds_chart_open(
     // holiday moves a bar to the next trading date: that bar stays out.
     return !filed && (calendar->dated() || !calendar->declared_days())
         && passes_session_filter(session, tz, ms);
+}
+
+int64_t internal::TradingCalendarScope::chart_open_until(
+        int64_t ms, const std::string& tz, const std::string& session) {
+    const auto* clock = trading_calendar;
+    if (!clock || !clock->matches(tz, session) || clock->every_bar_
+        || clock->symbol_->session_kind == "extended")
+        return std::numeric_limits<int64_t>::max();
+    const auto* answers = clock->kept_answers();
+    return answers && answers->window.holds(ms) ? answers->window.until : ms;
 }
 
 bool internal::TradingCalendarScope::within_one_day(int64_t a, int64_t b) const {

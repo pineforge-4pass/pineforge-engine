@@ -1363,6 +1363,9 @@ public:
     // Whether a bar that opens at `ms` counts for a day: always under the word
     // "extended" and after count_every_bar, else when the hours hold it.
     static bool holds_chart_open(int64_t ms, const std::string& tz, const std::string& session);
+    // Until when, from `ms` on, holds_chart_open says yes as it has just done
+    // for `ms`. `ms` itself where that is not known.
+    static int64_t chart_open_until(int64_t ms, const std::string& tz, const std::string& session);
     void count_every_bar() { every_bar_ = true; }
     // Whether the scope in force on the calling thread was told to.
     static bool every_bar_counts();
