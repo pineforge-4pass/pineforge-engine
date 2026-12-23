@@ -1827,8 +1827,8 @@ PF_API void strategy_set_syminfo_pointvalue(pf_strategy_t s, double pointvalue);
  *  `series_origin_ms` starts the chart script at the first bar opening at or after that epoch ms.
  *  A run over history ends with the last chart bar opening at or before `series_end_ms`, taken whole.
  *  For requested series, `security_range_start_ms` names the start date. Otherwise `series_origin_ms`
- *  supplies it, defaulting to the first loaded chart bar. Requested bars opening at or after 00:00 UTC
- *  on that date contribute in full, including bars before the chart script begins.
+ *  supplies it, defaulting to where the period of the first loaded chart bar opens. Requested bars opening
+ *  at or after 00:00 UTC on that date contribute in full, including bars before the chart script begins.
  *  Any other name, such as "employees", is a number for the script alone. After a setting of an earlier
  *  version a host with the source layer refuses its next run (`setting_rejected`, `removed`).
  *  `bar_index_offset` shifts the public bar indices. For a Pine symbol calendar,

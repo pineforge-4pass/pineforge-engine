@@ -226,7 +226,7 @@ the additive function changes no existing struct or symbol. The current module u
 
 For `request.security` and `request.security_lower_tf`, set `security_range_start_ms`
 with #strategy_set_syminfo_metadata before the run.
-The start defaults to `series_origin_ms`, then to the first loaded chart bar.
+The start defaults to `series_origin_ms`, then to the first loaded chart bar: for a week or a month to its opening, even if the bar carries a later day.
 The engine takes the UTC date of that timestamp and starts requested history at
 midnight.
 `series_origin_ms` still starts chart calculations at the stated time. A script that asks for the chart's last bars alone, through `calc_bars_count` in its requests of the chart's own bars, starts with the first of them where that is later. Those requests then have no bar before it either, so an average inside one is missing at first; a request of another symbol, another timeframe or Heikin-Ashi candles keeps its earlier bars. The same number in the declaration alone changes nothing. A `calc_bars_count` of zero or less in a `request.security` stops the run before its first bar. `series_end_ms` names [the last chart bar](@ref lifecycle_historical_calendar_tail): requests that are built from the chart's rows end with it, and bars of their own are read whole.

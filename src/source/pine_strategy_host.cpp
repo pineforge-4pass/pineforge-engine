@@ -4130,6 +4130,8 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     const double stated = get_syminfo_metadata("security_range_start_ms");
     if (stated >= -0x1p63 && stated < 0x1p63) start = std::llround(stated);
     if (!start && security_range_start_ms_ > 0) start = security_range_start_ms_;
+    pf_selected_window_config_v1 window{};
+    const bool chosen = start || NativeExecutionConsumer::selected_window_admitted(*this, &window);
     // The chart can begin before its first finer input.
     if (!start && cuts_requests_by_chart_bars() && !chart_bars_.empty()
         && chart_bars_.timestamp(0) < security_data_start_ms_) start = chart_bars_.timestamp(0);
@@ -4150,6 +4152,11 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
             bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()));
     }
     const auto trading_days = scoped_trading_days();
+    // The data begin where the period of the first bar opens. A week or a month can carry
+    // a later day, the first one that traded.
+    if (!chosen && !bars.empty())
+        set_request_data_start(std::min(
+            security_data_start_ms_, requested_open_ms(input_tf_, bars.front().timestamp, nullptr)));
     if (declare_security_sites_to_kernel()) {
         // The kernel registers the declared sites after this callback returns
         // and prepares their feeds itself (begin_timeframe_subscriptions).

@@ -669,11 +669,11 @@ for both runners to agree.
 - Declaring this origin also dates the requested series: every
   `request.security` series starts at midnight UTC of the origin's date,
   unless `security_range_start_ms` names another start. Without a
-  declaration it starts at midnight UTC of the first loaded chart bar's
-  date. A plain security expression stays `na` until the first completed
-  higher-timeframe bar, and an EMA inside a `request.security` expression is
-  `na` for its first `length - 1` inputs and then SMA-seeded, whether or not
-  an origin is declared.
+  declaration it starts at midnight UTC of the first loaded chart bar's date,
+  and a weekly or monthly bar counts from the first day of its period. A plain
+  security expression stays `na` until the first completed higher-timeframe
+  bar, and an EMA inside a `request.security` expression is `na` for its first
+  `length - 1` inputs and then SMA-seeded, whether or not an origin is declared.
 - The chart EMA warmup needs no declaration. With no metadata at all a chart
   `ta.ema`, and the EMAs embedded in `ta.macd`, `ta.kc` and `ta.tsi`, follow
   TradingView's rule: `na` until `length` inputs exist, then their simple

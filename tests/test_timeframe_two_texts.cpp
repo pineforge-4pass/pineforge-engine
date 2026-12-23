@@ -1,6 +1,7 @@
 // "1D" and "D" name one timeframe, and so do "1W" and "W", "1M" and "M", "1S" and "S". Whichever
 // text the bars and the chart are handed in with, a script reads the same bars, the same times
-// and the same values from a request with lookahead. The prices are made up.
+// and the same values from a request with lookahead. The first bar of a week or a month stands
+// for the whole of it, whatever day it carries. The prices are made up.
 #include <pineforge/na.hpp>
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -108,6 +109,21 @@ void check_unit(const Unit& unit) {
     }
 }
 
+// How many chart bars in turn lie in the same longer period, and the close that all of them read.
+void check_closes(const Unit& unit, const std::vector<std::pair<int, double>>& periods) {
+    const auto rows = read(unit, unit.bare, unit.bare);
+    std::size_t bar = 0;
+    for (const auto& [count, close] : periods) {
+        for (int i = 0; i < count && bar < rows.size(); ++i, ++bar) {
+            check(same(rows[bar].stated, close) && same(rows[bar].chosen, close),
+                  std::string(unit.bare) + " bar " + std::to_string(bar) + " reads "
+                      + std::to_string(rows[bar].stated) + " and " + std::to_string(rows[bar].chosen) + ", its "
+                      + unit.longer + " closes at " + std::to_string(close));
+        }
+    }
+    check(bar == rows.size(), std::string(unit.bare) + ": the longer periods hold " + std::to_string(bar) + " bars");
+}
+
 } // namespace
 
 int main() {
@@ -137,6 +153,16 @@ int main() {
               "month " + std::to_string(i) + " reads " + std::to_string(by_month[i].stated) + " and "
                   + std::to_string(by_month[i].chosen) + ", its quarter closes at " + std::to_string(close));
     }
+    // The first week is that of the 1st, whatever day it carries, so January is whole. A week lies in
+    // the month in which it opens: five in January, four in February and four in March.
+    check_closes(weeks, {{5, 104}, {4, 108}, {4, 112}});
+    // Weeks from 8 January lack the first one of that month, and days from the 15th lack its first
+    // half. Requests begin with the next whole month.
+    Unit later_weeks{"W", "1W", "M", {weeks.opens.begin() + 1, weeks.opens.end()}};
+    check_closes(later_weeks, {{4, na<double>()}, {4, 107}, {4, 111}});
+    Unit later_days{"D", "1D", "M", {}};
+    for (Stamp open = on(1, 15); open <= on(2, 29); open += day) later_days.opens.push_back(open);
+    check_closes(later_days, {{17, na<double>()}, {29, 145}});
     for (const Unit* unit : {&days, &weeks, &months, &seconds}) check_unit(*unit);
 
     if (!failed) std::cout << "test_timeframe_two_texts: ok\n";
