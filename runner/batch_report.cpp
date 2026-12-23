@@ -66,9 +66,22 @@ Value runtime(const Options& o, const Inputs& in, const Run& run) {
     if (!run.info.keys.empty()) result["syminfo"] = run.info;
     if (!in.feed_record.null()) result["symbol_feeds"] = in.feed_record;
     if (!in.own_feeds.empty()) result["own_feeds"] = in.own_feed_record;
+    if (!in.recorded.empty()) {
+        auto recorded = object();
+        for (const auto& series : in.recorded)
+            recorded[series.key] = object({{"rows",series.rows.times.size()},
+                                           {"source_file_sha256",series.raw_digest}});
+        result["recorded_series"] = std::move(recorded);
+    }
     if (in.aux_security.count)
         result["aux_security_feed"] = object({{"input_tf",o.aux_input_tf},
             {"source_file_sha256",in.aux_security.raw_digest},{"source_values_sha256",in.aux_security.digest}});
+    if (const auto& finer = in.aux_security_finer; !finer.raw_digest.empty())
+        result["aux_security_finer_feed"] = object({{"input_tf",o.finer_input_tf},
+            {"source_file_sha256",finer.raw_digest},{"source_values_sha256",finer.digest}});
+    if (const auto& chart = in.magnifier_chart; chart.count)
+        result["magnifier_chart"] = object({{"source_file_sha256",chart.raw_digest},
+                                            {"source_values_sha256",chart.digest}});
     if (o.outputs) result["outputs"] = true;
     if (o.selected) result["report_window"] = in.window;
     return result;

@@ -7,6 +7,8 @@ version number follows semantic versioning over the surfaces the
 
 ## Unreleased (2.0.0)
 
+- Changed: `scripts/run_strategy.py` now uses `pineforge-run` by default when it is available and supports the whole run. Otherwise it uses ctypes and tells you why. Use `--runner ctypes` or set `PINEFORGE_STRATEGY_RUNNER=ctypes` to keep the old behavior.
+- Added: `pineforge-run` can read a second, finer feed, the chart's own bars for the bar magnifier, extra feed columns and recorded request values. It can also write a separate file of running trade totals.
 - Added: `bars_outside_named_hours` warns once when an intraday chart has bars outside its session. A chart with bars before the open or after the close gives the run's `session` the hours the chart covers and sets `session_kind` to `extended`: a day then begins with the first early bar, and early and late bars count in a requested daily value.
 - Added: a run warns once, `quantity_step_missing`, when the strategy sizes its orders in percent of equity or in cash and the run names no quantity step. Without one a size keeps six digits, and the trades can differ from a chart in the last digits.
 - Added: a run warns once, `session_days_not_named`, when its hours put a night before the day, such as `1900-0745,0830-1320`, and name no days: Friday's evening and Sunday's are then both open. Write `U` for the comma if the market trades on Sunday evening, or name the days. The warning also comes when only a requested symbol has such hours (#1718).

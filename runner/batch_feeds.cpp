@@ -22,9 +22,17 @@ string timeframe(string frame) {
     return frame;
 }
 
+// pathlib drops redundant separators and '.' components, but preserves '..'.
+static string as_pathlib(const fs::path& path) {
+    fs::path result;
+    for (const auto& part : path) if (part != "." && !part.empty()) result /= part;
+    return result.string();
+}
+static bool is_name(const Value& v) {
+    return v.kind == Value::Kind::String && !v.value.empty() && v.value.find('\0') == string::npos;
+}
 static fs::path relative_to_index(const Options& o, const Value& name) {
-    if (name.kind != Value::Kind::String || name.value.empty() || name.value.find('\0') != string::npos)
-        throw FeedInputError("invalid feed path", "feed_path_invalid");
+    if (!is_name(name)) throw FeedInputError("invalid feed path", "feed_path_invalid");
     return fs::path(o.index).parent_path() / fs::path(name.value);
 }
 
@@ -68,10 +76,7 @@ void resolve_chart(Options& o, Inputs& in) {
         std::fputs("pineforge-run: unsupported mode: missing --ohlcv\n", stderr);
         throw Failure("missing --ohlcv", "run_request_invalid", object({{"option","ohlcv"}}), 2);
     }
-    // pathlib drops redundant separators and '.' components, but preserves '..'.
-    fs::path path;
-    for (const auto& part : fs::path(o.chart)) if (part != "." && !part.empty()) path /= part;
-    o.chart = path.string();
+    o.chart = as_pathlib(o.chart);
 }
 
 namespace {
@@ -186,15 +191,23 @@ void load_info(const Options& o, Inputs& in) {
 }
 
 static void load_feed(const Options& o, const Inputs& in, const string& frame, const fs::path& file,
-                      vector<Feed>& feeds, Value& records) {
-    auto b = load_bars(file.string(), file.extension() == ".bin", o.verify, in.rows_of(file.string()), frame);
+                      vector<Feed>& feeds, Value& records, std::unique_ptr<Columns> extras = {}) {
+    const bool binary = file.extension() == ".bin";
+    if (binary && extras) extras->find({}, 0); // refuses them: a binary file holds bars alone
+    auto b = load_bars(file.string(), binary, o.verify, in.rows_of(file.string()), frame, false, extras.get());
     auto record = object({{"bars",b.count},{"source_values_sha256",b.digest}});
     if (b.count) {
         record["first_ts"] = b.data()[0].timestamp;
         record["last_ts"] = b.data()[b.count-1].timestamp;
     }
+    if (extras) {
+        auto names = array();
+        for (const auto& name : extras->names) names.items.emplace_back(name);
+        record["extras"] = std::move(names);
+        record["source_file_sha256"] = b.raw_digest;
+    }
     records[frame] = std::move(record);
-    feeds.push_back({frame, std::move(b)});
+    feeds.push_back({frame, std::move(b), std::move(extras)});
 }
 
 static void load_own_feeds(const Options& o, const Value& table, Inputs& in) {
@@ -216,6 +229,34 @@ static void load_own_feeds(const Options& o, const Value& table, Inputs& in) {
     }
 }
 
+// What requests returned, each under the opening time of a chart bar.
+static void load_recorded_series(const Options& o, const Value& list, Inputs& in) {
+    const auto shape = feed_error("recorded must be an array of {\"key\": STR, \"file\": CSV}", "entry_shape");
+    if (list.kind != Value::Kind::Array) throw shape;
+    auto known = object();
+    for (const auto& entry : list.items) {
+        const auto& key = entry.get("key");
+        if (entry.keys.size() != 2 || !is_name(key) || !is_name(entry.get("file"))) throw shape;
+        if (!known.insert(key.value, {}, true))
+            throw feed_error("recorded: two series for " + key.value, "index_duplicate_key");
+    }
+    for (const auto& entry : list.items) {
+        const auto path = relative_to_index(o, entry.at("file"));
+        in.recorded.push_back(load_recorded(entry.at("key").value, as_pathlib(path), in.rows_of(path.string())));
+    }
+}
+
+// {TF: [COLUMN, ...]}, with each timeframe spelled as in the table of feeds.
+static bool names_columns(const Value& extras, const Value& feeds) {
+    if (extras.kind != Value::Kind::Object) return false;
+    for (const auto& frame : extras.keys) {
+        const auto& columns = extras.at(frame);
+        if (!feeds.has(frame) || columns.kind != Value::Kind::Array ||
+            !std::all_of(columns.items.begin(), columns.items.end(), is_name)) return false;
+    }
+    return true;
+}
+
 void load_feeds(const Options& o, Inputs& in) {
     if (in.info.null()) load_info(o, in);
     const auto& symbols = in.index.get("symbols");
@@ -228,6 +269,7 @@ void load_feeds(const Options& o, Inputs& in) {
         if (o.feed_limit && total > static_cast<std::size_t>(o.feed_limit))
             throw feed_error("more than " + std::to_string(o.feed_limit) + " feeds", "too_many_feeds");
     };
+    if (in.index.has("recorded")) load_recorded_series(o, in.index.at("recorded"), in);
     if (in.index.has("own_feeds")) {
         const auto& own = in.index.at("own_feeds");
         if (own.kind != Value::Kind::Object)
@@ -242,19 +284,29 @@ void load_feeds(const Options& o, Inputs& in) {
         const auto& entry = symbols.at(key);
         check(entry.kind == Value::Kind::Object, "invalid feed entry");
         for (const auto& field : entry.keys)
-            check(field == "feeds" || field == "syminfo", "unknown feed field");
+            check(field == "feeds" || field == "syminfo" || field == "extras", "unknown feed field");
         auto& instrument = in.instruments.emplace_back();
         instrument.key = key;
         instrument.facts = facts(entry.get("syminfo"));
         const auto& feeds = entry.get("feeds");
         check(!entry.has("feeds") || feeds.kind == Value::Kind::Object, "invalid feed table");
         count_feeds(feeds);
+        const auto& wanted = entry.get("extras");
+        if (entry.has("extras") && !names_columns(wanted, feeds))
+            throw feed_error(key + ": extras must be {TF: [COLUMN, ...]}, each TF one of feeds", "entry_shape");
         auto rows = object();
         try {
             for (const auto& name : feeds.keys) {
                 auto frame = timeframe(name);
                 check(!rows.has(frame), "duplicate timeframe");
-                load_feed(o, in, frame, relative_to_index(o, feeds.at(name)), instrument.feeds, rows);
+                const auto file = relative_to_index(o, feeds.at(name));
+                std::unique_ptr<Columns> extras;
+                if (const auto& names = wanted.get(name).items; !names.empty()) {
+                    extras = std::make_unique<Columns>();
+                    extras->where = "--symbol-feeds: feed " + key + "@" + frame + " (" + as_pathlib(file) + ")";
+                    for (const auto& column : names) extras->names.push_back(column.value);
+                }
+                load_feed(o, in, frame, file, instrument.feeds, rows, std::move(extras));
             }
         } catch (const FeedInputError& error) {
             throw feed_error(key + ": " + error.what(), error.reason);
@@ -660,6 +712,17 @@ Value install_feeds(const Library& lib, pf_strategy_t state, const Inputs& in) {
             handoff(b, true);
             check(!install(state, entry.key.c_str(), feed.frame.c_str(), b.data(), b.ends(), b.count),
                   "refused auxiliary feed");
+            if (!feed.extras) continue;
+            for (std::size_t i = 0; i < feed.extras->names.size(); ++i) {
+                const auto& name = feed.extras->names[i];
+                if (PF_BATCH_API(lib, strategy_set_symbol_feed_column)(
+                        state, entry.key.c_str(), feed.frame.c_str(), name.c_str(),
+                        feed.extras->values[i].data(), b.count)) {
+                    const auto refused = feed_error("the engine refused the column " + name + " of " +
+                                                    entry.key + "@" + feed.frame, "engine_refused");
+                    check_engine_status(lib, state, &refused);
+                }
+            }
         }
     }
     if (!in.own_feeds.empty()) {
@@ -676,6 +739,16 @@ Value install_feeds(const Library& lib, pf_strategy_t state, const Inputs& in) {
                                                 "engine_refused");
                 check_engine_status(lib, state, &refused);
             }
+        }
+    }
+    for (const auto& series : in.recorded) {
+        const auto& times = series.rows.times;
+        if (PF_BATCH_API(lib, strategy_set_recorded_series)(
+                state, series.key.c_str(), times.data(), series.rows.values.front().data(),
+                static_cast<int>(times.size()))) {
+            const auto refused = feed_error("the engine refused the recorded series " + series.key,
+                                            "engine_refused");
+            check_engine_status(lib, state, &refused);
         }
     }
     return applied;

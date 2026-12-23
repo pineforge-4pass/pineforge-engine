@@ -35,6 +35,25 @@ exchange or ingests venue fills. The consumer owns venue execution,
 reconciliation and risk. The outbound webhook is alert-style delivery of
 computed order actions, not an exchange connection.
 
+## Choosing a backtest runner
+
+`scripts/run_strategy.py` uses `pineforge-run` by default when the executable
+is available and supports the whole request. It looks at
+`PINEFORGE_STRATEGY_PROGRAM` and then `build/bin/pineforge-run` in the engine
+checkout. Otherwise it runs the same strategy library in Python with ctypes.
+It prints the choice on stderr, including the reason when it uses ctypes.
+This automatic choice never builds the program.
+
+Use `--runner ctypes` to run in process or `--runner program` to require the
+C++ program. An explicit program request can build a missing `pineforge-run`
+in an existing build directory. If the program is missing or cannot handle
+an option such as `--trade-reasons-csv`, that request fails. `--runner docker`
+runs the generated source in the release image.
+
+Without `--runner`, `PINEFORGE_STRATEGY_RUNNER=ctypes` or
+`PINEFORGE_STRATEGY_RUNNER=program` makes the same explicit choice. Leave it
+unset or empty for automatic selection.
+
 ## Batch runner feed flags
 
 For `pineforge-run`, supply both flags together or omit both:
@@ -47,6 +66,69 @@ For `pineforge-run`, supply both flags together or omit both:
 
 Chart bars still drive fills. A selected window takes the whole file too. Every
 chart bar reads its own auxiliary rows, and no bar reads those behind the last one.
+
+The next four flags belong to `pineforge-run`. The container's Python runner
+(`docker/run_json.py`) does not accept them.
+
+- `--aux-security-finer-feed <path>` and `--aux-security-finer-input-tf <tf>`
+  supply a second CSV in the same format and its bar interval. Give both
+  values together, alongside the first feed. The interval must be fixed,
+  positive, strictly shorter than the first feed's and divide it evenly.
+  For example, a `5S` feed beside a one-minute feed can serve a `15S` request.
+  A request below the first interval can use the second feed only if its
+  interval is a whole multiple of the second one. Timestamps must increase
+  strictly. The run refuses a row that falls in a gap between chart bars.
+  `applied_runtime.aux_security_finer_feed` records `input_tf`,
+  `source_file_sha256` and `source_values_sha256`.
+- `--magnifier-chart <path>` supplies the chart's own OHLCV CSV, for example
+  daily bars when `--ohlcv` supplies minutes. The chart bars set the prices
+  and volume at matching opens; the finer bars give the price path within
+  each bar. Give `--bar-magnifier true` explicitly. Selected windows refuse
+  this option. Opening times must increase strictly, prices must be finite,
+  the low and high must enclose the open and close, and volume must be
+  absent or finite and nonnegative. `applied_runtime.magnifier_chart` records
+  `source_file_sha256` and `source_values_sha256`.
+- `--trade-totals <path>` **writes** a separate binary file. The runner
+  creates or truncates a writable regular file; `--profile jailed` refuses
+  this path. Read it only after success. Each report trade, including an
+  open position marked at the end, has one 16-byte record in report order:
+  a native-endian binary64 running profit followed by a native-endian
+  unsigned 64-bit count of trades already closed when the lot opened.
+  The running profit is the sum of the trades' profits in order, less the
+  entry fees of lots that are still open at that close. Each mark adds only
+  its own profit to the sum of the closed trades. The output path is not
+  part of `applied_runtime`.
+
+Each flag needs a nonempty value. Missing values and unsupported flag
+combinations give `run_request_invalid`. Both bar files must be readable
+and contain at least one bar. An empty second feed gives
+`security_feed_refused`; an empty chart gives `chart_bars_unreadable`.
+The file hash covers the CSV bytes; the values hash covers the parsed bars.
+
+The `--symbol-feeds` JSON index can also supply two kinds of numeric data.
+Paths are relative to the index. An empty value cell means no value.
+
+- Within a symbol, `"feeds":{"5":"bars.csv"},"extras":{"5":["delta"]}`
+  reads the `delta` column alongside the five-minute bars. Use the same
+  timeframe spelling in both objects. A missing column, a binary feed with
+  named columns or a nonnumeric value is refused. The feed entry under
+  `applied_runtime.symbol_feeds.symbols` includes `extras` and
+  `source_file_sha256` alongside the bar values hash.
+- At the top level, `"recorded":[{"key":"score","file":"score.csv"}]`
+  supplies request results by chart open. Keep `"symbols":{}` if there
+  are no other symbols. Each entry needs exactly `key` and `file`, both
+  nonempty strings. Duplicate keys are refused.
+  The CSV columns are `chart_open_ms,value`, with strictly increasing
+  opening times in milliseconds. Missing rows give no value on those bars.
+  `applied_runtime.recorded_series` lists `rows` and `source_file_sha256`
+  for each key.
+
+Run `pineforge-run --so strategy.so --capabilities-json` to see which of
+these the library supports. `capabilities.options` can list `--trade-totals`,
+`--aux-security-finer-feed` (covers both flags), `--magnifier-chart`,
+`extras` and `recorded`. If none are available, `options` is absent.
+Requesting an unsupported feature names it and reports
+`strategy_library_incompatible` with reason `setter_missing`.
 
 For higher timeframe requests on the chart's own instrument, give `pineforge-run`
 a `--symbol-feeds` index such as

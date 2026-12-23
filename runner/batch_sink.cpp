@@ -24,7 +24,7 @@ struct WorkFiles {
     static constexpr std::uint64_t step = 15 * 64 * 1024;
     std::optional<std::uint64_t> limit;
     std::set<std::pair<dev_t, ino_t>> callers; // open before the run
-    std::array<string, 3> sinks;               // the files that have a path: two of the library and --trade-text
+    std::array<string, 4> sinks;               // the primary and replay sinks, trade text and trade totals
     std::uint64_t unseen = step, peak = 0;
 
     static void each_open(const std::function<void(const struct stat&)>& take) {
@@ -382,7 +382,28 @@ void Capture::configure(const Options& o, const Library& lib, pf_strategy_t stat
         check(!PF_BATCH_API(lib, strategy_set_report_replay_v1)(state, companion.c_str(), o.identity.c_str()),
               "the fresh strategy refused report replay");
     }
-    work_files.sinks = {primary, companion, o.trade_text};
+    if (body && !o.totals.empty()) {
+        const auto refused = [](const string& message) {
+            return Failure(message, "run_request_invalid", object({{"option","arguments"}}));
+        };
+        const int fd = ::open(o.totals.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+        const int number = errno;
+        if (fd < 0) throw refused("--trade-totals: " + o.totals + ": " + std::strerror(number));
+        totals = std::make_unique<SinkWriter>(fd);
+        if (const int status = PF_BATCH_API(lib, strategy_set_trade_totals_fd_v1)(state, fd))
+            throw refused("engine rejected trade totals file (status " + std::to_string(status) + ")");
+    }
+    work_files.sinks = {primary, companion, o.trade_text, totals ? o.totals : string{}};
+}
+void Capture::check_totals(const pf_report_t& report) const {
+    if (!totals) return;
+    struct stat file{};
+    check(!::fstat(totals->fd, &file), "cannot read the size of the trade totals file");
+    // The engine writes one record of 16 bytes for each trade of the report.
+    const auto expected = 16 * static_cast<int64_t>(report.total_trades);
+    if (file.st_size != expected)
+        throw Failure("trade totals file has " + std::to_string(file.st_size) + " bytes, expected "
+                      + std::to_string(expected), "engine_invariant");
 }
 
 namespace {

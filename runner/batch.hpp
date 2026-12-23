@@ -145,6 +145,7 @@ struct Options {
     bool blocks = false;   // the sink gets a result file, whose rows nobody here reads again
     int sink_fd = -1, output = -1;
     std::shared_ptr<SinkWriter> private_writer;
+    string totals, finer_feed, finer_input_tf, magnifier_chart;
     bool contained() const { return container_auto || container_limit; }
     bool process_limited() const { return process_limit_auto || process_limit; }
     bool limited() const { return process_limited() || contained(); }
@@ -194,7 +195,18 @@ struct Bars {
     }
     const int64_t* ends() const { return static_cast<const int64_t*>(closes.get()); }
 };
-struct Feed { string frame; Bars bars; };
+// Named columns of a CSV file, one value for each row. An empty cell is an absent value, NaN.
+struct Columns {
+    string where, time;  // how a refusal begins; the column with the times, if one is read
+    vector<string> names;
+    vector<int64_t> times;
+    vector<vector<double>> values;
+    vector<std::size_t> places;
+    void find(const vector<string_view>& header, std::size_t rows);
+    void add(const vector<string_view>& row, int64_t line);
+};
+struct Feed { string frame; Bars bars; std::unique_ptr<Columns> extras; };
+struct Recorded { string key; Columns rows; string raw_digest; };
 struct Instrument { string key; Value facts; vector<Feed> feeds; };
 struct FeedInputError : std::runtime_error {
     const char* reason;
@@ -207,6 +219,9 @@ struct Inputs {
     vector<Instrument> instruments;
     vector<Feed> own_feeds;
     Value window;
+    Bars aux_security_finer;
+    vector<Recorded> recorded;
+    Bars magnifier_chart;
     Value price_step; // for the report: what note_price_step has said, else null
     std::map<string, std::uint64_t> csv_rows; // of each CSV file, once they are counted
     std::size_t rows_of(const string& path) const {
@@ -219,8 +234,10 @@ struct Inputs {
 };
 // expected: the rows of a CSV file if they are counted, else 0. The array for the bars gets that much room.
 Bars load_bars(const string& path, bool binary, bool verify, std::size_t expected,
-               const string& frame = {}, bool raw_hash = false);
-Bars load_aux_security_bars(const string& path, std::size_t expected);
+               const string& frame = {}, bool raw_hash = false, Columns* extras = nullptr);
+Bars load_aux_security_bars(const string& path, std::size_t expected, bool finer = false);
+Bars load_magnifier_chart(const string& path, std::size_t expected);
+Recorded load_recorded(const string& key, const string& path, std::size_t expected);
 string bar_digest(const Bars& bars, bool auxiliary);
 string timeframe(string frame);
 int convert(int argc, char** argv);
@@ -294,10 +311,12 @@ struct Capture {
     string primary, companion;
     std::shared_ptr<SinkWriter> writer;
     bool own_primary = false, own_companion = false;
+    std::unique_ptr<SinkWriter> totals;  // the engine writes to it until the strategy is freed
     Capture() = default;
     Capture(const Capture&) = delete;
     ~Capture();
     void configure(const Options&, const Library&, pf_strategy_t, bool body, const string& origin);
+    void check_totals(const pf_report_t&) const;
     // Adds the report and the last block to a result file, and lets go of it.
     void finish(Report& report);
 };

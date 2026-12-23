@@ -37,6 +37,70 @@ class LibrarySelectionTests(unittest.TestCase):
             self.assertEqual(runner.find_strategy_lib(root, other.name), other)
 
 
+class RunnerSelectionTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        (self.root / "build").mkdir()
+        (self.root / "strategy.so").touch()
+        self.bars = self.root / "bars.csv"
+        self.bars.write_text("timestamp,open,high,low,close,volume\n0,5,5,5,5,1\n")
+        self.strategy = Mock(declares_bar_magnifier=False)
+        trade = runner.TradeC(entry_price=5, exit_price=5, qty=1, is_long=1)
+        rows = (runner.TradeC * 1)(trade)
+        self.strategy.run.return_value = runner._report_to_dict(
+            runner.ReportC(trades=rows, trades_len=1, total_trades=1, input_bars_processed=1))
+        self.trace = ["--trace-json", str(self.root / "trace.json")]
+
+    def invoke(self, name, *flags, env=None):
+        args = ["run_strategy.py", str(self.root), "--ohlcv", str(self.bars),
+                "--no-trim-output", "-o", str(self.root / name / "trades.csv"), *flags]
+        errors = io.StringIO()
+        with patch("sys.argv", args), patch.dict(os.environ, env or {}, clear=True), \
+                patch.object(runner, "REPO_ROOT", self.root), \
+                patch.object(runner, "Strategy", return_value=self.strategy), \
+                patch("subprocess.run", side_effect=AssertionError("unexpected build or run")), \
+                contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.main(), 0)
+        return errors.getvalue().splitlines()
+
+    def test_trace_defaults_to_ctypes_with_the_same_files(self):
+        def files(name):
+            folder = self.root / name
+            return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+        self.invoke("explicit", "--runner", "ctypes", *self.trace)
+        trace = self.root / "trace.json"
+        expected = trace.read_bytes()
+        trace.rename(self.root / "expected.json")
+        lines = self.invoke("automatic", *self.trace, env={
+            "PINEFORGE_STRATEGY_PROGRAM": sys.executable, "PINEFORGE_STRATEGY_RUNNER": ""})
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(lines[0], r"ctypes.*trace")
+        self.assertEqual(files("automatic"), files("explicit"))
+        self.assertEqual(trace.read_bytes(), expected)
+        self.assertEqual(self.strategy.run.call_count, 2)
+        self.assertTrue(self.strategy.run.call_args.kwargs["trace_enabled"])
+
+    def test_program_refuses_trace_without_running_ctypes(self):
+        for flags in (["--runner", "program"], []):
+            env = {"PINEFORGE_STRATEGY_PROGRAM": sys.executable}
+            if not flags:
+                env["PINEFORGE_STRATEGY_RUNNER"] = "program"
+            with self.subTest(flags=flags), self.assertRaisesRegex(SystemExit, "program.*trace"):
+                self.invoke("explicit", *flags, *self.trace, env=env)
+            self.strategy.run.assert_not_called()
+            self.assertFalse((self.root / "explicit" / "trades.csv").exists())
+
+    def test_missing_program_defaults_to_ctypes_without_building(self):
+        lines = self.invoke("automatic")
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(lines[0], r"ctypes.*pineforge-run")
+        self.strategy.run.assert_called_once()
+        self.assertTrue((self.root / "automatic" / "trades.csv").is_file())
+
+
 class InputTests(unittest.TestCase):
     def options(self, **params):
         return runner.inputs_run_kwargs(params, Path("."), Path("bars.csv"), env={})[1]

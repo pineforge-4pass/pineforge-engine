@@ -150,6 +150,16 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                 ${PROJECT_SOURCE_DIR}/tests/batch_cash_fee_strategy.cpp)
             target_link_libraries(batch_cash_fee_strategy PRIVATE PineForge::pineforge)
             target_compile_options(batch_cash_fee_strategy PRIVATE -ffp-contract=off)
+            add_test(NAME test_batch_program
+                COMMAND ${CMAKE_COMMAND} -E env
+                    "TEST_PINEFORGE_RUN=$<TARGET_FILE:pineforge-run>"
+                    "TEST_AUX_SO=$<TARGET_FILE:batch_aux_security_strategy>"
+                    "TEST_CASH_SO=$<TARGET_FILE:batch_cash_fee_strategy>"
+                    "TEST_FEEDS_SO=$<TARGET_FILE:own_feeds_strategy>"
+                    "TEST_NO_FEEDS_SO=$<TARGET_FILE:run_json_stdout_strategy>"
+                    ${Python3_EXECUTABLE} -B -m pytest -q -p no:cacheprovider
+                    --basetemp "${CMAKE_BINARY_DIR}/pytest-tmp/test_batch_program"
+                    ${PROJECT_SOURCE_DIR}/tests/test_batch_program.py)
             foreach(case report entrypoint metrics replay units cut replay_sum descriptor)
                 add_test(NAME test_batch_missing_values_${case}
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_missing_values.py

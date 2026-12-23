@@ -1154,12 +1154,13 @@ inside them. The baseline can.
 
 Measured end to end on a 16-core laptop: configure 3 s, runtime library 15 s,
 all 312 corpus strategies 90 s at `JOBS=8` — and then the run phase, which
-`scripts/run_corpus.sh` executes **serially**, one `run_strategy.py` ctypes
-process per probe over a 221 861-bar feed, took **1792 s** (about 5.7 s per
+`scripts/run_corpus.sh` executes **serially**, took **1792 s** with one
+`run_strategy.py --runner ctypes` process per probe over a 221 861-bar feed (about 5.7 s per
 probe, machine load average 100–160 from sibling builds). Judging the result
 (byte-identity plus the verifier) takes a further 94 s. That is ~32 min here,
 and the dominant term is single-core serial work, which a runner's extra cores
-do not shorten.
+do not shorten. By default `run_strategy.py` now uses an existing `pineforge-run`
+for requests it supports and ctypes for the rest.
 
 So the whole population cannot be held to the ~25 min pull-request CI target,
 and it runs nightly (01:30 UTC), on `workflow_dispatch`,
