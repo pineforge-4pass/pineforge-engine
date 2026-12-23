@@ -2147,12 +2147,13 @@ bool internal::writes_own_hours(const std::string& session, const std::string& t
     return !session.empty() && &resolve_session_tz(session, tz, none, &none).session == &session;
 }
 
-// The timeframe a time()/time_close() call reads: its own, else the chart's,
-// else "1".
+// For the clock, a day written in minutes has the same boundaries as a
+// day written in days. Keep the original spelling for the timeframe's name.
 static const std::string& call_timeframe(const std::string& tf_in, const std::string& chart_tf) {
-    static const std::string kOneMinute = "1";
+    static const std::string kOneMinute = "1", kDay = "1D";
     internal::require_timeframe(tf_in);
-    return !tf_in.empty() ? tf_in : !chart_tf.empty() ? chart_tf : kOneMinute;
+    const auto& tf = !tf_in.empty() ? tf_in : !chart_tf.empty() ? chart_tf : kOneMinute;
+    return tf == "1440" ? kDay : tf;
 }
 
 // How many weeks or months a timeframe of unit `cp` joins: 1 for every other unit.

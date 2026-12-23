@@ -5174,6 +5174,13 @@ int64_t source::PineStrategyHost::chart_time_close() const {
     return chart_bar_close_ms(current_bar_.timestamp);
 }
 
+// A minute chart keeps its own bars and name. Its clock reads a full
+// day's worth of minutes on the same session boundaries as one day.
+static const std::string& clock_frame(const std::string& tf) {
+    static const std::string day = "1D";
+    return tf == "1440" ? day : tf;
+}
+
 int64_t source::PineStrategyHost::chart_bar_close_ms(int64_t stamp) const {
     auto& clock = chart_clock_;
     const auto& timeframe = clock.period ? clock.frame : native_calendar::parse_timeframe(script_tf_);
@@ -5194,8 +5201,9 @@ int64_t source::PineStrategyHost::chart_bar_close_ms(int64_t stamp) const {
     }
     std::optional<native_calendar::CalendarUse> use;
     if (!foreign_context_) use.emplace(clock.symbol, syminfo_.session, syminfo_.timezone);
-    if (period != CalendarPeriod::NONE) {
-        return pineforge::pine_time_close(stamp, script_tf_, "", "", script_tf_,
+    const auto& frame = clock_frame(script_tf_);
+    if (period != CalendarPeriod::NONE || frame != script_tf_) {
+        return pineforge::pine_time_close(stamp, frame, "", "", frame,
                                           syminfo_.timezone, syminfo_.session);
     }
     return pineforge::detail::symbol_session_time_close(stamp, script_tf_, syminfo_.session,
@@ -5229,14 +5237,15 @@ constexpr std::int64_t kTimeOffsetMinuteMs = 60'000;
 }  // namespace
 
 int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars_back,
-                                                   const std::string& tf,
+                                                   const std::string& timeframe,
                                                    const std::string& session,
                                                    const std::string& tz,
                                                    int timeframe_bars_back,
                                                    bool close) const {
-    internal::require_timeframe(tf);
+    internal::require_timeframe(timeframe);
     if (is_na(bar_open_ms) || is_na(bars_back) || is_na(timeframe_bars_back))
         return na<int64_t>();
+    const auto& tf = clock_frame(timeframe);
     const std::string& sym_tz = syminfo_.timezone;
     const std::string& sym_session = syminfo_.session;
     if (lacks_own_days()) {
@@ -5249,7 +5258,7 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
     const auto input = site ? requested_input(*site) : request_chart().rows;
     const bool input_is_chart = site || (!requested
         && (cuts_requests_by_chart_bars() || scheduler_.retained_input_is_chart()));
-    const auto& clock_tf = session_timeframe();
+    const auto& clock_tf = clock_frame(session_timeframe());
     const int clock_seconds = requested ? requested_session().seconds : script_tf_seconds_;
     const bool daily_chart = calendar_period_for(clock_tf) != CalendarPeriod::NONE;
     const auto chart_interval = [&](std::int64_t ms) {
@@ -5999,7 +6008,8 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
         return tf_change(prev_ms, curr_ms, tf, tz, session);
     }
     using Unit = native_calendar::TimeframeUnit;
-    const auto period = native_calendar::parse_timeframe(tf);
+    const auto& frame = clock_frame(tf);
+    const auto period = native_calendar::parse_timeframe(frame);
     if (period && period->unit() == Unit::Day
         && tz == syminfo_.timezone && session == syminfo_.session) {
         const auto days = scoped_trading_days(true);
@@ -6008,7 +6018,7 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
             if (days.within_one_day(prev_ms, curr_ms)) return false;
             // Days on file, from a daily feed or a trading calendar, are told apart by
             // their dates. A bar outside the hours is in none of them.
-            const bool whole_days = tf_is_daily_or_higher(session_timeframe());
+            const bool whole_days = tf_is_daily_or_higher(clock_frame(session_timeframe()));
             const auto date = [&](std::int64_t ms) {
                 return whole_days || days.holds_chart_open(ms, tz, session) ? days.held_trading_date(ms)
                                                                             : std::nullopt;
@@ -6018,7 +6028,7 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
         }
         static const std::string none;
         const auto opening = [&](std::int64_t ms) {
-            return pine_time(ms, tf, none, none, session_timeframe(), tz, session);
+            return pine_time(ms, frame, none, none, clock_frame(session_timeframe()), tz, session);
         };
         const auto before = opening(prev_ms), now = opening(curr_ms);
         // A bar outside the hours has no opening and begins nothing. Behind it a
@@ -6035,7 +6045,7 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
         };
         return first(prev_ms) != first(curr_ms);
     }
-    return pineforge::tf_change(prev_ms, curr_ms, tf, tz, session);
+    return pineforge::tf_change(prev_ms, curr_ms, frame, tz, session);
 }
 
 std::shared_ptr<TimeframeAggregator::PeriodSource> source::PineStrategyHost::counted_periods(
