@@ -146,6 +146,8 @@ the usual one. Where the chart's bars stop before that, the value comes with the
 first bar of the next trading day. Without a list the type of the symbol says
 whether an early end completes a requested bar: no for `forex`, `cfd` and
 `crypto`, yes for every other type, whose value comes with the day's last bar.
+The run warning `request_ended_next_day` counts the days whose value came with the
+next day's first bar, and names the first of them.
 
 A run can be given all of its trading days instead (`symbol_calendar_days`, see
 @ref live_surface). They follow the same rule: a day, several days, a week or a

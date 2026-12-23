@@ -584,7 +584,8 @@ shows its daily value with the first bar of the next trading day instead.
 A list is a timetable: the days that it names end at their own
 time, and all others at the usual one. A short day that the list leaves out
 shows its daily value with the first bar of the next trading day, and no longer
-with its own last bar.
+with its own last bar. The warning `request_ended_next_day` counts the days whose
+value came that late.
 
 `variable_tick_size` is for a market whose price step grows with the price, such
 as Korean and Taiwanese shares. It takes TradingView's table as one text: a step,

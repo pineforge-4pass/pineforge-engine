@@ -180,6 +180,7 @@ private:
     internal::CalendarBinding calendar_;
     std::optional<native_calendar::Timeframe> requested_;
     int seconds_ = 0;
+    int warned_site_ = -1;  // the request's number for the run's warnings; -1: it has none
     CalendarPeriod period_ = CalendarPeriod::NONE;
     // A request inside a registered one: the timeframe of the finer rows that it
     // groups, if it does (security_input_tf_, or the second feed's own), and
@@ -1724,9 +1725,10 @@ private:
     // The merge of another symbol's bars into the chart bar that opens at
     // `chart_open_ms`, however the chart's own bars came in: every bar that
     // it is the first to show runs here, in feed order. Returns how many it
-    // shows (pine_security_eval.cpp).
+    // shows (pine_security_eval.cpp). `site_id` is the request's own number
+    // for the run's warnings, or -1.
     template<class Payload>
-    int merge_foreign_site(ForeignSecuritySite& site, std::int64_t chart_open_ms,
+    int merge_foreign_site(ForeignSecuritySite& site, int site_id, std::int64_t chart_open_ms,
                            std::optional<std::int64_t>& chart_close_ms, const Payload& payload);
     // The registered sites. A gaps_on site and an array without a new bar are
     // emptied.
@@ -1926,8 +1928,9 @@ private:
     // without a row there counts as one row, and where the run has no row at all
     // an official bar of the period stands. `stamp` is the time of the chart
     // bar's first input and `published` where the period opens that came last.
+    // `site` is the request's own number for the run's warnings, or -1.
     // Returns how many rows it read.
-    std::size_t read_request_periods(TimeframeAggregator&, const std::string& timeframe,
+    std::size_t read_request_periods(TimeframeAggregator&, int site, const std::string& timeframe,
                                      bool lookahead, std::size_t& next_row,
                                      std::optional<std::int64_t> published, std::int64_t stamp,
                                      const native_calendar::NativeInterval& chart,

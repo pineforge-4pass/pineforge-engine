@@ -224,6 +224,14 @@ order's size does not affect this warning. Supply the instrument's step as
 `mincontract` in the container's `--syminfo` file or as `qty_step` with
 `set_syminfo_metadata` in C++ or #strategy_set_syminfo_metadata in C.
 
+`request_ended_next_day` names a `request.security` site whose bar was still open
+after the chart's last bar of a day, so that its value came with the first bar of
+the next day. Its arguments are the integer `days`, on how many days that happened,
+the first of them, `first_day` (`yyyy-mm-dd`), `requested_tf` and integer `sec_id`.
+A short day listed with #strategy_add_syminfo_session_correction brings the value
+on the day itself and does not count. A live run goes on counting, so a later read
+can give a higher number.
+
 The accessor returns
 `[]` before a run and after a later
 attempt refused before admission, while live-stream warnings remain readable.

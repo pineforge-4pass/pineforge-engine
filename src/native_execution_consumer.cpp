@@ -276,8 +276,9 @@ struct NativeSeriesRow {
     }
 };
 
-// The first arguments for each site and code win. Keep the key and the
-// rendered object in one byte file; sorting moves only fixed width offsets.
+// The first arguments for each site and code win, unless a count renews them.
+// Keep the key and the rendered object in one byte file; sorting moves only
+// fixed width offsets.
 class NativeWarnings {
     struct Record {
         int site;
@@ -339,13 +340,19 @@ public:
             ::munmap(view.start, view.length);
         }
     }
-    template<class Arguments> bool add(int site, const std::string& code, const Arguments& arguments) {
+    template<class Arguments> bool add(int site, const std::string& code, const Arguments& arguments,
+                                       bool renew = false) {
         std::size_t lo = 0, hi = records_.size();
+        std::uint64_t old = 0; // the length of the object that this one renews
         while (lo < hi) {
             const auto mid = lo + (hi - lo) / 2;
-            const auto cmp = compare(records_[mid], site, code);
-            if (!cmp) return false;
-            if (cmp < 0) lo = mid + 1;
+            const auto known = records_[mid];
+            const auto cmp = compare(known, site, code);
+            if (!cmp) {
+                if (!renew) return false;
+                old = known.end - known.object;
+                lo = hi = mid;
+            } else if (cmp < 0) lo = mid + 1;
             else hi = mid;
         }
         data_.open("pineforge-warning-objects");
@@ -370,6 +377,11 @@ public:
         const auto extra = row.end - row.object + !records_.empty();
         if (extra > std::numeric_limits<std::size_t>::max() - size_)
             throw std::length_error("native warning text too large");
+        if (old) {
+            records_.set(lo, row);
+            size_ = static_cast<std::size_t>(size_ - old + (row.end - row.object));
+            return true;
+        }
         records_.push_back(row);
         for (auto i = records_.size() - 1; i > lo; --i) records_.set(i, records_[i - 1]);
         if (lo + 1 < records_.size()) records_.set(lo, row);
@@ -576,7 +588,16 @@ struct OrderReadback {
     }
 };
 
+// The days on which a request's bar was still open after the chart's last bar, so that
+// it came with the first bar of the next day. Dates count from 1 January 1970.
+struct LateEnds {
+    std::string timeframe;
+    std::int64_t first = 0, last = 0;
+    std::int64_t days = 0, told = 0; // `told`: as the list of warnings has it
+};
+
 struct NativeExecutionWindows {
+    std::map<int, LateEnds> late_ends; // by the request's site
     LotTotals totals;
     std::uint64_t hash_prefix = 0;
     std::size_t hash_lots = 0;
@@ -2250,6 +2271,7 @@ const char* NativeExecutionConsumer::run_warnings_of(const BacktestEngine& engin
         if (!binding || !binding->windows) return "[]";
         try {
             const detail::ScratchRun::Scope scratch(binding->windows->scratch);
+            consumer->tell_late_ends();
             return binding->windows->warnings.text();
         } catch (...) {
             consumer->run_warnings_unavailable_ = true;
@@ -2271,6 +2293,7 @@ int NativeExecutionConsumer::write_run_warnings_of(const BacktestEngine& engine,
     int answer = 0;
     try {
         const detail::ScratchRun::Scope scratch(binding->windows->scratch);
+        consumer->tell_late_ends();
         binding->windows->warnings.hand_out([&](const char* text, std::uint64_t size) {
             answer = write(context, text, size);
             return answer == 0;
@@ -17245,6 +17268,78 @@ void NativeExecutionConsumer::begin_run_warnings() noexcept {
         finish_run_warnings();
     } catch (...) {
         run_warnings_unavailable_ = true;
+    }
+}
+
+std::optional<NativeExecutionConsumer::LastBar> NativeExecutionConsumer::last_bar_before(
+        const BacktestEngine& engine, std::int64_t stamp, std::optional<std::int64_t> previous) const {
+    if (calendar_.all_day() && !calendar_.declared_days() && !calendar_.dated()) return std::nullopt;
+    const bool within_day = input_tf_.is_fixed();
+    const auto date_of = [&](std::int64_t label) {
+        // A daily bar can carry a stamp from the break before its session.
+        const auto at = within_day ? day_label_origin(label)
+            : session_covered_instant_ms(label, engine.syminfo_.timezone, engine.syminfo_.session);
+        return native_calendar::session_day_ordinal(calendar_, at, calendar_memo_);
+    };
+    const auto today = date_of(stamp);
+    const auto before = [&](std::int64_t label) -> std::optional<LastBar> {
+        const auto date = date_of(label);
+        if (!date || !today || *date >= *today) return std::nullopt;
+        const auto chart = script_calendar_interval(label);
+        if (!chart) return std::nullopt;
+        return LastBar{label, chart->last_traded_close_ms, *date};
+    };
+    if (previous) return before(*previous);
+    // A request can read a bar before the run accepts it, or after that. Then the last
+    // bar is the preceding one of the chart, which also keeps a daily bar's own stamp.
+    const auto chart_bar = engine.prev_bar_timestamp_;
+    if (last_accepted_input_ && (within_day || !chart_bar))
+        if (const auto last = before(last_accepted_input_->open_ms)) return last;
+    return chart_bar ? before(chart_bar) : std::nullopt;
+}
+
+void NativeExecutionConsumer::look_for_late_end(
+        const BacktestEngine& engine, int site_id, const std::string& timeframe,
+        const TimeframeAggregator& aggregator, std::int64_t stamp,
+        std::optional<std::int64_t> previous) noexcept {
+    try {
+        // Otherwise the day's last bar ends its requested bars, or each day has its own close.
+        if (!engine.hours_end_requests() || !engine.daily_stamp_calendar_.empty()) return;
+        const auto last = last_bar_before(engine, stamp, previous);
+        if (last && aggregator.close_ahead(last->open_ms, last->end_ms))
+            count_late_end(site_id, timeframe, last->date);
+    } catch (...) {
+        run_warnings_unavailable_ = true;
+    }
+}
+
+void NativeExecutionConsumer::count_late_end(int site_id, const std::string& timeframe,
+                                             std::int64_t date) {
+    auto& late = requests_.instance_->windows->late_ends[site_id];
+    if (late.days && late.last == date) return;
+    if (!late.days) {
+        late.timeframe = timeframe;
+        late.first = date;
+    }
+    late.last = date;
+    ++late.days;
+}
+
+void NativeExecutionConsumer::tell_late_ends() {
+    auto& windows = *requests_.instance_->windows;
+    const auto two_digits = [](int n) { return (n < 10 ? "0" : "") + std::to_string(n); };
+    for (auto& [site, late] : windows.late_ends) {
+        if (late.told == late.days) continue;
+        const auto first = native_calendar::native_civil_date(late.first);
+        std::string args = "{\"days\":" + std::to_string(late.days) + ",\"first_day\":\""
+            + std::to_string(first.year) + '-' + two_digits(first.month) + '-' + two_digits(first.day)
+            + "\",\"requested_tf\":";
+        internal::canonical_json::append_json_string(args, late.timeframe);
+        args += ",\"sec_id\":" + std::to_string(site) + '}';
+        windows.warnings.add(site, "request_ended_next_day",
+                             [&](const auto& write) { write(args); }, /*renew=*/true);
+        windows.warnings.finish();
+        late.told = late.days;
     }
 }
 

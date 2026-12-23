@@ -254,6 +254,8 @@ void BacktestEngine::evaluate_security_completion(
 AggregatedBar BacktestEngine::aggregate_security_input(
         SecurityEvalState& state, const Bar& input_bar, const std::string& feed_tf,
         bool confirmed, std::optional<int64_t> next) {
+    // With lookahead a value shows from its bar's first input on and never waits for the last.
+    const bool waits = confirmed;
     // An input on a finer feed cannot confirm the chart's own end.
     if (confirmed && state.aggregator.supports_fixed_completion())
         confirmed = script_tf_seconds_ > 0
@@ -268,6 +270,9 @@ AggregatedBar BacktestEngine::aggregate_security_input(
     // A known successor can identify the last input of a short session.
     AggregatedBar ab = aggregate_request_input(state.aggregator, input_bar, feed_tf, state.tf,
         next, std::nullopt, confirmed, daily_stamp_calendar_, syminfo_.timezone, syminfo_.session);
+    if (waits)
+        NativeExecutionConsumer::bound(*this).note_late_end(*this, state.sec_id, state.tf, state.aggregator,
+                                                            ab, input_bar.timestamp);
     if (!ab.sub_bar_count && state.aggregator.calendar_period() == CalendarPeriod::DAY) return ab;
     // The consumer owns the chart pairing, including for a native host
     // without a source adapter. Only a primary chart input closes both.

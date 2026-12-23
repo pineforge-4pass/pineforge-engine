@@ -167,7 +167,7 @@ const std::vector<Bar>* PineStrategyHost::official_bars(const std::string& timef
 }
 
 std::size_t PineStrategyHost::read_request_periods(
-        TimeframeAggregator& aggregator, const std::string& timeframe, bool lookahead,
+        TimeframeAggregator& aggregator, int site, const std::string& timeframe, bool lookahead,
         std::size_t& next_row, std::optional<std::int64_t> published, std::int64_t stamp,
         const native_calendar::NativeInterval& chart,
         const std::function<void(const AggregatedBar&)>& publish) {
@@ -277,6 +277,9 @@ std::size_t PineStrategyHost::read_request_periods(
         const auto result = aggregate_request_input(aggregator, bar,
             row.whole ? charts.timeframe : security_input_tf_, timeframe, next, close, true,
             symbol_calendar_, syminfo_.timezone, syminfo_.session);
+        if (!lookahead && site >= 0)
+            NativeExecutionConsumer::bound(*this).note_late_end(*this, site, timeframe, aggregator,
+                                                                result, row_ms);
         if (result.earlier_completion)
             publish_in_turn({result.earlier_completion->bar, true,
                              result.earlier_completion->sub_bar_count});
@@ -492,7 +495,7 @@ bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor
         const auto chart = NativeExecutionConsumer::bound(*this)
                                .script_calendar_interval(cursor.chart_open);
         if (chart)
-            read_request_periods(cursor.aggregator, cursor.timeframe, cursor.lookahead_on,
+            read_request_periods(cursor.aggregator, cursor.warned_site_, cursor.timeframe, cursor.lookahead_on,
                 cursor.next_row, published, cursor.chart_open, *chart, [&](const AggregatedBar& period) {
                     // The official prices of a forming period are not known yet.
                     if (period.is_complete || !historical_tail_enabled())
@@ -507,6 +510,12 @@ bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor
         if (at + 1 < bars.size()) next = bars[at + 1].timestamp;
         auto result = aggregate_request_input(cursor.aggregator, bars[at], chart_rows.timeframe,
             cursor.timeframe, next, std::nullopt, true, symbol_calendar_, cursor.timezone, cursor.session);
+        if (cursor.warned_site_ >= 0) {
+            std::optional<std::int64_t> previous_input;
+            if (at) previous_input = bars[at - 1].timestamp;
+            NativeExecutionConsumer::bound(*this).note_late_end(*this, cursor.warned_site_, cursor.timeframe,
+                cursor.aggregator, result, bars[at].timestamp, previous_input);
+        }
         if (result.current_reached_end)
             result = cursor.aggregator.complete_boundary_input(result);
         if (result.earlier_completion) deliver(result.earlier_completion->bar, true);
@@ -586,6 +595,11 @@ void PineStrategyHost::feed_rows_beside_chart(PineRuntimeSecurityCursor& cursor,
         if (at < aux_security_bars_.size()) next = aux_security_bars_.timestamp(at);
         const auto result = aggregate_request_input(cursor.aggregator, row, security_input_tf_,
             cursor.timeframe, next, std::nullopt, true, symbol_calendar_, cursor.timezone, cursor.session);
+        if (!cursor.lookahead_on && cursor.warned_site_ >= 0) {
+            const auto trading_days = scoped_trading_days();
+            NativeExecutionConsumer::bound(*this).note_late_end(*this, cursor.warned_site_, cursor.timeframe,
+                cursor.aggregator, result, row.timestamp);
+        }
         const auto deliver_group = [&](const Bar& bar, int count) {
             if (cursor.lower_array && count > 1 && cursor.aggregator.calendar_period() != CalendarPeriod::NONE) {
                 const auto after = at - (bar.timestamp != cursor.aggregator.current().timestamp);

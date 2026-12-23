@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -106,9 +107,18 @@ struct Report {
     ~Report() { BacktestEngine::free_report(&value); }
 };
 
+// Stands for the evaluator that generated code builds around a request chosen during the
+// run. The run's context service knows the request's site while it builds one.
+struct Idle final : RuntimeContextEvaluator {
+    void consume(RuntimeContextService&, RuntimeContextHandle, const RuntimeContextEvent&) override {}
+    std::uint64_t storage_bytes() const noexcept override { return sizeof(*this); }
+};
+
 class SecurityHost final : public source::PineStrategyHost {
 public:
     std::vector<std::pair<int, std::string>> requests;
+    std::string symbol;  // of the requests; empty: the chart's own
+    std::string chosen;  // the timeframe of a request at site 5 that the run makes on its first bar
     bool lower_tf_array = false;
     bool place_orders = false;
     int calculations = 0;
@@ -128,9 +138,12 @@ public:
         observed_values.clear();
         observed_quantities.clear();
         calculations = 0;
+        cursor_.reset();
         for (const auto& site : requests) {
             if (lower_tf_array) {
                 register_security_lower_tf_eval(site.first, site.second, input_tf_);
+            } else if (!symbol.empty()) {
+                register_security_eval(site.first, symbol, site.second, input_tf_, false);
             } else {
                 register_security_eval(site.first, site.second, input_tf_, false, false);
             }
@@ -148,7 +161,16 @@ public:
         throw std::runtime_error("evaluation named an unregistered security site");
     }
 
-    void on_source_bar(const Bar&) override {
+    void on_source_bar(const Bar& chart) override {
+        if (!chosen.empty()) {
+            if (!cursor_)
+                runtime_contexts().get_or_create({5, chosen, {}}, [&] {
+                    cursor_.emplace(make_runtime_security_cursor(chosen, false, false, false));
+                    return std::make_unique<Idle>();
+                });
+            const auto index = static_cast<std::uint64_t>(calculations);
+            cursor_->feed({chart, index, index + 1}, [](const Bar&, bool) {}, [] {});
+        }
         ++calculations;
         if (current_.empty()) return;
         observed_values.push_back(current_.front());
@@ -166,6 +188,7 @@ public:
 
 private:
     std::vector<double> current_;
+    std::optional<source::PineRuntimeSecurityCursor> cursor_;
 };
 
 std::vector<Bar> tape(int count, std::int64_t step = hour_ms) {
@@ -346,13 +369,6 @@ void bars_not_loaded() {
         }
     }
 }
-
-// Stands for the evaluator that generated code builds around a cursor. The run's
-// context service knows the request's site while it builds one.
-struct Idle final : RuntimeContextEvaluator {
-    void consume(RuntimeContextService&, RuntimeContextHandle, const RuntimeContextEvent&) override {}
-    std::uint64_t storage_bytes() const noexcept override { return sizeof(*this); }
-};
 
 // A timeframe chosen in the run warns at its own request, however many chart
 // bars read it.
@@ -569,6 +585,172 @@ void native_without_quantity_step() {
     expect_count(warnings(host), 0);
 }
 
+// Hourly bars from Monday, 1 January 2024 on: so many a day, each day from `first` o'clock.
+std::vector<Bar> hours_of(const std::vector<int>& counts, int first) {
+    std::vector<Bar> bars;
+    for (std::size_t day = 0; day < counts.size(); ++day)
+        for (int i = 0; i < counts[day]; ++i) {
+            const double price = 100.0 + static_cast<double>(bars.size());
+            const auto hour = static_cast<std::int64_t>(day) * 24 + first + i;
+            bars.push_back({price, price, price, price, 1.0, start_ms + hour * hour_ms});
+        }
+    return bars;
+}
+
+// The usual day has six of them. Wednesday the 3rd stops after three, Friday the 5th after
+// two, and Monday the 8th comes behind the weekend.
+constexpr const char* six_hours = "0900-1500:23456";
+const std::vector<int> two_short_days{6, 6, 3, 6, 2, 0, 0, 6};
+
+struct Late {
+    int days;
+    const char* first;
+    const char* requested;
+    int site;
+};
+
+std::string text_of(const std::vector<Late>& rows) {
+    std::string text = "[";
+    for (const auto& row : rows)
+        text += (text.size() > 1 ? "," : "") + ("{\"args\":{\"days\":" + std::to_string(row.days))
+            + ",\"first_day\":\"" + row.first + "\",\"requested_tf\":\"" + row.requested
+            + "\",\"sec_id\":" + std::to_string(row.site) + "},\"code\":\"request_ended_next_day\"}";
+    return text + "]";
+}
+
+void set_hours(SecurityHost& host, const char* type, const char* hours) {
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_session(hours);
+    host.set_syminfo_type(type);
+}
+
+using Corrections = std::vector<std::pair<int, const char*>>;
+const Corrections both_days{{20240103, "0900-1200"}, {20240105, "0900-1100"}};
+const Corrections one_day{{20240103, "0900-1200"}};
+const Corrections another_day{{20240109, "0900-1200"}};
+
+// The chart's bars stop before a requested bar has ended, so that its value comes with the
+// first bar of the next day. That is counted for each request. A list that names the day
+// brings the value on the day itself, and so does the kind of a symbol without a list.
+void late_ends() {
+    const std::vector<Late> each{{2, "2024-01-03", "D", 0}, {2, "2024-01-03", "240", 1},
+                                 {1, "2024-01-05", "W", 2}, {2, "2024-01-03", "1440", 3}};
+    const std::vector<Late> friday{{1, "2024-01-05", "D", 0}, {1, "2024-01-05", "240", 1},
+                                   {1, "2024-01-05", "W", 2}, {1, "2024-01-05", "1440", 3}};
+    const struct {
+        const char* name;
+        const char* type;
+        const char* hours;
+        int first;
+        std::vector<int> counts;
+        Corrections listed;
+        std::vector<Late> expected;
+    } rows[] = {
+        {"no list", "cfd", six_hours, 9, two_short_days, {}, each},
+        {"both days listed", "cfd", six_hours, 9, two_short_days, both_days, {}},
+        {"Wednesday listed", "cfd", six_hours, 9, two_short_days, one_day, friday},
+        {"no list, days that end with their last bar", "stock", six_hours, 9, two_short_days, {}, {}},
+        {"another day listed", "stock", six_hours, 9, two_short_days, another_day, each},
+        {"round the clock", "crypto", "24x7", 9, two_short_days, {}, {}},
+        // Wednesday has three bars, all of them on Tuesday evening.
+        {"nights", "forex", "1800-1700:23456", -6, {23, 23, 3, 23, 23}, {},
+         {{1, "2024-01-03", "D", 0}, {1, "2024-01-03", "240", 1}, {1, "2024-01-03", "1440", 3}}},
+    };
+    std::string wrong;
+    for (const auto& row : rows)
+        // Beside a request of 1440 minutes the source host steps them all, else the kernel does.
+        for (const bool with_1440 : {true, false}) {
+            SecurityHost host({{0, "D"}, {1, "240"}, {2, "W"}, {3, "1440"}});
+            auto expected = row.expected;
+            if (!with_1440) {
+                host.requests.pop_back();
+                if (!expected.empty()) expected.pop_back();
+            }
+            set_hours(host, row.type, row.hours);
+            for (const auto& day : row.listed)
+                require(host.add_session_correction(day.first, day.second), "a short day was refused");
+            run_success(host, hours_of(row.counts, row.first));
+            const auto observed = warnings(host).text;
+            if (observed != text_of(expected))
+                wrong += std::string("\n  ") + row.name + (with_1440 ? ", with 1440" : "")
+                    + ": expected " + text_of(expected) + ", got " + observed;
+        }
+    require(wrong.empty(), "the late values are not counted right:" + wrong);
+}
+
+// Another symbol's day closes at the usual close, whatever the kind of the chart's symbol.
+void late_ends_of_another_symbol() {
+    std::vector<Bar> days;
+    std::vector<std::int64_t> closes;
+    for (std::size_t day = 0; day < two_short_days.size(); ++day) {
+        if (!two_short_days[day]) continue;
+        const auto midnight = start_ms + static_cast<std::int64_t>(day) * 24 * hour_ms;
+        days.push_back({1, 1, 1, 1, 1, midnight + 9 * hour_ms});
+        closes.push_back(midnight + 15 * hour_ms);
+    }
+    for (const char* type : {"cfd", "stock"})
+        for (const bool listed : {false, true}) {
+            SecurityHost host({{0, "1D"}});
+            host.symbol = "TEST:B";
+            set_hours(host, type, six_hours);
+            require(host.set_syminfo_string("tickerid", "TEST:A")
+                        && host.set_symbol_facts(host.symbol, "timezone", "UTC")
+                        && host.set_symbol_facts(host.symbol, "trading_hours", six_hours)
+                        && host.set_symbol_feed(host.symbol, "1D", days.data(), closes.data(),
+                                                static_cast<int>(days.size())),
+                    "the other symbol was refused: " + host.last_error());
+            if (listed)
+                for (const auto& day : both_days)
+                    require(host.add_session_correction(day.first, day.second), "a short day was refused");
+            run_success(host, hours_of(two_short_days, 9));
+            const auto observed = warnings(host).text;
+            const auto expected = listed ? std::string("[]") : text_of({{2, "2024-01-03", "1D", 0}});
+            require(observed == expected, std::string(type) + (listed ? ", listed" : ", no list")
+                        + ": expected " + expected + ", got " + observed);
+        }
+}
+
+// A run that is live from the second day on says what the run over all bars says, with
+// finished bars and with trades. A reader can ask in between.
+void late_ends_live() {
+    const auto bars = hours_of(two_short_days, 9);
+    const auto expected = text_of({{2, "2024-01-03", "D", 0}, {2, "2024-01-03", "240", 1},
+                                   {1, "2024-01-05", "W", 2}});
+    const auto halfway = text_of({{1, "2024-01-03", "D", 0}, {1, "2024-01-03", "240", 1}});
+    for (const bool trades : {false, true}) {
+        SecurityHost host({{0, "D"}, {1, "240"}, {2, "W"}});
+        set_hours(host, "cfd", six_hours);
+        require(host.stream_begin(bars.data(), 6, "60", "60"), "stream begin failed: " + host.last_error());
+        const std::string how = trades ? "trades: " : "finished bars: ";
+        for (std::size_t i = 6; i < bars.size(); ++i) {
+            const auto open = bars[i].timestamp;
+            // A finished bar behind a day that stopped early needs the word that nothing traded.
+            const bool taken = trades
+                ? host.stream_push_tick({open, i, bars[i].close, 1}) && host.stream_advance_time(open + hour_ms)
+                : host.stream_advance_time(open) && host.stream_push_bar(bars[i]);
+            require(taken, how + "bar " + std::to_string(i) + " was refused: " + host.last_error());
+            if (i != 16) continue;  // the second bar of Thursday
+            const auto observed = warnings(host).text;
+            require(observed == halfway, how + "expected " + halfway + ", got " + observed);
+        }
+        const auto observed = warnings(host).text;
+        require(observed == expected, how + "expected " + expected + ", got " + observed);
+        require(host.stream_end(), how + "the stream did not end: " + host.last_error());
+    }
+}
+
+// A timeframe chosen during the run is counted like one known before it.
+void late_ends_chosen() {
+    SecurityHost host;
+    host.requests.clear();
+    host.chosen = "D";
+    set_hours(host, "cfd", six_hours);
+    run_success(host, hours_of(two_short_days, 9));
+    const auto expected = text_of({{2, "2024-01-03", "D", 5}});
+    const auto observed = warnings(host).text;
+    require(observed == expected, "expected " + expected + ", got " + observed);
+}
+
 class UnboundQueryHost final : public BacktestEngine {
 public:
     UnboundQueryHost() : BacktestEngine(NativeConsumerBindTag{}) {
@@ -646,6 +828,8 @@ int main(int argc, char** argv) {
         {"override_to_fixed", [] { quantity_override(QtyType::PERCENT_OF_EQUITY, QtyType::FIXED, "[]"); }},
         {"quantity_step_live", quantity_step_live},
         {"native_without_quantity_step", native_without_quantity_step},
+        {"late_ends", late_ends}, {"late_ends_of_another_symbol", late_ends_of_another_symbol},
+        {"late_ends_live", late_ends_live}, {"late_ends_chosen", late_ends_chosen},
         {"c_contract", c_contract},
     };
     int failures = 0;

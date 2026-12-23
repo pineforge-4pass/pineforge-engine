@@ -3336,6 +3336,27 @@ public:
         std::function<void(const std::function<void(std::string_view)>& write)>;
     void record_live_run_warning(int site_id, const std::string& code,
                                  const RunWarningArguments& arguments);
+    // The last bar before the trading day of `stamp`: its opening, the end of its chart
+    // bar, and its trading date in days from 1 January 1970. None on hours round the clock.
+    // A reader with a history of its own names the bar it read before as `previous`.
+    struct LastBar {
+        std::int64_t open_ms, end_ms, date;
+    };
+    std::optional<LastBar> last_bar_before(const BacktestEngine& engine, std::int64_t stamp,
+                                           std::optional<std::int64_t> previous = std::nullopt) const;
+    // A request's bar was still open after the last bar of `date`, and came with the first
+    // bar of the next day. The run counts such dates in one warning for each request.
+    void count_late_end(int site_id, const std::string& timeframe, std::int64_t date);
+    // Counts so if the bar at `stamp`, which a request's aggregator has just taken, was
+    // that first bar. Looks nothing up unless it ended a requested bar it isn't in itself.
+    void note_late_end(const BacktestEngine& engine, int site_id, const std::string& timeframe,
+                       const TimeframeAggregator& aggregator, const AggregatedBar& result,
+                       std::int64_t stamp, std::optional<std::int64_t> previous = std::nullopt) noexcept {
+        if (result.earlier_completion
+            || (result.is_complete && aggregator.is_active()
+                && aggregator.current().timestamp != result.bar.timestamp))
+            look_for_late_end(engine, site_id, timeframe, aggregator, stamp, previous);
+    }
     // The instant a fixed clock observes an input at: its label `stamp_ms`, moved onto traded
     // time of this run's calendar and never past `horizon_ms`, the end of what the input is
     // accepted for. `eligible_open_ms` is the first traded instant of the input's slot. For a
@@ -3359,6 +3380,11 @@ public:
     }
 
 private:
+    void look_for_late_end(const BacktestEngine& engine, int site_id, const std::string& timeframe,
+                           const TimeframeAggregator& aggregator, std::int64_t stamp,
+                           std::optional<std::int64_t> previous) noexcept;
+    // Brings the list of warnings up to the counted dates before somebody reads it.
+    void tell_late_ends();
     // Starts the run's list of warnings with what its hours leave open.
     void begin_run_warnings() noexcept;
     std::uint64_t scratch_live_order_ids_limit_ = 0;

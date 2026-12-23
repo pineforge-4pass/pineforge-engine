@@ -493,6 +493,17 @@ step the engine cuts sizes down to six significant digits, so trade quantities
 can differ from a chart. Set `mincontract` in the container's `--syminfo` JSON
 file or set `qty_step` in C++ or C. Use `1` for whole units.
 
+`request_ended_next_day` says that on some days the chart's bars stopped before the
+end of a requested bar, so that its value came with the first bar of the next day. A
+run reports it once for each request. `args` holds `days` (integer), how many days
+that were; `first_day` (string, `yyyy-mm-dd`), the first of them; `requested_tf`
+(string) and `sec_id` (integer). If these are short trading days, list them in
+`session_corrections`, and the value comes on the day itself. A week or a month can
+also wait because its last days have no bars: list days off in `session_holidays`.
+A bar of another symbol ends at the close that was given with it, so a short day
+needs its real close there. A live run goes on counting. Hours round the clock never
+give this warning, nor does a request with lookahead on.
+
 An absent getter or an empty list leaves the report byte-identical to the earlier
 shape, with no `warnings` key. Unknown codes and their argument objects are
 preserved; extra element keys are ignored and malformed elements are dropped.

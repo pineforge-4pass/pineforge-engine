@@ -3769,6 +3769,8 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
     // site. It gets the warnings a registered request gets when the run starts.
     const auto site = runtime_contexts().creating_template();
     if (site && (cursor.no_loaded_bars || (!lower_array && !foreign_context_))) {
+        // Inside another request the bars aren't the chart's.
+        if (!parent && !cursor.no_loaded_bars) cursor.warned_site_ = static_cast<int>(*site);
         try {
             const int sec_id = static_cast<int>(*site);
             const std::string& finest = inside ? rows_tf : security_input_tf_;
@@ -4009,6 +4011,13 @@ void source::PineRuntimeSecurityCursor::feed(
         return owner->aggregate_request_input(aggregator, event.bar, owner->input_tf_, timeframe,
             next, std::nullopt, completed_only, *dates, timezone, session);
     }();
+    // What was read ahead has been counted there.
+    if (!read_ahead && owner && warned_site_ >= 0 && completed_only
+        && (aggregate.earlier_completion || aggregate.is_complete)) {
+        const auto trading_days = owner->scoped_trading_days();
+        NativeExecutionConsumer::bound(*owner).note_late_end(*owner, warned_site_, timeframe, aggregator,
+                                                             aggregate, event.bar.timestamp, previous_input);
+    }
     if (read_ahead || (!aggregate.sub_bar_count && period_ == CalendarPeriod::DAY)) return;
     const auto deliver_group = [&](const Bar& bar, bool complete, int count) {
         if (owner && lower_array && complete && !parent.requested_body && !owner->foreign_context_

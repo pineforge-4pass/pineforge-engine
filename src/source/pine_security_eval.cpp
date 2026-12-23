@@ -1396,8 +1396,8 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         const auto chart = NativeExecutionConsumer::bound(*this).script_calendar_interval(stamp);
         if (!chart || pine.native_gap_chart_open == chart->open_ms) return;
         pine_begin_native_fixed_chart(state, chart->open_ms);
-        const auto rows = read_request_periods(state.aggregator, state.tf, pine.lookahead_on, pine.next_row,
-                                               state.fixed_clock.cursor_ms, stamp, *chart,
+        const auto rows = read_request_periods(state.aggregator, state.sec_id, state.tf, pine.lookahead_on,
+                                               pine.next_row, state.fixed_clock.cursor_ms, stamp, *chart,
                                                [&](const AggregatedBar& period) {
             if (state.native_feed_index >= 0 && native_security_feeds_changed_)
                 throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
@@ -1470,6 +1470,9 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     AggregatedBar ab = aggregate_request_input(state.aggregator, input_bar, feed_tf, state.tf,
         next_ms, close_ms, !pine.lookahead_on, symbol_calendar_, syminfo_.timezone, syminfo_.session,
         open_is_held, &request.periods);
+    if (!pine.lookahead_on)
+        NativeExecutionConsumer::bound(*this).note_late_end(*this, state.sec_id, state.tf, state.aggregator,
+                                                            ab, input_bar.timestamp);
     // A request that shows its bucket in progress needs the whole step for each
     // input. So does a day whose chart bar is looked up by the input. One whose
     // close is looked up is judged there.
@@ -1991,7 +1994,7 @@ std::int64_t source::PineStrategyHost::foreign_merge_limit(
 
 template<class Payload>
 int source::PineStrategyHost::merge_foreign_site(
-        ForeignSecuritySite& site, std::int64_t chart_open_ms,
+        ForeignSecuritySite& site, int site_id, std::int64_t chart_open_ms,
         std::optional<std::int64_t>& chart_close_ms, const Payload& payload) {
     int shown = 0;
     if (site.invalid) return shown;
@@ -2010,6 +2013,21 @@ int source::PineStrategyHost::merge_foreign_site(
         // whose open precedes its close and whose end includes it.
         const int counts = !array || close > chart_open_ms;
         if (array) site.eval.current_sub_bar_count = shown + counts;
+        // It closed before this chart bar opened. If the chart's hours trade up to that
+        // close, a bar of the chart was due there and would have shown it.
+        if (site_id >= 0 && !array && !site.lookahead && close <= chart_open_ms
+            && !outside_request_data(bar.timestamp) && bar.timestamp >= site.first_bar_ms) {
+            try {
+                auto& consumer = NativeExecutionConsumer::bound(*this);
+                const auto trading_days = scoped_trading_days();
+                if (session_trades_at(syminfo_.session, syminfo_.timezone, close - 1)) {
+                    const auto last = consumer.last_bar_before(*this, chart_open_ms);
+                    if (last && last->end_ms < close) consumer.count_late_end(site_id, site.tf, last->date);
+                }
+            } catch (...) {
+                NativeExecutionConsumer::mark_run_warnings_unavailable(*this);
+            }
+        }
         if (run_foreign_site_bar(site, bar, close, payload)) shown += counts;
     }
     return shown;
@@ -2020,7 +2038,7 @@ void source::PineStrategyHost::merge_foreign_security_sites(std::int64_t chart_o
     for (auto& entry : foreign_security_sites_) {
         const int sec_id = entry.first;
         ForeignSecuritySite& site = entry.second;
-        const int shown = merge_foreign_site(site, chart_open_ms, chart_close_ms,
+        const int shown = merge_foreign_site(site, sec_id, chart_open_ms, chart_close_ms,
             [&](const Bar& bar, std::int64_t index, bool publish) {
                 PineRequestCallerScope caller_scope(
                     *this, request_foreign_caller(sec_id, index), 0);
@@ -2085,7 +2103,7 @@ void source::PineStrategyHost::feed_other_symbol(
     cursor.sub_bar_index = 0;
     begin_chart();
     std::optional<std::int64_t> chart_close_ms;
-    merge_foreign_site(site, chart_open_ms, chart_close_ms,
+    merge_foreign_site(site, cursor.warned_site_, chart_open_ms, chart_close_ms,
         [&](const Bar& bar, std::int64_t index, bool shown) {
             site.eval.ta_bar_index = index;
             deliver(bar, shown);
