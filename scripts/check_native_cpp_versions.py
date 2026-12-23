@@ -265,6 +265,9 @@ BAR_VIEW_READS = {
         # The parent of a later body can be a retired chart caller.
         'const auto& bars = request_caller_ids_.bars();',
         ': bar.timestamp >= parent.open_ms && bar.timestamp < parent.close_ms);',
+        # An array of the chart's own timeframe compares times alone, and gives the chart bar.
+        '&& parent.open_ms <= event.bar.timestamp && event.bar.timestamp < parent.close_ms',
+        'if (!next || *next >= parent.close_ms) publish(*chart, true);',
         # same_symbol_sites_routable compares a feed's first open with the data
         # window and with the first requested open; it reads no price or close.
         'if (!feed.bars.empty() && outside_request_data(feed.bars.front().timestamp)) return false;',
@@ -296,7 +299,7 @@ BAR_VIEW_READS = {
         'retained_n_ = retained_.bars.size();',
         'retained_.bars = {};',
         'std::int64_t first_ms = retained_.bars.empty() ? 0 : retained_.bars.front().timestamp;',
-        '&& chart_tf->count() >= 2 && !retained_.is_stream && !retained_.bars.empty()',
+        'if (needs_aggregation && !retained_.is_stream && !retained_.bars.empty() && needs_trading_dates()) {',
         'feeds.chart = retained_.bars.data();',
         'feeds.n_chart = static_cast<int>(retained_.bars.size());',
         'chart_periods, retained_.bars.data(), retained_.bars.size(), first_ms);',
