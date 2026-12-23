@@ -1,6 +1,6 @@
-// test_chart_ema_batch_origin_seed -- the chart EMA seeding a run declares
-// (series_origin_ms, or the raw chart_ema_na_warmup key) also governs the EMAs
-// a script computes in its run preparation.
+// test_chart_ema_batch_origin_seed -- the chart EMA seeding of a run that
+// declares its origin (series_origin_ms) also governs the EMAs a script
+// computes in its run preparation.
 //
 // A generated strategy overrides prepare_script_run(). It resets its state
 // there and, when the engine allows precalculation (a batch run with no
@@ -398,17 +398,14 @@ std::vector<Bar> minute_bars(const std::vector<double>& closes) {
 
 // A length-three (or input-length) top-level chart EMA, read from the cache.
 void cached_series_row(const char* name, const std::vector<double>& closes, int fast_input,
-                       const char* key, const std::vector<double>* literal) {
+                       const std::vector<double>* literal) {
     row = name;
     const int before = failures;
     const std::vector<Bar> bars = minute_bars(closes);
     Setup setup;
     setup.script = Script{3, 3, Rule::None, 0, 0};
     if (fast_input > 0) setup.inputs.push_back({"Fast", std::to_string(fast_input)});
-    const std::string metadata_key(key);
-    setup.metadata.push_back({metadata_key, metadata_key == "series_origin_ms"
-                                                ? static_cast<double>(bars.front().timestamp)
-                                                : 1.0});
+    setup.metadata.push_back({"series_origin_ms", static_cast<double>(bars.front().timestamp)});
     const int length = fast_input > 0 ? fast_input : 3;
     const std::vector<double> expected = oracle_ema(bars, length, /*sma_seed=*/true);
     const Observed cached = run_script(setup, bars, nullptr);
@@ -600,18 +597,13 @@ int main() {
     const std::vector<double> written_10_20_30{na<double>(), na<double>(), 20.0,
                                                19.0, 30.5, 30.25};
     cached_series_row("cached EMA 3 over closes 10 20 30 18 42 30, declared origin",
-                      {10.0, 20.0, 30.0, 18.0, 42.0, 30.0}, 0, "series_origin_ms",
-                      &written_10_20_30);
+                      {10.0, 20.0, 30.0, 18.0, 42.0, 30.0}, 0, &written_10_20_30);
     const std::vector<double> written_12_18_33{na<double>(), na<double>(), 21.0,
                                                21.0, 15.0, 21.0};
     cached_series_row("cached EMA 3 over changed closes 12 18 33 21 9 27, declared origin",
-                      {12.0, 18.0, 33.0, 21.0, 9.0, 27.0}, 0, "series_origin_ms",
-                      &written_12_18_33);
+                      {12.0, 18.0, 33.0, 21.0, 9.0, 27.0}, 0, &written_12_18_33);
     cached_series_row("cached EMA with the length input changed to 2, declared origin",
-                      {10.0, 20.0, 30.0, 18.0, 42.0, 30.0}, 2, "series_origin_ms", nullptr);
-    cached_series_row("cached EMA 3 over closes 10 20 30 18 42 30, raw chart key",
-                      {10.0, 20.0, 30.0, 18.0, 42.0, 30.0}, 0, "chart_ema_na_warmup",
-                      &written_10_20_30);
+                      {10.0, 20.0, 30.0, 18.0, 42.0, 30.0}, 2, nullptr);
 
     // Ninety supplied bars; the declared origin is bar 20.
     const std::vector<Bar> supplied = falling_feed(90);

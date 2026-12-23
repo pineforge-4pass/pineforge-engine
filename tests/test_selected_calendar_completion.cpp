@@ -26,9 +26,10 @@ struct Chart final : source::PineStrategyHost {
     }
 };
 
-// Both price histories stop on Wednesday. Only the exchange schedule can
-// say whether any more sessions belong to that week.
-bool selected_tail(int next_session, int expected) {
+// Every price history stops on Wednesday. Only the exchange schedule can
+// say whether any more sessions belong to that week. It lists every session,
+// or the days off beside the usual hours.
+bool selected_tail(int next_session, int expected, bool every_session) {
     Chart chart;
     chart.set_syminfo_timezone("UTC");
     chart.set_syminfo_session("0000-0000:23456");
@@ -48,14 +49,18 @@ bool selected_tail(int next_session, int expected) {
     window.start_ms = monday;
     window.end_ms = monday + 21 * day;
     const auto handle = static_cast<pf_strategy_t>(&chart);
-    if (!chart.set_symbol_calendar(std::move(dates))
-        || strategy_set_selected_window_v1(handle, &window) != 0) {
-        std::cerr << "NOT COMPARED: expected calendar and window admission, got rejection\n";
+    const char* form = every_session ? " (every session)" : " (days off)";
+    bool listed = !every_session || chart.set_symbol_calendar(std::move(dates));
+    // Session 0 is Monday, 1970-01-05, so 17 and 18 are Thursday and Friday.
+    for (int i = 17; !every_session && i <= 18 && i < next_session; ++i)
+        listed = chart.add_session_holiday(19700105 + i) && listed;
+    if (!listed || strategy_set_selected_window_v1(handle, &window) != 0) {
+        std::cerr << "NOT COMPARED: expected calendar and window admission, got rejection" << form << '\n';
         return false;
     }
     chart.run(bars.data(), static_cast<int>(bars.size()), "1D", "1W", false);
     if (!chart.last_error().empty() || chart.rows.size() != static_cast<std::size_t>(expected)) {
-        std::cerr << "FAIL callback count; rows NOT COMPARED for next session " << next_session
+        std::cerr << "FAIL callback count; rows NOT COMPARED for next session " << next_session << form
                   << ": expected " << expected
                   << " callbacks, got " << chart.rows.size() << " " << chart.last_error() << '\n';
         return false;
@@ -64,7 +69,7 @@ bool selected_tail(int next_session, int expected) {
         const auto& row = chart.rows[i];
         if (row.bar.timestamp != monday + 7 * i * day || row.bar.close != (i == 2 ? 116 : 104 + 7 * i)
             || row.index != i || row.last != expected - 1 || row.terminal != (i == expected - 1)) {
-            std::cerr << "FAIL next session " << next_session << " weekly row " << i << '\n';
+            std::cerr << "FAIL next session " << next_session << form << " weekly row " << i << '\n';
             return false;
         }
     }
@@ -73,7 +78,11 @@ bool selected_tail(int next_session, int expected) {
 } // namespace
 
 int main() {
-    const bool pending = selected_tail(17, 2);
-    const bool closed = selected_tail(21, 3);
-    return pending && closed ? 0 : 1;
+    bool ok = true;
+    for (const bool every_session : {true, false}) {
+        ok &= selected_tail(17, 2, every_session);
+        ok &= selected_tail(18, 2, every_session);
+        ok &= selected_tail(21, 3, every_session);
+    }
+    return ok ? 0 : 1;
 }

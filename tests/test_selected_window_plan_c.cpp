@@ -244,6 +244,7 @@ SelectedPlanRequest reference_request(const pf_selected_plan_request_v1& c) {
     request.engine_timezone = c.engine_timezone;
     request.session = c.session;
     request.feed_tolerant = c.feed_tolerant != 0;
+    request.restart_periods_each_year = true;
     return request;
 }
 
@@ -427,6 +428,21 @@ void fixture_success() {
     }
 }
 
+// Six weeks of days from 6 January 2025, the first Monday of its year, and a start
+// two weeks later. Counted from 1969 the bars would open a week later.
+void fixture_bars_of_two_weeks() {
+    scenario = "bars of two weeks begin anew in each year";
+    const std::int64_t day = 24 * kHour;
+    const std::int64_t first = kBase + 371 * day;
+    const Run run = run_both(make_request(first + 14 * day, first + 42 * day, first, 5, "1D", "2W"),
+                             span(first, first + 42 * day, day));
+    CHECK(run.rc == 0 && run.c.status == 0);
+    expect_maps(run.c, run.plan);
+    CHECK(run.c.preroll_first_bar_ms == first);
+    CHECK(run.c.used_script_bars == 1 && run.c.preroll_input_bars == 14);
+    CHECK(run.c.window_script_bars == 2 && run.c.window_input_bars == 28);
+}
+
 // ── Nullable transport ───────────────────────────────────────────────────────
 
 void fixture_nullable_transport() {
@@ -490,18 +506,24 @@ void fixture_planner_refusals() {
         request.input_tf = "";  // an empty timeframe is a planner error, not a bridge one
         expect_refusal(run_both(request, rows), 1, "input_tf");
     }
-    expect_refusal(run_both(full_six_hours_request(5001), rows), 1, "preroll_bars", -1, 5001);
     // A NULL row pointer with a positive count is never dereferenced by the
     // bridge: it reaches the planner, which refuses it.
     expect_refusal(run_raw(full_six_hours_request(2), nullptr, nullptr, 3), 1, "rows");
 
-    scenario = "CalendarUnsupported (word 2)";
+    scenario = "any warm-up and any two zones are planned";
     {
-        pf_selected_plan_request_v1 request = full_six_hours_request(2);
+        // expectation corrected: words 1 and 2 -> 0, because "preroll_bars is any number" and
+        // chart_timezone "decides nothing here" (include/pineforge/selected_window_plan.hpp).
+        pf_selected_plan_request_v1 request = full_six_hours_request(5001);
         request.chart_timezone = "UTC";
-        request.engine_timezone = "America/New_York";  // refused at the identity comparison
-        expect_refusal(run_both(request, rows), 2, "timezone");
+        request.engine_timezone = "America/New_York";
+        const auto run = run_both(request, rows);
+        CHECK(run.rc == 0 && run.c.status == 0);
+        expect_maps(run.c, run.plan);
+        CHECK(run.c.used_script_bars == 3 && run.c.shortfall == 1);
     }
+
+    scenario = "CalendarUnsupported (word 2)";
     {
         pf_selected_plan_request_v1 request = full_six_hours_request(2);
         request.chart_timezone = "Not/AZone";
@@ -514,7 +536,7 @@ void fixture_planner_refusals() {
         expect_refusal(run_both(request, rows), 2, "session");
     }
 
-    scenario = "partial start skipped, unaligned feed end still returns word 3";
+    scenario = "a start and an end inside a period are planned";
     {
         pf_selected_plan_request_v1 request = full_six_hours_request(2);
         request.start_ms = kBase + 3 * kHour + kMin;
@@ -526,9 +548,14 @@ void fixture_planner_refusals() {
         CHECK(run.c.trim_index == 60 && run.c.fed_input_bars == 240);
         CHECK(run.c.window_first_data_ms == kBase + 4 * kHour);
         CHECK(run.c.fed_script_bars == 4 && run.c.window_script_bars == 2);
-        request.end_ms += kMin;
-        expect_refusal(run_both(request, rows), 3, "end_ms", 1, request.end_ms,
-                       kBase + 6 * kHour, kBase + 7 * kHour);
+        // E = 05:01: the hour of 05:00 is the last one, and it is whole. The plan is the same.
+        // expectation corrected: word 3 -> 0, because no bound has to be a chart open
+        // (docs/pages/public-contract.md).
+        request.end_ms = kBase + 5 * kHour + kMin;
+        const auto cut = run_both(request, rows);
+        CHECK(cut.rc == 0 && cut.c.status == 0);
+        expect_maps(cut.c, cut.plan);
+        CHECK(cut.c.fed_input_bars == 240 && cut.c.window_script_bars == 2);
     }
 
     scenario = "FeedRangeInvalid (word 4)";
@@ -622,6 +649,7 @@ void fixture_descriptor_refusals() {
 int main() {
     fixture_layout();
     fixture_success();
+    fixture_bars_of_two_weeks();
     fixture_nullable_transport();
     fixture_planner_refusals();
     fixture_descriptor_refusals();

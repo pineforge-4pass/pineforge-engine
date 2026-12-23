@@ -80,7 +80,7 @@ CLAIM_BYTES = 8192
 INACTIVE_CONTROLS = (
     *((flag, "0") for flag, _, _, _ in KNOBS),
     ("--terminal-status-fd", "9"), ("--attempt-id", "0"),
-    ("--host-attestation-fd", "9"), ("--test-only-host-attestation-fd", "9"),
+    ("--host-attestation-fd", "9"),
     ("--post-exit-drain-ms", "0"), ("--stop-grace-ms", "0"),
     ("--planned-sink-bytes", "0"),
 )
@@ -743,6 +743,18 @@ class Contract(unittest.TestCase):
         self.refusal(capture, "run_isolation_unavailable", {"reason": "policy"},
                      exit_class="resource_refusal", status=1, msg=msg)
         self.assertNotIn(b"PRODUCER_STARTED", capture.diagnostic, msg=msg)
+
+    def test_t2_no_option_lets_a_test_vouch_for_the_run(self):
+        # docs/pages/public-contract.md, "Options that 2.0.0 removed": "A batch program
+        # refuses an option that it does not know".
+        option = ("--test-only-host-attestation-fd", "9")
+        runner = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "docker/run_json.py"), *option],
+            capture_output=True, env=clean_environment(), check=False)
+        self.assertEqual(runner.returncode, 2, runner.stderr)
+        self.assertIn(b"unrecognized arguments: " + " ".join(option).encode(), runner.stderr)
+        self.refusal(launch(attested=False, options=option),
+                     "run_request_invalid", {"option": "arguments"})
 
     def test_run_quota_named_markers_refuse_before_launch_including_empty_values(self):
         with validator_observer() as observer:
@@ -2184,7 +2196,6 @@ class Contract(unittest.TestCase):
             marker = Path(directory) / "producer.json"
             for environment, arguments, named in (
                     ({}, ("--profile", "jailed", "--profile=unjailed"), "ambiguous"),
-                    ({}, ("--prof", "jailed"), "ambiguous"),
                     ({}, ("--profile",), "ambiguous"),
                     ({}, ("--profile=other",), "--profile"),
                     ({"PINEFORGE_RUN_JSON_PROFILE": "other"}, (), "PINEFORGE_RUN_JSON_PROFILE")):

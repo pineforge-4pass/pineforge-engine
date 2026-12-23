@@ -24,6 +24,7 @@ import ctypes
 import hashlib
 import io
 import json
+import re
 import socket
 import struct
 import sys
@@ -35,6 +36,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "docker"))
 
+import pf_bars  # noqa: E402
 import request_feed_inventory as rfi  # noqa: E402
 import run_execution_observer as reo  # noqa: E402
 import run_json  # noqa: E402
@@ -55,7 +57,6 @@ CAPITAL = 1_000_000.0            # the effective initial capital of a provenance
 # true nor false.
 NOT_PRODUCED_LOOKBACK = {"declared_required_chart_bars": None, "status": "unknown",
                          "has_unbounded_state": None}
-INVENTORY_CAPABILITY = {"capability": "selected_window_request_feed_inventory"}
 INSIDE = [{"kind": "token", "timeframe": "1"}, {"kind": "token", "timeframe": "D"}]
 
 
@@ -181,19 +182,19 @@ def write_inventory(directory, entries, *, chart=None, artifact_bytes=b"not a li
 
 
 UNRESOLVED_RESOLUTION = {"initial_capital": {
-    "status": "unresolved", "reason": "unsupported_default", "raw_default": "capital_expr()"}}
+    "status": "unresolved", "reason": "receipt_unavailable", "raw_default": None}}
 
 
 def unresolved_capital_normalizer(seen=None):
     """A stand-in for run_json.normalize_release_provenance that leaves the initial capital the
-    way the real one leaves a strategy() default it cannot certify (its legacy branch): null in
+    way the real one leaves it for a library without the settings interface: null in
     provenance["strategy"], named in provenance["strategy_resolution"], nothing else changed.
     `seen`, when given, receives a JSON snapshot of the provenance as the normalizer handed it
     on, so a test can show that nothing after it wrote to the provenance (no capital guessed
     from the native anchor, no key added).
 
-    It is a stand-in: it does NOT stand for the real normalizer on a real unresolved source."""
-    def normalize(provenance, cpp_text, receipt, checked):
+    It is a stand-in: it does NOT stand for the real normalizer on a real library."""
+    def normalize(provenance, receipt, checked):
         provenance["strategy"]["initial_capital"] = None
         provenance["strategy_resolution"] = json.loads(json.dumps(UNRESOLVED_RESOLUTION))
         if seen is not None:
@@ -474,11 +475,14 @@ class ValidationTests(unittest.TestCase):
         self.refuse("window_request_invalid", {"option": "script_tf"}, script_tf="")
         self.refuse("window_request_invalid", {"option": "script_tf"}, script_tf="4h")
         self.refuse("window_request_invalid", {"option": "input_tf"}, input_tf="1H")
-        self.refuse("window_request_invalid", {"option": "input_tf"}, input_tf="1M")
+        # expectation corrected: a refusal -> -1 seconds, because a range works "with every input
+        # timeframe that a run without one takes" (docs/pages/public-contract.md). Its report has
+        # -1 for a month's length.
+        months = swr.validate_request(**{**self.GOOD, "input_tf": "1M", "script_tf": "1M"})
+        self.assertEqual(months.input_tf_seconds, -1)
 
     def test_legacy_flag_range_and_preroll_refusals(self):
         self.refuse("window_legacy_flag_conflict", {"option": "trade_start_ms"}, trade_start_ms=5)
-        self.refuse("window_preroll_out_of_range", {"requested": 5001}, preroll_bars="5001")
         self.refuse("window_preroll_out_of_range", {"requested": -1}, preroll_bars="-1")
         self.refuse("window_range_invalid", {"start_ms": E, "end_ms": E, "fed_start_ms": F},
                     window_start_ms=str(E))
@@ -486,13 +490,21 @@ class ValidationTests(unittest.TestCase):
                     fed_start_ms=str(T + 1))
 
     def test_zero_and_the_maximum_preroll_are_accepted(self):
-        self.assertEqual(swr.validate_request(**{**self.GOOD, "preroll_bars": "0"}).preroll_bars, 0)
-        self.assertEqual(swr.validate_request(**{**self.GOOD, "preroll_bars": "5000"}).preroll_bars, 5000)
+        # expectation corrected: 5001 a refusal -> accepted, because the warm-up has no limit of its
+        # own (docs/pages/public-contract.md: "in script bars, zero or more"). The last number is
+        # the largest that an argument of a range can be.
+        for bars in (0, 5000, 5001, 2 ** 53 - 1):
+            with self.subTest(preroll_bars=bars):
+                got = swr.validate_request(**{**self.GOOD, "preroll_bars": str(bars)})
+                self.assertEqual(got.preroll_bars, bars)
 
     def test_timeframe_seconds_is_a_unit_conversion_only(self):
-        self.assertEqual([swr.timeframe_seconds(t) for t in ("1", "60", "D", "W", "30S", "2D")],
-                         [60, 3600, 86400, 604800, 30, 172800])
-        self.assertIsNone(swr.timeframe_seconds("1M"))
+        # include/pineforge/timeframe.hpp: "Seconds past int: -1 for a D/W/M count, else
+        # out_of_range." 24856 days have 2147558400 seconds, and int ends at 2147483647.
+        # expectation corrected: "1M" None -> -1, because the report of the engine says so.
+        self.assertEqual([swr.timeframe_seconds(t) for t in
+                          ("1", "60", "D", "W", "30S", "2D", "24855D", "24856D", "1M")],
+                         [60, 3600, 86400, 604800, 30, 172800, 2147472000, -1, -1])
         self.assertIsNone(swr.timeframe_seconds("1H"))
 
 
@@ -536,16 +548,15 @@ class PlanRefusalTests(unittest.TestCase):
         self.assertIsNone(self.refusal())
 
     def test_request_invalid_by_option(self):
-        # expectation corrected: window_request_invalid -> window_mode_unsupported, because the
-        # planner's script_tf refusal is a well-formed chart token it does not plan.
-        self.check(self.refusal(status=1, option="script_tf"), "window_mode_unsupported",
-                   {"capability": "selected_window_chart_timeframe", "timeframe": "1"})
-        self.check(self.refusal(status=1, option="input_tf"), "window_request_invalid",
-                   {"option": "input_tf"})
+        # expectation corrected: window_mode_unsupported -> window_request_invalid, because the
+        # planner plans every timeframe and refuses only a text that is none
+        # (docs/pages/run-failure-codes.md: "option names the missing, malformed or conflicting
+        # field").
+        for option in ("script_tf", "input_tf"):
+            self.check(self.refusal(status=1, option=option), "window_request_invalid",
+                       {"option": option})
         self.check(self.refusal(status=1, option="fed_start_ms"), "window_range_invalid",
                    {"start_ms": T, "end_ms": E, "fed_start_ms": F})
-        self.check(self.refusal(status=1, option="preroll_bars"), "window_preroll_out_of_range",
-                   {"requested": N})
         self.assertEqual(self.refusal(status=1, option="rows").code, "harness_internal_error")
 
     def test_calendar_boundary_range_rows_and_internal(self):
@@ -1072,65 +1083,55 @@ class AdmissionTests(unittest.TestCase):
         self.ohlcv = self.path / "feed.csv"
         write_ohlcv(self.ohlcv, csv_rows(10))
 
-    def refused(self, argv, code, detail, *, reads=0):
+    def refused(self, argv, code, detail):
         with Counters() as poison:
             status, out, _ = run_main(argv)
             counts = poison.counts()
         self.assertEqual(status, 1)
         line = last_line(out)
         self.assertEqual((line["code"], line["args"]), (code, detail))
-        zero = {name: 0 for name in counts}
-        zero["inventory_reads"] = reads
-        self.assertEqual(counts, zero)
+        self.assertEqual(counts, dict.fromkeys(counts, 0))
 
-    def test_primary_daily_weekly_and_their_aliases_name_the_canonical_token(self):
+    def proceeds(self, argv):
+        """Admission passes. The poisoned feed read is the expected end of such a row, and no
+        inventory was read before it."""
+        with Counters() as poison:
+            status, out, _ = run_main(argv)
+            counts = poison.counts()
+        self.assertEqual(status, 1)
+        self.assertEqual(last_line(out)["code"], "harness_internal_error")
+        self.assertEqual(counts, {**dict.fromkeys(counts, 0), "load_bars": 1, "advance": 1})
+
+    # expectation corrected: window_mode_unsupported -> the run, because a range "works on every
+    # chart timeframe, with every request" (docs/pages/public-contract.md).
+    def test_every_chart_timeframe_proceeds_to_work(self):
         artifact, inventory = write_inventory(self.path, INSIDE)
-        for spelling, token in (("D", "D"), ("1D", "D"), ("W", "W"), ("1W", "W")):
+        for spelling in ("1", "10", "45", "D", "1D", "W", "1W", "M", "1M"):
             with self.subTest(primary=spelling):
-                self.refused(selected_argv(artifact, self.ohlcv, inventory, script_tf=spelling),
-                             "window_mode_unsupported",
-                             {"capability": "selected_window_chart_timeframe", "timeframe": token})
+                self.proceeds(selected_argv(artifact, self.ohlcv, inventory, script_tf=spelling))
+        self.proceeds(selected_argv(artifact, self.ohlcv, inventory, script_tf="3D", input_tf="3D"))
 
-    def test_a_known_excluded_request_feed_names_its_token(self):
-        artifact, inventory = write_inventory(
-            self.path, [{"kind": "token", "timeframe": "1"}, {"kind": "token", "timeframe": "W"}])
-        self.refused(selected_argv(artifact, self.ohlcv, inventory), "window_mode_unsupported",
-                     {"capability": "selected_window_request_feed_timeframe", "timeframe": "W"},
-                     reads=2)
+    def test_a_chart_of_several_days_asks_for_its_own_bars(self):
+        artifact, inventory = write_inventory(self.path, INSIDE)
+        for input_tf in ("1", "1D"):
+            with self.subTest(input_tf=input_tf):
+                self.refused(selected_argv(artifact, self.ohlcv, inventory, script_tf="3D",
+                                           input_tf=input_tf), "window_mode_unsupported",
+                             {"capability": "selected_window_chart_timeframe", "timeframe": "3D"})
 
-    def test_an_incomplete_inventory_has_the_capability_only(self):
-        artifact, inventory = write_inventory(self.path, [{"kind": "unknown"}])
-        self.refused(selected_argv(artifact, self.ohlcv, inventory), "window_mode_unsupported",
-                     INVENTORY_CAPABILITY, reads=2)  # the helper hashes the artifact first
-        # no inventory given at all: the helper is asked for a path of None and refuses it
-        self.refused(selected_argv(artifact, self.ohlcv, None), "window_mode_unsupported",
-                     INVENTORY_CAPABILITY, reads=1)
-        # an inventory bound to another artifact
+    def test_every_request_proceeds_to_work_and_no_inventory_is_read(self):
+        for entries in ([{"kind": "token", "timeframe": "W"}], [{"kind": "unknown"}], INSIDE):
+            with self.subTest(entries=entries):
+                artifact, inventory = write_inventory(self.path, entries)
+                self.proceeds(selected_argv(artifact, self.ohlcv, inventory))
+        self.proceeds(selected_argv(artifact, self.ohlcv, None))
+        # An inventory of another library, and an input that names the request's timeframe.
         artifact, inventory = write_inventory(self.path, INSIDE, artifact_sha="f" * 64)
-        self.refused(selected_argv(artifact, self.ohlcv, inventory), "window_mode_unsupported",
-                     INVENTORY_CAPABILITY, reads=2)
-
-    def test_an_input_override_that_resolves_outside_the_list_names_that_token(self):
+        self.proceeds(selected_argv(artifact, self.ohlcv, inventory))
         artifact, inventory = write_inventory(
             self.path, [{"kind": "input", "key": "HTF", "default": "1"}])
-        self.refused(selected_argv(artifact, self.ohlcv, inventory,
-                                   extra=["--inputs", json.dumps({"HTF": "1W"})]),
-                     "window_mode_unsupported",
-                     {"capability": "selected_window_request_feed_timeframe", "timeframe": "W"},
-                     reads=2)
-
-    def test_an_inventory_inside_the_list_proceeds_to_work(self):
-        artifact, inventory = write_inventory(self.path, INSIDE)
-        with Counters() as poison:
-            status, out, _ = run_main(selected_argv(artifact, self.ohlcv, inventory))
-            counts = poison.counts()
-        self.assertEqual(status, 1)  # the poisoned feed read is the expected end of this row
-        self.assertEqual(last_line(out)["code"], "harness_internal_error")
-        self.assertEqual((counts["load_bars"], counts["advance"], counts["inventory_reads"]),
-                         (1, 1, 2))
-        for name in ("load_symbol_feeds", "load_strategy", "create_strategy",
-                     "SelectedPrimaryPlanner", "CDLL"):
-            self.assertEqual(counts[name], 0)
+        self.proceeds(selected_argv(artifact, self.ohlcv, inventory,
+                                    extra=["--inputs", json.dumps({"HTF": "1W"})]))
 
     def test_an_ordinary_run_never_reads_the_inventory_or_the_policy_or_the_planner(self):
         artifact, inventory = write_inventory(
@@ -1198,8 +1199,8 @@ class SelectedRunTests(unittest.TestCase):
         self.captured = {}
         real_load = run_json.load_bars
 
-        def load(path):
-            result = real_load(path)
+        def load(*paths):
+            result = real_load(*paths)
             self.captured["bars"] = result[0]
             return result
 
@@ -1211,7 +1212,7 @@ class SelectedRunTests(unittest.TestCase):
             stack.enter_context(mock.patch.object(run_json, "load_bars", load))
             stack.enter_context(mock.patch.object(swp, "SelectedPrimaryPlanner", FakePlanner))
             stack.enter_context(mock.patch.object(
-                run_json, "normalize_release_provenance", lambda p, c, r, k: p))
+                run_json, "normalize_release_provenance", lambda p, r, k: p))
             stack.enter_context(mock.patch.object(
                 rpt, "RunPhaseWriter", recording_writer(self.events, fail_phase)))
             for patch in patches:
@@ -1402,6 +1403,21 @@ class SelectedRunTests(unittest.TestCase):
         line = last_line(out)
         self.assertEqual((line["code"], line["args"]),
                          ("window_mode_unsupported", {"capability": "selected_window_planner_v1"}))
+
+    def test_a_failed_plan_over_binary_bars_keeps_its_code(self):
+        binary = self.path / "feed.bin"
+        pf_bars.convert_csv(self.ohlcv, binary, symbol="LAKE", tf="1")
+        argv = selected_argv(self.artifact, binary, None)
+        argv[argv.index("--ohlcv")] = "--ohlcv-bin"
+
+        class Failing(FakePlanner):
+            def plan(self, bars, count, **kwargs):
+                # The failure leaves with the mapped rows in this frame.
+                raise swp.PlanBridgeError("out_of_memory", "no memory for the plan")
+
+        with mock.patch.object(swp, "SelectedPrimaryPlanner", Failing):
+            status, out, _ = run_main(argv)
+        self.assertEqual((status, last_line(out)["code"]), (1, "out_of_memory"))
 
     def test_the_callbacks_retained_failure_is_raised_before_any_report_access(self):
         plan = full_plan()
@@ -1790,7 +1806,7 @@ class OrdinaryAndCapabilityTests(unittest.TestCase):
         lib = FakeLib(plan)
         lib.run_backtest_full = lambda *a: self._fill(a[-1]._obj)
         with mock.patch.object(run_json, "load_strategy", lambda p: lib), \
-                mock.patch.object(run_json, "normalize_release_provenance", lambda p, c, r, k: p):
+                mock.patch.object(run_json, "normalize_release_provenance", lambda p, r, k: p):
             status, out, _ = run_main(["--so", "x.so", "--ohlcv", str(ohlcv), "--input-tf", "1",
                                        "--script-tf", "1"])
         self.assertEqual(status, 0)
@@ -1892,7 +1908,7 @@ class NumericBoundTests(unittest.TestCase):
         token = "1" + "0" * 5000
         self.assertEqual(swr.canonical_timeframe(token), token)  # unchanged recognition
         self.assertIsNone(swr.timeframe_seconds(token))
-        self.assertIsNone(swr.timeframe_seconds("9999999999999999"))  # over u53 seconds
+        self.assertIsNone(swr.timeframe_seconds("9999999999999999"))  # over the engine's int
         self.assertEqual(swr.timeframe_seconds("100"), 6000)
         with self.assertRaises(swr.SelectedWindowError) as caught:
             swr.validate_request(**{**ValidationTests.GOOD, "input_tf": token})
@@ -1917,17 +1933,18 @@ class NumericBoundTests(unittest.TestCase):
                              ("window_request_invalid", {"option": option}))
             self.assertEqual(set(counts.values()), {0})
 
-    def test_an_oversized_primary_token_is_refused_by_admission_not_by_python(self):
+    def test_an_oversized_primary_token_is_refused_by_the_planner_not_by_python(self):
+        # expectation corrected: window_mode_unsupported -> window_request_invalid, because no list
+        # of charts is left and the planner, which reads the text, knows no such timeframe.
         token = "1" + "0" * 5000
-        with Counters() as poison:
+        FakePlanner.reset(full_plan(status=1, option="script_tf"))
+        with mock.patch.object(swp, "SelectedPrimaryPlanner", FakePlanner):
             status, out, _ = run_main(self.argv_with("--script-tf", token))
-            counts = poison.counts()
         self.assertEqual(status, 1)
         line = last_line(out)
-        self.assertEqual((line["code"], line["args"]["capability"]),
-                         ("window_mode_unsupported", "selected_window_chart_timeframe"))
-        self.assertTrue(line["args"]["timeframe"].startswith("1000"))
-        self.assertEqual(set(counts.values()), {0})
+        self.assertEqual((line["code"], line["args"]),
+                         ("window_request_invalid", {"option": "script_tf"}))
+        self.assertEqual(FakePlanner.calls[0][2]["script_tf"], token)
 
     def test_an_oversized_phase_descriptor_is_a_harness_fault_without_int(self):
         with Counters() as poison:
@@ -1938,63 +1955,29 @@ class NumericBoundTests(unittest.TestCase):
         self.assertEqual(set(counts.values()), {0})
 
 
-ORIGINAL_LONG = (  # the long options of the command line before selected-window mode
-    "--help", "--so", "--ohlcv", "--inputs", "--overrides", "--input-tf", "--script-tf",
-    "--bar-magnifier", "--magnifier-samples", "--magnifier-dist", "--generated-cpp",
-    "--transpiled", "--syminfo", "--trade-start-ms", "--chart-tz",
-    "--magnifier-volume-weighted", "--bench", "--warmup", "--repeats", "--symbol-feeds",
-    "--outputs")
-NEW_LONG = (
-    "--report-policy", "--window-start-ms", "--window-end-ms", "--preroll-bars",
-    "--fed-start-ms", "--capabilities-json", "--validate-window-only", "--run-phase-fd",
-    "--request-feed-inventory", "--report-shape", "--curve-point-budget", "--results-digest")
+class OptionNameTests(unittest.TestCase):
+    """An option is given by its full name."""
 
+    def refused(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit) as caught:
+            run_json.main(list(argv))
+        return caught.exception.code, out.getvalue()
 
-class AbbreviationTests(unittest.TestCase):
-    """argparse accepts a prefix that exactly one long option begins with. The new flags made
-    some formerly unique prefixes ambiguous (--r, --re, --rep for --repeats; --c for
-    --chart-tz; --w for --warmup); the original command lines must keep working."""
-
-    def canonical(self, *argv):
-        return run_json._legacy_abbreviations(list(argv), ORIGINAL_LONG,
-                                              ORIGINAL_LONG + NEW_LONG)
-
-    def test_formerly_unique_prefixes_become_their_original_option(self):
-        for prefix, option in (("--r", "--repeats"), ("--re", "--repeats"),
-                               ("--rep", "--repeats"), ("--repe", "--repeats"),
-                               ("--c", "--chart-tz"), ("--ch", "--chart-tz"),
-                               ("--w", "--warmup"), ("--wa", "--warmup"),
-                               ("--h", "--help"), ("--g", "--generated-cpp")):
-            with self.subTest(prefix=prefix):
-                self.assertEqual(self.canonical(prefix, "2"), [option, "2"])
-                self.assertEqual(self.canonical(prefix + "=2"), [option + "=2"])  # = form
-
-    def test_nothing_else_is_touched(self):
-        untouched = (
-            ["--repeats", "2"], ["--so", "x"], ["--chart-tz", "UTC"],            # full options
-            ["--report-policy", "p"], ["--window-start-ms", "1"],                 # new full flags
-            ["--capabilities-json"], ["--curve-point-budget=5"],
-            ["--s", "1"], ["--i", "1"], ["--m", "1"], ["--o", "1"], ["--b", "1"],  # ambiguous
-            ["--t", "1"], ["--input", "1"], ["--tra", "1"], ["--ma", "1"],         # before, still
-            ["--report-p", "1"], ["--window-s", "1"], ["--va", "1"],               # new only
-            ["--unknown", "1"], ["-r", "2"],                                        # not ours
-            ["--inputs", '{"--r": 1}'], ["--inputs={\"--rep\": 1}"],                # values
-            ["--overrides=--rep"],                                                   # after =
-            ["--", "--r"],                                                           # after --
-        )
-        for argv in untouched:
-            with self.subTest(argv=argv):
-                self.assertEqual(self.canonical(*argv), argv)
-
-    def test_a_value_after_the_equals_sign_and_a_second_token_are_left_alone(self):
-        self.assertEqual(self.canonical("--rep=--re", "--c=--c"), ["--repeats=--re", "--chart-tz=--c"])
-        self.assertEqual(self.canonical("--inputs", "--r x"), ["--inputs", "--r x"])
-
-    def test_no_argv_means_the_process_argv(self):
-        with mock.patch.object(sys, "argv", ["run_json.py", "--rep", "3"]):
-            self.assertEqual(run_json._legacy_abbreviations(None, ORIGINAL_LONG,
-                                                            ORIGINAL_LONG + NEW_LONG),
-                             ["--repeats", "3"])
+    def test_a_shortened_name_is_refused(self):
+        _, help_text = self.refused("--help")
+        names = re.findall(r"^  (--[a-z0-9-]+)", help_text, re.MULTILINE)
+        self.assertIn("--ohlcv", names)
+        for name in names:
+            short = name[:-1]
+            with self.subTest(short=short):
+                status, out = self.refused("--so", "x.so", "--ohlcv", "y.csv", short, "1")
+                line = last_line(out)
+                self.assertEqual((status, line["code"], line["args"]),
+                                 (2, "run_request_invalid", {"option": "arguments"}))
+                self.assertTrue(line["error"].endswith(f"unrecognized arguments: {short} 1"),
+                                line["error"])
 
     def bench(self, *extra):
         ohlcv = Path(self.dir.name) / "feed.csv"
@@ -2009,7 +1992,7 @@ class AbbreviationTests(unittest.TestCase):
         lib.run_backtest_full = runner
         lib.strategy_set_chart_timezone = lambda state, tz: lib.calls.append(("chart_tz", tz))
         with mock.patch.object(run_json, "load_strategy", lambda p: lib), \
-                mock.patch.object(run_json, "normalize_release_provenance", lambda p, c, r, k: p):
+                mock.patch.object(run_json, "normalize_release_provenance", lambda p, r, k: p):
             status, out, _ = run_main(["--so", "x.so", "--ohlcv", str(ohlcv), "--input-tf", "1",
                                        "--script-tf", "1", "--bench", *extra])
         return status, json.loads(out), runs, lib
@@ -2018,9 +2001,8 @@ class AbbreviationTests(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
 
-    def test_original_abbreviated_command_lines_still_run_as_they_did(self):
-        for extra in (["--warmup", "0", "--repeats", "2"], ["--w", "0", "--rep", "2"],
-                      ["--w=0", "--re=2"], ["--wa", "0", "--r", "2"]):
+    def test_the_timed_runs_are_those_the_options_name(self):
+        for extra in (["--warmup", "0", "--repeats", "2"], ["--warmup=0", "--repeats=2"]):
             with self.subTest(extra=extra):
                 status, report, runs, _ = self.bench(*extra)
                 self.assertEqual(status, 0)
@@ -2028,54 +2010,13 @@ class AbbreviationTests(unittest.TestCase):
                 self.assertEqual((timing["warmup"], timing["repeats"]), (0, 2))
                 self.assertEqual(len(runs), 3)  # no warm-up, two timed runs, the body run
 
-    def test_the_formerly_unique_chart_timezone_prefix_still_sets_the_timezone(self):
-        for extra in (["--c", "UTC"], ["--c=UTC"], ["--ch", "UTC"], ["--chart-tz", "UTC"]):
+    def test_the_chart_timezone_reaches_the_library_and_the_report(self):
+        for extra in (["--chart-tz", "UTC"], ["--chart-tz=UTC"]):
             with self.subTest(extra=extra):
                 status, report, _, lib = self.bench("--warmup", "0", "--repeats", "1", *extra)
                 self.assertEqual(status, 0)
                 self.assertIn(("chart_tz", b"UTC"), lib.calls)
                 self.assertEqual(report["applied_runtime"]["chart_tz"], "UTC")
-
-    def test_ambiguous_old_prefixes_are_still_refused_by_argparse(self):
-        for prefix in ("--s", "--i", "--m", "--b", "--t", "--o", "--input", "--tra"):
-            with self.subTest(prefix=prefix):
-                out = io.StringIO()
-                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
-                        self.assertRaises(SystemExit) as caught:
-                    run_json.main(["--so", "x.so", "--ohlcv", "y.csv", prefix, "1"])
-                self.assertEqual(caught.exception.code, 2)
-                line = last_line(out.getvalue())
-                self.assertEqual(line["code"], "run_request_invalid")
-                self.assertIn("ambiguous", line["error"])
-
-    def test_the_limit_options_join_the_ambiguous_prefix_lists(self):
-        # The three limit options share the --ma / --t prefixes with older options,
-        # so the refusal text names them too. Exit status, code and args are unchanged.
-        expected = {
-            "--ma": "ambiguous option: --ma could match --magnifier-samples, --magnifier-dist, "
-                    "--magnifier-volume-weighted, --max-symbol-feeds, --max-inventory-bytes",
-            "--t": "ambiguous option: --t could match --transpiled, --trade-start-ms, --tv-compat",
-        }
-        for prefix, text in expected.items():
-            for argv in ([prefix, "1"],):
-                with self.subTest(argv=argv):
-                    out = io.StringIO()
-                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
-                            self.assertRaises(SystemExit) as caught:
-                        run_json.main(["--so", "x.so", "--ohlcv", "y.csv", *argv])
-                    self.assertEqual(caught.exception.code, 2)
-                    line = last_line(out.getvalue())
-                    self.assertEqual((line["code"], line["args"]), ("run_request_invalid", {"option": "arguments"}))
-                    self.assertTrue(line["error"].endswith("error: " + text), line["error"])
-
-    def test_the_new_full_flags_work_normally_beside_the_old_prefixes(self):
-        with Counters() as poison:
-            status, out, _ = run_main(["--so", "x.so", "--ohlcv", "y.csv", "--rep", "2",
-                                       "--results-digest", "sha256/v1"])
-            counts = poison.counts()
-        self.assertEqual(status, 1)
-        self.assertEqual(last_line(out)["code"], "results_digest_unsupported")
-        self.assertEqual(set(counts.values()), {0})
 
 
 class SourceShapeTests(unittest.TestCase):

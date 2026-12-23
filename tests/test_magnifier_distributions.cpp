@@ -209,7 +209,7 @@ static void test_chart_bar_destinations() {
         Reader host;
         host.fixture_retain_all_events();
         host.set_magnifier_volume_weighted(true);
-        const char* tf = n == 1 ? "" : "1";
+        const char* tf = "1";  // One bar has no distance to tell it.
         host.run(bars, n, tf, tf, true, 8, MagnifierDistribution::UNIFORM);
         if (host.last_run_status() != 0 || !host.last_error().empty()) {
             ++tests_failed;

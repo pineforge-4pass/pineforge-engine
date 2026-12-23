@@ -1130,12 +1130,17 @@ void stable_count_and_cross_unit_grouping() {
         CHECK(seconds.contexts[0].coordinate.effective_time_ms == 60000);
     }
     // Different valid literals for the same unit/count remain accepted.
-    TraceHost aliases;
-    if (!setup(aliases, spec("D", "1D"))) return;
-    const Bar daily = flat(1736640000000LL);
-    aliases.run(&daily, 1);
-    count(aliases, 1);
-    CHECK(aliases.native_state().spec->script_tf == "1D");
+    // expectation corrected: "1S" with "S" refused -> accepted, because a letter without a
+    // number means one of its unit (Pine's manual, "Timeframe string specifications").
+    struct Names { const char* input; const char* script; };
+    for (const auto& names : {Names{"D", "1D"}, Names{"1S", "S"}}) {
+        TraceHost aliases;
+        if (!setup(aliases, spec(names.input, names.script))) continue;
+        const Bar midnight = flat(1736640000000LL);
+        aliases.run(&midnight, 1);
+        count(aliases, 1);
+        CHECK(aliases.native_state().spec->script_tf == names.script);
+    }
 }
 
 void daily_to_week_and_month() {
@@ -1163,23 +1168,21 @@ void explicit_refusals_and_empty_batch() {
     struct Pair { const char* input; const char* script; };
     const Pair bad[] = {{"5", "7"}, {"5", "1"}, {"D", "60"}, {"W", "D"},
                         {"M", "W"}, {"2W", "3W"}, {"1H", "1H"}, {"0", "1"},
-                        {"01", "1"}, {"1S", "S"}, {"D", ""}};
+                        {"01", "1"}, {"D", ""}};
     for (const auto& item : bad) {
         TraceHost host;
         CHECK(host.configure_native(spec(item.input, item.script)).status == NativeSetupStatus::Failed);
         CHECK(host.native_consumed_high_water() == 0);
         count(host, 0);
     }
+    // expectation corrected: refused -> begun, because a stream takes every
+    // timeframe that a run over history takes.
     for (const char* tf : {"M", "3M"}) {
         TraceHost host;
         if (!setup(host, spec(tf, tf))) continue;
-        const auto before = host.native_continuation_hash();
         const Bar monthly = flat(1735689600000LL);
-        CHECK(!host.stream_begin(&monthly, 1, "", ""));
-        CHECK(host.native_state().kind == NativeLifecycleKind::Ready);
-        CHECK(host.native_consumed_high_water() == 0);
-        CHECK(host.native_continuation_hash() == before);
-        host.run(&monthly, 1);
+        CHECK(host.stream_begin(&monthly, 1, "", ""));
+        CHECK(host.stream_end(false));
         count(host, 1);
     }
     TraceHost empty;

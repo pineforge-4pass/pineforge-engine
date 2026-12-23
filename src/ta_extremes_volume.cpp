@@ -27,7 +27,7 @@ namespace pineforge {
 namespace internal {
 
 // The library's per-thread runtime state (runtime_ambient.hpp). Defined here,
-// beside ta::bar_context, whose ring reads are its most frequent access.
+// beside ta::bar_context, its most frequent reader.
 thread_local ThreadRuntimeAmbient tl_runtime_ambient;
 
 RuntimeAmbient* install_runtime_ambient(RuntimeAmbient& block) noexcept {
@@ -54,33 +54,6 @@ void uninstall_runtime_ambient(RuntimeAmbient& block, RuntimeAmbient* covered) n
 
 namespace ta {
 
-// --- Bar-addressed extremum ring (Highest / Lowest / HighestBars / LowestBars) ---
-// The historical ring description below applies to BarRing.
-//
-// TradingView's rule (see <pineforge/ta.hpp> bar_context()): a window call site
-// owns K = length + 1 slots addressed by bar_index % K; a call on bar b writes
-// slot[b % K] = src and reads the extremum over the slots (b - k) % K, k in
-// [0, length). Every-bar callers get the positional window; an na input is
-// written and POISONS the ring: the answer is the extremum over the members
-// newer than the newest na slot (na on the na bar itself), and na while the
-// window has not formed — pinned 2026-09-04 on NYSE:US_EQ_B 1D (every-bar
-// ta.lowest / ta.highest over `bar_index % 4 == 0 ? na : low`, 20/20: equal
-// on the bar after each gap, a single live member). Conditional callers
-// (inside an ``if`` that does not run every bar) keep stale values in the
-// slots they did not rewrite, read never-written slots as 0, and are na iff
-// bar_index < length - 1 — pinned 2026-09-03 on NYSE:US_EQ_B 1D (cadence-7 39/39,
-// cadence-9 30/30 entry sizes) and 2026-09-04 on BTCUSDT / XAUUSD 1D
-// (cadence 13, every source kind 13/13).
-// The slots are read through a cached extremum with an implied bar: a src
-// that strictly beats the cache takes it without reading the slots (aged or
-// not); otherwise an aged-out cache (by bars, not calls) rescans the slots
-// oldest first and re-caches (best, bar - k_best); otherwise the cache is
-// kept, leaving aliased stale slots unread — pinned 2026-09-04 on NYSE:US_EQ_B 1D
-// (8 tapes 696/696: t382 `m = bar_index % 49; m < 4 or 37 <= m < 47 or
-// m == 48`, ta.lowest(low, 10) -> synthetic bars 48..51 keep 25.00 over bar 3's
-// aliased 24.00, bar 52 rescans to 24.00), BINANCE:ETHUSDT.P 15 (82/82) and
-// a third-party BBWP ETH replay (593/593; the plain ring 587).
-
 BarContext& bar_context() {
     // Per thread (internal::runtime_ambient: the thread's own block, or the
     // one a running pump installed) so parallel in-process engines never
@@ -89,27 +62,25 @@ BarContext& bar_context() {
     return internal::runtime_ambient().bar_context;
 }
 
-BarContextScope::BarContextScope(long long bar_index, long long origin)
-    : previous_(bar_context()) {
+double previous_bar_close() { return internal::tl_runtime_ambient.previous_close; }
+
+BarContextScope::BarContextScope(long long bar_index, long long origin, double previous_close)
+    : previous_(bar_context()), before_(previous_bar_close()) {
     BarContext& ctx = bar_context();
     ctx.installed = true;
     // Sparse call windows use this chart index for offsets to the newest
     // equal extreme, and this origin for warmup even when calls skip bars.
     ctx.bar_index = bar_index;
     ctx.origin = origin;
+    internal::tl_runtime_ambient.previous_close = previous_close;
 }
 
 BarContextScope::~BarContextScope() {
     bar_context() = previous_;
+    internal::tl_runtime_ambient.previous_close = before_;
 }
 
 namespace {
-
-inline std::size_t ring_slot(long long bar, long long K) {
-    long long m = bar % K;
-    if (m < 0) m += K;
-    return static_cast<std::size_t>(m);
-}
 
 std::size_t mode_table_capacity(int length) {
     const std::size_t required =
@@ -119,203 +90,37 @@ std::size_t mode_table_capacity(int length) {
 
 }  // namespace
 
-ExtremeRing::ExtremeRing(int length, WindowCacheCapacity cache)
-    : length_(length),
-      values_(length > 0 ? static_cast<std::size_t>(length) + 1 : 0, 0.0, cache) {}
-
-ExtremeRing::Result ExtremeRing::update(double src, bool advance, bool want_max) {
-    Result out{na<double>(), 0};
-    if (length_ <= 0) return out;
-
-    long long bar;
-    long long origin;
-    const BarContext& ctx = bar_context();
-    if (ctx.installed) {
-        bar = ctx.bar_index;
-        origin = ctx.origin;
-    } else {
-        // No context: every compute() is its own bar and recompute() rewrites
-        // the current one (a pristine recompute() counts as the first bar) —
-        // the previous positional-deque cadence, byte for byte.
-        if (advance || !has_written_) ++own_bar_;
-        bar = own_bar_;
-        origin = 0;
-    }
-
-    const auto K = static_cast<std::size_t>(length_) + 1;
-    values_.write(lap_.slot(bar, K), src);
-    has_written_ = true;
-    // The cached extremum {cval_, cbar_} is maintained on every call, warmup
-    // included (r5g8: bar 13 answers bar 4's 9.00 cached while still na).
-    // A recompute() on the bar the cache was last touched restores the
-    // pre-bar cache first, so every tick of one bar re-applies from the same
-    // starting point (magnifier compute -> recompute).
-    if (bar != cache_seen_bar_) {
-        if (bar != cache_seen_bar_ + 1) run_first_bar_ = bar;
-        cache_seen_bar_ = bar;
-        saved_cached_ = cached_;
-        saved_cval_ = cval_;
-        saved_cbar_ = cbar_;
-    } else {
-        cached_ = saved_cached_;
-        cval_ = saved_cval_;
-        cbar_ = saved_cbar_;
-    }
-    const auto rescan = [&]() {
-        // Oldest slot first with a strict comparison: ties resolve to the
-        // oldest member, exactly as the deque scan did (only the *Bars
-        // offsets can tell).
-        double best = na<double>();
-        int best_k = 0;
-        auto next = lap_.slot(bar - (length_ - 1), K);
-        for (int k = length_ - 1; k >= 0; --k) {
-            const std::size_t i = next;
-            if (++next == K) next = 0;
-            // Never written reads as 0 -- pinned 2026-09-04 on BINANCE:BTCUSDT
-            // 1D (`if bar_index % 13 == 5: v = ta.lowest(low, 10)`: every call
-            // answers 0 while the window holds never-written slots; the same
-            // cadence's ta.highest(-close, 10) answers 0 too, ta.highest(high,
-            // 10) is unaffected) and re-pinned on OANDA:XAUUSD 1D for every
-            // source kind (low, close - 2000, sma(close, 5), low[1], hl2, the
-            // sign-mixed sma(close, 5) - close: 13/13 each). Every reference
-            // tape in the population is a deep-backtest run that starts
-            // cold at the range start, so this is the rule the campaign
-            // grades against (the round-5 "skip" reading was wrong:
-            // shiroi-qqe's stops on five 1D lanes are TV's SL = 0 from
-            // exactly these reads).
-            const double v = values_.read(i);
-            if (is_na(v)) {
-                // A slot WRITTEN with na poisons the running extremum; the
-                // next (newer) slot restarts it -- so the answer is the
-                // extremum over the slots newer than the newest na slot in
-                // the window, never-written 0s among them included, and na
-                // when the newest slot is itself na (pinned 2026-09-04 on
-                // OANDA:XAUUSD 1D: `ta.lowest(sma(close, 14), 10)` at cadence
-                // 13 answers 0 on bars 31..70 -- never-written slots newer
-                // than bar 5's na -- 3357.6 = src on bar 83 when the na slot
-                // sits at k = 1, and 2998 on bars 109..148, the stale bar-18
-                // write once it is newer than the na slot; leading-na sites
-                // 7 x 13/13, the market-logic osc replica 32/32).
-                best = na<double>();
-                best_k = k;
-                continue;
-            }
-            if (is_na(best) || (want_max ? v > best : v < best)) {
-                best = v;
-                best_k = k;
-            }
-        }
-        cval_ = best;
-        cbar_ = bar - best_k;    // the implied bar of an aliased slot
-    };
-    if (!cached_ || is_na(src)) {
-        // The first call caches (src, b). An na src does the same on every
-        // call: the na write POISONS the cache -- (na, b) -- so the call
-        // answers na and the next valid call restarts from its own src
-        // below, whatever the cache held and however young it was (pinned
-        // 2026-09-04 on NYSE:US_EQ_B 1D, every-bar `x = bar_index % 4 == 0 ? na :
-        // low`: ta.lowest(x, 5) == ta.highest(x, 5) on the bar after each na
-        // bar, 20/20 -- a synthetic bar 9 answers 25.00, where the untouched
-        // 3-bar-old cache would have said 24.00; and on OANDA:XAUUSD 15 the
-        // inserted `ta.lowest(na, 10)` calls answer na, 34/34).
-        cached_ = true;
-        cval_ = src;
-        cbar_ = bar;
-    } else if (is_na(cval_) || (want_max ? src > cval_ : src < cval_)) {
-        // A strictly new extremum takes the cache without reading the slots,
-        // aged-out cache or not (ETH bar 4990). Ties never displace it. A
-        // poisoned (na) cache is taken by any valid src -- the restart: bar
-        // 18 of the sma(close, 14) site answers 2998, its own src, although
-        // the never-written slot one behind it would read 0 in a rescan.
-        cval_ = src;
-        cbar_ = bar;
-    } else if (bar - cbar_ >= static_cast<long long>(length_)) {
-        // The cached extremum has aged out of the window (by bars, not
-        // calls): rescan the slots, aliasing and poison included.
-        // There is no else: a cache younger than `length` bars that src did
-        // not beat is left exactly as it stands.
-        rescan();
-    }
-    // na until the context has seen `length` bars (TV: bar_index < length - 1;
-    // `origin` keeps a range-truncated feed warming up over its own bars).
-    if (bar - origin < static_cast<long long>(length_) - 1) return out;
-    out.value = cval_;
-    out.bars_back = static_cast<int>(bar - cbar_);
-    return out;
-}
-
 // --- Highest ---
 
-Highest::Highest(int length, ExtremeWindow window) : core_(length, window) {}
+Highest::Highest(int length) : core_(length) {}
 
-double Highest::compute(double src) {
-    // CallWindow ranks only present samples, so an na input leaves the
-    // preceding high in the window. After chart warmup one present value
-    // suffices even when fewer than length calls have supplied values.
-    // With no present values there is still no high.
-    if (auto* calls = core_.calls()) return calls->compute(src);
-    auto& ring_ = core_.bars();
-    return ring_.update(src, /*advance=*/true, /*want_max=*/true).value;
-}
+double Highest::compute(double src) { return core_.compute(src); }
 
-double Highest::recompute(double src) {
-    if (auto* calls = core_.calls()) return calls->recompute(src);
-    auto& ring_ = core_.bars();
-    return ring_.update(src, /*advance=*/false, /*want_max=*/true).value;
-}
+double Highest::recompute(double src) { return core_.recompute(src); }
 
 // --- Lowest ---
-// CallWindow skips missing inputs; BarRing retains the positional write.
 
-Lowest::Lowest(int length, ExtremeWindow window) : core_(length, window) {}
+Lowest::Lowest(int length) : core_(length) {}
 
-double Lowest::compute(double src) {
-    if (auto* calls = core_.calls()) return calls->compute(src);
-    auto& ring_ = core_.bars();
-    return ring_.update(src, /*advance=*/true, /*want_max=*/false).value;
-}
+double Lowest::compute(double src) { return core_.compute(src); }
 
-double Lowest::recompute(double src) {
-    if (auto* calls = core_.calls()) return calls->recompute(src);
-    auto& ring_ = core_.bars();
-    return ring_.update(src, /*advance=*/false, /*want_max=*/false).value;
-}
-
-namespace {
-
-long long pivot_length(int left, int right) {
-    return left < 0 || right < 0 ? 0 : static_cast<long long>(left) + right + 1;
-}
-
-// Rank present inputs, including a partial window after chart warm-up.
-// The newest tied extreme wins. Its age is in bars, even across skipped calls.
-double confirmed_pivot(detail::ExtremeCallWindow& window, long long length, int right,
-                       double src, bool advance, bool high) {
-    const auto result = window.sample(src, length, 1, advance, high);
-    return result.bars_back == right ? result.value : na<double>();
-}
-
-}  // namespace
+double Lowest::recompute(double src) { return core_.recompute(src); }
 
 // --- PivotHigh ---
 
-PivotHigh::PivotHigh(int left_bars, int right_bars)
-    : length_(pivot_length(left_bars, right_bars)), right_bars_(right_bars),
-      buffer_(static_cast<std::size_t>(length_), WindowCacheScope::current()) {}
+PivotHigh::PivotHigh(int left_bars, int right_bars) : core_(left_bars, right_bars) {}
 
-double PivotHigh::compute(double src) {
-    return confirmed_pivot(buffer_, length_, right_bars_, src, true, true);
-}
+double PivotHigh::compute(double src) { return core_.compute(src); }
+
+double PivotHigh::recompute(double src) { return core_.recompute(src); }
 
 // --- PivotLow ---
 
-PivotLow::PivotLow(int left_bars, int right_bars)
-    : length_(pivot_length(left_bars, right_bars)), right_bars_(right_bars),
-      buffer_(static_cast<std::size_t>(length_), WindowCacheScope::current()) {}
+PivotLow::PivotLow(int left_bars, int right_bars) : core_(left_bars, right_bars) {}
 
-double PivotLow::compute(double src) {
-    return confirmed_pivot(buffer_, length_, right_bars_, src, true, false);
-}
+double PivotLow::compute(double src) { return core_.compute(src); }
+
+double PivotLow::recompute(double src) { return core_.recompute(src); }
 
 // --- Cum (Cumulative Sum) ---
 // saved_sum_ mirrors the initial committed sum_ (see RMA::RMA) so a
@@ -467,52 +272,20 @@ double Median::compute(double src) {
 }
 
 // --- HighestBars ---
-// BarRing:
-// Same ring as Highest; the result is the slot distance k of the extremum
-// (0 = the current bar, negative offsets as TV reports them). An na input is
-// written (it poisons the ring) and answers na on that bar; afterwards the
-// offset is the bars-since of the extremum among the non-poisoned members --
-// 0 on the restart bar, the rescan's k (a never-written 0 slot included)
-// once the cache has aged.
-// CallWindow returns the offset to the winning call's actual chart bar.
 
-HighestBars::HighestBars(int length, ExtremeWindow window) : core_(length, window) {}
+HighestBars::HighestBars(int length) : core_(length) {}
 
-double HighestBars::compute(double src) {
-    if (auto* calls = core_.calls()) return calls->compute(src);
-    auto& ring_ = core_.bars();
-    const ExtremeRing::Result r = ring_.update(src, /*advance=*/true, /*want_max=*/true);
-    if (is_na(src) || is_na(r.value)) return na<double>();
-    return -static_cast<double>(ring_.first_window_bars_back(r));
-}
+double HighestBars::compute(double src) { return core_.compute(src); }
 
-double HighestBars::recompute(double src) {
-    if (auto* calls = core_.calls()) return calls->recompute(src);
-    auto& ring_ = core_.bars();
-    const ExtremeRing::Result r = ring_.update(src, /*advance=*/false, /*want_max=*/true);
-    if (is_na(src) || is_na(r.value)) return na<double>();
-    return -static_cast<double>(ring_.first_window_bars_back(r));
-}
+double HighestBars::recompute(double src) { return core_.recompute(src); }
 
 // --- LowestBars ---
 
-LowestBars::LowestBars(int length, ExtremeWindow window) : core_(length, window) {}
+LowestBars::LowestBars(int length) : core_(length) {}
 
-double LowestBars::compute(double src) {
-    if (auto* calls = core_.calls()) return calls->compute(src);
-    auto& ring_ = core_.bars();
-    const ExtremeRing::Result r = ring_.update(src, /*advance=*/true, /*want_max=*/false);
-    if (is_na(src) || is_na(r.value)) return na<double>();
-    return -static_cast<double>(ring_.first_window_bars_back(r));
-}
+double LowestBars::compute(double src) { return core_.compute(src); }
 
-double LowestBars::recompute(double src) {
-    if (auto* calls = core_.calls()) return calls->recompute(src);
-    auto& ring_ = core_.bars();
-    const ExtremeRing::Result r = ring_.update(src, /*advance=*/false, /*want_max=*/false);
-    if (is_na(src) || is_na(r.value)) return na<double>();
-    return -static_cast<double>(ring_.first_window_bars_back(r));
-}
+double LowestBars::recompute(double src) { return core_.recompute(src); }
 
 // --- OBV ---
 double OBV::compute(double close, double volume) {
@@ -851,16 +624,6 @@ double Range::compute(double src) {
     return sample(src, true);
 }
 
-// --- PivotHigh ---
-double PivotHigh::recompute(double src) {
-    return confirmed_pivot(buffer_, length_, right_bars_, src, false, true);
-}
-
-// --- PivotLow ---
-double PivotLow::recompute(double src) {
-    return confirmed_pivot(buffer_, length_, right_bars_, src, false, false);
-}
-
 // --- Cum ---
 double Cum::recompute(double src) {
     sum_ = saved_sum_;
@@ -1062,10 +825,9 @@ ExtremeCallWindow::Result ExtremeCallWindow::sample(double src, long long length
         state_ = before_;
     }
 
-    // ExtremeRing::update's rules on another clock: `call`, the number of
-    // present executions this site made before this one, addresses the slot
-    // and ages the cache where the ring uses the chart bar. An na execution
-    // does not advance this clock or rewrite a slot.
+    // `call`, the number of present executions this site made before this
+    // one, addresses the slot and ages the cache. An na execution does not
+    // advance this clock or rewrite a slot.
     const long long call = state_.count;
     if (!is_na(src)) {
         store(call, src, bar);
@@ -1114,9 +876,8 @@ ExtremeCallWindow::Result ExtremeCallWindow::sample(double src, long long length
         // call leaves call - value_at < length, so the cache is still valid.
         rescan();
     }
-    // Warmup follows the chart, as in the ring. `minimum` counts present
-    // executions. With no present value, the result remains na after chart
-    // warmup as well.
+    // Warmup follows the chart. `minimum` counts present executions. With no
+    // present value, the result remains na after chart warmup as well.
     if (bar - origin < length - 1 || state_.count < minimum || state_.value_at < 0)
         return missing;
     return {state_.value, bar - state_.bar};
@@ -1253,19 +1014,3 @@ std::int64_t exchange_ta_lookback_limit(std::int64_t maximum) noexcept {
     return previous;
 }
 } // namespace pineforge::detail
-
-namespace pineforge::ta {
-
-// *Bars offsets: at the end of a run's first full window, the newest slot equal to the answer.
-int ExtremeRing::first_window_bars_back(const Result& r) const {
-    const long long bar = cache_seen_bar_;
-    if (bar == run_first_bar_ + length_ - 1) {
-        const long long K = static_cast<long long>(length_) + 1;
-        for (int k = 0; k < r.bars_back; ++k) {
-            if (values_.read(ring_slot(bar - k, K)) == r.value) return k;
-        }
-    }
-    return r.bars_back;
-}
-
-}  // namespace pineforge::ta

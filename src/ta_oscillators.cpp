@@ -154,8 +154,7 @@ bool Crossunder::compute(double a, double b) {
 
 // --- Stoch ---
 
-Stoch::Stoch(int length)
-    : Stoch(length, ExtremeWindow::CallWindow) {}
+Stoch::Stoch(int length) : highest(length), lowest(length) {}
 
 double Stoch::compute(double src, double high, double low) {
     return sample(src, high, low, true);
@@ -182,6 +181,10 @@ void Change::ensure_room(std::size_t keep) {
 }
 
 double Change::compute(double src, int length) {
+    return sample(src, length, true);
+}
+
+double Change::sample(double src, int length, bool advance) {
     // Keep only enough history: we need at most max_length_ + 1 entries
     const auto keep = static_cast<std::size_t>(std::max(max_length_, length)) + 1;
     ensure_room(keep); // No state changes if allocation fails.
@@ -191,10 +194,20 @@ double Change::compute(double src, int length) {
     if (history_.empty()) {
         return na<double>();
     }
-    const auto next = head_ ? head_ - 1 : history_.size() - 1;
-    history_.write(next, src);
-    head_ = next;
-    size_ = std::min(size_ + 1, keep);
+    const auto push = [&](double value) {
+        const auto next = head_ ? head_ - 1 : history_.size() - 1;
+        history_.write(next, value);
+        head_ = next;
+        size_ = std::min(size_ + 1, keep);
+    };
+    const long long bars = bar_.step(advance);
+    // The bars that skipped the call hold the value before it.
+    for (auto held = std::min(bars - 1, static_cast<long long>(keep)); held > 0; --held) {
+        push(history_[head_]);
+        ensure_room(keep);
+    }
+    if (bars || !size_) push(src);
+    else history_.write(head_, src);
 
     if (size_ <= static_cast<std::size_t>(length)) {
         return na<double>();
@@ -306,24 +319,29 @@ double Falling::compute(double src) {
 
 // --- CCI (Commodity Channel Index) ---
 
-CCI::CCI(int length) : length_(length) {}
+CCI::CCI(int length) : length_(length), samples_(length) {}
 
 double CCI::compute(double src) {
+    return sample(src, true);
+}
+
+double CCI::sample(double src, bool advance) {
     mean_deviation_ = na<double>();
-    if (!bar_.push(buffer_, src, length_) || (int)buffer_.size() < length_) {
+    samples_.give(src, advance);
+    if (!samples_.full()) {
         return na<double>();
     }
 
     // Calculate SMA
     double sum = 0.0;
-    for (double v : buffer_) {
+    for (double v : samples_.numbers()) {
         sum += v;
     }
     double mean = sum / length_;
 
-    // Calculate mean deviation
+    // Calculate mean deviation. A missing value among the last bars makes it missing.
     double md_sum = 0.0;
-    for (double v : buffer_) {
+    for (double v : samples_.bars()) {
         md_sum += std::abs(v - mean);
     }
     double mean_dev = md_sum / length_;
@@ -340,6 +358,7 @@ double CCI::compute(double src) {
 
 RCI::RCI(int length)
     : length_(length),
+      buffer_(length, detail::ta_share(3, 0)),
       order_(ta_window_capacity(length), detail::ta_share(3, 1)),
       price_rank_(ta_window_capacity(length), detail::ta_share(3, 2)) {}
 
@@ -349,8 +368,7 @@ double RCI::calculate() {
 #endif
     const int n = static_cast<int>(buffer_.size());
     // Rank the live window directly. The legacy prices_ member stays empty:
-    // there is no second price allocation or full-window copy. The separate
-    // bar_ member records what to undo on a recalculation.
+    // there is no second price allocation or full-window copy.
     for (int i = 0; i < n; i++) {
         order_.write(i, i);
     }
@@ -412,14 +430,20 @@ double RCI::calculate() {
     return rho * 100.0;
 }
 
-double RCI::compute(double src) {
-    if (!bar_.push(buffer_, src, length_)) return na<double>();
-    const int n = (int)buffer_.size();
-    if (n < length_ || n < 2) {
+double RCI::sample(double src, bool advance) {
+    // A single value has no order to rank.
+    if (length_ < 2) return na<double>();
+    buffer_.give(src, advance);
+    if (is_na(src)) {
+        // A missing source writes nothing into the place of its bar.
+        buffer_.take_back();
         return na<double>();
     }
+    return static_cast<int>(buffer_.size()) < length_ ? na<double>() : calculate();
+}
 
-    return calculate();
+double RCI::compute(double src) {
+    return sample(src, true);
 }
 
 // ============================================================================
@@ -579,18 +603,23 @@ double WPR::compute(double close, double high, double low) {
 // COG (Center of Gravity)
 // ============================================================================
 
-COG::COG(int length) : length_(length) {}
+COG::COG(int length) : length_(length), samples_(length) {}
 
-namespace {
+double COG::compute(double src) {
+    return sample(src, true);
+}
 
-double center_of_gravity(const detail::TaSamples& window, int length) {
-    if ((int)window.size() < length) return na<double>();
-    // Weight the newest value by one and the oldest by the length.
+double COG::sample(double src, bool advance) {
+    samples_.give(src, advance);
+    if (!samples_.full()) return na<double>();
+    // Weight the newest bar by one and the oldest by the length. A missing
+    // value among these bars makes the sum missing.
     // Sum the denominator in the opposite order to preserve rounding.
+    const auto& bars = samples_.bars();
+    const auto& numbers = samples_.numbers();
     double num = 0, den = 0;
-    int n = (int)window.size();
-    auto newest = window.end(), oldest = window.begin();
-    for (int i = 0; i < n; ++i, ++oldest) {
+    auto newest = bars.end(), oldest = numbers.begin();
+    for (int i = 0; i < length_; ++i, ++oldest) {
         num += *--newest * (i + 1);
         den += *oldest;
     }
@@ -601,13 +630,6 @@ double center_of_gravity(const detail::TaSamples& window, int length) {
     // invented — note it is not even the formula's limit, which diverges.
     if (den == 0) return na<double>();
     return -num / den;
-}
-
-}  // namespace
-
-double COG::compute(double src) {
-    detail::append_window_sample(buffer_, src, ta_window_capacity(length_));
-    return center_of_gravity(buffer_, length_);
 }
 
 // --- RSI ---
@@ -648,19 +670,7 @@ double Stoch::recompute(double src, double high, double low) {
 
 // --- Change ---
 double Change::recompute(double src, int length) {
-    if (size_ == 0) return compute(src, length);
-    history_.write(head_, src);
-
-    if (size_ <= static_cast<std::size_t>(length)) {
-        return na<double>();
-    }
-
-    double prev = history_[index(static_cast<std::size_t>(length))];
-    if (is_na(src) || is_na(prev)) {
-        return na<double>();
-    }
-
-    return src - prev;
+    return sample(src, length, false);
 }
 
 // --- Mom ---
@@ -687,14 +697,12 @@ double Falling::recompute(double src) {
 
 // --- CCI ---
 double CCI::recompute(double src) {
-    bar_.undo(buffer_);
-    return compute(src);
+    return sample(src, false);
 }
 
 // --- RCI ---
 double RCI::recompute(double src) {
-    bar_.undo(buffer_);
-    return compute(src);
+    return sample(src, false);
 }
 
 // --- MFI ---
@@ -740,9 +748,7 @@ double WPR::recompute(double close, double high, double low) {
 
 // --- COG ---
 double COG::recompute(double src) {
-    if (buffer_.empty()) return compute(src);
-    buffer_.replace_back(src);
-    return center_of_gravity(buffer_, length_);
+    return sample(src, false);
 }
 
 } // namespace ta

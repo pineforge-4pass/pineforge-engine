@@ -40,8 +40,8 @@ pineforge::ta::Highest conditional_high(2057);
 The scope's default is thread-local and is latched by constructors. Existing
 objects retain their original capacity after a scope enters or exits. This
 initial C++ interface covers arithmetic Series/DynamicRingBuffer values,
-HeldHistory, the fixed extrema ring and WMA, including composites using those
-rings. Other TA deque and ranking buffers retain their existing representation.
+HeldHistory, the fixed extrema window and WMA, including composites using those
+windows. Other TA deque and ranking buffers retain their existing representation.
 String and object-handle Series retain owning typed storage; their object
 identity and copy semantics require typed backing codecs before they can be
 evicted. The numeric page setting is not a bound on those owning objects.

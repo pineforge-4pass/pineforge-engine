@@ -60,9 +60,7 @@ public:
             if (prefix == Prefix::Split) {
                 strategy_close("base", "first", 2, missing, false, 1);
                 strategy_close("base", "second", 3, missing, false, 2);
-            } else if (prefix == Prefix::CloseAll) {
-                strategy_close_all();
-            } else if (prefix != Prefix::Direct) strategy_close("", "");
+            } else if (prefix != Prefix::Direct) strategy_close_all();
             if (prefix == Prefix::CanceledFlatten) strategy_cancel_all();
             strategy_entry("turn", !held_long, missing, missing,
                            sizes.use_default ? missing : sizes.turn_request);
@@ -74,7 +72,7 @@ public:
         // Leave the remainder alone: a new close could wake the old exits.
         if (prefix == Prefix::CloseAll || prefix == Prefix::Split) return;
         if (i == 3) strategy_close("turn", "", missing, missing, false, 3);
-        if (i == 4) strategy_close("", "end");
+        if (i == 4) strategy_close_all("end");
     }
 
     OrderSizes sizes;
@@ -220,7 +218,7 @@ public:
         if (i == 0) strategy_entry("base", held_long, missing, missing, 1.0);
         if (i == 2) {
             if (named_first) strategy_close("base", "named", missing, missing, false, 1);
-            strategy_close("", "all");
+            strategy_close_all("all");
             if (!named_first) strategy_close("base", "named", missing, missing, false, 1);
         }
         if (i == 4) strategy_entry("next", held_long, missing, missing, 1.0);
@@ -307,13 +305,15 @@ int check_empty_targets() {
     check.label("first key", host.keys[0], "Close entry(s) order strategy.close_0");
     check.label("intervening order", host.keys[1], "add");
     check.label("second key", host.keys[2], "Close entry(s) order strategy.close_1");
-    check.label("corrected close", host.keys[3], "Close position order");
+    // expectation corrected, here and for the last fill: Close position order -> strategy.close_0,
+    // because only strategy.close_all has the first (docs/order-machine.md, "The Pine mapping").
+    check.label("corrected close", host.keys[3], "Close entry(s) order strategy.close_0");
     check.label("next intervening order", host.keys[4], "add");
     check.number("distinct site tickets", host.tickets[0] != host.tickets[1], 1);
     const char* comments[] = {"first", "second", "fourth"};
     const char* labels[] = {"Close entry(s) order strategy.close_0",
                             "Close entry(s) order strategy.close_1",
-                            "Close position order"};
+                            "Close entry(s) order strategy.close_0"};
     for (int i = 0; i < 3; ++i) {
         check.label("fill " + std::to_string(i), host.labels[i], labels[i]);
         check.label("comment " + std::to_string(i), host.get_trade(i).exit_comment, comments[i]);

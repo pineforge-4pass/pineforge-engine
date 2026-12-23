@@ -58,6 +58,7 @@ strategy_set_override(s, "default_qty_type",       "percent_of_equity"); /* or "
 strategy_set_override(s, "pyramiding",             "0");
 strategy_set_override(s, "process_orders_on_close","true");
 strategy_set_override(s, "close_entries_rule",     "FIFO"); /* or "ANY" */
+strategy_set_override(s, "backtest_fill_limits_assumption", "1"); /* ticks past a limit order */
 ```
 
 These mirror the parameters of Pine's `strategy(...)` declaration.
@@ -124,15 +125,17 @@ strategy_set_account_currency_fx_series(s, times_ms, rates, n);
 A point counts from the first chart bar that opens at or after its time. A
 native C++ strategy decides for itself what its points mean. On TradingView:
 
-> The rate on a bar is the closing price of the pair's last daily bar that had
-> ended when the bar opened. A daily bar of the pair that began before the run's
-> first bar isn't there. Until the first whole one has ended, the rate counts as
-> 1 and `strategy.convert_to_account()` gives na.
+> Take the pair's daily bar that opened last when the chart bar opened. The rate
+> is the closing price of the daily bar before it. A daily bar of the pair that
+> began before the run's first bar isn't there. Until a whole one is over and the
+> next one has opened, the rate counts as 1 and `strategy.convert_to_account()`
+> gives na.
 
 So for a Pine script give one point for each daily bar of the pair, at the time
-that bar **ends**, and only for bars that **began** at or after the run's first
-bar, which is the first at or after `series_origin_ms` when that is set. The day
-is the pair's own, not the chart's. If no bar is left, give one point later than
+the **next one opens**, and only for bars that **began** at or after the run's
+first bar, which is the first at or after `series_origin_ms` when that is set. The
+day is the pair's own, not the chart's: the close of Friday's bar counts from
+Sunday evening on. If no bar is left, give one point later than
 the run: without a curve `strategy.convert_to_account()` gives its argument back.
 
 `scripts/run_strategy.py` builds these points from the pair's daily closes. Name
@@ -144,12 +147,54 @@ the file in `inputs.json`, as
  "closes": {"2026-01-05": 1.25, "2026-01-06": 1.26}}
 ```
 
-Each date is the day on which the bar ends in that time zone. A pair whose day
-ends at 17:00 New York should name its hours, as in the first line above. A file
-with nothing but `{"2026-01-05": 1.25, "2026-01-06": 1.26}` means days from
-midnight to midnight UTC, right for a pair that trades around the clock. Ready
-points go into a file named as `account_currency_fx_series_json` and reach the
-engine as they are. A Python host of your own can call `daily_rate_points`.
+Each date is the day on which the bar ends in that time zone, and its close
+counts from the opening of the next day in the file, so leave out none of the
+pair's days. A pair whose day ends at 17:00 New York should name its hours, as in
+the first line above; behind its last date comes the next day from Monday to
+Friday. A file with nothing but `{"2026-01-05": 1.25, "2026-01-06": 1.26}` means
+days from midnight to midnight UTC on all seven days of the week, right for a pair
+that trades around the clock. Ready points go into a file named as
+`account_currency_fx_series_json` and reach the engine as they are. A Python host
+of your own can call `daily_rate_points`.
+
+### Rates between any two currencies
+
+A script can ask for other rates than the chart's: `request.currency_rate()`, a
+request with `currency =`, or `strategy.convert_to_account()` on a symbol in a
+third currency. Hand in the rates of each pair under its two currencies, what one
+unit of the first is worth in the second:
+
+```c
+strategy_set_currency_rate_series(s, "EUR", "JPY", times_ms, rates, n);
+strategy_set_currency_rate_series(s, "USD", "JPY", times_ms, rates, n);
+```
+
+Everything that needs a rate reads this one list, the account's money included:
+`account_currency_fx` is the short form for the pair from the chart's currency to
+the account's, and is read first where both are there. The points follow the rule
+above, each pair by its own days. A request with `currency =` takes the rate that
+stood when the requested bar opened.
+
+The bundled programs take the same pairs as one list, `currency_rates`, with the
+times in Unix milliseconds:
+
+```json
+{"currency_rates": [
+  {"from": "EUR", "to": "JPY", "times": [1767564000000, 1767650400000], "rates": [160, 161.5]},
+  {"from": "USD", "to": "JPY", "times": [1767564000000, 1767650400000], "rates": [150.25, 151]}]}
+```
+
+For the batch runner and the Docker image it stands among the symbol's other facts,
+in the file that `--syminfo` or `PINEFORGE_SYMINFO` names. The live runner takes the
+list itself, `--syminfo currency_rates='[...]'`.
+
+If a pair was handed in the other way round only, the engine divides by its rate.
+On TradingView the two directions are two pairs, whose rates differ in the last
+digits; hand in both where the script asks for both, and each is read under its
+own name. The engine never works a rate out over a third currency, as TradingView
+doesn't: without the pair the script stops with
+`currency_conversion_rate_unavailable`, or gets na where it passes
+`ignore_invalid_currency = true`.
 
 ## Configuration is per-handle
 

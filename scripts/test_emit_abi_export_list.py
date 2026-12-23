@@ -143,8 +143,14 @@ class ExportListTests(unittest.TestCase):
         # declares pf_bar_csv_read_v1: "The runtime supplies the definition."
         # expectation corrected: 142 -> 143 and 122 -> 123, because report_sink.h
         # declares pf_report_rows_take_v1: "Lines of a report file, and their rows as JSON text."
-        self.assertEqual(len(runtime), 143)
-        self.assertEqual(len(implemented_names), 123)
+        # expectation corrected: 143 -> 144 and 123 -> 124, because pineforge.h
+        # declares strategy_set_currency_rate_series: "Install the rates of one
+        # pair of currencies".
+        # expectation corrected: 144 -> 145 and 124 -> 125, because pineforge.h
+        # declares strategy_set_chart_bars: "Copy the chart's own bars for a run
+        # whose input is finer than the chart."
+        self.assertEqual(len(runtime), 145)
+        self.assertEqual(len(implemented_names), 125)
         self.assertIn(["pf_bar_csv_read_v1", "bar_csv.h", "yes"], runtime)
         self.assertIn(["pf_report_rows_take_v1", "report_sink.h", "yes"], runtime)
         self.assertIn(["pf_array_elements_limit_set_checked", "pineforge.h", "yes"], runtime)
@@ -167,8 +173,10 @@ class ExportListTests(unittest.TestCase):
         self.assertIn(["strategy_write_run_warnings_v1", "pineforge.h", "yes"], runtime)
         self.assertIn(
             ["strategy_set_aux_security_feed_borrowed_v1", "pineforge.h", "yes"], runtime)
+        self.assertIn(["strategy_set_chart_bars", "pineforge.h", "yes"], runtime)
         self.assertIn(
             ["strategy_set_account_currency_fx_scalar", "pineforge.h", "yes"], runtime)
+        self.assertIn(["strategy_set_currency_rate_series", "pineforge.h", "yes"], runtime)
         self.assertIn(["strategy_release_run_results_v1", "pineforge.h", "yes"], runtime)
         self.assertIn(
             ["strategy_set_scratch_live_order_ids_limit_v1", "pineforge.h", "yes"], runtime)
@@ -191,8 +199,12 @@ class ExportListTests(unittest.TestCase):
         # pf_bar_csv_read_v1 (bar_csv.h: "The runtime supplies the definition.").
         # expectation corrected: 122 -> 123, because the runtime also defines
         # pf_report_rows_take_v1, declared in report_sink.h.
+        # expectation corrected: 123 -> 124, because the runtime also defines
+        # strategy_set_currency_rate_series, declared in pineforge.h.
+        # expectation corrected: 124 -> 125, because the runtime also defines
+        # strategy_set_chart_bars, declared in pineforge.h.
         # Each runtime definition gets one yes row.
-        self.assertEqual(yes_count, 123)
+        self.assertEqual(yes_count, 125)
         self.assertEqual(yes_count, len(implemented_names))
         for symbol, header, _ in runtime + native:
             with self.subTest(symbol=symbol, header=header):
@@ -234,37 +246,21 @@ class ExportListTests(unittest.TestCase):
         self.assertEqual(output.count(marker), 1)
         self.assertEqual(digest, hashlib.sha256(body).hexdigest().encode("ascii") + b"\n")
 
-    def test_report_modes_comment_matches_cli_refusal(self) -> None:
+    def test_report_modes_comment_matches_the_program(self) -> None:
         source = (ROOT / "docker" / "run_json.py").read_text(encoding="utf-8")
-        tree = ast.parse(source)
-        branches = [
-            node for node in ast.walk(tree)
-            if isinstance(node, ast.If)
-            and isinstance(node.test, ast.Compare)
-            and isinstance(node.test.left, ast.Attribute)
-            and node.test.left.attr == "report_mode"
-            and len(node.test.ops) == 1
-            and isinstance(node.test.ops[0], ast.In)
-        ]
-        self.assertEqual(len(branches), 1)
-        branch = branches[0]
-        self.assertEqual(
-            set(ast.literal_eval(branch.test.comparators[0])),
-            {"SUMMARY_ONLY", "STREAMED"},
-        )
-        refusal_codes = [
-            node.exc.args[1].value for node in ast.walk(branch)
-            if isinstance(node, ast.Raise)
-            and isinstance(node.exc, ast.Call)
-            and isinstance(node.exc.func, ast.Name)
-            and node.exc.func.id == "RunFailure"
-            and len(node.exc.args) > 1
-            and isinstance(node.exc.args[1], ast.Constant)
-        ]
-        self.assertIn("report_mode_unsupported", refusal_codes)
+        options = {
+            node.args[0].value for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "add_argument"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+        }
+        self.assertIn("--metrics-only", options)
+        # The program has no option that asks for another report mode.
+        self.assertNotIn("--report-mode", options)
         self.assertIn(
-            "# report modes: FULL only through the C ABI/CLI; SUMMARY_ONLY and "
-            "STREAMED refuse typed (report_mode_unsupported)",
+            "# report modes: FULL only through the C ABI/CLI",
             self.successful_output().decode("utf-8").splitlines(),
         )
 

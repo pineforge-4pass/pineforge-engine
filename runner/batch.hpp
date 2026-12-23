@@ -115,7 +115,7 @@ struct Options {
     string sink, replay_path, identity, directory;
     std::optional<bool> magnify;  // empty: not given, so the script's declaration counts
     bool weighted = false, transpiled = false, replay = false;
-    bool binary = false, verify = true, compat = false, bench = false;
+    bool binary = false, verify = true, bench = false;
     int samples = 4, dist = 3, warmup = 3, repeats = 20;
     int64_t feed_limit = 0;
     std::optional<int64_t> start, series_limit, lookback;
@@ -156,17 +156,22 @@ void limit_own_files(std::uint64_t bytes);
 // Under that limit too: a report that goes into a file, with that file and all that still stands.
 void admit_report(int fd, std::uint64_t bytes);
 
-// A script holds tagged absolute readings, never durations or report fields.
 class Clock {
+#ifdef PINEFORGE_TEST_PROGRAM
+    // A script holds tagged absolute readings, never durations or report fields.
     vector<std::pair<string, string>> readings_;
     std::size_t cursor_ = 0;
     string next(const char* tag);
 public:
     Clock();
+    void finish() const;
+#else
+public:
+    void finish() const {}
+#endif
     double wall();
     double monotonic();
     int64_t counter();
-    void finish() const;
 };
 
 struct Bars {
@@ -174,7 +179,6 @@ struct Bars {
     std::shared_ptr<void> rows, closes;
     string digest, raw_digest;
     int count = 0;
-    int dropped = 0; // rows of the file that the run does not get
     std::size_t offset = 0;
     pf_bar_t* data() {
         auto* p = static_cast<pf_bar_t*>(rows.get());
@@ -209,12 +213,17 @@ struct Inputs {
 // expected: the rows of a CSV file if they are counted, else 0. The array for the bars gets that much room.
 Bars load_bars(const string& path, bool binary, bool verify, std::size_t expected,
                const string& frame = {}, bool raw_hash = false);
-Bars load_aux_security_bars(const string& path, std::size_t expected, std::optional<int64_t> before_ms);
+Bars load_aux_security_bars(const string& path, std::size_t expected);
 string bar_digest(const Bars& bars, bool auxiliary);
 string timeframe(string frame);
 int convert(int argc, char** argv);
+#ifdef PINEFORGE_TEST_PROGRAM
+// A trace for a test: the rows that the engine is given, and single lines.
 void handoff(const Bars& bars, bool auxiliary);
 void diagnostic(const string& message);
+#else
+inline void handoff(const Bars&, bool) {}
+#endif
 void resolve_chart(Options&, Inputs&);
 void load_feeds(const Options&, Inputs&);
 void load_info(const Options&, Inputs&);

@@ -366,7 +366,7 @@ private:
         if (cleanup && (!guarded || signed_position_size() != 0.0)) {
             acted_bar_ = pine_bar_index();
             strategy_cancel_all();
-            strategy_close("", "FLT", kNaN, kNaN, false);
+            strategy_close_all("FLT");
         }
     }
 
@@ -395,7 +395,7 @@ private:
         }
         if (in_range && rel % step_ms_ == kCleanupMs) {
             strategy_cancel_all();
-            strategy_close("", "FLT", kNaN, kNaN, false);
+            strategy_close_all("FLT");
         }
     }
 
@@ -441,7 +441,7 @@ private:
             || t == at(8, 18, 0) || t == at(9, 9, 0);
         if (cleanup) {
             strategy_cancel_all();
-            strategy_close("", "cleanup", kNaN, kNaN, false);
+            strategy_close_all("cleanup");
         }
     }
 

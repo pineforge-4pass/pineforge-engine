@@ -4,10 +4,10 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
    AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
     add_test(NAME test_batch_request_memory_even
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_request_memory.py even
-            $<TARGET_FILE:pineforge-run> $<TARGET_FILE:ten_requests_strategy>)
+            $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:ten_requests_strategy>)
     add_test(NAME test_batch_request_memory_uneven
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_request_memory.py uneven
-            $<TARGET_FILE:pineforge-run> $<TARGET_FILE:ten_requests_strategy>)
+            $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:ten_requests_strategy>)
     set_tests_properties(test_batch_request_memory_even test_batch_request_memory_uneven PROPERTIES
         LABELS "mem;serial-slice" RUN_SERIAL TRUE)
 endif()

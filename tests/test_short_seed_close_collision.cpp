@@ -332,7 +332,7 @@ void run_empty_held_id_fail_closed(bool source_long) {
                 strategy_entry("Opposite", !source_long_);
                 strategy_entry("", source_long_);
                 strategy_close("Opposite");
-                strategy_close("");  // close_all, never close(held-id)
+                strategy_close("");  // every lot, never close(held-id)
                 queued_count_ = pending_orders_.size();
             }
         }

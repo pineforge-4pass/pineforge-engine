@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_map_key_changes)
+pineforge_add_unit_test(test_map_key_changes)

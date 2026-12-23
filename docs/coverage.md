@@ -44,7 +44,7 @@
 | `ta.*`                      | Broad runtime support                                                      | 59 official Pine v6 `ta.*` functions plus 8 official `ta.*` series variables backed by stateful runtime classes, and a free `pivot_point_levels(...)`. Stateful classes expose both `compute(...)` (advance state) and `recompute(...)` (re-run on the same bar without permanently advancing history).                                                             |
 | `math.*`                    | Narrow runtime backing                                                     | Runtime owns only the random numbers (`math::RandomStream`) and rolling `math::Sum`; everything else is left to consumer-emitted code.                                                                                                                                                                                                                              |
 | `str.*`                     | Narrow runtime backing                                                     | Runtime owns `pine_str_format`, `pine_str_format_time`, `pine_str_match`, `pine_str_split`, `pine_str_tostring`. `pine_str_format_time` reads the pattern letters of Java's `SimpleDateFormat`, with English names and weeks from Sunday.                                                                                                                                                                                                                                                       |
-| `request.security()`        | Partial                                                                    | Runtime owns the security state machine, ratio / calendar aggregation, lookahead / gaps semantics, lower-TF emulation, per-security diagnostics, and the merge of another symbol's installed bars, which pineforge-codegen 1.0.0 lowers a site of another symbol onto (0.10.4 refuses it).                                                                                                                                                                                                                |
+| `request.security()`        | Partial                                                                    | Runtime owns the security state machine, ratio / calendar aggregation, lookahead / gaps semantics, lower-TF arrays, per-security diagnostics, and the merge of another symbol's installed bars, which pineforge-codegen 1.0.0 lowers a site of another symbol onto (0.10.4 refuses it).                                                                                                                                                                                                                |
 | Bar magnifier               | Supported                                                                  | TradingView's own intrabars, built from a feed finer than the chart (`source/magnifier_intrabars.hpp`); with the chart's own bars only, OHLC-path sampling with 6 distribution modes plus optional volume-weighted sample density.                                                                                                                                                                                                                                                                          |
 | Time / session / timezone   | Supported                                                                  | `pine_time` / `pine_time_close` with session filtering and a mutex-guarded `tz_util::ScopedTimezone`.                                                                                                                                                                                                                                                               |
 | Timeframe parsing           | Supported                                                                  | `tf_to_seconds`, `tf_ratio`, `tf_change`, `detect_timeframe`, calendar boundary detection, `TimeframeAggregator` (passthrough / ratio / calendar).                                                                                                                                                                                                                  |
@@ -62,7 +62,7 @@
 ## Public C ABI
 
 `<pineforge/pineforge.h>` is the **single canonical consumer header**. It has
-exactly 129 public `PF_API` declarations: 109 of the 123 runtime implementations (the other fourteen are declared in `execution_observer.h`, `selected_window.h`, `report_sink.h`, `memory_plan.h` and `bar_csv.h`) and twenty
+exactly 131 public `PF_API` declarations: 111 of the 125 runtime implementations (the other fourteen are declared in `execution_observer.h`, `selected_window.h`, `report_sink.h`, `memory_plan.h` and `bar_csv.h`) and twenty
 per-strategy generated exports. Every compiled PineForge strategy `.so` exports
 that public set, except that `strategy_declares_bar_magnifier` is exported only
 by a script that declares `use_bar_magnifier = true` and the three [outputs](outputs.md) exports only by a module that records outputs; older modules lack the six
@@ -94,12 +94,13 @@ module inventory; the grouped table below is a guide, not the count:
 | `strategy_set_chart_timezone`            | Chart display TZ (intraday-day rollover gates)                    |
 | `strategy_set_syminfo_timezone`          | Exchange TZ (`syminfo.timezone`)                                  |
 | `strategy_set_syminfo_session`           | Chart trading hours in local time                                |
-| `strategy_set_syminfo_string`            | `session_kind` sets `syminfo.session` (`regular` or `extended`)   |
+| `strategy_set_syminfo_string`            | A text of `syminfo` by its name, any other name for the script alone; `session_kind` sets `syminfo.session` (`regular` or `extended`) |
 | `strategy_set_syminfo_mintick`           | Instrument tick size (`syminfo.mintick`)                          |
 | `strategy_set_syminfo_pointvalue`        | Futures $-per-point multiplier (`syminfo.pointvalue`)             |
 | `strategy_set_syminfo_metadata`          | Inject fundamental / exchange metadata by Pine member name        |
 | `strategy_set_account_currency_fx_series`| Effective-time quote-to-account conversion curve                  |
 | `strategy_set_account_currency_fx_scalar`| Host-supplied scalar quote-to-account rate (an explicit 1.0 counts) |
+| `strategy_set_currency_rate_series`      | Rates of one pair of currencies, each from its time on            |
 | `strategy_configure_native_fx_curve_v1` | Stage or clear an immutable FX curve on a Ready native handle     |
 | `strategy_get_last_error`                | Error message from the most recent failed run                     |
 | `pf_version_get`                         | Runtime version (struct)                                          |
@@ -135,7 +136,7 @@ single `.hpp`):
 
 | Module             | Header                   | Source                                                                                                                                                                                                                                   | Pine-facing role                                                                                                                                              |
 | ------------------ | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Public C ABI       | `pineforge.h`            | `c_abi.cpp` (+ layout `static_assert`s) | 129 public `PF_API` declarations: 109 of the 123 runtime implementations plus twenty per-strategy generated exports. `memory_plan.h` adds `strategy_memory_plan_v1`, which names the bytes of a run before it starts. `bar_csv.h` adds `pf_bar_csv_read_v1`, which reads bars out of CSV text. `strategy_set_aux_security_feed_borrowed_v1` installs a finer feed without copying it. `strategy_set_account_currency_fx_scalar` installs the host-supplied scalar account-currency rate. `strategy_configure_native_fx_curve_v1` stages the additive native FX curve. `strategy_set_scratch_tables_v1` selects the scratch-table backend. `strategy_set_scratch_live_order_ids_limit_v1` (`include/pineforge/pineforge.h`) optionally limits active order IDs in bounded scratch; zero sets no separate limit. `strategy_release_run_results_v1` (`include/pineforge/pineforge.h`) releases completed-run scratch after the last result read. `strategy_set_cache_policy_v1` selects optional resident cache allowances. `report_sink.h` adds the T-summary query `strategy_report_sink_summary_v1`, and `pf_report_rows_take_v1`, which turns the lines of a report file into JSON rows. `pf_report_cache_stats` reads run-wide command-cache and ledger diagnostics. `pf_output_series_limit_set_checked` and `pf_output_series_limit_failure` configure and report the creation-time recorded-series limit. `pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h`) sets the maximum bars back for series-length TA before the strategy is created. `pf_array_elements_limit_set_checked`, `pf_matrix_elements_limit_set_checked` and `pf_map_pairs_limit_set_checked` set where [each array, matrix and map ends](pages/memory-management.md#memory_script_ends). |
+| Public C ABI       | `pineforge.h`            | `c_abi.cpp` (+ layout `static_assert`s) | 131 public `PF_API` declarations: 111 of the 125 runtime implementations plus twenty per-strategy generated exports. `memory_plan.h` adds `strategy_memory_plan_v1`, which names the bytes of a run before it starts. `bar_csv.h` adds `pf_bar_csv_read_v1`, which reads bars out of CSV text. `strategy_set_aux_security_feed_borrowed_v1` installs a finer feed without copying it. `strategy_set_chart_bars` takes the chart's own bars for a run whose input is finer than the chart. `strategy_set_account_currency_fx_scalar` installs the host-supplied scalar account-currency rate. `strategy_set_currency_rate_series` installs the rates of one pair of currencies. `strategy_configure_native_fx_curve_v1` stages the additive native FX curve. `strategy_set_scratch_tables_v1` selects the scratch-table backend. `strategy_set_scratch_live_order_ids_limit_v1` (`include/pineforge/pineforge.h`) optionally limits active order IDs in bounded scratch; zero sets no separate limit. `strategy_release_run_results_v1` (`include/pineforge/pineforge.h`) releases completed-run scratch after the last result read. `strategy_set_cache_policy_v1` selects optional resident cache allowances. `report_sink.h` adds the T-summary query `strategy_report_sink_summary_v1`, and `pf_report_rows_take_v1`, which turns the lines of a report file into JSON rows. `pf_report_cache_stats` reads run-wide command-cache and ledger diagnostics. `pf_output_series_limit_set_checked` and `pf_output_series_limit_failure` configure and report the creation-time recorded-series limit. `pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h`) sets the maximum bars back for series-length TA before the strategy is created. `pf_array_elements_limit_set_checked`, `pf_matrix_elements_limit_set_checked` and `pf_map_pairs_limit_set_checked` set where [each array, matrix and map ends](pages/memory-management.md#memory_script_ends). |
 | Engine             | `engine.hpp`             | `engine_run.cpp`, `engine_stream.cpp`, `engine_execution.cpp`, `engine_orders.cpp`, `engine_path_resolve.cpp`, `engine_trade_accessors.cpp`, `engine_security.cpp`, `engine_lower_tf.cpp`, `engine_report.cpp`, `native_execution_consumer.cpp` | One-shot and continuous lifecycle, native request matching/settlement, orders, reports, inputs / syminfo, magnifier, TF aggregation, and `request.security` plumbing.                  |
 | Engine internals   | `engine_internal.hpp`    | (private cross-TU header)                                                                                                                                                                                                                | `pineforge::internal::*` types and helpers shared between engine `.cpp` partitions; not part of the public ABI.                                               |
 | Technical analysis | `ta.hpp`                 | `ta_moving_averages.cpp`, `ta_oscillators.cpp`, `ta_volatility_trend.cpp`, `ta_extremes_volume.cpp`, `ta_misc.cpp`                                                                                                                       | Official `ta.*` functions and series variables backed by stateful runtime classes with `compute` / `recompute`, plus `pivot_point_levels(...)` free function. |
@@ -193,7 +194,7 @@ The full overload additionally injects `SymInfo`, the input map, and a
 `StrategyOverrides` only carries a fixed set of override fields:
 `initial_capital`, `commission_value`, `default_qty_value`, `pyramiding`,
 `slippage`, `commission_type`, `default_qty_type`, `process_orders_on_close`,
-`calc_on_order_fills`, `close_entries_rule`, `max_unfilled_orders` (`source/pine_adapter.hpp`). Anything else (currency, margin, risk thresholds,
+`calc_on_order_fills`, `close_entries_rule`, `max_unfilled_orders`, `backtest_fill_limits_assumption` (`source/pine_adapter.hpp`). Anything else (currency, margin, risk thresholds,
 etc.) must be set by the generated subclass — there is no runtime entry
 point for it.
 
@@ -217,7 +218,7 @@ These are members of `source::PineStrategyHost`
 | `strategy_order(id, is_long, qty, limit, stop, oca_name, oca_type, comment)`                                | The eight-argument form. The `comment` is the Signal text of the order's fills in the trade list; the seven-argument form is this call with an empty comment.                                                         |
 | `strategy_exit(id, from_entry, limit, stop, trail_points, trail_offset, trail_price, qty_percent, comment)` | Reserves a slice of the open position; partial exits with the same `id` are one-shot per live position.                                                                                                               |
 | `strategy_close(id, comment, qty, qty_percent, immediately)`                                                | FIFO close by entry id (or all when `id` is empty). Honours `PineStrategyConfig::close_entries_rule_any` for ANY-mode partial close. `immediately` bypasses pending-order resolution.                                                    |
-| `strategy_close_all()`                                                                                      | Convenience wrapper for `strategy_close("")`.                                                                                                                                                                         |
+| `strategy_close_all(comment, immediately)`                                                                  | Closes every lot, as `strategy_close("")` does. Its order has the id `Close position order`; that of `strategy_close("")` has the id of its place in the script, `Close entry(s) order strategy.close_<k>`.           |
 | `strategy_cancel(id)` / `strategy_cancel_all()`                                                             | Drops pending orders by id or globally.                                                                                                                                                                               |
 
 
@@ -347,9 +348,10 @@ from the session calendar (`pine_time_close` on the chart's trading hours and
 `syminfo.timezone`), and inside a request payload the requested bar's: from
 the same hours for the chart's own symbol, the feed's own for another symbol.
 A chart bar of several days, weeks or months closes with the last session that
-takes place in it (`tests/test_bar_close_on_listed_days.cpp`). A run that joins
-bars of several weeks or months from shorter ones begins its count anew in each
-year, as requests and `time()` do (`tests/test_joined_chart_periods.cpp`).
+takes place in it, also where a run joins it from shorter bars
+(`tests/test_bar_close_on_listed_days.cpp`). A run that joins bars of several
+weeks or months from shorter ones begins its count anew in each year, as
+requests and `time()` do (`tests/test_joined_chart_periods.cpp`).
 
 `barstate` flags the runtime tracks (`barstate_islast_` on the engine, the
 tick flags on the Pine host's language state):
@@ -357,21 +359,21 @@ tick flags on the Pine host's language state):
 - `is_first_tick_` / `is_last_tick_` — the Pine host's tick flags (`PineLanguageState`): a script bar's calculation runs at its terminal sub-bar (every bar without the magnifier) with both set.
 - `barstate_islast_` — last script bar in the run.
 
-Pine v6 exposes seven `barstate.*` flags; generated code reads
-`barstate.ishistory` and `barstate.isrealtime` as the constants `true` and
-`false`, in a stream too. The consumer compiler maps them onto the three engine flags
-above with the following batch-mode approximations:
+Pine v6 exposes seven `barstate.*` flags. The consumer compiler maps them onto the
+three engine flags above and onto the phase of a stream (`stream_is_realtime()`),
+whose warmup is history and whose new bars are realtime. The values in batch mode
+are approximations:
 
 
-| Pine v6 flag                      | PineForge batch-mode value                               |
-| --------------------------------- | -------------------------------------------------------- |
-| `barstate.isfirst`                | `bar_index == 0` (handled by the consumer compiler).     |
-| `barstate.islast`                 | `barstate_islast_`: true on the run's final bar.          |
-| `barstate.ishistory`              | always `true` (every bar is historical in batch mode).   |
-| `barstate.isrealtime`             | always `false`.                                          |
-| `barstate.isnew`                  | follows `is_first_tick_` (first sample of a script bar). |
-| `barstate.isconfirmed`            | follows `is_last_tick_` (last sample of a script bar).   |
-| `barstate.islastconfirmedhistory` | `barstate_islast_` (codegen warns it approximates).       |
+| Pine v6 flag                      | PineForge batch-mode value                               | In a stream |
+| --------------------------------- | -------------------------------------------------------- | ----------- |
+| `barstate.isfirst`                | `bar_index == 0` (handled by the consumer compiler).     | the same |
+| `barstate.islast`                 | `barstate_islast_`: true on the run's final bar.          | false in the warmup, true on every new bar |
+| `barstate.ishistory`              | always `true` (every bar is historical in batch mode).   | true in the warmup, false on every new bar |
+| `barstate.isrealtime`             | always `false`.                                          | false in the warmup, true on every new bar |
+| `barstate.isnew`                  | follows `is_first_tick_` (first sample of a script bar). | the same |
+| `barstate.isconfirmed`            | follows `is_last_tick_` (last sample of a script bar).   | the same |
+| `barstate.islastconfirmedhistory` | `barstate_islast_` (codegen warns it approximates).       | true on the warmup's last bar only |
 
 
 `calc_on_order_fills` is modelled: the Pine adapter recalculates the script
@@ -394,6 +396,9 @@ the run, builds the class from the call site's first execution
 (`FirstCallBound`); a series length re-windows `ta.highest`, `ta.lowest`,
 `ta.highestbars` and `ta.lowestbars` at every call (`SeriesHighest`,
 `SeriesLowest`, `SeriesHighestBars`, `SeriesLowestBars`);
+`ta.pivothigh` and `ta.pivotlow` take both strengths at every call
+(`SeriesPivotHigh`, `SeriesPivotLow`) and answer `na` where one is `na` or
+negative;
 `ta.supertrend` keeps its first execution's factor (`PineSupertrend`); a length of 0, a
 negative length or `na` stops the run. pineforge-codegen 1.0.0 lowers such
 calls (0.10.4 refuses them). A series length for `ta.percentile_nearest_rank`
@@ -672,7 +677,7 @@ struct SecurityEvalState {
     TimeframeAggregator aggregator;
     Bar current_bar;
     bool gaps_on, lookahead_on;
-    bool lower_tf_requested, lower_tf_emulation;
+    bool lower_tf_requested;
     int lower_tf_ratio, lower_tf_seconds;
     int current_sub_bar_count;
     int64_t feed_count, eval_complete_count, eval_partial_count;
@@ -689,7 +694,7 @@ Lifecycle hooks the generated subclass implements:
 
 For `request.security_lower_tf(...)`, the generated subclass registers
 with `register_security_lower_tf_eval(sec_id, requested_tf, input_tf)`
-and reads `security_lower_tf_sub_bar_index(sec_id)` during synthesis so
+and reads `security_lower_tf_sub_bar_index(sec_id)` on each element so
 it can clear and append to the returned array in earliest-to-latest
 order.
 
@@ -698,17 +703,17 @@ Per-bar feed semantics (`feed_security_eval_state`):
 - **Higher-TF requests** route input bars through `TimeframeAggregator`.
   - On a complete aggregated bar: `eval_complete_count++`, then `evaluate_security(...)` with `is_complete=true`.
   - On a partial bar with `lookahead_on`: `eval_partial_count++`, then `evaluate_security(...)` with `is_complete=false`.
+  - With `lookahead_on` a run over history evaluates a period longer than the chart's once, with its final values, on the first chart bar that opens in it.
   - On a partial bar with `gaps_on`: `clear_security(sec_id)`.
   - Otherwise the partial bar is silently held until completion.
-- **Lower-TF emulation** (`lower_tf_emulation=true`) synthesizes intrabar bars from the input bar via `synthesize_lower_tf_bars`, which samples the OHLC path in `ratio + 1` `ENDPOINTS`-distribution points, time-stamps each slice on a fixed `requested_seconds` grid, and divides volume evenly (with the remainder on the last slice). Each synthetic bar is fed as a complete update.
+- **Lower-TF arrays** take the handed-in bars of each chart bar: the run's input or an auxiliary feed, joined to the requested timeframe where that is coarser. Each requested bar is fed as a complete update, and a chart bar without one clears the array.
 
-`supports_lower_tf_emulation` only accepts emulation when **both** input
-and requested timeframes are fixed intraday minute strings (no `D / W / M / S` suffix), `requested < input`, and
-`input_seconds % requested_seconds == 0`.
+No bars are made up. Where nobody handed in bars of the requested timeframe or
+finer, `request.security` reads `na`, `request.security_lower_tf` gives an empty
+array, and the run warns `request_bars_not_loaded` once per request.
 
-`ensure_supported_lower_tf_emulation_flags` rejects lower-TF emulation
-when `lookahead_on` or `gaps_on` is set — emulation is
-`lookahead_off / gaps_off` only.
+`request.security_lower_tf` has no `lookahead` and no `gaps` argument, and
+`register_security_lower_tf_eval` registers it with both off.
 
 **Another symbol.** A site of another symbol registers with
 `register_security_eval(sec_id, symbol, requested_tf, input_tf, lookahead_on,
@@ -722,22 +727,31 @@ is true, or `request_symbol_invalid` when it is false or omitted.
 The optional `trading_hours` fact sets the local schedule (`1700-1600` or
 `24x7`, for example), leaving `session` for the kind. Without hours the clock
 uses `session`; a kind alone starts the day at local midnight.
-The kernel hands the site every bar of that feed that has closed by the chart
-bar's close (`lookahead_off`) or opened by its open (`lookahead_on`), in
-order, each with the close the feed gives it
-(`NativeRunSpec::instrument_feeds`); the source host runs the payload on each
-in the requested context -- its own history, `bar_index`, `time_close` and
+When a chart bar opens, the source host takes every bar of that feed that has
+closed by the chart bar's close (`lookahead_off`) or opened by its open
+(`lookahead_on`), in order, each with the close the feed gives it, whether the
+chart's bars came in as they are or are cut from finer ones. It runs the payload
+on each in the requested context -- its own history, `bar_index`, `time_close` and
 `syminfo.*` -- and fails the run closed, naming the symbol and the timeframe,
-when no feed is installed. On a D, W or M chart the source host judges the
+when no feed is installed. On a D, W or M chart it judges the
 merge against the chart bar's own `time` and `time_close`, as TradingView
-does, where the kernel reads a daily label stamped in its session's break
+does, where the calendar reads a daily label stamped in its session's break
 (OANDA:XAUUSD at 17:00 ET) as the session that closes at it
 (`tests/test_foreign_break_stamp_tapes.cpp`). pineforge-codegen 1.0.0 lowers a site of another symbol onto this surface
 (0.10.4 refuses it); see
 [Native engine, "Instrument feeds: another symbol's bars"](pages/native-engine.md#instrument-feeds-another-symbols-bars).
 
+A symbol that the script works out on each bar has no site. For each such symbol
+generated code asks for a cursor with `make_runtime_security_cursor(symbol,
+timeframe, lookahead, gaps, lower_array, heikinashi, ignore_invalid_symbol)`. It
+reads the symbol's bars by the same rules and in the same requested context, with a
+history of its own. An empty text and the chart's own symbol read the chart's bars.
+For an array the cursor hands the bars before the chart bar over as incomplete: they
+move the expression's history on and are no elements. A symbol without a feed stops
+the run on the first bar that reads it.
+
 `request.security_lower_tf(...)` is supported for same-symbol lower
-timeframes that satisfy the same emulation constraints. It returns an
+timeframes that are a whole multiple of the handed-in bars. It returns an
 array whose elements are ordered earliest-to-latest within the chart bar,
 matching Pine v6's documented return shape. PineForge currently supports
 numeric and bool element arrays; tuple, UDT, color, and string element
@@ -747,7 +761,7 @@ arrays are rejected by the transpiler.
 and throws when:
 
 - a request exists but `input_tf` is empty, or
-- a `request.security_lower_tf` TF is finer than the input but does not satisfy the lower-TF emulation constraints above, or a `request.security` TF is finer than a chart fed only its own bars. A run given bars finer than the chart reads `na` on every bar from a `request.security` finer than all of them, as TradingView reads a timeframe it holds no bars of.
+- a `request.security_lower_tf` TF is not finer than the chart, or is coarser than the handed-in bars and no whole multiple of them.
 
 Beyond that, the runtime checks the symbol argument only for another
 symbol's site (no installed feed fails the run, naming the symbol and the
@@ -838,11 +852,13 @@ Drawing objects are data in `drawing.hpp` (see the summary table); the runtime h
 
 `tf_to_seconds(tf)` covers minute strings (`"1"`, `"5"`, `"60"`, `"240"`, …),
 day strings (`"D"`, `"1D"` → 86400), week strings (`"W"`, `"1W"` → 604800),
-and second strings (`"1S"` → 1). A valid month count is multiplied by
+and second strings (`"S"`, `"1S"` → 1). A valid month count is multiplied by
 `kNominalSecondsPerMonth`, with `-1` if the result exceeds `int`. For its
 clocks, the engine returns `-1` for all months and for positive day or week
 counts whose seconds exceed `int`. This flag is not a feed key: `"3551W"`
 and `"M"` can supply different prices.
+Any other text, such as `"4H"`, `"1.5D"` or `"0"`, is refused:
+`Cannot parse resolution '4H'. - Invalid format`. In a Pine script this stops the run.
 `tf_multiplier`, `tf_is_intraday / _daily / _weekly / _monthly / _seconds`
 are inline string predicates.
 
@@ -857,9 +873,9 @@ counted from the year's first (`tests/test_n_day_chart_timeframe.cpp`). Several 
 - `-1` for calendar aggregation (including week and day counts past the seconds limit),
 - `-2` when the target TF is finer than the input.
 
-`detect_timeframe(bars, n, max_samples=100)` infers a TV-style TF string
-from median timestamp deltas, with fallback `"1"` on insufficient or
-irregular data.
+`detect_timeframe(bars, n, max_samples=100)` returns the most frequent
+distance between the bars as a TV-style TF string, and an empty text where
+that is no timeframe or can't be told from another one: the run then asks for it.
 
 `TimeframeAggregator` runs in three modes:
 
@@ -999,8 +1015,7 @@ inline void pine_runtime_error(const std::string& msg); // throws std::runtime_e
 ```
 
 The runtime itself raises `std::runtime_error` from
-`validate_security_timeframes`, `feed_security_eval_state` (lower-TF
-synthesis failure), and `ensure_supported_lower_tf_emulation_flags`.
+`validate_security_timeframes`.
 
 ## What the runtime does not implement
 
@@ -1066,10 +1081,10 @@ runtime data, `drawing.hpp`), `alert(...)`, `alertcondition(...)`.
 
 #### `varip` and realtime tick semantics
 
-`barstate.isrealtime`, `barstate.isnew` in realtime and `calc_on_every_tick`
+`barstate.isnew` that changes within a realtime bar, and `calc_on_every_tick`
 on realtime ticks.
 
-- **Feasibility:** *Feasible*. Ordered trades reach the broker and `calc_on_order_fills` already recalculates with TradingView's rollback, but realtime barstate flags and per-tick recalculation still need codegen support.
+- **Feasibility:** *Feasible*. Ordered trades reach the broker and `calc_on_order_fills` already recalculates with TradingView's rollback, but per-tick recalculation still needs codegen support.
 - **Status of `varip`:** pineforge-codegen 1.0.0 accepts `varip` (0.10.4 rejects it): a historical bar executes once, so a `varip` keeps its value like `var`, and it is left out of the `calc_on_order_fills` rollback.
 - **Why not done yet:** the realtime distinction TV makes is meaningful only when the data feed is live.
 
@@ -1105,15 +1120,6 @@ the run where the value is read.
   - `request.quandl`: *Out of scope by design*. Deprecated upstream; not worth implementing.
 - **Status:** codegen lowers `request.earnings` / `dividends` / `splits` / `financial` onto the store by their request key (`<fn>|<symbol>|<field-or-id>|<period-or->|gaps_<on|off>|lookahead_<on|off>`), and a request with nothing in the store stops the run where it is read. The engine store ships in engine v1.0.0 and the codegen lowering in pineforge-codegen 1.0.0.
 
-#### `barmerge.lookahead_on` for lower-TF emulation
-
-Currently `ensure_supported_lower_tf_emulation_flags(...)` throws when
-`lookahead_on=true` for a lower-TF request.
-
-- **Feasibility:** *Out of scope by design*. Mechanically possible — just remove the guard — but `lookahead_on` combined with synthesized intrabar bars exposes information from a not-yet-complete sub-bar. That is a backtest-validity footgun.
-- **Future story:** No plan to enable it. Higher-TF aggregation already honours `lookahead_on` for partial updates (which is the legitimate use case); the lower-TF synthesis path is fundamentally incompatible with backtest-honest lookahead.
-- **Why not done yet:** Intentional rejection, not an oversight.
-
 ## Deliberate differences from TradingView
 
 Each entry in this section is a behaviour PineForge keeps different from
@@ -1133,19 +1139,19 @@ or simple length builds a fixed-length class, which never reads this limit.
 
 | Pine call with a series length | Adapter class and entry point | TradingView | PineForge default | Selecting TradingView's limit |
 | --- | --- | --- | --- | --- |
-| `ta.highest` | `SeriesHighest` (`include/pineforge/source/pine_ta_length.hpp`), `SeriesHighest::compute` (`src/source/pine_ta_length.cpp`) | Runtime error RE10008 stops the script when the call asks for more than 15,000 bars back. | No limit. The call answers `na` while its context has fewer than `length` bars, and the run continues. | `--limit-ta-lookback 15000`, `PINEFORGE_LIMIT_TA_LOOKBACK=15000`, `--tv-compat`, `PINEFORGE_TV_COMPAT=1`, or `pf_ta_lookback_limit_set_checked` with 15000. |
-| `ta.lowest` | `SeriesLowest` (`include/pineforge/source/pine_ta_length.hpp`), `SeriesLowest::compute` (`src/source/pine_ta_length.cpp`) | Runtime error RE10008 stops the script when the call asks for more than 15,000 bars back. | No limit. The call answers `na` while its context has fewer than `length` bars, and the run continues. | `--limit-ta-lookback 15000`, `PINEFORGE_LIMIT_TA_LOOKBACK=15000`, `--tv-compat`, `PINEFORGE_TV_COMPAT=1`, or `pf_ta_lookback_limit_set_checked` with 15000. |
-| `ta.highestbars` | `SeriesHighestBars` (`include/pineforge/source/pine_ta_length.hpp`), `SeriesHighestBars::compute` (`src/source/pine_ta_length.cpp`) | Runtime error RE10008 stops the script when the call asks for more than 15,000 bars back. | No limit. The offset is `na` while its context has fewer than `length` bars, and the run continues. | `--limit-ta-lookback 15000`, `PINEFORGE_LIMIT_TA_LOOKBACK=15000`, `--tv-compat`, `PINEFORGE_TV_COMPAT=1`, or `pf_ta_lookback_limit_set_checked` with 15000. |
-| `ta.lowestbars` | `SeriesLowestBars` (`include/pineforge/source/pine_ta_length.hpp`), `SeriesLowestBars::compute` (`src/source/pine_ta_length.cpp`) | Runtime error RE10008 stops the script when the call asks for more than 15,000 bars back. | No limit. The offset is `na` while its context has fewer than `length` bars, and the run continues. | `--limit-ta-lookback 15000`, `PINEFORGE_LIMIT_TA_LOOKBACK=15000`, `--tv-compat`, `PINEFORGE_TV_COMPAT=1`, or `pf_ta_lookback_limit_set_checked` with 15000. |
-| `ta.sma` | `SeriesSma` (`include/pineforge/source/pine_ta_length.hpp`), `SeriesSma::checked_length` (`src/source/pine_ta_length.cpp`) | Runtime error RE10008 stops the script when the call asks for more than 15,000 bars back. | No limit. The call answers `na` until `length` non-`na` values of its source exist, and the run continues. | `--limit-ta-lookback 15000`, `PINEFORGE_LIMIT_TA_LOOKBACK=15000`, `--tv-compat`, `PINEFORGE_TV_COMPAT=1`, or `pf_ta_lookback_limit_set_checked` with 15000. |
-| `ta.percentile_nearest_rank` | `SeriesPercentileNearestRank` (`include/pineforge/source/pine_ta_length.hpp`), `SeriesPercentileNearestRank::compute` (`src/source/pine_ta_length.cpp`) | Not recorded in this tree. The selectable limit treats this call like the five above. | No limit. The call answers `na` until `length` values have been appended, and the run continues. | `--limit-ta-lookback 15000`, `PINEFORGE_LIMIT_TA_LOOKBACK=15000`, `--tv-compat`, `PINEFORGE_TV_COMPAT=1`, or `pf_ta_lookback_limit_set_checked` with 15000. |
+| `ta.highest` | `SeriesHighest` (`include/pineforge/source/pine_ta_length.hpp`), `SeriesHighest::compute` (`src/source/pine_ta_length.cpp`) | Runtime error RE10008 stops the script when the call asks for more than 15,000 bars back. | No limit. The call answers `na` while its context has fewer than `length` bars, and the run continues. | `--limit-ta-lookback 15000`, `PINEFORGE_LIMIT_TA_LOOKBACK=15000`, or `pf_ta_lookback_limit_set_checked` with 15000. |
+| `ta.lowest` | `SeriesLowest` (`include/pineforge/source/pine_ta_length.hpp`), `SeriesLowest::compute` (`src/source/pine_ta_length.cpp`) | Runtime error RE10008 stops the script when the call asks for more than 15,000 bars back. | No limit. The call answers `na` while its context has fewer than `length` bars, and the run continues. | `--limit-ta-lookback 15000`, `PINEFORGE_LIMIT_TA_LOOKBACK=15000`, or `pf_ta_lookback_limit_set_checked` with 15000. |
+| `ta.highestbars` | `SeriesHighestBars` (`include/pineforge/source/pine_ta_length.hpp`), `SeriesHighestBars::compute` (`src/source/pine_ta_length.cpp`) | Runtime error RE10008 stops the script when the call asks for more than 15,000 bars back. | No limit. The offset is `na` while its context has fewer than `length` bars, and the run continues. | `--limit-ta-lookback 15000`, `PINEFORGE_LIMIT_TA_LOOKBACK=15000`, or `pf_ta_lookback_limit_set_checked` with 15000. |
+| `ta.lowestbars` | `SeriesLowestBars` (`include/pineforge/source/pine_ta_length.hpp`), `SeriesLowestBars::compute` (`src/source/pine_ta_length.cpp`) | Runtime error RE10008 stops the script when the call asks for more than 15,000 bars back. | No limit. The offset is `na` while its context has fewer than `length` bars, and the run continues. | `--limit-ta-lookback 15000`, `PINEFORGE_LIMIT_TA_LOOKBACK=15000`, or `pf_ta_lookback_limit_set_checked` with 15000. |
+| `ta.sma` | `SeriesSma` (`include/pineforge/source/pine_ta_length.hpp`), `SeriesSma::checked_length` (`src/source/pine_ta_length.cpp`) | Runtime error RE10008 stops the script when the call asks for more than 15,000 bars back. | No limit. The call answers `na` until `length` non-`na` values of its source exist, and the run continues. | `--limit-ta-lookback 15000`, `PINEFORGE_LIMIT_TA_LOOKBACK=15000`, or `pf_ta_lookback_limit_set_checked` with 15000. |
+| `ta.percentile_nearest_rank` | `SeriesPercentileNearestRank` (`include/pineforge/source/pine_ta_length.hpp`), `SeriesPercentileNearestRank::compute` (`src/source/pine_ta_length.cpp`) | Not recorded in this tree. The selectable limit treats this call like the five above. | No limit. The call answers `na` until `length` values have been appended, and the run continues. | `--limit-ta-lookback 15000`, `PINEFORGE_LIMIT_TA_LOOKBACK=15000`, or `pf_ta_lookback_limit_set_checked` with 15000. |
+| `ta.pivothigh`, `ta.pivotlow` | `SeriesPivotHigh` and `SeriesPivotLow` (`include/pineforge/source/pine_ta_length.hpp`), `SeriesWindowExtreme::pivot` (`src/source/pine_ta_length.cpp`) | Not recorded in this tree. The selectable limit counts `leftbars + rightbars` as the bars back. | No limit. The call answers `na` while its context has fewer than `leftbars + rightbars + 1` bars, and the run continues. | `--limit-ta-lookback 15000`, `PINEFORGE_LIMIT_TA_LOOKBACK=15000`, or `pf_ta_lookback_limit_set_checked` with 15000. |
 
-The engine keeps TradingView's value as the constant
-`SeriesWindowExtreme::kMaxBarsBack`
-(`include/pineforge/source/pine_ta_length.hpp`). `ta.highest`, `ta.lowest`,
-`ta.highestbars` and `ta.lowestbars` run in that same class. For
-`ta.percentile_nearest_rank` the tree holds no TradingView recording at the
-limit.
+`ta.highest`, `ta.lowest`, `ta.highestbars`, `ta.lowestbars` and the two pivots
+run in one class, `SeriesWindowExtreme`
+(`include/pineforge/source/pine_ta_length.hpp`).
+For the pivots and `ta.percentile_nearest_rank` the tree holds no TradingView
+recording at the limit.
 
 With a limit of N bars, a length up to N + 1 is accepted, because it reads N
 bars back. A longer length stops the run: the failure code is
@@ -1179,19 +1185,15 @@ site copies the setting when it is constructed:
 `SeriesPercentileNearestRank::max_lookback_`
 (`include/pineforge/source/pine_ta_length.hpp`) and
 `SeriesSma::max_lookback_` (`include/pineforge/source/pine_ta_length.hpp`).
-TradingView's value is the constant `SeriesWindowExtreme::kMaxBarsBack`
-(`include/pineforge/source/pine_ta_length.hpp`).
 
 | Selector | Kind | What it does |
 | --- | --- | --- |
 | `--limit-ta-lookback N` (`docker/run_json.py`) | Flag of the JSON runner, `docker/run_json.py` | Limits the lookback to N bars; `0` selects no limit. It wins over every selector below. An empty, negative or non-integer value is a usage error. |
 | `PINEFORGE_LIMIT_TA_LOOKBACK` (`docker/run_json.py`) | Environment variable read by the JSON runner | The default of the flag above, with the same values. In the release container set this variable: the entrypoint passes no `--limit-ta-lookback` flag to the runner. |
-| `--tv-compat` (`docker/run_json.py`) | Flag of the JSON runner | Selects 15000 when neither selector above is given, in `_create_strategy_with_ta_lookback` (`docker/run_json.py`). It also selects the runner's other compatibility defaults, 256 symbols and feeds and 8 MiB of request-feed inventory: `COMPAT_LIMITS` (`docker/run_json.py`). To select only this limit, use `--limit-ta-lookback 15000`. |
-| `PINEFORGE_TV_COMPAT` (`docker/run_json.py`) | Environment variable read by the JSON runner; `1`, `true`, `yes` or `on` | The same as `--tv-compat`. |
 | `pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h`) | C function of the strategy library | For a host that loads the library itself. It sets the limit of the calling thread: call it before creating the strategy, which copies the limit, then call it with `NULL` to restore the default. `NULL` or 0 selects no limit; a negative value is refused and changes nothing. `PINEFORGE_HAS_TA_LOOKBACK_LIMIT_V1` (`include/pineforge/pineforge.h`) marks a header that declares it. |
 
 A value of 0 from the flag or from `PINEFORGE_LIMIT_TA_LOOKBACK` selects no
-limit even with `--tv-compat`. When a limit is supplied for a strategy library
+limit. When a limit is supplied for a strategy library
 that does not export the function, the runner refuses the run and the library
 has to be rebuilt against the paired engine.
 
@@ -1252,6 +1254,15 @@ Without a served range, the run includes the bar opening at the requested
 end. Without either end the run reaches the last loaded bar. An earlier
 `ohlcv_end_ms` limits the run in either case. Both runners use the same
 inclusive `ohlcv_start_ms` and `ohlcv_end_ms` bounds.
+
+On a chart that joins its bars from a finer price file, the end only
+names the last bar: the one that opens last at or before it. This bar is
+whole, as on TradingView, so its rows count after the end too. The runner
+hands in the whole file and gives the engine the end as
+[`series_end_ms`](pages/lifecycle.md). A declared magnifier on a daily
+or longer chart comes with the chart's own bars, and there the rows stop
+where the last of these bars ends. With `--runner docker`,
+`--realtime-tail` or `--probe-suppress-tail` they stop at the end.
 
 Both runners trade once, from the first loaded bar at or after the
 returned start. If none was given, they start on the UTC day of the

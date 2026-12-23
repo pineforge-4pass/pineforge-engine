@@ -31,24 +31,38 @@ inline std::int32_t parse_session_date(std::string_view text) noexcept {
     return valid_session_date(date) ? date : 0;
 }
 
+// The days that a symbol lists, as far as `counts` takes their dates.
+template<class Sink, class Symbol, class Counts>
+inline void hash_listed_days(Sink& f, const Symbol& symbol, const Counts& counts) {
+    std::uint64_t own = 0, off = 0;
+    for (const auto& row : symbol.session_corrections) own += counts(row.first) ? 1 : 0;
+    for (const auto date : symbol.session_holidays) off += counts(date) ? 1 : 0;
+    f.u(own);
+    for (const auto& row : symbol.session_corrections) {
+        if (!counts(row.first)) continue;
+        f.u(row.first);
+        f.s(row.second);
+    }
+    f.u(off);
+    for (const auto date : symbol.session_holidays)
+        if (counts(date)) f.u(date);
+}
+
+// With `days` false the listed days add nothing. The state of a run leaves them out
+// here and folds each of them once a later trading day has come.
 template<class Sink, class Symbol>
-inline void hash_symbol_metadata(Sink& f, const Symbol& symbol) {
+inline void hash_symbol_metadata(Sink& f, const Symbol& symbol, bool days = true) {
     if (!symbol.regular_hours.empty() || !symbol.extended_hours.empty()) {
         f.s("symbol-session-hours/v1");
         f.s(symbol.regular_hours);
         f.s(symbol.extended_hours);
     }
-    if (symbol.country.empty() && symbol.session_corrections.empty()
-        && symbol.session_holidays.empty()) return;
+    const bool listed = days
+        && !(symbol.session_corrections.empty() && symbol.session_holidays.empty());
+    if (symbol.country.empty() && !listed) return;
     f.s("symbol-local-dates/v1");
     f.s(symbol.country);
-    f.u(symbol.session_corrections.size());
-    for (const auto& row : symbol.session_corrections) {
-        f.u(row.first);
-        f.s(row.second);
-    }
-    f.u(symbol.session_holidays.size());
-    for (const auto date : symbol.session_holidays) f.u(date);
+    hash_listed_days(f, symbol, [listed](std::int32_t) { return listed; });
 }
 
 // TradingView accepts fixed-offset names like "GMT+1" / "UTC-5" with the
@@ -359,9 +373,9 @@ namespace detail {
 // session `session` in `tz`: the chart's time_close as the Pine host reads it
 // on an intraday chart. On a day that the run lists it is the end by that day's
 // hours (TradingCalendarScope::listed_close), else timeframe_time_close's
-// six-argument reading, no syminfo zone. That keeps the plain wall-clock windows:
-// the session clock above is pinned on script arguments only, and no tape has a
-// symbol session with an endpoint at its zone's switch hour yet.
+// six-argument reading, no syminfo zone. One text of hours means the same hours,
+// whoever gives it, so it follows the session clock above. No tape has a symbol
+// session with an endpoint at its zone's switch hour yet.
 int64_t symbol_session_time_close(int64_t bar_ms, const std::string& tf,
                                   const std::string& session, const std::string& tz,
                                   const std::string& chart_tf);

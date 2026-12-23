@@ -575,6 +575,22 @@ template <typename T>
 inline constexpr bool is_pine_map_snapshot_value_v =
     detail::is_pine_map_snapshot_value_v<T>;
 
+// TradingView reports the change at the loop, when it takes the next pair.
+// Keep the provider code separate from the words, as for MapCapacityError.
+class MapIterationError : public coded<std::runtime_error> {
+public:
+    static constexpr const char* code = "RE10057";
+    const std::int64_t bar_index;
+
+    MapIterationError()
+        : coded<std::runtime_error>(RunFailureCode::strategy_runtime_error, {},
+              run_error_bar_prefix() +
+              "Cannot modify a map while iterating over its key-value pairs with a `for...in` "
+              "loop. Loop through a `copy()` of the map or its `keys()` array, or use a `for` "
+              "or `while` loop instead."),
+          bar_index(run_error_bar_index()) {}
+};
+
 // PineMap models a Pine map ID, not a value-owned C++ associative container.
 // Copying the handle therefore aliases the same backing store.  Pine's
 // map.copy() operation is represented by copy(), which allocates a distinct
@@ -655,6 +671,9 @@ private:
         std::shared_ptr<detail::MapStoreHolder> holder;
         EntryRoot entries;
         IndexRoot index;
+        // Shared by aliases. The read cache's epoch tracks Store rollbacks,
+        // not changes to this map's keys.
+        std::uint64_t key_version = 0;
         ReadCache read_cache;
         // Keep 64-bit slot addressing without growing the fixed ReadCache layout.
         std::array<std::uint32_t, ReadCache::capacity> read_cache_slot_high{};
@@ -773,9 +792,10 @@ public:
         std::lock_guard<std::recursive_mutex> lock(storage.holder->mutex);
         storage.read_cache.clear();
         auto tx = storage.store().scope();
+        bool inserted = false;
         Value previous = [&] {
             try {
-                return put_locked(storage, key, std::move(value));
+                return put_locked(storage, key, std::move(value), nullptr, &inserted);
             } catch (...) {
                 // Undo an owned transaction now. A joined scope marks the
                 // outer transaction rollback-only; its owner rolls it back.
@@ -784,6 +804,7 @@ public:
             }
         }();
         tx.commit();
+        if (inserted) ++storage.key_version;
         return previous;
     }
 
@@ -881,6 +902,7 @@ public:
         save_header(storage, header);
         if constexpr (kHeapValue) storage.heap_values->erase(slot);
         tx.commit();
+        ++storage.key_version;
         return previous;
     }
 
@@ -906,6 +928,16 @@ public:
                 "map.size: result exceeds int64 range");
         }
         return static_cast<std::int64_t>(header.count);
+    }
+
+    [[nodiscard]] std::uint64_t key_version() const {
+        Storage& storage = require_storage();
+        std::lock_guard<std::recursive_mutex> lock(storage.holder->mutex);
+        return storage.key_version;
+    }
+
+    void check_key_version(std::uint64_t expected) const {
+        if (key_version() != expected) throw MapIterationError();
     }
 
     // Generated state hashes provide their type-specific canonical scalar,
@@ -945,11 +977,13 @@ public:
         // Release payload ownership before resetting the arena. Its scalar
         // geometry and hash domain remain prepared for reuse.
         auto header = load_header(storage);
+        const bool had_keys = header.count != 0;
         release_entries(storage, header);
         header.count = header.head = header.tail = header.high_water = header.free_head = 0;
         save_header(storage, header);
         if constexpr (kHeapValue) storage.heap_values->clear();
         tx.commit();
+        if (had_keys) ++storage.key_version;
     }
 
     // Existing target keys retain their positions.  New keys are appended in
@@ -995,6 +1029,7 @@ public:
             at = load_links(from, at - 1).next;
         }
         tx.commit();
+        target.key_version += new_keys;
     }
 
     // The keys in insertion order, as of now.  A virtual sequence over a store
@@ -1421,7 +1456,8 @@ private:
     }
 
     static Value put_locked(Storage& storage, const Key& key, Value value,
-                            detail::ScriptCacheCharge* previous_pin = nullptr) {
+                            detail::ScriptCacheCharge* previous_pin,
+                            bool* inserted = nullptr) {
         detail::MapHeader before = load_header(storage);
         const std::uint64_t hash = hash_key(key);
         Located found = locate(storage, before, key, hash);
@@ -1479,6 +1515,7 @@ private:
         }
         save_bucket(storage, found.bucket, slot + 1);
         save_header(storage, after);
+        if (inserted) *inserted = true;
         return pineforge::na<Value>();
     }
 

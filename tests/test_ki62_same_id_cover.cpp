@@ -190,7 +190,7 @@ public:
                 strategy_exit("BT2", "B", 1950.0, 1800.0, kNaN, kNaN, kNaN, 100.0, {}, 1);
             }
         }
-        if (t == at(13, 30)) strategy_close("");
+        if (t == at(13, 30)) strategy_close_all();
     }
 
 private:

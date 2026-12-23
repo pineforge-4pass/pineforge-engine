@@ -692,9 +692,9 @@ public:
 
     void sort(int column, bool ascending = true) {
         static_assert(!std::is_same_v<T, bool>, "matrix.sort: not supported on bool element type");
-        static_assert(std::is_same_v<T, int> || std::is_same_v<T, bool> ||
-                      std::is_same_v<T, std::string>,
-                      "matrix.sort: requires int, bool, or std::string element type");
+        static_assert(std::is_same_v<T, int> || std::is_same_v<T, std::int64_t> ||
+                      std::is_same_v<T, bool> || std::is_same_v<T, std::string>,
+                      "matrix.sort: requires int, int64_t, bool, or std::string element type");
         auto& s = require_storage();
         detail::MatrixBuffer<size_t> indices(s.height, s.budget->policy.matrix_rows, s.budget);
         for (size_t i = 0; i < s.height; ++i) indices.append(i);

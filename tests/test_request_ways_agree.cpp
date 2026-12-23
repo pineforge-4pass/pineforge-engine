@@ -1,0 +1,386 @@
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <iostream>
+#include <limits>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+// TradingView has one answer for a request. It doesn't know how the bars came
+// in: as one feed of finer bars that the engine cuts into chart bars, as a feed
+// beside the chart's bars, or one after the other in a live run. So the same
+// script over the same prices reads the same values, whichever way they came.
+
+namespace {
+using namespace pineforge;
+
+constexpr std::int64_t minute = 60'000;
+constexpr std::int64_t start = 4 * 1440 * minute;  // Monday, 00:00 UTC
+constexpr int rows = 32, chart_rows = 4;           // 15 minutes each, an hour each
+constexpr std::size_t chart_bars = rows / chart_rows;
+constexpr double other_level = 1000;               // the other symbol trades this much higher
+const std::string other_symbol = "TEST:OTHER";
+
+// Row i trades at this price, from one below to one above it.
+double price(int row) { return 100 + row; }
+
+// The rows in bars of `width` rows each. With `late` the first two chart bars
+// trade late: the first row of each is missing, and no other.
+std::vector<Bar> bars_of(int width, bool late, double level = 0) {
+    std::vector<Bar> out;
+    for (int opening = 0; opening < rows; opening += width) {
+        const int last = opening + width - 1;
+        const int first = late && (opening == 0 || opening == chart_rows) ? opening + 1 : opening;
+        if (first > last) continue;
+        out.push_back({level + price(first), level + price(last) + 1, level + price(first) - 1,
+                       level + price(last), static_cast<double>(last - first + 1),
+                       start + opening * 15 * minute});
+    }
+    return out;
+}
+
+int count(const std::vector<Bar>& list) { return static_cast<int>(list.size()); }
+
+// The first and the last row of a requested bar.
+struct Span {
+    int first, last;
+};
+constexpr Span none{-1, -1};
+
+struct Request {
+    std::string timeframe;
+    bool ahead;               // lookahead
+    std::vector<Span> reads;  // the bar that each chart bar reads
+    bool gaps = false, heikinashi = false;
+    bool other = false;       // of the other symbol
+    bool array = false;       // request.security_lower_tf: every row of the span is an element
+};
+
+// With gaps on only a new requested bar has a value. The prices only rise, so a
+// Heikin-Ashi bar of the rows a to b closes at
+// (open + high + low + close) / 4 = (a + (b + 1) + (a - 1) + b) / 4 = (a + b) / 2.
+// An array counts with the sum of its elements.
+double expected(const Request& request, std::size_t bar) {
+    const Span span = request.reads[bar];
+    if (span.first < 0 || (request.gaps && bar > 0 && request.reads[bar - 1].first == span.first))
+        return std::numeric_limits<double>::quiet_NaN();
+    const double level = request.other ? other_level : 0;
+    double sum = 0;
+    for (int row = span.first; row <= span.last; ++row) sum += level + price(row);
+    if (request.array) return sum;
+    return level + (request.heikinashi ? (price(span.first) + price(span.last)) / 2 : price(span.last));
+}
+
+struct Host final : source::PineStrategyHost {
+    // A request made during the run, as by a script that works its symbol or its
+    // timeframe out.
+    struct InRun {
+        std::size_t request;  // its place in the list
+        source::PineRuntimeSecurityCursor cursor;
+        std::size_t next = 0;
+        double value = std::numeric_limits<double>::quiet_NaN();
+    };
+    const std::vector<Request>& requests;
+    // The bars the run is fed with. Where they are set, each request but a finer one
+    // with lookahead is made once more, during the run.
+    const std::vector<Bar>* input = nullptr;
+    std::vector<InRun> in_run;
+    // A generated script keeps a second value of a request, and asks which one to read.
+    std::vector<double> current, selected;
+    std::map<std::int64_t, std::vector<double>> reads;  // by the chart bar's time
+
+    explicit Host(const std::vector<Request>& list)
+        : requests(list), current(list.size(), std::numeric_limits<double>::quiet_NaN()), selected(current) {
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("24x7");
+    }
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        for (std::size_t i = 0; i < requests.size(); ++i) {
+            const auto& request = requests[i];
+            const int id = static_cast<int>(i);
+            if (request.array)
+                register_security_lower_tf_eval(id, other_symbol, request.timeframe, input_tf_);
+            else if (request.other)
+                register_security_eval(id, other_symbol, request.timeframe, input_tf_, request.ahead,
+                                       request.gaps, false);
+            else
+                register_security_eval(id, request.timeframe, input_tf_, request.ahead, request.gaps,
+                                       request.heikinashi);
+        }
+    }
+    void evaluate_security(int id, const Bar& bar, bool complete) override {
+        const auto at = static_cast<std::size_t>(id);
+        if (requests[at].array) {
+            if (complete)
+                current[at] = (security_lower_tf_sub_bar_index(id) == 0 ? 0 : current[at]) + bar.close;
+            return;
+        }
+        current[at] = bar.close;
+        if (!requests[at].other && current_request_delivery(id).eligible) selected[at] = bar.close;
+    }
+    void clear_security(int id) override {
+        current[static_cast<std::size_t>(id)] = std::numeric_limits<double>::quiet_NaN();
+    }
+    void on_source_bar(const Bar& bar) override {
+        auto& read = reads[bar.timestamp];
+        read = current;
+        for (std::size_t i = 0; i < read.size(); ++i)
+            if (!requests[i].other
+                && current_request_read(static_cast<int>(i)).action == source::PineRequestReadAction::Selected)
+                read[i] = selected[i];
+        if (!input) return;
+        if (in_run.empty()) {
+            in_run.reserve(requests.size());
+            for (std::size_t i = 0; i < requests.size(); ++i) {
+                const auto& request = requests[i];
+                if (request.other)
+                    in_run.push_back({i, make_runtime_security_cursor(
+                        other_symbol, request.timeframe, request.ahead, request.gaps, request.array)});
+                else if (!request.ahead || std::stoi(request.timeframe) > 60)
+                    in_run.push_back({i, make_runtime_security_cursor(
+                        request.timeframe, request.ahead, request.gaps, false, request.heikinashi)});
+            }
+        }
+        // Each one takes the bars of the run up to the chart bar's end.
+        const auto end = chart_time_close();
+        for (auto& request : in_run) {
+            const auto& asked = requests[request.request];
+            for (; request.next < input->size() && (*input)[request.next].timestamp < end; ++request.next) {
+                const auto at = static_cast<std::uint64_t>(request.next);
+                request.cursor.feed(
+                    {(*input)[request.next], at, at + 1},
+                    [&](const Bar& value, bool complete) {
+                        if (!asked.array) request.value = value.close;
+                        else if (complete) request.value += value.close;
+                    },
+                    [&] {
+                        if (asked.array) request.value = 0;
+                        else if (asked.gaps) request.value = std::numeric_limits<double>::quiet_NaN();
+                    });
+            }
+            read.push_back(request.value);
+        }
+    }
+};
+
+bool check(const std::string& way, const std::vector<Request>& requests,
+           const std::function<bool(Host&)>& play) {
+    Host host(requests);
+    const bool played = play(host);
+    if (!played || !host.last_error().empty() || host.reads.size() != chart_bars) {
+        std::cerr << "NOT COMPARED " << way << ": expected " << chart_bars
+                  << " chart bars without error, got " << host.reads.size() << ", error='"
+                  << host.last_error() << "'\n";
+        return false;
+    }
+    bool ok = true;
+    std::size_t bar = 0;
+    for (const auto& entry : host.reads) {
+        for (std::size_t i = 0; i < entry.second.size(); ++i) {
+            const bool in_run = i >= requests.size();
+            const auto& request = requests[in_run ? host.in_run[i - requests.size()].request : i];
+            const double want = expected(request, bar), got = entry.second[i];
+            if (got == want || (std::isnan(got) && std::isnan(want))) continue;
+            std::cerr << "FAIL " << way << ", " << request.timeframe << (request.ahead ? ", lookahead" : "")
+                      << (request.gaps ? ", gaps" : "") << (request.heikinashi ? ", Heikin-Ashi" : "")
+                      << (in_run ? ", made during the run" : "")
+                      << ", chart bar " << (entry.first - start) / minute << ": expected " << want
+                      << ", got " << got << '\n';
+            ok = false;
+        }
+        ++bar;
+    }
+    return ok;
+}
+
+// The request as it is, with gaps, and on Heikin-Ashi bars.
+void add(std::vector<Request>& list, Request request) {
+    list.push_back(request);
+    request.gaps = true;
+    list.push_back(request);
+    request.gaps = false;
+    request.heikinashi = true;
+    list.push_back(request);
+}
+
+const char* rows_name(bool late) { return late ? ", the first two chart bars trade late" : ""; }
+
+// The ways of a run over history that hold finer bars than the chart's. The last one
+// reads `held` from a feed of 30 minutes with one of 15 minutes beside it.
+bool over_history(bool late, const std::vector<Request>& requests, const std::vector<Request>& held) {
+    const auto fine = bars_of(1, late), halves = bars_of(2, late), hours = bars_of(chart_rows, late);
+    bool ok = check(std::string("one feed of finer bars") + rows_name(late), requests, [&](Host& host) {
+        host.input = &fine;
+        host.run(fine.data(), count(fine), "15", "60");
+        return true;
+    });
+    ok &= check(std::string("a feed beside the chart's bars") + rows_name(late), requests, [&](Host& host) {
+        host.input = &hours;
+        if (!host.set_aux_security_feed(fine.data(), count(fine), "15")) return false;
+        host.run(hours.data(), count(hours), "60", "60");
+        return true;
+    });
+    // The same, with the orders filled on bars of 30 minutes.
+    ok &= check(std::string("a feed beside the chart's bars and a finer input") + rows_name(late), requests,
+                [&](Host& host) {
+        host.input = &halves;
+        if (!host.set_chart_bars(hours.data(), count(hours))
+            || !host.set_aux_security_feed(fine.data(), count(fine), "15")) return false;
+        host.run(halves.data(), count(halves), "30", "60");
+        return true;
+    });
+    ok &= check(std::string("two feeds beside the chart's bars") + rows_name(late), held, [&](Host& host) {
+        if (!host.set_aux_security_feed(halves.data(), count(halves), "30")
+            || !host.set_aux_security_finer_feed(fine.data(), count(fine), "15")) return false;
+        host.run(hours.data(), count(hours), "60", "60");
+        return true;
+    });
+    return ok;
+}
+
+// The first two chart bars are known before the live run begins.
+bool live(bool late, const std::vector<Request>& requests) {
+    const auto fine = bars_of(1, late);
+    return check(std::string("a live run") + rows_name(late), requests, [&](Host& host) {
+        host.input = &fine;
+        const int known = 2 * (late ? chart_rows - 1 : chart_rows);
+        bool taken = host.stream_begin(fine.data(), known, "15", "60");
+        for (int i = known; taken && i < count(fine); ++i)
+            taken = host.stream_push_bar(fine[static_cast<std::size_t>(i)]);
+        return taken;
+    });
+}
+
+// A finer request reads the requested bar at the chart bar's opening with lookahead
+// and the last one that closes in the chart bar without it. A chart bar is four rows long.
+bool finer_requests(bool late) {
+    // What the first two chart bars read with lookahead. When they trade late, no bar
+    // of 15 minutes opens with them: the first one has nothing to read, the second one
+    // reads the last bar before it. The longer bars are there without their first row.
+    const Span quarter[] = {late ? none : Span{0, 0}, late ? Span{3, 3} : Span{4, 4}};
+    const Span half[] = {{late ? 1 : 0, 1}, {late ? 5 : 4, 5}};
+    const Span three[] = {{late ? 1 : 0, 2}, {3, 5}};
+
+    std::vector<Request> held;  // by a feed of 30 minutes with one of 15 minutes beside it
+    add(held, {"15", true, {quarter[0], quarter[1], {8, 8}, {12, 12}, {16, 16}, {20, 20}, {24, 24}, {28, 28}}});
+    add(held, {"15", false, {{3, 3}, {7, 7}, {11, 11}, {15, 15}, {19, 19}, {23, 23}, {27, 27}, {31, 31}}});
+    add(held, {"30", true, {half[0], half[1], {8, 9}, {12, 13}, {16, 17}, {20, 21}, {24, 25}, {28, 29}}});
+    add(held, {"30", false, {{2, 3}, {6, 7}, {10, 11}, {14, 15}, {18, 19}, {22, 23}, {26, 27}, {30, 31}}});
+    // Bars of three rows, which can go on behind the chart bar's end. With lookahead
+    // the one that holds the chart bar's opening. Without it the last whole one.
+    // expectation corrected: the rows up to the chart bar's end -> the last whole bar,
+    // because TradingView counts a bar that crosses that end to the chart bar in which
+    // it closes (recorded on the weeks of 131 months and on 7 minutes in 15).
+    auto finer = held;
+    add(finer, {"45", true, {three[0], three[1], {6, 8}, {12, 14}, {15, 17}, {18, 20}, {24, 26}, {27, 29}}});
+    add(finer, {"45", false, {three[0], three[1], {9, 11}, {12, 14}, {15, 17}, {21, 23}, {24, 26}, {27, 29}}});
+
+    const bool ok = over_history(late, finer, held);
+    return live(late, finer) && ok;
+}
+
+// A longer request with lookahead reads its bar to the end from the bar's first chart
+// bar on. With gaps on only that chart bar has the value.
+bool longer_requests(bool late) {
+    const auto hours = bars_of(chart_rows, late);
+    const int first = late ? 1 : 0;
+    const Span two_bars{first, 7}, four_bars{first, 15}, six_rows{first, 5};
+
+    std::vector<Request> longer;
+    add(longer, {"120", true, {two_bars, two_bars, {8, 15}, {8, 15}, {16, 23}, {16, 23}, {24, 31}, {24, 31}}});
+    add(longer, {"240", true, {four_bars, four_bars, four_bars, four_bars, {16, 31}, {16, 31}, {16, 31}, {16, 31}}});
+    bool ok = check(std::string("the chart's bars alone") + rows_name(late), longer, [&](Host& host) {
+        host.input = &hours;
+        host.run(hours.data(), count(hours), "60", "60");
+        return true;
+    });
+    // A bar of six rows can begin inside a chart bar, which finer bars alone show. The
+    // chart bar reads the one that holds its opening.
+    add(longer, {"90", true, {six_rows, six_rows, {6, 11}, {12, 17}, {12, 17}, {18, 23}, {24, 29}, {24, 29}}});
+    ok &= over_history(late, longer, longer);
+
+    // Only the rows received so far are known in a live run: those of the first two chart
+    // bars when it begins, and then those up to the end of each chart bar.
+    std::vector<Request> so_far;
+    add(so_far, {"120", true, {two_bars, two_bars, {8, 11}, {8, 15}, {16, 19}, {16, 23}, {24, 27}, {24, 31}}});
+    add(so_far, {"240", true, {two_bars, two_bars, {first, 11}, {first, 15}, {16, 19}, {16, 23}, {16, 27}, {16, 31}}});
+    return live(late, so_far) && ok;
+}
+
+// The other symbol has all of its rows. The chart bar's own times decide what it
+// shows of them, also when the chart bar trades late. A live run takes no bars of
+// another symbol.
+bool other_symbol_requests(bool late) {
+    const auto fine = bars_of(1, late), hours = bars_of(chart_rows, late);
+    std::vector<Request> values;
+    const auto add_other = [&](const std::string& timeframe, bool ahead, std::vector<Span> reads) {
+        Request request{timeframe, ahead, std::move(reads)};
+        request.other = true;
+        values.push_back(request);
+        request.gaps = true;
+        values.push_back(request);
+    };
+    // With lookahead the bar that opened last by the chart bar's opening, whole.
+    // Without it the bar that closed last by the chart bar's end.
+    add_other("15", true, {{0, 0}, {4, 4}, {8, 8}, {12, 12}, {16, 16}, {20, 20}, {24, 24}, {28, 28}});
+    add_other("15", false, {{3, 3}, {7, 7}, {11, 11}, {15, 15}, {19, 19}, {23, 23}, {27, 27}, {31, 31}});
+    add_other("30", true, {{0, 1}, {4, 5}, {8, 9}, {12, 13}, {16, 17}, {20, 21}, {24, 25}, {28, 29}});
+    add_other("30", false, {{2, 3}, {6, 7}, {10, 11}, {14, 15}, {18, 19}, {22, 23}, {26, 27}, {30, 31}});
+    for (const bool ahead : {true, false})
+        add_other("60", ahead, {{0, 3}, {4, 7}, {8, 11}, {12, 15}, {16, 19}, {20, 23}, {24, 27}, {28, 31}});
+    add_other("240", true, {{0, 15}, {0, 15}, {0, 15}, {0, 15}, {16, 31}, {16, 31}, {16, 31}, {16, 31}});
+    add_other("240", false, {none, none, none, {0, 15}, {0, 15}, {0, 15}, {0, 15}, {16, 31}});
+    Request array{"15", false, {{0, 3}, {4, 7}, {8, 11}, {12, 15}, {16, 19}, {20, 23}, {24, 27}, {28, 31}}};
+    array.other = array.array = true;
+
+    const auto hand_in = [](Host& host) {
+        for (const int width : {1, 2, 4, 16}) {
+            const auto list = bars_of(width, false, other_level);
+            std::vector<std::int64_t> closes;
+            for (const Bar& bar : list) closes.push_back(bar.timestamp + width * 15 * minute);
+            if (!host.set_symbol_feed(other_symbol, std::to_string(15 * width), list.data(), closes.data(),
+                                      count(list))) return false;
+        }
+        return true;
+    };
+    bool ok = true;
+    for (const auto& list : {values, std::vector<Request>{array}}) {
+        const std::string what = std::string(list.front().array ? "another symbol's array, " : "another symbol, ");
+        ok &= check(what + "the chart's bars alone" + rows_name(late), list, [&](Host& host) {
+            host.input = &hours;
+            if (!hand_in(host)) return false;
+            host.run(hours.data(), count(hours), "60", "60");
+            return true;
+        });
+        ok &= check(what + "one feed of finer bars" + rows_name(late), list, [&](Host& host) {
+            host.input = &fine;
+            if (!hand_in(host)) return false;
+            host.run(fine.data(), count(fine), "15", "60");
+            return true;
+        });
+        ok &= check(what + "a feed beside the chart's bars" + rows_name(late), list, [&](Host& host) {
+            host.input = &hours;
+            if (!hand_in(host) || !host.set_aux_security_feed(fine.data(), count(fine), "15")) return false;
+            host.run(hours.data(), count(hours), "60", "60");
+            return true;
+        });
+    }
+    return ok;
+}
+}  // namespace
+
+int main() {
+    bool ok = finer_requests(false);
+    ok &= finer_requests(true);
+    ok &= longer_requests(false);
+    ok &= longer_requests(true);
+    ok &= other_symbol_requests(false);
+    ok &= other_symbol_requests(true);
+    return ok ? 0 : 1;
+}

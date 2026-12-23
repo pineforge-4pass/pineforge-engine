@@ -139,12 +139,12 @@ Two extra `.so` files demonstrate the runtime's two MTF surfaces:
 - `tutorial/mtf/strategy_htf.so` — chart at 15m, HTF SMA trend filter
   pulled in via `request.security`. Demonstrates **upward** aggregation
   (input feed → coarser TF inside the strategy).
-- `tutorial/mtf/strategy_ltf.so` — chart at 15m (or any TF), intra-bar
-  1m sub-bars synthesized via `request.security_lower_tf` from each
-  chart bar's OHLC path. Demonstrates **downward** synthesis: this chart
-  is fed only its own bars, so the 1m sub-bars are synthesized (a finer input
-  or an auxiliary feed would supply real ones; TradingView always reads real
-  bars).
+- `tutorial/mtf/strategy_ltf.so` — chart at 1h (or any TF coarser than the
+  15m feed), the feed's own 15m bars pulled in via
+  `request.security_lower_tf`. Demonstrates the way **down**: the array
+  holds the bars that the feed has in each chart bar. The engine makes no
+  bars up. A target finer than every bar that was handed in gives an empty
+  array, as on TradingView where it has no such bars.
 
 Build and run:
 
@@ -162,12 +162,12 @@ python3 tutorial/run_mtf.py
 2. **Table B** — `(input_tf, script_tf)` pair matrix. Shows the
    auto-detect → defaulting → concatenation chain on resolved
    `input_tf_seconds` / `script_tf_seconds` / `script_tf_ratio`.
-3. **Table C** — lower-TF synthesis ratio at two different input TFs
-   (`b"15"` → 15 sub-bars/bar; `b"60"` → 60 sub-bars/bar). Confirms
-   `security_feeds_total == (input_tf_seconds / 60) * input_bars_processed`.
+3. **Table C** — the 15m bars of `request.security_lower_tf` on two charts
+   (`b"60"` → 4 per whole chart bar; `b"240"` → 16 per whole chart bar).
+   `security_feeds_total` counts them all.
 
-Full design notes (validation rules, codegen contract, comparison with
-TradingView's lower-TF model) live in
+Full design notes (validation rules, codegen contract, how to hand finer
+bars in) live in
 [docs/pages/mtf.md](../docs/pages/mtf.md).
 
 ## Modify the strategy

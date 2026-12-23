@@ -1255,7 +1255,7 @@ public:
     /// from its input bars -- native_calendar::pairing_aggregates of the
     /// pairing it resolved for the spec's input and script timeframes -- rather
     /// than the input bars themselves. False for a chart-timeframe run
-    /// (byte-identical literals), an undetected timeframe, or no configured spec.
+    /// (the same timeframe twice), an undetected timeframe, or no configured spec.
     bool native_aggregates_input_bars() const;
     /// The run's generic risk ledger. Every field is its zero for a run that
     /// declares no NativeRunSpec::risk; observation only, it moves nothing.

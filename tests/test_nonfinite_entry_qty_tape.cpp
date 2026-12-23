@@ -150,7 +150,7 @@ public:
     void on_source_bar(const Bar&) override {
         const std::int64_t minute_of_day = (current_bar_.timestamp / 60'000) % 1440;
         const int slot = minute_of_day % 60 == 0 ? static_cast<int>(minute_of_day / 60) % 9 : -1;
-        if (signed_position_size() != 0.0) strategy_close("", "x", kNaN, kNaN, false);
+        if (signed_position_size() != 0.0) strategy_close_all("x");
         if (slot == 0) strategy_entry("C", true, kNaN, kNaN, 0.02);
         if (slot == 1) strategy_entry("FINF", true, kNaN, kNaN, kInf);   // 100 / z
         if (slot == 4) strategy_entry("FNA", true, kNaN, kNaN, kNaN);    // qty = na

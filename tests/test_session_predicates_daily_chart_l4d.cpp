@@ -317,24 +317,27 @@ void test_xauusd_daily_chart_aggregated_from_60m_feed() {
 void test_xauusd_1d_stream_realtime_bar() {
     std::printf("test_xauusd_1d_stream_realtime_bar\n");
     SessionProbeEngine eng;
-    // A live daily bar is stamped where the hours begin, here at 17:00.
+    // The day of this feed starts at 17:00, before the first trade: its hours say so.
     eng.set_syminfo_session("1700-1700");
     eng.set_syminfo_timezone(kNyTz);
-    const auto warmup = daily_bars(kMon_1700_ET - kDayMs, 4);  // Sun..Wed
+    const auto warmup = daily_bars(kMon_1700_ET - kDayMs, 4);  // the trading days Mon..Thu
     const bool began = eng.stream_begin(warmup.data(), (int)warmup.size(), "D", "D");
     CHECK(began);
     if (!began) {
         std::printf("    last_error: %s\n", eng.last_error().c_str());
         return;
     }
-    // Friday's bar: a trade on Thursday at 17:05 ET, then the clock passes
-    // Friday 17:00 ET so the bar finalizes through stream_dispatch_script_bar.
+    // Friday's bar: a trade on Thursday at 17:05 ET, then the clock passes Friday
+    // 17:00 ET so the bar finalizes through stream_dispatch_script_bar.
     const int64_t thu_1700 = kMon_1700_ET + 3 * kDayMs;
     CHECK(eng.stream_push_tick(TradeTick{thu_1700 + 5 * kMinuteMs, 1, 100.25, 1.0}));
     CHECK(eng.stream_advance_time(thu_1700 + kDayMs));
     CHECK(eng.stream_end(false));
 
     check_every_bar_is_the_session(eng, 5);
+    // native_calendar.hpp: hours with the same start and end run for 24 hours from
+    // that clock. So 17:00 is inside them, as it is not inside 1800-1700.
+    for (const SeenBar& s : eng.seen) CHECK(s.raw_ismarket == true);
     CHECK(eng.seen.back().ts == thu_1700);
 }
 

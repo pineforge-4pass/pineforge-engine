@@ -132,6 +132,10 @@ struct Capture {
             [&](const Bar& delivered, bool complete) {
                 require(!arrays.empty(), "delivery preceded begin_chart");
                 const auto context = ta::bar_context();
+                double close_before = std::numeric_limits<double>::quiet_NaN();
+                for (const Row& row : rows)
+                    if (row.requested_index < cursor.requested_index) close_before = row.bar.close;
+                number(ta::previous_bar_close(), close_before, "the close one requested bar back");
                 Row row{delivered, complete, cursor.slot_new,
                         cursor.requested_index, cursor.sub_bar_index,
                         cursor.chart_open, context.installed,
@@ -219,11 +223,24 @@ void factory_validation() {
     Host host;
     host.prepare("1", "6");
     for (bool lower : {false, true}) {
-        const std::string api = lower ? "request.security_lower_tf" : "request.security";
+        const std::string function = lower ? "security_lower_tf" : "security";
+        const std::string api = "request." + function;
+        // expectation corrected: request_timeframe_invalid, "<api>: invalid timeframe literal
+        // 'bogus'" -> the failure below, because a text that names no period stops the run with
+        // these words. Recorded on TradingView for "4H".
         factory_error([&] {
             host.make_runtime_security_cursor("bogus", false, false, lower);
+        }, RunFailureCode::pine_invalid_argument,
+           "{\"argument\":\"RE10061\",\"function\":\"" + api + "\",\"rule\":\"unsupported_combination\"}",
+           "Invalid value of the 'timeframe' argument ('bogus') in the '" + function + "' function.");
+        // expectation corrected: "S" refused -> read, because a letter without a number means one
+        // of its unit (Pine's manual, "Timeframe string specifications").
+        pristine(host.make_runtime_security_cursor("S", false, false, lower), "S", "6", false, false, lower, false);
+        // A count that an int can't hold is a period, but none that a request can read.
+        factory_error([&] {
+            host.make_runtime_security_cursor("2147483648S", false, false, lower);
         }, RunFailureCode::request_timeframe_invalid, "{\"api\":\"" + api + "\"}",
-           api + ": invalid timeframe literal 'bogus'");
+           api + ": invalid timeframe literal '2147483648S'");
     }
     for (const std::string selected : {"6", "12", "M"}) {
         factory_error([&] {
@@ -239,13 +256,6 @@ void factory_validation() {
         RunFailureCode::request_timeframe_unsupported,
         "{\"reason\":\"lower_tf_script_unknown\"}",
         "request.security_lower_tf: script timeframe is unknown");
-
-    Host coarse;
-    coarse.prepare("6", "30", 360000);
-    factory_error([&] { coarse.make_runtime_security_cursor("5", false, false, true); },
-        RunFailureCode::request_timeframe_unsupported,
-        "{\"input_tf\":\"6\",\"reason\":\"lower_tf_not_divisor_of_input\"}",
-        "request.security_lower_tf: requested timeframe is not an integer divisor of input");
 
     Host same;
     same.prepare("3", "3", 180000);
@@ -263,18 +273,15 @@ void factory_validation() {
                 "request.security_lower_tf: requested timeframe must be finer than the chart timeframe");
         }
     }
-    factory_error([&] { same.make_runtime_security_cursor("1", false, false, false); },
-        RunFailureCode::request_timeframe_unsupported,
-        "{\"input_tf\":\"3\",\"reason\":\"finer_than_input\"}",
-        "request.security: requested timeframe is finer than input; supply finer bars");
 
     auto valid = host.make_runtime_security_cursor("3", true, true, false, true);
     pristine(valid, "3", "6", true, true, false, true);
-    require(!valid.no_loaded_bars && !valid.subdivision, "valid aggregate route");
-    auto absent_calendar = calendar.make_runtime_security_cursor("30S", false, false, false);
-    pristine(absent_calendar, "30S", "M", false, false, false, false);
-    require(absent_calendar.no_loaded_bars && !absent_calendar.subdivision,
-            "calendar chart finer-than-input empty route");
+    require(!valid.no_loaded_bars, "valid aggregate route");
+    for (const bool lower : {false, true}) {
+        auto absent_calendar = calendar.make_runtime_security_cursor("30S", false, false, lower);
+        pristine(absent_calendar, "30S", "M", false, false, lower, false);
+        require(absent_calendar.no_loaded_bars, "calendar chart finer-than-input empty route");
+    }
     host.set_syminfo_timezone("Asia/Taipei");
     host.set_syminfo_session("0900-1700");
     const auto symbol_clock = host.make_runtime_security_cursor("3", false, false, false);
@@ -666,60 +673,19 @@ void lower_array_last_minute() {
     }
 }
 
-// TV CONTRACT: completed lower elements.
-// IMPLEMENTATION DETAIL: synthetic subdivision path and order values.
-void subdivision_every_element_and_order() {
-    Host host;
-    host.prepare("3", "6", 180000);
-    auto cursor = host.make_runtime_security_cursor("1", false, false, true);
-    require(cursor.subdivision && cursor.subdivision->ratio == 3
-                && cursor.subdivision->seconds == 60 && !cursor.no_loaded_bars,
-            "factory subdivision route");
-    // Distances select opposite first turns: 10 -> 8 -> 18 -> 14,
-    // then 30 -> 34 -> 20 -> 22, then 5 -> 1 -> 15 -> 12.
-    const std::array<Bar, 3> coarse{{
-        {10, 18, 8, 14, 15, 0},
-        {30, 34, 20, 22, 24, 180000},
-        {5, 15, 1, 12, 33, 360000},
-    }};
-    const std::array<Bar, 9> expected{{
-        {10, 10, 8, 8, 5, 0},
-        {8, 18, 8, 18, 5, 60000},
-        {18, 18, 14, 14, 5, 120000},
-        {30, 34, 30, 34, 8, 180000},
-        {34, 34, 20, 20, 8, 240000},
-        {20, 22, 20, 22, 8, 300000},
-        {5, 5, 1, 1, 11, 360000},
-        {1, 15, 1, 15, 11, 420000},
-        {15, 15, 12, 12, 11, 480000},
-    }};
-    Capture out;
-    for (std::size_t i = 0; i < coarse.size(); ++i) {
-        out.feed(cursor, coarse[i], i);
-        require(out.rows.size() == (i + 1) * 3, "subdivision count per input");
-        require(cursor.sub_bar_index == (i == 1 ? 6 : 3), "subdivision chart count");
-    }
-    require(out.starts == std::vector<std::int64_t>({0, 360000}), "subdivision starts");
-    require(out.begin_positions == std::vector<std::size_t>({0, 6}), "subdivision begin order");
-    require(out.arrays.size() == 2 && out.arrays[0].size() == 6
-                && out.arrays[1].size() == 3, "subdivision array sizes");
-    for (std::size_t i = 0; i < expected.size(); ++i) {
-        const auto chart = i < 6 ? 0u : 1u;
-        const auto offset = i < 6 ? i : i - 6;
-        row(out.arrays[chart][offset], expected[i], true, true,
-            static_cast<std::int64_t>(i), static_cast<int>(offset),
-            chart == 0 ? 0 : 360000, "subdivision element " + std::to_string(i));
-    }
-    require(cursor.requested_index == 8, "subdivision terminal requested index");
-}
-
+// A request finer than every row of the run. Recorded on TradingView where it has
+// no finer bars: request.security reads na, request.security_lower_tf gives an
+// array of size 0, and the script runs on.
 // IMPLEMENTATION DETAIL: empty-route/NA state; gaps_on is metadata only.
-void no_loaded_bars_has_no_publication() {
+void no_loaded_bars_has_no_publication(const std::string& chart, bool lower_array) {
     Host host;
-    host.prepare("3", "6", 180000);
+    host.prepare("3", chart, 180000);
+    // Six minutes hold two rows of three minutes; the chart fed alone is its rows.
+    const auto starts = chart == "6" ? std::vector<std::int64_t>{0, 360000}
+                                     : std::vector<std::int64_t>{0, 180000, 360000};
     for (bool lookahead : {false, true}) {
-        auto cursor = host.make_runtime_security_cursor("1", lookahead, true, false);
-        require(cursor.no_loaded_bars && !cursor.subdivision, "factory empty route");
+        auto cursor = host.make_runtime_security_cursor("1", lookahead, !lower_array, lower_array);
+        require(cursor.no_loaded_bars, "factory empty route");
         Capture out;
         for (std::size_t i = 0; i < inputs.size(); i += 3) {
             out.feed(cursor, inputs[i], i / 3);
@@ -727,12 +693,10 @@ void no_loaded_bars_has_no_publication() {
                         && cursor.sub_bar_index == 0, "empty route must not publish");
             number(out.latest, std::numeric_limits<double>::quiet_NaN(), "empty route NA");
         }
-        require(out.starts == std::vector<std::int64_t>({0, 360000}),
-                "empty route still advances chart clock");
-        require(out.begin_positions == std::vector<std::size_t>({0, 0}),
+        require(out.starts == starts, "empty route still advances chart clock");
+        require(out.begin_positions == std::vector<std::size_t>(starts.size(), 0),
                 "empty route begin positions");
-        require(out.arrays.size() == 2 && out.arrays[0].empty() && out.arrays[1].empty(),
-                "empty route arrays");
+        require(out.arrays.size() == starts.size(), "empty route arrays");
         require(cursor.slot_open == std::numeric_limits<std::int64_t>::min()
                     && !cursor.ha_seeded, "empty route preserves unpublished state");
     }
@@ -885,8 +849,8 @@ int main() {
         lower_arrays_every_element();
         lower_arrays_by_end();
         lower_array_last_minute();
-        subdivision_every_element_and_order();
-        no_loaded_bars_has_no_publication();
+        for (const std::string chart : {"6", "3"})
+            for (const bool lower_array : {false, true}) no_loaded_bars_has_no_publication(chart, lower_array);
         heikin_ashi_complete_and_partial();
         handoff_switch_and_factory_reset();
         throwing_delivery_restores_context();

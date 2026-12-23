@@ -1,7 +1,5 @@
-// Tests for request.security_lower_tf input-passthrough path: when the
-// requested TF is >= input_tf and < script_tf the engine returns the
-// real input bars (raw or aggregated) instead of synthesising sub-bars
-// from the parent chart bar.
+// request.security_lower_tf gives the bars that were handed in, as they are or
+// joined to the requested timeframe. Without bars that fine the array is empty.
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -122,7 +120,10 @@ void test_complete_hour_before_short_remainder() {
     assert(strat.per_bar_arrays.front() == std::vector<double>{60.0});
 }
 
-void test_req_below_input_uses_synthesis() {
+// expectation corrected: 15 made-up elements -> none, because nobody handed in
+// one-minute bars. Recorded on TradingView: where it has no finer bars the array
+// of request.security_lower_tf is there and has size 0.
+void test_req_below_input_is_empty() {
     InputPassthroughHarness strat("1");
     std::vector<Bar> bars;
     for (int i = 0; i < 2; ++i) {
@@ -134,8 +135,8 @@ void test_req_below_input_uses_synthesis() {
               "15", "15", false, 4, MagnifierDistribution::ENDPOINTS);
     assert(strat.last_error().empty());
     assert(strat.per_bar_arrays.size() == 2);
-    for (const auto& arr : strat.per_bar_arrays) assert(arr.size() == 15);
-    std::cout << "test_req_below_input_uses_synthesis passed.\n";
+    for (const auto& arr : strat.per_bar_arrays) assert(arr.empty());
+    std::cout << "test_req_below_input_is_empty passed.\n";
 }
 
 void test_lower_arrays_by_end() {
@@ -183,7 +184,7 @@ int main() {
     test_req_between_input_and_script_aggregated();
     test_req_equals_script_rejected();
     test_complete_hour_before_short_remainder();
-    test_req_below_input_uses_synthesis();
+    test_req_below_input_is_empty();
     test_lower_arrays_by_end();
     std::cout << "All test_security_lower_tf_input_passthrough tests passed.\n";
     return 0;

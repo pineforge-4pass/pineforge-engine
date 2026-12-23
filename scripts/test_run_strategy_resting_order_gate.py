@@ -130,7 +130,6 @@ def _run_main(strategy_dir: Path, feed: Path, out: Path) -> str:
             mock.patch.object(run_strategy, "find_strategy_lib",
                               lambda d, so_name="strategy.so": d / so_name), \
             mock.patch.object(run_strategy, "Strategy", _GateRuleEngine), \
-            mock.patch.object(run_strategy, "REFERENCE_OHLCV", feed), \
             mock.patch.object(sys, "argv", argv), \
             contextlib.redirect_stdout(buf):
         rc = run_strategy.main()

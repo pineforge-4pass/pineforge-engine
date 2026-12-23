@@ -2,8 +2,8 @@
 """Exercise the batch runner and a compiled strategy through their public interfaces."""
 import csv
 import ctypes
-import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -73,12 +73,12 @@ def compare_trades(work, module, chart, aux, report):
 def run(case, runner, module, missing, work):
     chart, aux = work / "chart.csv", work / "aux.csv"
     chart.write_text(HEADER + "".join(bar(START + i * 5 * MINUTE, 100 + i)
-                                     for i in range(6)), encoding="utf-8")
+                                     for i in range(2 if case == "cut" else 6)), encoding="utf-8")
     rows = [bar(START + i * MINUTE, 7) for i in range(300_000 if case == "long" else 30)]
     if case == "rejected":
         rows.append(rows[-1])
-    if case == "cut":
-        rows = [bar(END, 7)]
+    if case == "cut":  # ten minutes for the two chart bars, and two that no bar reads
+        rows = [bar(START + i * MINUTE, i + 1) for i in range(12)]
     aux.write_text(HEADER + "".join(rows), encoding="utf-8-sig")
     command = [runner, "--so", missing if case == "missing" else module,
                "--ohlcv", chart, "--input-tf", "5", "--script-tf", "5", "--spill-dir", work]
@@ -115,20 +115,18 @@ def run(case, runner, module, missing, work):
         assert failure["args"]["reason"] == "aux_feed_order", failure
         assert "timestamps must be strictly increasing" in failure["error"], failure
     elif case == "cut":
-        inventory = work / "inventory.json"
-        inventory.write_text(json.dumps({
-            "schema": "pineforge-request-feed-inventory/v1",
-            "source_sha256": hashlib.sha256(Path(__file__).with_name(
-                "batch_aux_security_strategy.cpp").read_bytes()).hexdigest(),
-            "artifact_sha256": hashlib.sha256(module.read_bytes()).hexdigest(),
-            "primary_chart_timeframe": "5", "entries": [{"kind": "token", "timeframe": "1"}],
-        }), encoding="utf-8")
-        failure = json.loads(invoke(command + [
-            "--report-policy", "selected-window/v1", "--request-feed-inventory", inventory,
-            "--window-start-ms", str(START), "--fed-start-ms", str(START),
-            "--window-end-ms", str(END), "--preroll-bars", "0"], 1))
-        assert failure["code"] == "security_feed_refused", failure
-        assert failure["args"]["reason"] == "aux_feed_shape" and "no bars" in failure["error"], failure
+        # docs/pages/public-contract.md: the last bar of a range "is whole". Here it opens at 00:05
+        # and the range ends at 00:07. The bar buys, at its close of 101, as many as the price of
+        # the last minute that it reads. That is minute 00:09 with the price 10.
+        os.environ["TEST_FILL_ON_CLOSE"] = "1"
+        window = ["--report-policy", "selected-window/v1", "--window-start-ms", str(START),
+                  "--fed-start-ms", str(START), "--window-end-ms", str(START + 7 * MINUTE),
+                  "--preroll-bars", "0"]
+        # expectation corrected: a refusal -> the run, because the range takes the whole file.
+        for options in ([], window):
+            trades = json.loads(invoke(command + options, 0))["trades"]
+            assert [(t["qty"], t["entry_price"], t["open_at_end"]) for t in trades] == [(10, 101, True)], (
+                options, trades)
     elif case in ("read", "long"):
         trades = (long_feed(command, module, missing) if case == "long"
                   else json.loads(invoke(command, 0))["trades"])

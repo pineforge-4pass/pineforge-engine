@@ -71,9 +71,17 @@ RECEIPTS = {
 }
 
 # The rule of docs/strategy-capabilities.md, "Confirmed-bar extension", on a chart of one minute:
-# the chart's own period, which an empty text means too, or a longer one.
+# the chart's own period, which an empty text means too, or a longer one, from finer closed bars too
+# and in every market. The warmup's one bar opens on a Thursday at 08:00 in Taipei and at 10:00 two
+# zones further east. In the hours of LONGER_CLOSE a bar of 60 minutes can open in the break and end at
+# 12:05, before it has traded (docs/pages/mtf.md), and one of 30 minutes can't.
+LONGER_CLOSE = ["--timezone", "Etc/GMT-10", "--session", "1000-1200E1000-1205U1245-1500"]
 RUNS = (
     ([], None),
+    (["--input-tf", "30S"], None),
+    (["--timezone", "Asia/Taipei", "--session", "0800-1345"], None),
+    ([*LONGER_CLOSE, "--input", "Higher=30"], None),
+    ([*LONGER_CLOSE, "--input", "Higher=60"], "request.security.timeframe (60: with these trading hours"),
     (["--input", "Higher=1"], None),
     (["--input", "Higher="], None),
     (["--input", "Higher=30S"], "request.security.timeframe (30S is below the chart's 1"),
@@ -91,12 +99,14 @@ def main():
                                   for name, receipt in RECEIPTS.items()) + LIBRARY)
         subprocess.run([compiler, "-std=c++17", "-shared", "-fPIC", *(f"-I{folder}" for folder in folders),
                         str(source), "-o", str(library)], check=True)
-        warmup, feed = root / "warmup.csv", root / "feed.jsonl"
+        warmup, halves, feed = root / "warmup.csv", root / "halves.csv", root / "feed.jsonl"
         write_warmup(warmup)
+        halves.write_text(warmup.read_text() + "30000,102,103,101,102,4\n")
         write_feed(feed, [])
         for index, (options, refusal) in enumerate(RUNS):
             ledger = root / f"{index}.sqlite3"
-            result = run_live(runner, library, warmup, feed, ledger, extra=options, expect_ok=refusal is None)
+            history = halves if "--input-tf" in options else warmup
+            result = run_live(runner, library, history, feed, ledger, extra=options, expect_ok=refusal is None)
             assert (refusal or "") in result.stderr, (options, result.stderr)
             assert ledger.exists() == (refusal is None), (options, "a refused run makes no ledger")
     print(f"requested periods: {len(RUNS)} runs PASS")

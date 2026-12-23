@@ -21,6 +21,10 @@ is open round the clock in UTC: opening time in milliseconds, open, high, low, c
 takes with --syminfo: timezone, session, session_holidays, session_corrections, type, currency
 and so on. Its bars may pause, and the first line of the output names the days on which they
 stand at other times than usual although the file lists no holiday or other session for them.
+--from-finer says that BARS.csv has finer bars than --period. The program puts them together to
+bars of that period, by the market's hours. The finer bars can also come from a market that is
+open round the clock: those outside the hours are left out. That way one file shows other hours
+and longer periods. Hours with a comma need the market's own bars.
 NAMES.txt has one name a line; without it every library of the folder runs.
 
 A line has five parts with a tab between them: the name, the verdict, what the run over all
@@ -61,6 +65,7 @@ LEFT_OUT = {
     "bar_magnifier_not_live": "the warning that a live run works without the bar magnifier",
 }
 
+DAY = timedelta(days=1)
 PERIOD = re.compile(r"(\d*)([SDWM]?)")
 
 # The field that says when a row of the report came about.
@@ -99,6 +104,11 @@ def decoded(text):
     return (text or b"").decode("utf-8", "backslashreplace")
 
 
+def time_of_day(text):
+    """The one at the start of a text such as 0930-1600."""
+    return timedelta(hours=int(text[:2]), minutes=int(text[2:4]))
+
+
 class Market:
     """When the chart's market trades: round the clock in UTC, or as a --market file says."""
 
@@ -107,10 +117,16 @@ class Market:
         facts = json.loads(file.read_text()) if file else {}
         self.facts = facts.get("syminfo", facts)
         self.zone = ZoneInfo(self.facts.get("timezone") or "UTC")
+        session = self.facts.get("session") or ""
         # Bars are counted from the session's opening, and anew after a pause that no U joins.
-        self.openings = [timedelta(hours=int(hours[:2]), minutes=int(hours[2:4]))
-                         for hours in re.split("[,S]", self.facts.get("session") or "")
+        self.openings = [time_of_day(hours) for hours in re.split("[,S]", session)
                          if hours[:4].isdigit()] or [timedelta()]
+        # Each part of the hours by its opening and its length, without an extended open or close.
+        self.windows = [(time_of_day(opens), (time_of_day(closes) - time_of_day(opens)) % DAY or DAY)
+                        for opens, closes in re.findall(r"(?:^|[,US])(\d{4})-(\d{4})", session)]
+        self.length = max(((opens - self.openings[0]) % DAY + length for opens, length in self.windows),
+                          default=DAY)
+        self.night_apart = "," in session
         self.listed = {*self.facts.get("session_holidays", []),
                        *(date for date, _ in self.facts.get("session_corrections", []))}
 
@@ -125,12 +141,22 @@ class Market:
                    if opening <= moment)
 
     def date(self, moment):
-        """The date under which a moment trades: an evening belongs to the next weekday."""
+        """The date under which a moment trades: the one on which its session day closes. A night that
+        a comma sets apart belongs to the next weekday."""
         opened = self.opened(moment, self.openings[:1])
-        date = (opened + timedelta(hours=12)).date()
-        while date > opened.date() and date.weekday() > 4:
+        date = (opened + self.length - timedelta(milliseconds=1)).date()
+        while self.night_apart and date > opened.date() and date.weekday() > 4:
             date += timedelta(days=1)
         return date
+
+    def trades(self, moment):
+        """Whether the market is open, Monday to Friday by its hours. On a listed day, and in hours with a
+        comma, the bars themselves say it."""
+        date = self.date(moment)
+        if not self.windows or self.night_apart or int(f"{date:%Y%m%d}") in self.listed:
+            return True
+        return date.weekday() < 5 and any(moment - self.opened(moment, [opens]) < length
+                                          for opens, length in self.windows)
 
 
 class Library(Strategy):
@@ -423,6 +449,19 @@ def read_bars(path, market):
     return rows
 
 
+def put_together(rows, period, market):
+    """The bars of a period from finer ones, by the market's hours."""
+    bars = defaultdict(list)
+    for row in rows:
+        time = int(row["timestamp"])
+        if market.trades(market.local(time)):
+            bars[requested_bar(time, period, market)].append(row)
+    # The file can begin inside the first one.
+    return [{**parts[0], "high": max((part["high"] for part in parts), key=float),
+             "low": min((part["low"] for part in parts), key=float), "close": parts[-1]["close"],
+             "volume": sum(float(part["volume"]) for part in parts)} for parts in list(bars.values())[1:]]
+
+
 def examine(library, bars, chart, shift):
     """What a strategy asks for, what its run over all bars did, and where each live run parts from it."""
     times = [bar.timestamp for bar in bars]
@@ -511,6 +550,7 @@ def main():
     parser.add_argument("--bars", type=Path, required=True)
     parser.add_argument("--period", required=True)
     parser.add_argument("--market", type=Path)
+    parser.add_argument("--from-finer", action="store_true")
     parser.add_argument("--names", type=Path)
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--limit", type=float, default=600, help="seconds for each strategy")
@@ -519,6 +559,8 @@ def main():
     arguments = parser.parse_args()
     market = Market(arguments.market)
     rows = read_bars(arguments.bars, market)  # A tape with a gap ends the program here, not every strategy.
+    if arguments.from_finer:
+        rows = put_together(rows, arguments.period, market)
     if arguments.strategy:
         library = Library(arguments.libraries / f"{arguments.strategy}.so", market)
         bars = chart_bar_array(library, rows)

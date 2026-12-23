@@ -30,7 +30,7 @@ constexpr std::int64_t monday = 20'367 * day;  // 6 October 2025, the chart's fi
 constexpr int days = 16;
 constexpr char other[] = "TEST:OTHER";
 
-enum class Kind { Off, On, Gaps, Array, Chosen };  // Chosen: the timeframe may change per bar
+enum class Kind { Off, On, Gaps, Array, Chosen };  // Chosen: the script names it only during the run
 
 // What the script reads from the chart bar of this time on (1845 is 18:45) on the last day.
 // "2300/5" is the requested bar of 23:00, number 5; days and weeks go by their date. An
@@ -105,7 +105,10 @@ struct Host final : source::PineStrategyHost {
             const auto& request = requests[i];
             auto& cursor = cursors[i];
             if (request.kind != Kind::Chosen) continue;
-            if (!cursor) {
+            if (!cursor && request.foreign) {
+                cursor.emplace(make_runtime_security_cursor(std::string(other), std::string(request.timeframe),
+                                                            false, false, false, false, false, request.count));
+            } else if (!cursor) {
                 cursor.emplace(make_runtime_security_cursor(request.timeframe, false, false, false,
                                                             false, request.count));
             }
@@ -134,7 +137,8 @@ bool give_other_symbol(Host& host, const char* timeframe, int step) {
     return host.set_symbol_feed(other, timeframe, bars.data(), closes.data(), static_cast<int>(bars.size()));
 }
 
-// With `finer`, the run has bars of a minute and the exchange's daily bars, too.
+// With `finer`, the run has bars of a minute and the exchange's daily bars, too. Without
+// them an array of the chart's symbol has nothing to read and stays empty.
 bool matches(const char* name, const std::vector<Request>& requests, bool finer) {
     Host host(requests);
     host.set_syminfo_timezone("UTC");
@@ -161,8 +165,9 @@ bool matches(const char* name, const std::vector<Request>& requests, bool finer)
     bool ok = true;
     for (std::size_t i = 0; i < requests.size(); ++i) {
         const auto& request = requests[i];
-        auto next = request.reads.begin();
-        const char* want = nullptr;
+        const bool loaded = finer || request.foreign || request.kind != Kind::Array;
+        auto next = loaded ? request.reads.begin() : request.reads.end();
+        const char* want = loaded ? nullptr : "";
         for (std::size_t bar = chart.size() - 96; bar < chart.size(); ++bar) {
             const int at = static_cast<int>(bar % 96 / 4 * 100 + bar % 4 * 15);
             if (next != request.reads.end() && next->at == at) want = (next++)->text;
@@ -217,6 +222,11 @@ int main() {
     shared.push_back({"5", 8, Kind::Off, {{0, ""}, {2315, "2325/2"}, {2330, "2340/5"}, {2345, "2355/8"}}});
     ok &= matches("shared", shared, true);
 
+    // The chart's own bars are those that the script runs on, whatever such a request asks for.
+    ok &= matches("the chart's own bars", {
+        {"15", 5, Kind::Off, {{2345, "2345/1535"}}},
+        {"15", 5, Kind::Chosen, {{2345, "2345/1535"}}}}, false);
+
     const std::vector<Request> longer{
         {"60", 4, Kind::Chosen, four_hours},
         {"1D", 3, Kind::Off, {{0, "1020/1"}, {2345, "1021/2"}}}};
@@ -233,5 +243,9 @@ int main() {
         {"60", 4, Kind::Off, six_hours, true},
         {"60", 6, Kind::Off, six_hours, true},
         {"5", 7, Kind::Array, seven, true}}, false);
+    ok &= matches("another symbol, chosen during the run", {
+        {"60", 4, Kind::Chosen, four_hours, true}}, false);
+    ok &= matches("all bars of a symbol chosen during the run", {
+        {"60", 0, Kind::Chosen, {{2245, "2200/382"}, {2345, "2300/383"}}, true}}, false);
     return ok ? 0 : 1;
 }

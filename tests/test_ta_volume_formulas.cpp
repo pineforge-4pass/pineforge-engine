@@ -1,6 +1,5 @@
 #include "ta_na_recompute_cases.hpp"
 
-#include <algorithm>
 #include <cmath>
 
 using namespace pineforge;
@@ -78,15 +77,15 @@ int main() {
     live.compute(1);
     live.compute(2);
     live.compute(5);
-    const double window[] = {2, 5, 5};
-    check("live high", live.compute(5), std::max_element(window, window + 3) - (window + 2));
+    // Of equal values the newest wins (measured on TradingView with owned
+    // scripts, 2026-12-02). expectation corrected: -1 -> 0 for {2, 5, 5} and
+    // -2 -> -1 for {5, 5, 2}, because the oldest was taken before.
+    check("live high", live.compute(5), 0);
     ta::HighestBars expired(3);
     expired.compute(9);
     expired.compute(5);
     expired.compute(5);
-    const double rescanned[] = {5, 5, 2};
-    check("expired high", expired.compute(2),
-          std::max_element(rescanned, rescanned + 3) - (rescanned + 2));
+    check("expired high", expired.compute(2), -1);
 
     ta::Cum total;
     total.compute(7);

@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -248,11 +249,23 @@ void two_sites() {
             "two-site canonical warning text changed");
 }
 
+// The closes of the 75-minute periods that `count` hours put together. An hour
+// counts whole, in the period in which it opens. Four periods fill five hours,
+// counted from midnight on, and only the first of the five ends none.
+std::vector<double> period_closes(int count) {
+    std::vector<double> closes;
+    for (int i = 0; i < count; ++i)
+        if (i % 24 % 5 != 0) closes.push_back(100.0 + i);
+    return closes;
+}
+
 void many_bars() {
     SecurityHost host({{0, "75"}}, false, true);
     run_success(host, tape(80));
-    require(host.calculations == 80 && host.delivered[0].size() == 80,
-            "fixture did not evaluate the same site on all eighty bars");
+    // expectation corrected: 80 -> 63, because the hours are put together to the
+    // requested periods, as in unchanged_values below.
+    require(host.calculations == 80 && host.delivered[0].size() == 63,
+            "fixture did not evaluate the same site over all eighty bars");
     const auto observed = warnings(host);
     expect_count(observed, 1);
     expect_site(observed.elements[0], 0, "75", "60");
@@ -261,16 +274,22 @@ void many_bars() {
 void unchanged_values() {
     SecurityHost host({{0, "75"}}, false, true);
     run_success(host, tape(64));
-    require(host.delivered[0].size() == 64 && host.observed_values.size() == 64
-                && host.observed_quantities.size() == 64,
-            "the evaluator or caller dropped a value");
-    // The existing passthrough evaluator delivers each hourly input close.
-    for (int i = 0; i < 64; ++i) {
+    // expectation corrected: each of 64 hourly closes -> the closes of 50 periods,
+    // because a request is put together from the rows that the run has. TradingView
+    // gives periods, never single hours: its recording of 90 minutes on hours is in
+    // test_request_no_multiple.cpp.
+    require(host.delivered[0] == period_closes(64) && host.delivered[0].size() == 50,
+            "the evaluator dropped a period or changed its close");
+    require(host.observed_values.size() == 64 && std::isnan(host.observed_values[0])
+                && host.observed_quantities.size() == 63,
+            "the caller dropped a value or read one before a period had ended");
+    // Between two ends the calling bar keeps the last period's close.
+    for (int i = 1; i < 64; ++i) {
         const auto index = static_cast<std::size_t>(i);
-        require(host.delivered[0][index] == 100.0 + i
-                    && host.observed_values[index] == 100.0 + i,
-                "warning changed a requested close or its calling-bar publication");
-        require(host.observed_quantities[index] == 1 + (100 + i) % 5,
+        const double close = period_closes(i + 1).back();
+        require(host.observed_values[index] == close,
+                "warning changed a requested close's calling-bar publication");
+        require(host.observed_quantities[index - 1] == 1 + static_cast<int>(close) % 5,
                 "warning changed the quantity derived from the requested close");
     }
     const auto observed = warnings(host);
@@ -289,26 +308,76 @@ void auxiliary_feed() {
 }
 
 void silent_kinds() {
-    const auto bars = tape(24);
+    const auto quarters = tape(96, hour_ms / 4);
     SecurityHost array({{0, "15"}}, true);
-    run_success(array, bars);
-    require(!array.delivered[0].empty(), "lower-timeframe array was not evaluated");
+    require(array.set_aux_security_feed(quarters.data(), static_cast<int>(quarters.size()), "15"),
+            "auxiliary feed was refused");
+    run_success(array, tape(24));
+    require(array.delivered[0].size() == quarters.size(), "lower-timeframe array was not evaluated");
     expect_count(warnings(array), 0);
+}
 
-    SecurityHost unloaded({{0, "15"}});
-    run_success(unloaded, bars, "60", "120");
-    require(unloaded.delivered[0].empty(), "unloaded lower timeframe was evaluated");
-    for (const double value : unloaded.observed_values)
-        require(std::isnan(value), "unloaded lower timeframe did not retain na");
-    expect_count(warnings(unloaded), 0);
+std::string not_loaded(const std::string& input, const std::string& requested, int site) {
+    return "{\"args\":{\"hint\":\"hand in bars of the requested timeframe or finer: as the input of"
+           " the run, or beside the chart's bars with strategy_set_aux_security_feed\","
+           "\"input_tf\":\"" + input + "\",\"requested_tf\":\"" + requested + "\",\"sec_id\":"
+           + std::to_string(site) + ",\"symbol\":\"TEST:A\"},\"code\":\"request_bars_not_loaded\"}";
+}
 
-    SecurityHost refused({{0, "15"}});
-    refused.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
-    require(!refused.last_error().empty()
-                && run_failure_value_of(refused).code
-                    == RunFailureCode::request_timeframe_unsupported,
-            "finer-than-input scalar request lost its existing refusal");
-    expect_count(warnings(refused), 0);
+// expectation corrected: silent, or a refusal on a chart fed alone -> one warning
+// per request, because a user has to learn how to hand in the missing bars.
+void bars_not_loaded() {
+    struct Way { const char* input; const char* chart; const char* beside; const char* finest; };
+    for (const Way way : {Way{"60", "60", "", "60"}, Way{"60", "120", "", "60"},
+                          Way{"60", "60", "30", "30"}}) {
+        for (const bool lower : {false, true}) {
+            SecurityHost host({{0, "15"}, {1, "5"}}, lower);
+            host.set_syminfo_string("tickerid", "TEST:A");
+            const auto halves = tape(48, hour_ms / 2);
+            if (*way.beside)
+                require(host.set_aux_security_feed(halves.data(), 48, way.beside),
+                        "auxiliary feed was refused");
+            run_success(host, tape(24), way.input, way.chart);
+            require(host.delivered[0].empty() && host.delivered[1].empty(),
+                    "a request without a loaded bar was evaluated");
+            require(warnings(host).text == "[" + not_loaded(way.finest, "15", 0) + ","
+                        + not_loaded(way.finest, "5", 1) + "]",
+                    "wrong warnings of bars that are not loaded: " + warnings(host).text);
+        }
+    }
+}
+
+// Stands for the evaluator that generated code builds around a cursor. The run's
+// context service knows the request's site while it builds one.
+struct Idle final : RuntimeContextEvaluator {
+    void consume(RuntimeContextService&, RuntimeContextHandle, const RuntimeContextEvent&) override {}
+    std::uint64_t storage_bytes() const noexcept override { return sizeof(*this); }
+};
+
+// A timeframe chosen in the run warns at its own request, however many chart
+// bars read it.
+void chosen_bars_not_loaded() {
+    struct Chooser final : source::PineStrategyHost {
+        int bars = 0;
+        void request(std::uint64_t site, const std::string& timeframe, bool lower) {
+            runtime_contexts().get_or_create({site, timeframe, {}}, [&] {
+                (void)make_runtime_security_cursor(timeframe, false, false, lower);
+                return std::make_unique<Idle>();
+            });
+        }
+        void on_source_bar(const Bar&) override {
+            request(3, "15", false);
+            request(4, "5", true);
+            ++bars;
+        }
+    } host;
+    host.set_syminfo_string("tickerid", "TEST:A");
+    const auto bars = tape(24);
+    host.run(bars.data(), 24, "60", "60");
+    require(host.last_error().empty() && host.bars == 24, "run failed: " + host.last_error());
+    require(warnings(host).text
+                == "[" + not_loaded("60", "15", 3) + "," + not_loaded("60", "5", 4) + "]",
+            "wrong warnings of a chosen timeframe: " + warnings(host).text);
 }
 
 void refused_attempt() {
@@ -478,6 +547,7 @@ int main(int argc, char** argv) {
         {"two_sites", two_sites},
         {"many_bars", many_bars}, {"unchanged_values", unchanged_values},
         {"auxiliary_feed", auxiliary_feed}, {"silent_kinds", silent_kinds},
+        {"bars_not_loaded", bars_not_loaded}, {"chosen_bars_not_loaded", chosen_bars_not_loaded},
         {"refused_attempt", refused_attempt}, {"live_stream", live_stream},
         {"session_days", session_days}, {"session_days_each_run", session_days_each_run},
         {"session_days_live", session_days_live},

@@ -72,6 +72,44 @@ bool check(const std::vector<Bar>& feed, const char* tf, const std::vector<int>&
     }
     return ok;
 }
+
+// The chart's own bars were handed in, and the orders are filled on minutes. One
+// bar of each day has no minutes: the day's last one, one in between, and again
+// the last one. The last bar of the chart ends the day all the same.
+bool bars_without_minutes() {
+    constexpr int step = 30, bars_a_day = 7;  // 06:30 to 10:00
+    constexpr int bare[days] = {6, 2, 6};
+    std::vector<Bar> own, minutes;
+    for (int d = 0; d < days; ++d) {
+        for (int at = 0; at < bars_a_day * step; ++at) {
+            const Bar bar{50, 50, 50, 50, 1.0, origin + (d * day + at) * minute};
+            if (at % step == 0) own.push_back(bar);
+            if (at / step != bare[d]) minutes.push_back(bar);
+        }
+    }
+    Chart host;
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_session("0630-1000");
+    if (host.set_chart_bars(own.data(), static_cast<int>(own.size())))
+        host.run(minutes.data(), static_cast<int>(minutes.size()), "1", "30", true);
+    if (host.last_run_status() || !host.last_error().empty() || host.bars.size() != own.size()) {
+        std::cerr << "NOT COMPARED bars without minutes: expected " << own.size()
+                  << " bars, status 0, no error; got " << host.bars.size() << ", "
+                  << host.last_run_status() << ", " << host.last_error() << '\n';
+        return false;
+    }
+    bool ok = true;
+    for (std::size_t i = 0; i < own.size(); ++i) {
+        const auto& bar = host.bars[i];
+        const bool expected = i % bars_a_day == bars_a_day - 1;
+        if (bar.open == own[i].timestamp && bar.last == expected && bar.last_regular == expected) continue;
+        std::cerr << "FAIL bars without minutes, bar " << i << ": expected open " << own[i].timestamp
+                  << ", both last flags " << expected << "; got " << bar.open << ", " << bar.last << " and "
+                  << bar.last_regular << '\n';
+        ok = false;
+    }
+    return ok;
+}
 }  // namespace
 
 int main() {
@@ -93,5 +131,6 @@ int main() {
     ok &= check(feed, "15", {0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150,
                              165, 180, 195, 240, 255, 270, 285, 300, 315, 330});
     ok &= check(feed, "30", {0, 30, 60, 90, 120, 150, 180, 240, 270, 300, 330});
+    ok &= bars_without_minutes();
     return ok ? 0 : 1;
 }

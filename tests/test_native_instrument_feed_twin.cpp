@@ -13,8 +13,8 @@
 //     again in the body.
 // Then the adapter's own rules: a same-symbol site beside a foreign one (on
 // the kernel's drive and on the adapter's), ignore_invalid_symbol, the
-// fail-closed refusals (no feed, an invalid symbol, an aggregated chart), the
-// stream refusal and the broker hash.
+// fail-closed refusals (no feed, an invalid symbol), the stream refusal, the
+// broker hash and a chart cut from finer bars.
 
 #include "native_instrument_feed_fixture.hpp"
 
@@ -263,12 +263,10 @@ void twin_foreign_session() {
     CHECK(pine.payload_timezone[0] == "America/New_York");
     CHECK(same(pine.payload_mintick[0], 0.001));
     for (const auto& tickerid : pine.body_tickerid) CHECK(tickerid == "TEST:F");
-    // The kernel series the adapter declared reads the same bars.
+    // The run holds the feed; the adapter merges it without a kernel series.
     const auto view = pine.native_state();
-    CHECK(view.spec != nullptr && view.spec->instrument_feeds.size() == 1);
-    CHECK(view.spec != nullptr && view.spec->subscriptions.size() == 1
-          && view.spec->subscriptions[0].source == NativeSeriesSource::InstrumentFeed
-          && view.spec->subscriptions[0].instrument == "SYN:DXY");
+    CHECK(view.spec != nullptr && view.spec->instrument_feeds.size() == 1
+          && view.spec->subscriptions.empty());
 }
 
 // ---- 2. a daily foreign close after the chart's close ---------------------
@@ -374,7 +372,7 @@ void twin_beside_same_symbol() {
     alone.sites = {{0, "", "60", false, false, false}};
     if (!run_pine(alone, spec, chart)) return;
 
-    // Same-symbol first (sec_id 0, dense): the kernel steps both.
+    // Same-symbol first (sec_id 0, dense): the kernel steps that one.
     {
         ForeignShape pine;
         prime_chart(pine, spec);
@@ -388,10 +386,11 @@ void twin_beside_same_symbol() {
             CHECK(same_value(pine.rows[j].at(0).time, alone.rows[j].at(0).time));
         }
         const auto view = pine.native_state();
-        CHECK(view.spec != nullptr && view.spec->subscriptions.size() == 2);
+        CHECK(view.spec != nullptr && view.spec->subscriptions.size() == 1
+              && view.spec->subscriptions[0].source == NativeSeriesSource::Input);
     }
     // Foreign first (sec_id 0): the same-symbol site is not dense from 0, so it
-    // stays on the adapter's own drive while the foreign one is the kernel's.
+    // stays on the adapter's own drive too.
     {
         ForeignShape pine;
         prime_chart(pine, spec);
@@ -403,8 +402,7 @@ void twin_beside_same_symbol() {
             CHECK(same_value(pine.rows[j].at(1).close, alone.rows[j].at(0).close));
         }
         const auto view = pine.native_state();
-        CHECK(view.spec != nullptr && view.spec->subscriptions.size() == 1
-              && view.spec->subscriptions[0].source == NativeSeriesSource::InstrumentFeed);
+        CHECK(view.spec != nullptr && view.spec->subscriptions.empty());
     }
 }
 
@@ -451,18 +449,6 @@ void twin_invalid_and_refusals() {
               == "request.security: no feed is installed for symbol 'SYN:US10Y' at timeframe '60'");
     }
     {
-        // A chart aggregated from finer input is refused: the merge is judged
-        // per chart bar and the kernel hands bars over per input.
-        const std::vector<Bar> quarters = nyse_quarter_chart({monday()});
-        ForeignShape pine;
-        prime_chart(pine, spec);
-        pine.sites = {{0, "SYN:DXY", "15", false, false, false}};
-        CHECK(install(pine, dxy_like_quarter_feed(monday(), monday() + kDay)));
-        pine.run(quarters.data(), static_cast<int>(quarters.size()), "15", "60", false, 4,
-                 MagnifierDistribution::ENDPOINTS);
-        CHECK(pine.last_error().find("needs the chart's own bars as input") != std::string::npos);
-    }
-    {
         // Streams refuse an installed symbol feed at stream_begin.
         ForeignShape pine;
         prime_chart(pine, spec);
@@ -484,7 +470,9 @@ void twin_invalid_and_refusals() {
         CHECK(!pine.set_symbol_feed_column("SYN:NOPE", "D", "x", nullptr, 0));
         CHECK(!pine.set_symbol_facts("SYN:X", "mintick", "-1"));
         CHECK(!pine.set_symbol_facts("SYN:X", "valid", "maybe"));
-        CHECK(!pine.set_symbol_facts("SYN:X", "color", "red"));
+        // expectation corrected: the field "color" -> a field without a name,
+        // because every named field of a symbol's record is kept for the script.
+        CHECK(!pine.set_symbol_facts("SYN:X", "", "red"));
         CHECK(install(pine, feed));
         std::vector<double> short_column(feed.bars.size() - 1, 1.0);
         CHECK(!pine.set_symbol_feed_column(feed.instrument, feed.tf, "x", short_column.data(),
@@ -531,6 +519,64 @@ void twin_hash() {
     if (changed) CHECK(*changed != *with_feed);
 }
 
+// ---- 8. a chart of months that is its own input ----------------------------
+
+void twin_monthly() {
+    scenario = "twin: monthly chart <- monthly feed";
+    std::vector<Bar> chart;
+    FeedBuilder other("SYN:OTHER", "M", 100.0);
+    for (int month = 1; month <= 4; ++month) {
+        const std::int64_t open = utc_ms(2025, month, 1);
+        chart.push_back(make_bar(open, month, 80000.0, 9.0));
+        other.add(open, utc_ms(2025, month + 1, 1));
+    }
+    NativeRunSpec spec = continuous_spec("twin-monthly", "M");
+    spec.instrument_feeds.push_back(other.feed);
+    spec.subscriptions.push_back(instrument_series(other.feed));
+    InstrumentHost kernel;
+    if (!run_batch(kernel, spec, chart)) return;
+
+    for (const char* input : {"M", "1M"}) {
+        spec.input_tf = input;
+        ForeignShape pine;
+        prime_chart(pine, spec);
+        pine.sites = {{0, "SYN:OTHER", "M", false, false, false}};
+        CHECK(install(pine, other.feed));
+        if (!run_pine(pine, spec, chart)) return;
+        check_rows(pine, 0, kernel, 0, other.feed, true);
+        // docker/README.md: "with `lookahead` off a chart bar reads the latest
+        // requested bar whose close is at or before the chart bar's close".
+        for (std::size_t j = 0; j < pine.rows.size(); ++j)
+            CHECK(pine.rows[j].at(0).close == other.feed.bars[j].close);
+    }
+}
+
+// ---- 9. a chart cut from finer bars ----------------------------------------
+
+void twin_cut_chart() {
+    scenario = "twin: hours cut from quarters <- DXY-like 23h feed";
+    const std::vector<Bar> quarters = nyse_quarter_chart({monday()});
+    const NativeRunSpec spec = nyse_spec("twin-cut", "15");
+    ForeignShape pine;
+    prime_chart(pine, spec);
+    pine.sites = {{0, "SYN:DXY", "15", false, false, false}, {1, "SYN:DXY", "15", true, false, false}};
+    CHECK(install(pine, dxy_like_quarter_feed(monday(), monday() + kDay)));
+    pine.run(quarters.data(), static_cast<int>(quarters.size()), "15", "60", false, 4,
+             MagnifierDistribution::ENDPOINTS);
+    CHECK(pine.last_error().empty());
+    // docker/README.md, the merge rule: without lookahead the latest quarter
+    // closed by the chart bar's close, with it the latest opened by its open.
+    // Quarter 0 of the feed opens at 00:00Z. The hours open at 13:30Z (quarter
+    // 54), 14:30Z (58) and so on; the last one ends with the session, at 20:00Z.
+    const double closed[] = {57.0, 61.0, 65.0, 69.0, 73.0, 77.0, 79.0};
+    const double opened[] = {54.0, 58.0, 62.0, 66.0, 70.0, 74.0, 78.0};
+    CHECK(pine.rows.size() == 7);
+    for (std::size_t j = 0; j < pine.rows.size() && j < 7; ++j) {
+        CHECK(pine.rows[j].at(0).bar_index == closed[j]);
+        CHECK(pine.rows[j].at(1).bar_index == opened[j]);
+    }
+}
+
 // A real run must reach the chosen refusal. A setup check, a different Pine
 // error, missing rows after a successful run, or a crash cannot prove it.
 int failed_run_child(bool wrong_cause) {
@@ -571,6 +617,8 @@ int main(int argc, char** argv) {
     twin_beside_same_symbol();
     twin_invalid_and_refusals();
     twin_hash();
+    twin_monthly();
+    twin_cut_chart();
     std::printf("test_native_instrument_feed_twin: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

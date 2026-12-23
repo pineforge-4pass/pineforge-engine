@@ -266,10 +266,10 @@ const std::vector<Row> charts{
      at(on(1, 6), 1600), at(on(1, 6), 1600)},
     {"two days before a day off", "2D", by_day, {Special::Off, on(1, 9)}, on(1, 1), on(1, 15), at(on(1, 7), 930),
      at(on(1, 8), 1600), at(on(1, 8), 1600)},
-    {"three months whose last day is off", "3M", by_day, {Special::Off, on(6, 30)}, on(1, 1), on(7, 3),
-     at(on(4, 1), 930), at(on(6, 30), 1600), at(on(6, 27), 1600)},
     {"two weeks whose Friday is off", "2W", by_day, {Special::Off, on(7, 18)}, on(6, 23), on(7, 23),
      at(on(7, 7), 930), at(on(7, 18), 1600), at(on(7, 17), 1600)},
+    {"three months whose last day is off", "3M", by_day, {Special::Off, on(6, 30)}, on(1, 1), on(7, 3),
+     at(on(4, 1), 930), at(on(6, 30), 1600), at(on(6, 27), 1600)},
     {"the first five months", "5M", by_day, {}, on(1, 1), on(7, 3), at(on(1, 1), 930),
      at(on(5, 30), 1600), at(on(5, 30), 1600)},
 };

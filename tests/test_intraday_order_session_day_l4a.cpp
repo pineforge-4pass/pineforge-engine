@@ -35,7 +35,6 @@ public:
         set_syminfo_timezone("America/New_York");
         set_syminfo_session("1700-1700");
         set_chart_timezone(display_zone);
-        set_syminfo_metadata("intraday_cap_count_pooc_full_close_fills", 1.0);
     }
     void on_source_bar(const Bar&) override {
         if (market_close && signed_position_size() > 0) strategy_close("L");

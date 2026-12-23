@@ -189,14 +189,6 @@ BAR_VIEW_READS = {
         # pine_feed_security_eval_state: a requested timeframe's own rows from
         # before the first input's period are the request's history.
         'feed_native_request_rows(state, pine, native_security_feeds_[native].bars,',
-        # pine_feed_security_eval_state, fixed-period lookahead route: each period
-        # reads its feed through the routing index prepare_native_security_feeds
-        # set (src/engine_aux_security.cpp:298), at least 0 on this route
-        # (src/engine_security.cpp:82). The read refuses the run when the feed
-        # list changed after that routing (src/engine_aux_security.cpp:104, :128
-        # and :130, src/native_execution_consumer.cpp:10107) or the index is past
-        # it (src/source/pine_security_eval.cpp:1215).
-        'static_cast<std::size_t>(state.native_feed_index)].bars;',
         # daily_interval: finds the requested symbol's daily bar whose close
         # follows a time and reads that bar's open, the trading day's bounds.
         'const auto* end = feed.close_ms + feed.close_count;',
@@ -206,16 +198,12 @@ BAR_VIEW_READS = {
         # the complete feed directory moves; restore copies the vector.
         'site.close_ms = 0;',
         'site.close_ms = close_ms;',
-        # read_foreign_intrabar_arrays: the expression sees feed bars through
-        # the chart close. Only bars closing after the chart open enter the array.
+        # merge_foreign_site: a request of another symbol sees the feed
+        # bars that the chart bar shows, by their opening with lookahead and by
+        # their close without it. An array takes those closing after the chart open.
         'while (static_cast<std::size_t>(site.delivered) < feed.bars.size) {',
         'const Bar& bar = feed.bars.data[at];',
         'const auto close = feed.close_ms[at];',
-        'while (static_cast<std::size_t>(site.delivered) < feed.bars.size) {',
-        'const bool visible = site.lookahead ? feed.bars.data[at].timestamp <= chart_bar.timestamp',
-        ': feed.close_ms[at] <= chart_close;',
-        'run_foreign_site_bar(entry.first, site, feed.bars.data[at],',
-        'feed.close_ms[at]);',
         'feed.bars.assign(bars, bars + n);',
         'feed.close_ms.assign(close_ms, close_ms + n);',
         '? symbol_feed_views_[static_cast<std::size_t>(found)].size : data.bars.size;',
@@ -223,7 +211,7 @@ BAR_VIEW_READS = {
         # request_rows: the requested timeframe's own rows name the requested bar
         # before the one being read and the row after it; only their times are read.
         'const auto& supplied = native_security_feeds_[static_cast<std::size_t>(feed)].bars;',
-        # begin_requests_at_last_bars: the opening times of another symbol's bars
+        # first_of_last_rows: the opening times of another symbol's bars
         # name the first of the last bars that its request reads; no price, no close.
         'const auto bars = native_instrument_feed_view(installed_symbol_feed(site.feed), slot).bars;',
         # has_native_daily_feed: asks only whether a bound "D" feed holds bars (a
@@ -237,7 +225,7 @@ BAR_VIEW_READS = {
         'const std::int64_t previous = args.bars[i - 1].timestamp;',
         '? symbol_feed_views_[i].size : data.bars.size;',
         'if (effective_input.empty() && args.n >= 2 && args.bars != nullptr) {',
-        'effective_input = detect_timeframe(args.bars, args.n);',
+        'effective_input = detail::timeframe_of_rows(args.bars, args.n, args.script_tf);',
         # The caller history starts at the first input's open.
         'auto origin = args.bars[0].timestamp;',
         # A stretch of chart callers keeps its first row: each close moves by the
@@ -273,7 +261,7 @@ BAR_VIEW_READS = {
         'prefix.bars = request_caller_ids_.bars();',
         # request_body_caller writes a retired chart's new interval back.
         'const auto& bars = request_caller_ids_.bars();',
-        'return {row.caller, row.open_ms, row.close_ms, false,',
+        'return {row.caller, row.open_ms, row.close_ms, false, &script_tf_};',
         # The parent of a later body can be a retired chart caller.
         'const auto& bars = request_caller_ids_.bars();',
         ': bar.timestamp >= parent.open_ms && bar.timestamp < parent.close_ms);',
@@ -292,7 +280,7 @@ BAR_VIEW_READS = {
         'if (effective_input.empty() && args.n >= 2 && args.bars != nullptr) {',
         'effective_input = detect_timeframe(args.bars, args.n);',
         # Match shifted daily chart labels to the supplied input bars.
-        'if (pine && args.bars && args.n > 0 && pine->recorded_series_.count("chart.open")) {',
+        'if (pine && args.bars && args.n > 0 && !pine->chart_bars_.empty()) {',
         '*cal, *chart, args.bars, args.n, rows.size(),',
         # With the bar magnifier, find the input bars under each chart stamp.
         'const auto* first = args.bars;',
@@ -307,17 +295,22 @@ BAR_VIEW_READS = {
         'next.bars = InputView(args.is_stream ? next.owned.data() : args.bars,',
         'retained_n_ = retained_.bars.size();',
         'retained_.bars = {};',
+        'std::int64_t first_ms = retained_.bars.empty() ? 0 : retained_.bars.front().timestamp;',
         '&& chart_tf->count() >= 2 && !retained_.is_stream && !retained_.bars.empty()',
         'feeds.chart = retained_.bars.data();',
         'feeds.n_chart = static_cast<int>(retained_.bars.size());',
-        'chart_periods, retained_.bars.data(), retained_.bars.size());',
-        '&& !retained_.is_stream && !retained_.bars.empty()',
-        '&& (!selected_batch || (retained_.bars.back().timestamp < selected_window.end_ms',
-        '|| last_scheduled_day(host, retained_.bars.back().timestamp)))',
-        'retained_.bars.back().timestamp);',
-        'const std::int64_t first_ms = retained_.bars.empty() ? 0 : retained_.bars.front().timestamp;',
+        'chart_periods, retained_.bars.data(), retained_.bars.size(), first_ms);',
+        # A run with an end leaves out the rows behind its last chart bar.
+        'const auto taken = rows_until(host, retained_.bars,',
+        'const bool goes_on = taken < retained_.bars.size();',
+        'retained_.bars = InputView(retained_.bars.data(), taken);',
+        '&& !retained_.is_stream && !retained_.bars.empty();',
+        # Whether the last chart bar is over is asked by its last input's time.
+        'const auto last_input = batch ? retained_.bars.back().timestamp : 0;',
         'if (!retained_.is_stream && !retained_.bars.empty()) last_ms = retained_.bars.back().timestamp;',
         'input_script_size_ = retained_.bars.size();',
+        # The count leaves out a generated bar that the start of a range cuts.
+        'start_period, selected_window.start_ms, retained_.bars[i].timestamp)) continue;',
         'if (!chart_periods->period_bounds(retained_.bars[i].timestamp, open, next))',
         'expected_source_bars_ += counting.next(retained_.bars[i]).complete != 0U ? 1 : 0;',
         'retained_.bars.data(), retained_.bars.size());',
@@ -332,9 +325,6 @@ BAR_VIEW_READS = {
         # The day of the risk limits is that of the chart bar's first input.
         'const auto timestamp = first_input >= 0 && static_cast<std::size_t>(first_input) < retained_.bars.size()',
         '? retained_.bars[static_cast<std::size_t>(first_input)].timestamp : input_ms;',
-        'if (!retained_.is_stream || !input_is_observed_ticks_ || retained_.bars.empty()) return open_ms;',
-        'const auto covered = session_covered_instant_ms(retained_.bars.back().timestamp, zone, session);',
-        'const auto close = session_period_close_ms(retained_.bars.back().timestamp,',
         # A deferred bar before the last input is delivered now.
         'if (!retained_.bars.empty() && deferred.bar.timestamp < retained_.bars.back().timestamp)',
     ),
@@ -1210,7 +1200,7 @@ def check_texts(files):
         if token not in driver_src:
             raise ValueError('native driver omits feed-tolerance preflight token: ' + token)
     # Warmup, batch bars and ticks ask one question about signed prices.
-    if (driver_src.count('native_feed_accepts_signed_prices(spec.legacy_tolerance)') != 2
+    if (driver_src.count('native_feed_accepts_signed_prices(spec.legacy_tolerance)') != 1
             or 'return native_feed_tolerance_enabled(enabled, NativeFeedTolerance::BatchStructuralBars);'
             not in files[FILES[4]]):
         raise ValueError('native driver must accept signed prices only under BatchStructuralBars')

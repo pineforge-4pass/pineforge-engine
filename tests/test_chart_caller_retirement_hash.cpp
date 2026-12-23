@@ -79,21 +79,17 @@ struct ReportSinkEquityTestAccess {
         host.set_broker_state_hash_recording(true);
         host.set_syminfo_timezone("UTC");
         host.set_syminfo_session("24x7");
-        std::vector<std::int64_t> opens;
-        std::vector<double> values(days, 100);
-        std::vector<Bar> inputs;
+        std::vector<Bar> chart, inputs;
         // Alternate the input offset to break every stretch. Each chart
         // has an input, so a large window never needs to split the tail.
         for (int i = 0; i < days; ++i) {
-            opens.push_back(start + i * day);
+            chart.push_back({100, 100, 100, 100, 100, start + i * day});
             for (int j = 0; j < minutes; ++j)
-                inputs.push_back({100, 100, 100, 100, 100, opens.back() + (i % 2 + j) * 60'000});
+                inputs.push_back({100, 100, 100, 100, 100, chart.back().timestamp + (i % 2 + j) * 60'000});
         }
-        for (const auto* key : {"chart.open", "chart.high", "chart.low", "chart.close", "chart.volume"}) {
-            if (!host.set_recorded_series(key, opens.data(), values.data(), days)) {
-                std::cerr << "NOT COMPARED " << key << " installed 0/1\n";
-                return false;
-            }
+        if (!host.set_chart_bars(chart.data(), days)) {
+            std::cerr << "NOT COMPARED chart bars installed 0/1\n";
+            return false;
         }
         host.run(inputs.data(), static_cast<int>(inputs.size()), "1", "1D", true);
         if (host.last_run_status() || !host.last_error().empty() || host.bodies != days

@@ -169,6 +169,7 @@ bool admit_clock(DriverResult& result, const SelectedPlanRequest& request, Clock
             result.option = "calendar";
             return false;
         }
+        if (request.restart_periods_each_year) calendar = calendar->restarting_periods_each_year();
         const auto pairing = nc::compatibility(*input, *script);
         clock.calendar = std::move(*calendar);
         clock.input = std::move(*input);
@@ -189,17 +190,18 @@ bool admit_clock(DriverResult& result, const SelectedPlanRequest& request, Clock
 
 bool resolve_primary(DriverResult& result, const SelectedPlanRequest& request,
                      Clock& clock, const Bar& bar, RecordEvent& event) {
-    if (bar.timestamp < request.fed_start_ms || bar.timestamp >= request.end_ms) {
+    const auto outside = [&](int bound) {
         fail(result, DriverStatus::InputError, DriverReason::FeedRangeInvalid,
              "Primary timestamp is outside the selected feed range");
         result.plan_status = SelectedPlanStatus::FeedRangeInvalid;
         result.option = "rows";
-        result.bound = bar.timestamp < request.fed_start_ms ? 2 : 1;
+        result.bound = bound;
         result.value_ms = bar.timestamp;
         result.previous_boundary_ms = request.fed_start_ms;
         result.next_boundary_ms = request.end_ms;
         return false;
-    }
+    };
+    if (bar.timestamp < request.fed_start_ms) return outside(2);
     std::optional<nc::NativeInterval> input;
     std::optional<nc::NativeInterval> script;
     try {
@@ -209,7 +211,7 @@ bool resolve_primary(DriverResult& result, const SelectedPlanRequest& request,
         const bool raw_passthrough = clock.tolerant && clock.passthrough;
         const std::int64_t input_open =
             raw_passthrough || !input ? bar.timestamp : input->open_ms;
-        script = nc::interval_containing(clock.calendar, clock.script, input_open, clock.memo);
+        script = nc::chart_for_input(clock.calendar, clock.script, clock.input, input_open, clock.memo);
         if (raw_passthrough) {
             // The canonical FeedTolerant passthrough partition is the actual
             // row timestamp, even if it lies inside a nominal calendar slot.
@@ -242,6 +244,8 @@ bool resolve_primary(DriverResult& result, const SelectedPlanRequest& request,
         result.value_ms = bar.timestamp;
         return false;
     }
+    // As in the planner, the bar that opens last before the end is whole.
+    if (bar.timestamp >= request.end_ms && event.script_bucket_key >= request.end_ms) return outside(1);
     event.has_script_bucket = true;
     return true;
 }

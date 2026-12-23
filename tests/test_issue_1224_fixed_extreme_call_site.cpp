@@ -31,7 +31,7 @@ bool check_row(const char* type, Site site) {
     const bool sparse = site != Site::every_bar;
     const char* row = site == Site::sparse_direct ? "sparse direct" :
                       site == Site::sparse_bound ? "sparse FirstCallBound" : "every-bar control";
-    Fixed direct(kLength, ta::ExtremeWindow::CallWindow);
+    Fixed direct(kLength);
     source::FirstCallBound<Fixed> bound;
     const auto make = [] { return kLength; };
     Series series;
@@ -108,7 +108,7 @@ bool check_partial(const char* type) {
     constexpr int length = 10;
     source::PineFixedLength<Fixed> direct(length);
     source::FirstCallBound<Fixed> bound;
-    const auto make = [] { return Fixed(length, ta::ExtremeWindow::CallWindow); };
+    const auto make = [] { return Fixed(length); };
     Series series;
     Row direct_row{type, "one of thirteen direct"};
     Row bound_row{type, "one of thirteen FirstCallBound"};
@@ -166,7 +166,7 @@ class FixedCalls {
     source::FirstCallBound<Fixed> bound_;
 
 public:
-    explicit FixedCalls(int length) : length_(length), direct_(length, ta::ExtremeWindow::CallWindow) {}
+    explicit FixedCalls(int length) : length_(length), direct_(length) {}
     Answers compute(double value) {
         return {direct_.compute(value), bound_.compute([this] { return length_; }, value)};
     }
@@ -199,8 +199,7 @@ bool burst_call(int bar) {
 
 double burst_low(int bar) {
     const int phase = bar % 49;
-    // At bar 48 the window still includes bar 38. The old ring would read
-    // bar 3's value from the slot for bar 47 instead.
+    // At bar 48 the window still includes bar 38 and no longer bar 3.
     if (phase == 3) return -100.0;
     if (phase == 38) return -200.0;
     return -10.0 - phase;

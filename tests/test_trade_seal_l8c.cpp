@@ -199,12 +199,6 @@ struct Observation {
 class Strategy final : public source::PineStrategyHost {
 public:
     explicit Strategy(Options options, bool streamable = true) : options_(std::move(options)) {
-        // "UTC", not "UTC+0": a selected window's source-bar count compares the
-        // chart zone's clock token with this one (selected_window_plan.cpp
-        // admit_clock, clock_token), and "UTC+0" is a token of its own. The
-        // mismatch makes the count throw engine_invariant at the run's begin
-        // (pine_scheduler_native.cpp selected_executed_source_bars); the Pine
-        // host latches it, skips every source bar and the capture finds none.
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
         set_syminfo_mintick(0.25);

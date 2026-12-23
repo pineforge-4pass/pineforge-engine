@@ -227,7 +227,7 @@ Value run_warnings(const Run& run, const string& directory, vector<Column>& list
     }
     return result;
 }
-Value diagnostics(const Options& o, const Run& run, const Rows& rows, const Value& samples,
+Value diagnostics(const Options& o, const Bars& chart, const Run& run, const Rows& rows, const Value& samples,
                   const string& directory, const Value& price_step) {
     const auto& r = run.report;
     auto d = object({{"input_bars_processed",r.input_bars_processed},
@@ -256,6 +256,11 @@ Value diagnostics(const Options& o, const Run& run, const Rows& rows, const Valu
     }
     if (auto warnings = run_warnings(run, directory, rows.report.warnings); !warnings.items.empty())
         d["warnings"] = std::move(warnings);
+    // What the reader has to know about the chart, in plain words.
+    if (chart.count && std::all_of(chart.data(), chart.data() + chart.count,
+                                   [](const pf_bar_t& bar) { return std::isnan(bar.volume); }))
+        d["notes"] = array({"the chart's file has no volume; volume is na on every bar. "
+                            "TradingView writes it only when the volume is shown on the chart."});
     if (o.bench) {
         auto mag = object({{"enabled",*o.magnify},{"samples",o.samples},{"dist",o.distribution},
                            {"volume_weighted",o.weighted}});
@@ -496,12 +501,7 @@ Report assemble(const Options& o, const Inputs& inputs, const Run& run, double e
         {"applied_overrides",o.overrides},{"applied_runtime",applied}});
     if (o.metrics.empty()) doc["elapsed_seconds"] = round4(elapsed);
     doc["summary"] = rows.summary(run.report);
-    doc["diagnostics"] = diagnostics(o,run,rows,samples,directory,inputs.price_step);
-    // The window's own block already counts the chart rows cut before it.
-    if (const int dropped = inputs.aux_security.dropped) {
-        doc["diagnostics"]["dropped_input_rows"] = dropped;
-        doc["diagnostics"]["dropped_input_rows_reason"] = "after_window_end";
-    }
+    doc["diagnostics"] = diagnostics(o,inputs.chart,run,rows,samples,directory,inputs.price_step);
     if (outputs) outputs->finish();
     auto fp = fingerprint(o,inputs,run,applied);
     if (o.selected) check_window(inputs.window,applied,fp,rows);

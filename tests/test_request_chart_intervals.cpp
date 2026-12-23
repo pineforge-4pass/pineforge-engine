@@ -79,7 +79,7 @@ bool first_hour(const char* row, bool split) {
     for (auto t = monday - hour; t < open + 2 * day; t += hour)
         finer.push_back(candle(t, 31 + (t - open) / hour));
     if (split) {
-        host.set_syminfo_metadata("security_range_start_na_warmup", open - hour);
+        host.set_syminfo_metadata("security_range_start_ms", open - hour);
         if (!auxiliary(row, host, finer)) return false;
         host.run(chart.data(), static_cast<int>(chart.size()), "1D", "1D");
     } else {
@@ -219,6 +219,34 @@ bool final_close(const char* chart_tf, const char* request_tf, std::int64_t widt
     }
     return true;
 }
+
+// The last bar of a chart of several days or weeks goes on after the one it opens in. It
+// reads the finer bars up to its own end, and a longer request that ends there is complete.
+// The last hour has no bar, and three more days follow the chart. A gathered chart is built
+// from the hours themselves, with its own bars handed in beside them.
+bool last_of_several(const char* row, const char* tf, int days, int bars, const char* longer,
+                     bool gathered = false) {
+    constexpr auto first = 19'723 * day;  // Monday 2024-01-01, 00:00 UTC
+    const auto end = first + bars * days * day;
+    std::vector<Bar> chart, finer;
+    for (auto t = first; t < end; t += days * day) chart.push_back(candle(t, 50));
+    for (auto t = first; t < end + 3 * day; t += hour)
+        if (t != end - hour) finer.push_back(candle(t, 100 + (t - first) / hour));
+    const double want = 100 + (end - 2 * hour - first) / hour;
+    for (const char* asked : {"60", longer}) {
+        CloseReader host(asked, false);
+        if (!auxiliary(row, host, finer)) return false;
+        if (!gathered) host.run(chart.data(), bars, tf, tf);
+        else if (host.set_chart_bars(chart.data(), bars))
+            host.run(finer.data(), bars * days * 24 - 1, "60", tf, true);
+        if (!aligned(row, host, chart)) return false;
+        if (host.reads.back() == want) continue;
+        std::fprintf(stderr, "FAIL %s: last chart bar expected %g from the request in \"%s\", got %g\n",
+                     row, want, asked, host.reads.back());
+        return false;
+    }
+    return true;
+}
 }  // namespace
 
 int main() {
@@ -230,5 +258,10 @@ int main() {
     const bool hole = hourly_feed_hole();
     const bool week = final_close("1D", "W", day, 7);
     const bool intraday = final_close("15", "60", 15 * minute, 4);
-    return hours && slice && daily && fixed && late && hole && week && intraday ? 0 : 1;
+    // The week ends with the seventh bar of two days, four weeks with the second of two.
+    const bool days = last_of_several("2D", "2D", 2, 7, "1W");
+    const bool weeks = last_of_several("2W", "2W", 14, 2, "4W");
+    const bool gathered = last_of_several("2D from hours", "2D", 2, 7, "1W", true);
+    return hours && slice && daily && fixed && late && hole && week && intraday
+        && days && weeks && gathered ? 0 : 1;
 }

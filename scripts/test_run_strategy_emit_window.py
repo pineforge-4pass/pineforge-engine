@@ -152,7 +152,6 @@ def _run_main(strategy_dir: Path, feed: Path, out: Path, trades: list[dict],
             mock.patch.object(run_strategy, "find_strategy_lib",
                               lambda d, so_name="strategy.so": d / so_name), \
             mock.patch.object(run_strategy, "Strategy", _FakeStrategy), \
-            mock.patch.object(run_strategy, "REFERENCE_OHLCV", feed), \
             mock.patch.object(sys, "argv", argv), \
             contextlib.redirect_stdout(buf):
         rc = run_strategy.main()
@@ -566,26 +565,25 @@ class MainEmitWindowTests(unittest.TestCase):
             _run_main(d, feed, out, self._engine_trades())
             self.assertEqual(_FakeStrategy.calls[0]["trade_start_time_ms"], self.FRIDAY)
 
-    def test_no_tv_entries_falls_back_to_the_reference_window(self) -> None:
+    def test_without_tv_entries_every_trade_is_written(self) -> None:
+        # These bars are older than all bars of the public corpus, and no
+        # window has a say here: the bars that were handed in count alone.
+        bars = [_utc_ms(2012, 3, day, 14, 30) for day in (5, 6, 7, 8)]
+        trades = [_trade(bars[0], bars[1]), _trade(bars[2], bars[3])]
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
-            feed, out = _probe(d, self.F_1D, [(1, "Exit long", _taipei(self.MONDAY), "Open", "10")])
-            printed = _run_main(d, feed, out, self._engine_trades())
-            self.assertIsNone(_FakeStrategy.calls[0]["trade_start_time_ms"])
-            self.assertIsNone(_FakeStrategy.calls[0].get("ohlcv_end_ms"))
-            self.assertNotIn("emit-window:", printed)
-            self.assertNotIn("range-end:", printed)
-            # The reference window (the feed's span here) reports every
-            # trade entered inside it.
-            self.assertEqual(_entry_rows(out), ["2025-10-10 13:30", "2025-10-06 13:30",
-                                                "2025-10-03 13:30", "2025-09-30 13:30"])
-            _run_main(d, feed, out, self._engine_trades(), "--disable-trading-before-window")
-            self.assertEqual(_FakeStrategy.calls[0]["trade_start_time_ms"], self.F_1D[0])
-            # No tape at all: the same.
-            (d / "tv_trades.csv").unlink()
-            printed = _run_main(d, feed, out, self._engine_trades())
-            self.assertIsNone(_FakeStrategy.calls[0]["trade_start_time_ms"])
-            self.assertNotIn("emit-window:", printed)
+            feed, out = _probe(d, bars, [(1, "Exit long", _taipei(bars[1]), "Open", "10")])
+            for tape in ("without an entry", "none"):
+                if tape == "none":
+                    (d / "tv_trades.csv").unlink()
+                for extra in ((), ("--disable-trading-before-window",)):
+                    with self.subTest(tape=tape, extra=extra):
+                        printed = _run_main(d, feed, out, trades, *extra)
+                        self.assertIsNone(_FakeStrategy.calls[0]["trade_start_time_ms"])
+                        self.assertIsNone(_FakeStrategy.calls[0].get("ohlcv_end_ms"))
+                        self.assertNotIn("emit-window:", printed)
+                        self.assertNotIn("range-end:", printed)
+                        self.assertEqual(_entry_rows(out), ["2012-03-07 14:30", "2012-03-05 14:30"])
 
     def test_first_tv_entry_before_the_feed(self) -> None:
         early = _utc_ms(2025, 9, 1, 13, 30)

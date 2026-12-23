@@ -31,14 +31,27 @@ run_backtest_full(s, bars, n,
 | `"15"` | 15 minutes. |
 | `"240"` | 4 hours. |
 
-The format follows TradingView's TF strings.
+The format follows TradingView's TF strings. Hours have no letter: write
+`"240"`, not `"4H"`. A text that is no timeframe stops the run. A letter without
+a number means one of its unit: `"S"`, `"D"`, `"W"` and `"M"` are `"1S"`, `"1D"`,
+`"1W"` and `"1M"`. A run with bars of `"1D"` and a script of `"D"` is a pass-through.
 
 ## Auto-detection
 
-If `input_tf == ""`, the runtime inspects the median delta between
-consecutive `pf_bar_t::timestamp` values (the first 100) and snaps to the
-nearest of 1, 3, 5, 15, 30, 60, 120, 240, D and W. Mixed-cadence feeds (e.g.
-weekend gaps) are robust as long as the median delta is a clean Pine TF.
+If `input_tf == ""`, the distance between the bars is the timeframe: the most
+frequent one between consecutive `pf_bar_t::timestamp` values (the first 100).
+Nights, weekends and missing bars lengthen some distances and do no harm. Every
+distance that is a timeframe counts: 30 seconds, 45 minutes, a day, two weeks or
+a month.
+
+Where the distance is no timeframe (90 seconds), or where it could be one of
+several (two daily bars over a weekend, or two bars a day on a market that never
+closes), the run stops and asks for `input_tf`. A single bar has no distance: a
+live run and a run with the bar magnifier ask, too.
+
+A `script_tf` tells more. When more of these distances are as long as its bars
+than shorter, the bars are the chart's own, and nothing is asked: `"3D"` on a
+market with weekends, `"1M"` with a February, or `"240"` with two bars a day.
 
 ## Aggregation
 
@@ -91,6 +104,15 @@ number after a time count the days before the trading date:
 - A Monday is only off. The Friday evening before it belongs to the Tuesday, so
   `time("D")` names Friday 17:30 until Tuesday's session ends.
 
+`time()` and `time_close()` can name another bar, with `bars_back` below zero or
+with `timeframe_bars_back`. On an intraday or a daily chart whose data lack bars, a
+run that lists a date as off counts the missing bars, too, by the usual hours and
+the listed dates. So list every holiday and every short day: a date that no list
+names has the usual hours. A run that lists all of its trading days counts them the
+same way. Without either, only later bars are counted so, inside one trading day or
+on a market that never closes. `bars_back` above zero reads the bars of the data
+alone.
+
 The bundled runners take both lists, as `"session_holidays": [20250704]` and
 `"session_corrections": [[20250703, "0930-1300"]]`: in the chart's `--syminfo`
 file, in a symbol's `syminfo` of the `--symbol-feeds` index, and in the
@@ -122,8 +144,8 @@ period. Without a list of dates only the usual hours and the run's own next bar
 tell where a period ends.
 
 For the lower-TF surface (`request.security_lower_tf`) — including the
-codegen contract, validation rules, and the contrast with TradingView's
-separate-feed model — see @ref mtf.
+codegen contract, validation rules, and how to hand finer bars in — see
+@ref mtf.
 
 ## Practical guidance
 

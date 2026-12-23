@@ -188,18 +188,25 @@ is its compile-time probe; older modules can lack the symbol. For a run whose wa
 `request_timeframe_not_multiple` names an accepted scalar `request.security`
 site whose requested timeframe is indivisible by its evaluator feed under
 `native_calendar::compatibility`, with `input_tf`, `requested_tf` and integer
-`sec_id` arguments. Compatible pairings, lower-timeframe-array sites and sites
-with no loaded bars remain silent. Give finer bars that divide the request; the periods are then exact.
+`sec_id` arguments. Compatible pairings and lower-timeframe-array sites remain
+silent. Give finer bars that divide the request; the periods are then exact.
 Finer bars do not change a request on another symbol, a request inside another
-request, or lookahead on in a stream or with
-`historical_security_lookahead_projection` set to 0. `bar_magnifier_not_live` has no arguments and the site identity -1: a live stream runs a script that declares `use_bar_magnifier = true` without the bar magnifier. The bar magnifier works on history only. The bars given at the stream's start run without it, so trades in them can differ from a backtest of the same script; live prices are not affected.
-`PF-W1554` has no arguments: when overrides, a realtime or suppressed tail, a
-selected window, warmup, or timestamped account FX disables
-`calc_on_every_history_tick` for a historical run, the engine uses the ordinary
-once-per-bar schedule, including its tail handling, close processing and fill recalculations.
+request, or lookahead on in a stream.
+`request_bars_not_loaded` names a request, value or array, that is finer than every
+bar the run was given: the value is `na` and the array is empty. Its arguments are
+`symbol`, `requested_tf`, `input_tf` (the finest bars given), integer `sec_id` and
+`hint`, a sentence on how to hand finer bars in.
+`bar_magnifier_not_live` has no arguments and the site identity -1: a live stream runs a script that declares `use_bar_magnifier = true` without the bar magnifier. The bar magnifier works on history only. The bars given at the stream's start run without it, so trades in them can differ from a backtest of the same script; live prices are not affected.
+`PF-W1554` has no arguments and the site identity -1: a live stream runs a script
+that declares `calc_on_every_history_tick = true`. History ticks work on history only.
+The bars given at the stream's start have them, as in a backtest over the same bars.
+Live bars calculate at their close, and at each trade with `calc_on_every_tick`, so
+trades on them can differ from a later backtest over them. A chart bar that the start
+leaves open is a live bar.
 `currency_conversion_rate_unavailable` names a `request.currency_rate` call
 that was told to ignore an invalid currency and returned `na` because the host
-supplied no rate for it. Its arguments are those of the run failure of the
+supplied no rate for it, or a request with `currency =` whose bar opened before
+the first rate of its pair. Its arguments are those of the run failure of the
 same name (`function`, `reason`, `from`, `to`, `account_currency`,
 `symbol_currency` and integer `time_ms`), and its site identity is -1, below
 every `request.security` site. There is at most one warning per code and
@@ -219,10 +226,10 @@ the additive function changes no existing struct or symbol. The current module u
 
 For `request.security` and `request.security_lower_tf`, set `security_range_start_ms`
 with #strategy_set_syminfo_metadata before the run.
-The start defaults to the last setting of `series_origin_ms` or
-`security_range_start_na_warmup`, then to the first loaded chart bar. The engine
-takes the UTC date of that timestamp and starts requested history at midnight.
-`series_origin_ms` still starts chart calculations at the stated time.
+The start defaults to `series_origin_ms`, then to the first loaded chart bar.
+The engine takes the UTC date of that timestamp and starts requested history at
+midnight.
+`series_origin_ms` still starts chart calculations at the stated time. A script that asks for the chart's last bars alone, through `calc_bars_count` in its requests of the chart's own bars, starts with the first of them where that is later. Those requests then have no bar before it either, so an average inside one is missing at first; a request of another symbol, another timeframe or Heikin-Ashi candles keeps its earlier bars. The same number in the declaration alone changes nothing. A `calc_bars_count` of zero or less in a `request.security` stops the run before its first bar. `series_end_ms` names [the last chart bar](@ref lifecycle_historical_calendar_tail): requests that are built from the chart's rows end with it, and bars of their own are read whole.
 
 For example, a Monday 22:00 UTC start includes the hours since Monday 00:00.
 It excludes a daily session that opened Sunday at 22:00 and includes the one
@@ -262,39 +269,53 @@ These are the selected-window options declared by the CLI:
 | --- | --- | --- |
 | `--report-policy selected-window/v1` | Opt into the selected-window report policy. | `add_argument` (`docker/run_json.py:6287`) |
 | `--window-start-ms` | Start T in Unix milliseconds. A period cut by T is omitted. | `add_argument` (`docker/run_json.py:6290`) |
-| `--window-end-ms` | End E in Unix milliseconds; T < E. A bounded plan requires a chart open. | `add_argument` (`docker/run_json.py:6292`) |
-| `--preroll-bars` | Requested warm-up N in script bars, from 0 through 5000. | `add_argument` (`docker/run_json.py:6294`) |
+| `--window-end-ms` | End E in Unix milliseconds; T < E. The bar that opens last before E is whole. | `add_argument` (`docker/run_json.py:6292`) |
+| `--preroll-bars` | Requested warm-up N in script bars, zero or more. | `add_argument` (`docker/run_json.py:6294`) |
 | `--fed-start-ms` | Frozen start F of the supplied primary feed; F <= T. | `add_argument` (`docker/run_json.py:6296`) |
 | `--capabilities-json` | With `--so LIB`, report runtime support without reading OHLCV or running a strategy. | `add_argument` (`docker/run_json.py:6298`) |
 | `--validate-window-only` | Validate and plan the request; return `report_window` with `applied: false`, without executing a strategy. | `add_argument` (`docker/run_json.py:6301`) |
 | `--run-phase-fd` | Inherited AF_UNIX SOCK_STREAM descriptor N >= 3 for phase transport v1. | `add_argument` (`docker/run_json.py:6304`) |
-| `--request-feed-inventory` | Inventory bound to the strategy library, used for selected-window admission. | `add_argument` (`docker/run_json.py:6307`) |
+| `--request-feed-inventory` | Accepted and not read: a range works with every request. | `add_argument` (`docker/run_json.py:6307`) |
 | `--report-shape` | This build offers `full/v1` for selected-window requests. | `add_argument` (`docker/run_json.py:6310`) |
 | `--curve-point-budget` | Refused by this build, which does not offer a compact shape. | `add_argument` (`docker/run_json.py:6312`) |
 | `--results-digest` | Refused by this build, which does not offer a results digest. | `add_argument` (`docker/run_json.py:6315`) |
 
 An execution request supplies the policy, all four window arguments and
 explicit `--input-tf` and `--script-tf` values, as checked by
-`validate_request` (`docker/selected_window_report.py:200`), together with the
-strategy library, chart and request-feed inventory. The selected interval is
+`validate_request` (`docker/selected_window_report.py:201`), together with the
+strategy library and the chart. The selected interval is
 `[T, E)`; preroll precedes T, as the configuration header documents.
 
-The native and Pine hosts start the report exactly at T. When T falls
-inside a chart period, the first selected observation is the next chart
-open. Only complete periods before T can warm up the script.
+A range says from when to when a run trades, and changes nothing else. It
+works on every chart timeframe, with every request and with every input
+timeframe that a run without one takes. It takes a text or a binary chart, and
+a market in any time zone: the market's zone dates the bars, and the chart's
+zone (`--chart-tz`) moves none of them. `report_window.calendar` names the
+market's zone. A range over all supplied bars gives
+the trades of the run without a range. One thing is missing:
+`docker/run_json.py` and `pineforge-run` build a chart of several days, such
+as `2D`, only from bars of that timeframe. The plan does not know the market's
+trading dates, so with other bars a range ends in `window_mode_unsupported`.
 
-The runner defaults to no limit on symbol count, total extra-feed count or
-request-feed inventory bytes. `--max-symbol-feeds N` applies N to both counts;
-`--max-inventory-bytes N` bounds the inventory reader. Unset or `0` means
+A chart bar belongs to the range in which it opens, so neither T nor E has to
+be a chart open. The native and Pine hosts start the report exactly at T. When
+T falls inside a chart period that still trades, the first selected observation
+is the next chart open. Only complete periods before T can warm up the script.
+The last bar of a range is the one that opens last before E, and it is whole, as
+on TradingView: its rows behind E belong to it, so supply them. A bar that is not
+over by its rows is not calculated
+([The last chart bar](@ref lifecycle_historical_calendar_tail)).
+
+The runner defaults to no limit on symbol count or total extra-feed count, and
+the binder to none on request-feed inventory bytes. `--max-symbol-feeds N`
+applies N to both counts; `--max-inventory-bytes N` bounds the inventory that
+the binder reads. The runner takes that option and reads no inventory. Unset or `0` means
 unlimited; a positive integer sets the limit, and an empty, negative or
-non-integer value is a usage error (exit 2). `--tv-compat` selects defaults of
-256 symbols/feeds and 8 MiB inventory from `COMPAT_LIMITS` in
-`docker/run_json.py`. Explicit parameters, including `0`, always win.
-The inventory binder accepts `--max-inventory-bytes` and `--tv-compat` with
-the same semantics. In the container, the entrypoint forwards
-`PINEFORGE_MAX_SYMBOL_FEEDS` to the runner. The binder and runner use
-`PINEFORGE_MAX_INVENTORY_BYTES` and `PINEFORGE_TV_COMPAT` from the inherited
-environment when their respective flags are absent.
+non-integer value is a usage error (exit 2). The inventory binder accepts
+`--max-inventory-bytes` with the same semantics. In the container, the
+entrypoint forwards `PINEFORGE_MAX_SYMBOL_FEEDS` to the runner. The binder and
+runner use `PINEFORGE_MAX_INVENTORY_BYTES` from the inherited environment when
+the flag is absent.
 
 Series-length TA windows have no lookback cap by default. The runner's
 `--limit-ta-lookback N` sets the maximum number of bars back for `ta.sma`,
@@ -303,7 +324,7 @@ Series-length TA windows have no lookback cap by default. The runner's
 With a positive cap N, a length `N + 1` fits. A larger one fails with
 `pine_runtime_limit`, with `limit: max_bars_back` and `max: N`. The runner reads
 `PINEFORGE_LIMIT_TA_LOOKBACK` from the inherited environment when the flag
-is absent. `--tv-compat` selects 15,000 when neither is supplied. A value
+is absent. TradingView's cap is 15,000. A value
 of `0` selects unlimited. Older strategy libraries keep their built-in
 lookback policy and must be rebuilt to accept a supplied limit.
 A caller embedding a strategy library can use
@@ -324,7 +345,7 @@ Before relying on the CLI path, probe the library with
 `_runtime_supports_selected_window` (`docker/run_json.py:5679`), which checks
 the selected-window ABI, execution observer, phase transport and planner.
 The capability record is built by
-`capabilities_record` (`docker/selected_window_report.py:762`).
+`capabilities_record` (`docker/selected_window_report.py:772`).
 Require `capabilities.selected_window_wire_version == 1`,
 `capabilities.report_policy == "selected-window/v1"`, `full/v1` in
 `capabilities.report_shapes`, and a
@@ -333,9 +354,44 @@ understands. This tree declares `["1.3"]` on a supported runtime and `[]`
 otherwise; see the [capability table](../../docker/README.md#selected-window-contract-revision)
 for revision history. The revision is declared in the probe, not in each
 report. The probe also sets `selected_window_bars_bin_version`
-(`docker/run_json.py:5721`) to 0: selected-window requests
-require a CSV chart. General binary-feed support does not imply selected-window
-binary-chart support.
+(`docker/run_json.py:5721`) to 1 when a range takes a binary chart, and to 0
+otherwise.
+
+### Options that 2.0.0 removed {#removed_options}
+
+A batch program refuses an option that it does not know before it reads an
+input or loads the library, with exit status 2. `pineforge-run` names the
+option on stderr. `docker/run_json.py` also writes a `run_request_invalid`
+line with `option: arguments`. `pineforge-live` names the option and exits
+with status 1.
+
+Give each option by its full name. `docker/run_json.py` 1.16.0 also took the
+start of a name when only one option began with it, such as `--warm` for
+`--warmup`. A shortened name is now refused like an option that the program
+does not know.
+
+These options are gone:
+
+| Option | Give in its place |
+| --- | --- |
+| `--report-mode` | Nothing. Each run returns the full report, as `--report-mode FULL` did. |
+| `--report-sink-format` | Nothing. A report sink always has format 1. |
+| `--metrics-only legacy` | `--metrics-only`. The numbers are the same. |
+| `--tv-compat`, or the variable `PINEFORGE_TV_COMPAT` | The limits that it stood for: `--max-symbol-feeds 256`, `--max-inventory-bytes 8388608` and `--limit-ta-lookback 15000`. In the container set `PINEFORGE_MAX_SYMBOL_FEEDS=256`, `PINEFORGE_MAX_INVENTORY_BYTES=8388608` and `PINEFORGE_LIMIT_TA_LOOKBACK=15000`. The refusal names them. Any value of the variable is refused, `0` too; an empty one counts as unset. |
+| `--parser`, `--parser-config` of `pineforge-live` | Nothing. 1.16.0 refused them already. Convert the feed outside the program into the [feed format](../../runner/README.md#feed-format). |
+| The variable `PINEFORGE_LIVE_TEST_SPOOL_FILE_LIMIT` of `pineforge-live` | Nothing. It was there for a test and is no longer read. The system's limit for the size of one file (`ulimit -f`) counts as before. |
+| `--test-only-host-attestation-fd` of the [supervised report channel](../../docker/README.md#opt-in-supervised-report-channel) | Nothing. It let the tests of this repository run the channel. Without it the channel refused every run in 1.16.0 too, because no host can attest its isolation yet. |
+
+### A library without the checked settings API {#untold_settings}
+
+A strategy library without the checked settings API (repository guide:
+`docs/checked-settings.md`) runs with the same trades and numbers as before.
+Its report no longer names a value for a setting: `strategy` and `inputs` of
+the fingerprint hold `null` with the reason `receipt_unavailable`, and
+`applied` keeps what the run gave
+([Backtest fingerprint](../../docker/README.md#backtest-fingerprint)). 1.16.0
+took these values from the text of the C++ file where it knew the form.
+Regenerate the strategy with the paired codegen and engine to have them again.
 
 ### Public C entry points
 
@@ -347,8 +403,8 @@ two headers:
 | `include/pineforge/selected_window.h` | `pf_selected_window_version` (`include/pineforge/selected_window.h:61`) | Selected-window ABI version, currently 1. |
 | `include/pineforge/selected_window.h` | `strategy_set_selected_window_v1` (`include/pineforge/selected_window.h:84`) | Copy pending bounds, or clear selection with a null descriptor, for the next admitted generation. |
 | `include/pineforge/selected_window.h` | `strategy_selected_window_counts_v1` (`include/pineforge/selected_window.h:99`) | Read counts belonging to the latest attempt's successful selected Results generation. |
-| `include/pineforge/selected_window_plan.h` | `pf_selected_plan_version` (`include/pineforge/selected_window_plan.h:114`) | Planner bridge version, currently 1. |
-| `include/pineforge/selected_window_plan.h` | `pf_plan_selected_primary_v1` (`include/pineforge/selected_window_plan.h:131`) | Plan one request over primary rows, without loading or running a strategy. |
+| `include/pineforge/selected_window_plan.h` | `pf_selected_plan_version` (`include/pineforge/selected_window_plan.h:115`) | Planner bridge version, currently 1. |
+| `include/pineforge/selected_window_plan.h` | `pf_plan_selected_primary_v1` (`include/pineforge/selected_window_plan.h:132`) | Plan one request over primary rows, without loading or running a strategy. |
 
 For direct C use, check the relevant version getter returns 1 and initialize
 each descriptor's `struct_size` and `version` exactly as its header requires.
@@ -366,31 +422,36 @@ storage unchanged.
 
 ### Window reports and stability
 
-Selected batch runs and their plans accept weekly (`1W`) and monthly (`1M`) charts.
-On every chart, a start off the period grid runs from the first whole period
-after it. The period containing that start does not run, even as preroll.
-Earlier complete periods supplied for warm-up still run. Supply rows before
-E; the execution count does not trim the feed at E. The report anchor stays at T.
-For a bounded plan, F and E still have to be chart opens. Use `trim_index`
+On every chart, a start inside a period that still trades runs from the first
+whole period after it. The period cut in this way does not run, even as preroll.
+A period whose trading has ended by T is whole and can warm up the script: in a
+market that closes at 16:00, a start at midnight keeps the day before.
+Earlier complete periods supplied for warm-up still run. The report anchor stays at T.
+An end inside a period keeps the whole period. Supply its rows up to its own end,
+also those at or after E, and none of a later period: a bounded plan refuses such
+a row, and the execution count does not trim the feed. F can lie inside a period
+too. The first bar then has the rows from F on, as in a run over the same rows
+without a range. Use `trim_index`
 as the offset into the supplied rows. When the retained suffix includes
 the period cut by T, its rows do not contribute to the reported fed counts.
 The engine still receives them, so `evaluated_source_values_sha256` in the
 report covers every row from `trim_index` to the end of the supplied rows.
-When those rows end inside that period, `last_bar_time` is the last row's time.
+When those rows end inside that period, the bar before it is the last one, and
+`last_bar_time` is its opening. Daily rows also reach the end of a week or a month when all its later dates are listed as off.
 
 The policy and report shape follow the [report schema](report-schema.md),
 including its [revision 3.1 clarification](../design/selected-window-wire-v1.3-revision-3.1.md).
 The report carries the window bounds and coverage, feed identity, and requested,
 available, used and trimmed preroll with its timestamps and shortfall, assembled
-by `build_report_window` (`docker/selected_window_report.py:466`). These warm-up
+by `build_report_window` (`docker/selected_window_report.py:475`). These warm-up
 bars precede the window and are counted separately. The lookback declaration
 is `unknown` in this build, so the requested preroll is not a proof of sufficient
 warm-up. The same `report_window` appears at the top level, in `applied_runtime`
 and in `fingerprint.provenance.runtime`, held by
-`check_report_placements` (`docker/selected_window_report.py:713`).
+`check_report_placements` (`docker/selected_window_report.py:723`).
 The selected curve has one anchor at T with initial capital and zero open
 profit, then one point per window script bar, held by
-`check_selected_curve` (`docker/selected_window_report.py:615`).
+`check_selected_curve` (`docker/selected_window_report.py:625`).
 
 An executed success is a complete report with `report_window.applied: true`
 and harness exit status 0. A validation-only plan has `applied: false` and

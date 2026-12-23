@@ -38,8 +38,6 @@ public:
         execution::PhysicalExecutionContext context;
         context.effective_time_ms = current_bar_.timestamp;
         context.interval_index = bar_index_;
-        if (!std::isnan(fold_exit_trail_peak_))
-            context.preceding_exit_trail_peak = fold_exit_trail_peak_;
         return settle_native_execution_at(
             action, execution::Fill{price,id,"native",incarnation,commission_account},
             context);

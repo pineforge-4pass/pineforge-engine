@@ -246,12 +246,12 @@ public:
                 exit("B", "L", close + 6.0, kNaN, 100.0, "B target");
                 strategy_entry("L", true, kNaN, kNaN, 1, "L", "", 0, -1);
             }
-            if (cleanup_cell(t)) strategy_close("", "cleanup", kNaN, kNaN, false);
+            if (cleanup_cell(t)) strategy_close_all("cleanup");
             return;
         case Probe::ExitBeforeEntryBar:
             if (pre_cell(t)) exit("B", "L", close + 6.0, kNaN, 100.0, "B target");
             if (cell) strategy_entry("L", true, kNaN, kNaN, 1, "L", "", 0, -1);
-            if (cleanup_cell(t)) strategy_close("", "cleanup", kNaN, kNaN, false);
+            if (cleanup_cell(t)) strategy_close_all("cleanup");
             return;
         case Probe::FrontRaisesPercent:
             if (cell) {
@@ -265,7 +265,7 @@ public:
                      raised ? 100.0 : 50.0, "A target");
                 exit("B", "L", kNaN, ref_ - 1000.0, 50.0, "B stop");
             }
-            if (cleanup_cell(t)) strategy_close("", "cleanup", kNaN, kNaN, false);
+            if (cleanup_cell(t)) strategy_close_all("cleanup");
             return;
         default: break;
         }
@@ -360,7 +360,7 @@ public:
             break;
         default: break;
         }
-        if (cleanup_cell(t)) strategy_close("", "cleanup", kNaN, kNaN, false);
+        if (cleanup_cell(t)) strategy_close_all("cleanup");
     }
 
 private:
@@ -384,7 +384,7 @@ private:
             exit("XS", "", avg - 15.0, avg + 15.0, 100.0, "short exit");
         if (early_cleanup_cell(t)) {
             strategy_cancel_all();
-            strategy_close("", "cleanup", kNaN, kNaN, false);
+            strategy_close_all("cleanup");
         }
     }
 
@@ -411,17 +411,17 @@ private:
             strategy_entry("L", true, kNaN, kNaN, kNaN, "L");
             exit("X", "L", kNaN, 1635.0, 100.0, "X first");
         }
-        if (t == at(10, 0, 15)) strategy_close("", "flat", kNaN, kNaN, false);
+        if (t == at(10, 0, 15)) strategy_close_all("flat");
         if (t == at(10, 0, 45)) exit("X", "L", kNaN, 1620.0, 100.0, "X void");
         if (t == at(10, 1, 0)) strategy_entry("L", true, kNaN, kNaN, kNaN, "L");
         if (t == at(11, 0, 0)) {
             strategy_entry("L", true, kNaN, kNaN, kNaN, "L");
             exit("X", "L", 1545.0, kNaN, 100.0, "X first");
         }
-        if (t == at(11, 0, 15)) strategy_close("", "flat", kNaN, kNaN, false);
+        if (t == at(11, 0, 15)) strategy_close_all("flat");
         if (t == at(11, 1, 0)) strategy_entry("L", true, kNaN, kNaN, kNaN, "L");
         if (t == at(8, 3, 0) || t == at(9, 3, 0) || t == at(10, 4, 0) || t == at(11, 4, 0))
-            strategy_close("", "cleanup", kNaN, kNaN, false);
+            strategy_close_all("cleanup");
     }
 
     void pending_limit_parent(std::int64_t t, double close, bool cell) {
@@ -433,7 +433,7 @@ private:
             exit("B", "L", level_ + 20.0, kNaN, 100.0, "B target");
         if (cleanup_cell(t)) {
             strategy_cancel_all();
-            strategy_close("", "cleanup", kNaN, kNaN, false);
+            strategy_close_all("cleanup");
         }
     }
 

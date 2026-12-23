@@ -100,7 +100,7 @@ End-to-end, runnable examples that go beyond the MACD tutorial.
 | [Parameter sweep in Python](@ref examples_python_sweep) | Re-run one `.so` over a 2-D grid; sticky configuration; walk-forward variant. |
 | [Multi-strategy harness](@ref examples_multi) | Load N `.so` files; rank by net PnL; thread-pool execution. |
 | [Magnifier on vs off](@ref examples_magnifier) | A/B comparison with all six distribution modes. |
-| [Multi-timeframe (MTF)](@ref mtf) | `script_tf` switching, `request.security`, and lower-TF sub-bar synthesis. |
+| [Multi-timeframe (MTF)](@ref mtf) | `script_tf` switching, `request.security`, and the bars of a lower timeframe. |
 | [Historical to realtime streaming](@ref streaming) | Warm on confirmed OHLCV and continue the same strategy on ordered trades. |
 | [Calling from Rust](@ref examples_rust) | Idiomatic `libloading` wrapper with safe Rust types. |
 
@@ -137,9 +137,9 @@ directly, so a Pine-layer symbol reaching one is a link error.
 
 The counts below describe the current API, including recorded outputs and the report sink; recorded outputs are not part of 1.4.0.
 
-The public C surface is **187 `PF_API` declarations** across the eight installed headers that declare any:
+The public C surface is **190 `PF_API` declarations** across the eight installed headers that declare any:
 
-- `<pineforge/pineforge.h>` — **129**: 109 of the 123 runtime implementations (the other fourteen are declared in `execution_observer.h`, `selected_window.h`, `report_sink.h`, `memory_plan.h` and `bar_csv.h`) plus twenty
+- `<pineforge/pineforge.h>` — **131**: 111 of the 125 runtime implementations (the other fourteen are declared in `execution_observer.h`, `selected_window.h`, `report_sink.h`, `memory_plan.h` and `bar_csv.h`) plus twenty
   per-strategy generated exports (`strategy_declares_bar_magnifier` only in a
   script that declares `use_bar_magnifier = true`, the three recorded-outputs exports only in a module that records outputs). This is what a compiled
   strategy `.so` exports and what a harness calls. Older modules lack the six
@@ -150,7 +150,7 @@ The public C surface is **187 `PF_API` declarations** across the eight installed
   execute, read the book, read the lots. Additive: no symbol, struct or
   behaviour of the first set changes.
 - `<pineforge/execution_observer.h>`, `<pineforge/selected_window.h>`, `<pineforge/report_sink.h>`, `<pineforge/memory_plan.h>` and `<pineforge/bar_csv.h>` —
-  three, three, six, one and one: the fourteen of the 123 runtime implementations that
+  three, three, six, one and one: the fourteen of the 125 runtime implementations that
   `pineforge.h` does not declare. The first three each supply a version reader and a
   setter/query pair; the report-sink header also supplies the borrowed-fd
   setter `strategy_set_report_sink_fd_v1`, T-summary query
@@ -158,7 +158,7 @@ The public C surface is **187 `PF_API` declarations** across the eight installed
 - `<pineforge/selected_window_plan.h>` — two: the selected-window planner's
   version reader and `pf_plan_selected_primary_v1`.
 
-`scripts/check_c_abi_runtime.py` pins both export inventories (123 and 43);
+`scripts/check_c_abi_runtime.py` pins both export inventories (125 and 43);
 `scripts/check_native_c_api_surface.py` separately pins the host COVERAGE block.
 
 | Group | Symbols | Reference |
@@ -166,7 +166,7 @@ The public C surface is **187 `PF_API` declarations** across the eight installed
 | Lifecycle | `strategy_create`, `strategy_free`, `run_backtest`, `run_backtest_full`, `report_free`, `strategy_closed_trade_entry_incarnation` | @ref pf_lifecycle |
 | Streaming | `strategy_stream_begin`, `strategy_stream_push_tick`, `strategy_stream_push_ticks`, `strategy_stream_push_calculation`, `strategy_stream_advance_time`, `strategy_stream_end`, `strategy_stream_fill_report` | @ref pf_streaming |
 | Live runtime | `strategy_request_abort`, `strategy_set_realtime_tail`, `strategy_set_probe_suppress_tail_logic`, `strategy_set_path_order`, the broker-state hash, the pending-order mirror, closed-trade id/comment/close-cause, position, initial-capital, equity and replay accessors — 28 default-off exports | @ref pf_live |
-| Configuration | Inputs, strategy overrides, tracing, trade start, chart / symbol timezone, session, tick size, point value, numeric metadata, and scalar and timestamped account-currency FX | @ref pf_config |
+| Configuration | Inputs, strategy overrides, tracing, trade start, chart / symbol timezone, session, tick size, point value, numeric metadata, scalar and timestamped account-currency FX, and rates by pairs of currencies | @ref pf_config |
 | Diagnostics | `strategy_get_last_error`, `strategy_get_last_error_code`, `strategy_get_last_error_args`, `pf_report_cache_stats` | @ref run_failure_codes |
 | Version | `pf_version_get`, `pf_abi_version`, `pf_version_string` | @ref pf_version |
 | Types | `pf_bar_t`, `pf_trade_tick_t`, `pf_trade_t`, `pf_report_t`, metrics, diagnostics, trace, equity, version, and `pf_magnifier_distribution_t` | @ref pf_types |
@@ -263,7 +263,7 @@ Build the generated strategy module with the repository recipe (or
 | [Exit lifecycle reflection](@ref exit_lifecycle_reflection) | Reading that lifecycle back, and what completion means. |
 | [Bar magnifier](@ref magnifier) | Intrabar path synthesis and the six distribution modes. |
 | [Timeframes](@ref timeframes) | Parsing, aggregation and session-aware bucketing. |
-| [Multi-timeframe (MTF)](@ref mtf) | `request.security`, `script_tf` switching and lower-TF synthesis. |
+| [Multi-timeframe (MTF)](@ref mtf) | `request.security`, `script_tf` switching and the bars of a lower timeframe. |
 | [Historical to realtime streaming](@ref streaming) | Warm on OHLCV, continue on ordered trades, keep one state. |
 | `pages/exit-leg-activation.md` | The activation bounds an exit leg's matching consumes. |
 | `pages/quantity-intent.md` | Requested amount versus native working reservation, in the placement snapshot. |

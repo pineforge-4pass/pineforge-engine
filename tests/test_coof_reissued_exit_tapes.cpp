@@ -186,7 +186,7 @@ public:
                           kNaN, "", kNaN, kNaN);
         if (t == at(10, 14, 0) || t == at(13, 20, 0) || t == at(16, 5, 45)) {
             strategy_cancel_all();
-            strategy_close("", "cleanup", kNaN, kNaN, false);
+            strategy_close_all("cleanup");
         }
     }
 };

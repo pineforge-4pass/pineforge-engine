@@ -61,6 +61,12 @@ struct FixedPeriodClock {
 
 // ─── TF string helpers ─────────────────────────────────────────────────────────
 namespace internal {
+// Whether a text names a timeframe: a whole number of minutes, or one of the letters
+// S, D, W and M with or without a whole number before it. The number is 1 or more.
+// An empty text names the chart's own timeframe.
+bool names_timeframe(const std::string& tf);
+// Refuse a text that names none.
+void require_timeframe(const std::string& tf);
 int tf_to_clock_seconds(const std::string& tf);
 // A day holds several bars of `tf`. "1440" is intraday, too, but a day holds one.
 inline bool tf_is_shorter_than_day(const std::string& tf) {
@@ -96,8 +102,9 @@ enum class WeekCount : unsigned char { from_1969, each_year };
 
 /// Convert a TradingView timeframe string to seconds. A bare count is minutes.
 /// The D, W and S suffixes count days, weeks and seconds.
-/// Month counts use kNominalSecondsPerMonth; invalid months return -1.
-/// Seconds past int: -1 for a positive D/W/M count, else out_of_range.
+/// Month counts use kNominalSecondsPerMonth; one with a leading zero returns -1.
+/// Seconds past int: -1 for a D/W/M count, else out_of_range.
+/// An empty text returns 0; a text that names no timeframe throws invalid_argument.
 int tf_to_seconds(const std::string& tf);
 
 /// Extract the numeric multiplier from a TF string (e.g. "15" -> 15, "D" -> 1).
@@ -149,11 +156,11 @@ bool tf_change(int64_t prev_ms, int64_t curr_ms, const std::string& tf);
 int tf_ratio(const std::string& input_tf, const std::string& target_tf);
 
 // ─── Auto-detect timeframe from bar timestamps ────────────────────────────────
-/// Detect the timeframe string from an array of bars by computing the median
-/// timestamp delta and mapping to the nearest standard TF.
-/// Returns a TradingView-style TF string (e.g. "1", "5", "15", "60", "D", "W").
-/// Uses up to the first `max_samples` gaps between bars.
-/// Returns "1" if detection fails (< 2 bars or irregular data).
+/// The timeframe of bars is the distance between them: the most frequent one among
+/// the first `max_samples`, the shorter one where two are equally frequent.
+/// Returns its text (e.g. "30S", "1", "45", "240", "D", "2W", "M").
+/// Returns an empty text for fewer than two bars and where the distance is no
+/// timeframe or can't be told from another one. Then the caller has to state it.
 std::string detect_timeframe(const Bar* bars, int n, int max_samples = 100);
 
 // ─── Calendar boundary detection ───────────────────────────────────────────────
@@ -171,7 +178,6 @@ struct DaySpan {
 struct FeedCalendar {
     std::uint64_t generation = 0;
     std::optional<std::string> standalone_root;
-    signed char roll = 0;
     int shift = 0;
     bool trading = false, night_first = false, window_mask = false, masked = false, split = false;
     DaySpan spans[4]{};
@@ -200,7 +206,7 @@ struct FeedCell {
     int64_t first = 0;
     std::optional<int64_t> offset;
     const native_calendar::SessionCalendar* active = nullptr;
-    signed char roll = 0;
+    signed char roll = 0;  // unused; keeps the size of a TimeframeAggregator
 };
 }
 
@@ -593,17 +599,16 @@ std::optional<SessionPeriod> dated_period(const SessionDates& dates, const Sessi
 
 namespace internal {
 // What an answer of the calendar rests on beside the instant: the engine call,
-// the lists of days and of single dates, the openings that the bars have shown,
-// the days of a daily feed and the declared day roll. Within an engine call a
-// list only grows, so its owner and its length tell it.
+// the lists of days and of single dates, the openings that the bars have shown
+// and the days of a daily feed. Within an engine call a list only grows, so its
+// owner and its length tell it.
 struct CalendarMark {
     std::uint64_t generation = 0;  // 0 outside an engine call, where nothing is kept
     const void* owners[5]{};
     std::size_t lengths[8]{};
-    int day_roll = 0;
 
     bool operator==(const CalendarMark& other) const {
-        return generation == other.generation && day_roll == other.day_roll
+        return generation == other.generation
             && std::equal(std::begin(owners), std::end(owners), other.owners)
             && std::equal(std::begin(lengths), std::end(lengths), other.lengths);
     }
@@ -1126,14 +1131,14 @@ bool intraday_bucket_changes(int64_t prev_ms, int64_t curr_ms, int secs,
 /// the chart's first bar dates a session-day that opened before it, and reads this instead.
 int64_t session_day_stamp_open_ms(int64_t ms, const std::string& tz, const std::string& session);
 
-/// The trading-day stamps of a chart on a two-leg session whose windows put the night leg first
-/// (session_grid_policy::night_leg_first), from the chart's own bars: what
+/// The trading-day stamps of a chart whose session days begin with a night apart from their day
+/// parts (session_grid_policy::night_leg_first), from the chart's own bars: what
 /// BacktestEngine::prepare_chart_day_partition builds the chart's day partition from when the run
-/// has no native daily feed. A trading day opens with a night leg and holds the day leg that
-/// follows it, on whatever date that day leg trades: a night leg before a weekend or a holiday
-/// belongs to the next trading day. A day leg with no night leg before it opens its own trading
+/// has no native daily feed. A trading day opens with a night and holds the day parts that
+/// follow it, however many, on whatever date they trade: a night before a weekend or a holiday
+/// belongs to the next trading day. A day part with no night before it opens its own trading
 /// day. Each stamp is its session-day's day stamp, so no stamp is a late open. The last one only
-/// ends the last day: a night with no day leg yet, or the next session-day. Empty on others.
+/// ends the last day: a night with no day part yet, or the next session-day. Empty on others.
 PeriodStamps two_leg_trading_day_stamps(const std::string& tz, const std::string& session,
                                        const Bar* bars, int n, const std::string& directory = {});
 
@@ -1250,6 +1255,10 @@ public:
         std::optional<int64_t> session_open;
 
         bool trades_at(int64_t ms, const std::string& tz) const;
+        // Where the date's own hours stop trading after `ms`, if that is before
+        // `until` and no other of its sessions begins until then. Empty also
+        // where the recurring hours hold the instant.
+        std::optional<int64_t> stops_before(int64_t until, int64_t ms, const std::string& tz) const;
     };
     static std::optional<CorrectedDay> corrected_day(int64_t ms, const std::string& tz,
                                                      const std::string& session,
@@ -1301,6 +1310,12 @@ public:
     // it when that day began on a holiday.
     static int64_t early_period_open(int64_t ms, int64_t first_date, int64_t open,
                                      const std::string& tz, const std::string& session);
+    // The opening of the first day that trades in a period of days, weeks or
+    // months. By the usual hours that is `open`, and the next period begins at
+    // `until`. A date with hours of its own opens with them. A day off gives way
+    // to the next date that trades, unless the bars show trading on it.
+    static int64_t first_traded_open(int64_t open, int64_t until, const std::string& tz,
+                                     const std::string& session);
     // Hours that open on both evenings beside a weekend answer Friday's as the
     // `open` of a day, a week or a month. Sunday's instead, when the bars show
     // that this one trades and `ms` does not lie before it.
@@ -1375,8 +1390,11 @@ struct TradingPeriod {
                                            int count, const TradingSessions* dates,
                                            WeekCount weeks = WeekCount::each_year);
     // Only when dated hours or a holiday change the last traded endpoint.
-    static std::optional<int64_t> dated_close(int64_t ms, const std::string& tz,
-                                               const std::string& session, CalendarPeriod unit);
+    static std::optional<int64_t> dated_close(int64_t ms, const std::string& tz, const std::string& session,
+                                              CalendarPeriod unit, int count = 1);
+    // The same for any bar of days, weeks or months. The bar after it opens at `next_open`.
+    static std::optional<int64_t> dated_close(int64_t ms, int64_t next_open, const std::string& tz,
+                                              const std::string& session);
 };
 } // namespace internal
 

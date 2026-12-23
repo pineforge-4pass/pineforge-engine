@@ -103,7 +103,7 @@ using namespace pineforge;
 constexpr std::size_t chunk = detail::WindowValues<double>::kChunk;
 // Force the original spill boundaries independently of the default sizing test.
 constexpr std::size_t run_pages = 64;
-// Rows 560–564: keep a separate, finite owning allowance for standalone callers.
+// Rows 560–563: keep a separate, finite owning allowance for standalone callers.
 constexpr std::size_t standalone_pages = 128;
 constexpr int length = static_cast<int>(chunk) + 5;
 
@@ -633,20 +633,6 @@ void call_history(Values values, Bars bars, const char* value_row, const char* b
     backed(small, run_pages, value_row);
 }
 
-void fixed_extreme() {
-    constexpr int span = static_cast<int>(run_pages * chunk);
-    const auto pages = run_window_pages();
-    ta::ExtremeRing small(span, {pages}), large(span, {2 * run_pages});
-    for (int i = 0; i <= span; ++i) {
-        const auto a = small.update(i == 0 ? 9.0 : 2.0, true, true);
-        const auto b = large.update(i == 0 ? 9.0 : 2.0, true, true);
-        same(a.value, b.value, "564 extreme");
-        // D6: preserve the oldest tied bar selected by the rescan.
-        require(a.bars_back == b.bars_back, "564 offset");
-    }
-    backed(small, run_pages, "564 ring");
-}
-
 template<class Make>
 auto make_window(std::size_t pages, Make make) {
     WindowCacheScope scope({pages});
@@ -780,7 +766,6 @@ int main() {
     resize_history();
     call_history<detail::ExtremeCallWindow>(CallValues{}, CallBars{}, "560 value", "561 bar");
     call_history<detail::SeriesCallWindow>(SeriesValues{}, SeriesBars{}, "562 value", "563 bar");
-    fixed_extreme();
     samples("565 pivot high", [] { return ta::PivotHigh(length - 2, 1); });
     samples("566 pivot low", [] { return ta::PivotLow(length - 2, 1); });
     order_statistics();

@@ -166,8 +166,10 @@ int main() {
         });
     // 601: the preceding values and the current one share one ring.
     ok &= compare("percent_rank", 1, fixed<ta::PercentRank>, unary);
-    // 601, 624: replay history and the rebuilt rank window.
-    ok &= compare("series_percent_rank", 2, series<source::SeriesPercentrank>,
+    // 601, 624: the history of the source alone.
+    // expectation corrected: 2 -> 1, because the class ranks that history itself
+    // and rebuilds no fixed window beside it.
+    ok &= compare("series_percent_rank", 1, series<source::SeriesPercentrank>,
         [](auto& site, double x, int i, bool again, int n) {
             return call(site, again, x, requested(i, again, n));
         });

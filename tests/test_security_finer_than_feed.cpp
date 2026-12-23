@@ -10,12 +10,12 @@
 // holding no loaded bar of the requested timeframe reads na.
 //
 // The campaign lanes' finest bars are 1m, so a "5S" or "15S" site has no
-// loaded bar on any chart bar. Where the host already supplied bars finer than
-// the chart -- the auxiliary slice, or an input finer than the script
-// timeframe -- such a site now reads na throughout (it is never evaluated)
-// instead of stopping the run. A chart fed without intrabar bars keeps the
-// refusal, so its host can supply finer bars (the verifier's split-feed retry
-// keys on it).
+// loaded bar on any chart bar: it is never evaluated and reads na throughout.
+// request.security_lower_tf gives an empty array there, not na: on a 1D chart
+// TradingView gives size 0 on the 1,191 bars before its first "1" bar, and the
+// script runs on (recorded 2026-12-23). That holds whichever way the bars came
+// in, also for a chart fed by its own bars alone, and for a timeframe chosen in
+// the run. The run names such a request in the warning request_bars_not_loaded.
 //
 //   1. 15m chart + 1m auxiliary slice: "5S" (lookahead_off, gaps_off), "15S"
 //      (lookahead_on, gaps_on) and "30S" are never evaluated and read na; the
@@ -25,8 +25,12 @@
 //   4. NSE:NIFTY 1D + 1m auxiliary slice across an after-close Muhurat
 //      session: each native bar keeps its own slice (the split feed used to
 //      stop on the Muhurat bar's duplicate trading-period identity).
-//   5. a 15m chart fed alone (input == script) still refuses "5S" and "5" with
-//      the unchanged message.
+//   5. a 15m chart fed alone (input == script): "5S", "5" and "15S" read na,
+//      with lookahead and gaps on and off.
+//   6. a value and an array, registered and chosen in the run, on every chart
+//      and every way the bars come in that has none as fine as the request.
+//   7. a feed of 1m bars beside a 15m chart: a timeframe chosen in the run reads
+//      them like a registered one.
 #include <pineforge/pineforge.h>
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -34,6 +38,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -94,19 +99,87 @@ public:
     void on_source_bar(const Bar&) override { at_chart_bar.push_back(latest); }
 };
 
+// What one chart bar reads of one timeframe.
+struct Read {
+    double value = na<double>();
+    double chosen_value = na<double>();
+    std::vector<double> array;
+    std::vector<double> chosen_array;
+};
+
+// One timeframe as a value and as an array, each registered and chosen in the
+// run. `input` is what the run is given.
+class EveryForm final : public source::PineStrategyHost {
+    const std::string tf_;
+    const std::vector<Bar>& input_;
+    std::size_t next_ = 0;
+    std::optional<source::PineRuntimeSecurityCursor> value_;
+    std::optional<source::PineRuntimeSecurityCursor> array_;
+    Read now_;
+
+public:
+    EveryForm(std::string tf, const std::vector<Bar>& input)
+        : tf_(std::move(tf)), input_(input) {
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("24x7");
+    }
+
+    std::vector<Read> at_chart_bar;
+
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        register_security_eval(0, tf_, input_tf_, false, false);
+        register_security_lower_tf_eval(1, tf_, input_tf_);
+    }
+
+    void clear_security(int sec_id) override {
+        if (sec_id == 1) now_.array.clear();
+    }
+
+    void evaluate_security(int sec_id, const Bar& bar, bool is_complete) override {
+        if (!is_complete) return;
+        if (sec_id == 0) {
+            now_.value = bar.close;
+            return;
+        }
+        if (security_lower_tf_sub_bar_index(1) == 0) now_.array.clear();
+        now_.array.push_back(bar.close);
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (!value_) {
+            value_.emplace(make_runtime_security_cursor(tf_, false, false, false));
+            array_.emplace(make_runtime_security_cursor(tf_, false, false, true));
+        }
+        const int64_t end = chart_time_close();
+        for (; next_ < input_.size() && input_[next_].timestamp < end; ++next_) {
+            const RuntimeContextEvent event{input_[next_], next_, next_ + 1};
+            value_->feed(event, [&](const Bar& bar, bool) { now_.chosen_value = bar.close; }, [] {});
+            array_->feed(event, [&](const Bar& bar, bool) { now_.chosen_array.push_back(bar.close); },
+                         [&] { now_.chosen_array.clear(); });
+        }
+        at_chart_bar.push_back(now_);
+    }
+};
+
 constexpr int64_t kMinute = 60000;
 constexpr int64_t kQuarter = 15 * kMinute;
+constexpr int64_t kDay = 96 * kQuarter;
 constexpr int64_t kT0 = 1767566700000;  // 2026-01-04 22:45 UTC
 
-// Minute bars whose close is their minute's ordinal, so the chart bar's last
-// minute is readable off the "1" site.
-std::vector<Bar> minutes(int64_t from, int count) {
+// Bars whose close is their ordinal, counted from 100.
+std::vector<Bar> bars_every(int64_t from, int64_t step, int count) {
     std::vector<Bar> out;
     for (int i = 0; i < count; ++i) {
         const double v = 100.0 + i;
-        out.push_back({v, v + 0.5, v - 0.5, v, 1.0, from + i * kMinute});
+        out.push_back({v, v + 0.5, v - 0.5, v, 1.0, from + i * step});
     }
     return out;
+}
+
+// Minute bars: the chart bar's last minute is readable off the "1" site.
+std::vector<Bar> minutes(int64_t from, int count) {
+    return bars_every(from, kMinute, count);
 }
 
 void report(const char* scenario, int failures_before) {
@@ -241,27 +314,93 @@ void test_after_close_muhurat_keeps_its_own_slice() {
     report("nifty 1D, after-close Muhurat", before);
 }
 
-void test_chart_without_intrabar_bars_still_refuses() {
+// expectation corrected: a refusal that stops the run -> na, because TradingView
+// reads na where it has no bars of the requested timeframe, and the script runs
+// on (the recordings above).
+void test_chart_fed_alone() {
     const int before = g_failures;
-    const Bar chart[] = {
-        {100.0, 101.0, 99.0, 100.5, 1.0, kT0},
-        {101.0, 102.0, 100.0, 101.5, 1.0, kT0 + kQuarter},
-    };
-    {
-        FinerProbe probe({{"5S", false, false}});
-        probe.run(chart, 2, "15", "15", false, 4, MagnifierDistribution::ENDPOINTS);
-        CHECK(probe.last_error()
-              == "request.security: requested timeframe '5S' is finer than input "
-                 "'15'. Use request.security_lower_tf for sub-input timeframes.");
-    }
-    {
-        FinerProbe probe({{"5", false, false}});
-        probe.run(chart, 2, "15", "15", false, 4, MagnifierDistribution::ENDPOINTS);
-        CHECK(probe.last_error()
-              == "request.security: requested timeframe '5' is finer than input "
-                 "'15'. Use request.security_lower_tf for sub-input timeframes.");
+    const std::vector<Bar> chart = bars_every(kT0, kQuarter, 2);
+    FinerProbe probe({{"5S", false, false}, {"5", false, true}, {"5", true, false}, {"15S", true, true}});
+    probe.run(chart.data(), 2, "15", "15", false, 4, MagnifierDistribution::ENDPOINTS);
+    CHECK(probe.last_error().empty());
+    if (!probe.last_error().empty()) std::printf("  error: %s\n", probe.last_error().c_str());
+    CHECK(probe.at_chart_bar.size() == 2);
+    for (std::size_t site = 0; site < 4; ++site) {
+        CHECK(probe.dispatches[site] == 0);
+        CHECK(all_na(probe.at_chart_bar, site));
     }
     report("15m chart fed alone", before);
+}
+
+// The four forms of a request read the same on every chart bar.
+void expect_reads(const std::string& scenario, const EveryForm& probe,
+                  const std::vector<double>& values,
+                  const std::vector<std::vector<double>>& arrays) {
+    const int before = g_failures;
+    CHECK(probe.last_error().empty());
+    if (!probe.last_error().empty()) std::printf("  error: %s\n", probe.last_error().c_str());
+    CHECK(probe.at_chart_bar.size() == values.size());
+    if (probe.at_chart_bar.size() == values.size()) {
+        const auto same = [](double got, double want) {
+            return got == want || (std::isnan(got) && std::isnan(want));
+        };
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            const Read& read = probe.at_chart_bar[i];
+            CHECK(same(read.value, values[i]));
+            CHECK(same(read.chosen_value, values[i]));
+            CHECK(read.array == arrays[i]);
+            CHECK(read.chosen_array == arrays[i]);
+        }
+    }
+    report(scenario.c_str(), before);
+}
+
+void test_bars_that_nobody_handed_in() {
+    struct Way {
+        const char* name;
+        const char* input;
+        const char* chart;
+        int64_t from, step;  // the input's bars
+        int count;
+        const char* beside;  // 5m bars beside the chart's own, or none
+        std::vector<std::string> requested;
+    };
+    constexpr int64_t monday = 1767571200000;  // 2026-01-05 00:00 UTC
+    const Way ways[] = {
+        {"15m chart alone", "15", "15", kT0, kQuarter, 2, "", {"5S", "1", "7"}},
+        {"1D chart alone", "1D", "1D", monday, kDay, 2, "", {"1", "60"}},
+        {"1W chart alone", "1W", "1W", monday, 7 * kDay, 2, "", {"60", "1D"}},
+        // From 2026-01-01, which has 31 days.
+        {"1M chart alone", "1M", "1M", monday - 4 * kDay, 31 * kDay, 2, "", {"60", "1D", "1W"}},
+        {"5m bars cut into 15m", "5", "15", kT0, 5 * kMinute, 6, "", {"5S", "1", "2"}},
+        {"5m bars beside 15m", "15", "15", kT0, kQuarter, 2, "5", {"5S", "1", "2"}},
+    };
+    const std::vector<Bar> beside = bars_every(kT0, 5 * kMinute, 6);
+    for (const Way& way : ways) {
+        const std::vector<Bar> input = bars_every(way.from, way.step, way.count);
+        for (const std::string& tf : way.requested) {
+            EveryForm probe(tf, input);
+            if (*way.beside) CHECK(probe.set_aux_security_feed(beside.data(), 6, way.beside));
+            probe.run(input.data(), way.count, way.input, way.chart);
+            expect_reads(std::string(way.name) + ", " + tf, probe,
+                         {na<double>(), na<double>()}, {{}, {}});
+        }
+    }
+}
+
+// Three chart bars, and minutes beside the first and the third. The second one
+// has no element in its array, and its value stays the one before.
+void test_a_chosen_timeframe_reads_the_bars_beside_the_chart() {
+    const std::vector<Bar> chart = bars_every(kT0, kQuarter, 3);
+    std::vector<Bar> beside = minutes(kT0, 45);
+    beside.erase(beside.begin() + 15, beside.begin() + 30);
+    EveryForm probe("5", chart);
+    CHECK(probe.set_aux_security_feed(beside.data(), static_cast<int>(beside.size()), "1"));
+    probe.run(chart.data(), 3, "15", "15");
+    // Minute i closes at 100 + i, and minutes 4, 9 and 14 end the first three
+    // five-minute bars.
+    expect_reads("5m chosen beside a 15m chart", probe, {114.0, 114.0, 144.0},
+                 {{104.0, 109.0, 114.0}, {}, {134.0, 139.0, 144.0}});
 }
 
 }  // namespace
@@ -271,7 +410,9 @@ int main() {
     test_split_feed_daily_chart();
     test_single_minute_input_aggregated_chart();
     test_after_close_muhurat_keeps_its_own_slice();
-    test_chart_without_intrabar_bars_still_refuses();
+    test_chart_fed_alone();
+    test_bars_that_nobody_handed_in();
+    test_a_chosen_timeframe_reads_the_bars_beside_the_chart();
     std::printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);
     return g_failures == 0 ? 0 : 1;
 }

@@ -9,6 +9,7 @@
 // list. Not installed API.
 
 #include <pineforge/run_failure.hpp>
+#include <pineforge/timeframe.hpp>
 
 #include <charconv>
 #include <stdexcept>
@@ -16,17 +17,23 @@
 
 namespace pineforge::source {
 
+[[noreturn]] inline void refuse_security_timeframe(const std::string& tf, const char* function) {
+    throw coded<std::runtime_error>(
+        RunFailureCode::pine_invalid_argument,
+        {{"function", std::string("request.") + function}, {"argument", "RE10061"},
+         {"rule", "unsupported_combination"}},
+        "Invalid value of the 'timeframe' argument ('" + tf + "') in the '" + function + "' function.");
+}
+
 // Only bare minute counts have a one-day ceiling. A suffix selects another unit.
+// A text that names no timeframe is refused in the same words.
 inline void require_security_timeframe(const std::string& tf, const char* function) {
     int minutes = 0;
     const auto end = tf.data() + tf.size();
     const auto parsed = std::from_chars(tf.data(), end, minutes);
-    if (parsed.ec == std::errc{} && parsed.ptr == end && minutes > 24 * 60)
-        throw coded<std::runtime_error>(
-            RunFailureCode::pine_invalid_argument,
-            {{"function", std::string("request.") + function}, {"argument", "RE10061"},
-             {"rule", "unsupported_combination"}},
-            "Invalid value of the 'timeframe' argument ('" + tf + "') in the '" + function + "' function.");
+    if ((parsed.ec == std::errc{} && parsed.ptr == end && minutes > 24 * 60)
+        || !internal::names_timeframe(tf))
+        refuse_security_timeframe(tf, function);
 }
 
 inline void require_order_id(const std::string& id, const char* function, const char* code) {
@@ -90,6 +97,7 @@ inline constexpr const char* close_id = "close.id";
 inline constexpr const char* close_comment = "close.comment";
 inline constexpr const char* close_qty = "close.qty";
 inline constexpr const char* close_qty_percent = "close.qty_percent";
+inline constexpr const char* close_all_comment = "close_all.comment";
 inline constexpr const char* exit_cancel_bracket_exit_id = "exit_cancel_bracket.exit_id";
 inline constexpr const char* exit_cancel_bracket_from_entry = "exit_cancel_bracket.from_entry";
 inline constexpr const char* exit_cancel_bracket_comment = "exit_cancel_bracket.comment";

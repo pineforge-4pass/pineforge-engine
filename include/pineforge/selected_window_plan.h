@@ -43,7 +43,9 @@ extern "C" {
  *  All five strings must be non-NULL, NUL-terminated UTF-8. They are copied
  *  during the call. An empty chart_timezone, engine_timezone or session keeps
  *  the C++ default meaning; an empty timeframe is a planner refusal, not a
- *  bridge failure. feed_tolerant is exactly 0 or 1. */
+ *  bridge failure. feed_tolerant is exactly 0 or 1. Bars of several weeks or
+ *  months are counted in each year, as the run of a compiled strategy has them
+ *  (restart_periods_each_year in the C++ request). */
 typedef struct pf_selected_plan_request_v1 {
     uint32_t struct_size;
     uint32_t version;
@@ -64,6 +66,7 @@ typedef struct pf_selected_plan_request_v1 {
  *  status is the C++ SelectedPlanStatus mapped explicitly, not inferred from the
  *  enumerator's width: 0 Ok, 1 RequestInvalid, 2 CalendarUnsupported,
  *  3 BoundaryUnaligned, 4 FeedRangeInvalid, 5 RowsUnordered, 6 InternalError.
+ *  No plan answers 3 any more: a bound can lie anywhere.
  *  bound is -1 (no boundary detail), 0 (T), 1 (E) or 2 (F). Every other field
  *  has the meaning and the equalities of the C++ SelectedPrimaryPlan.
  *

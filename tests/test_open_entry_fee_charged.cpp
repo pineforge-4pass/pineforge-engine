@@ -190,7 +190,7 @@ public:
             if (t == at(12, 30)) strategy_entry("B", true, kNaN, kNaN, 6);
             if (t == at(13, 0)) strategy_close("A", {}, kNaN, 50.0);
             if (t == at(13, 45)) read_accessors();
-            if (t == at(14, 0)) strategy_close("");
+            if (t == at(14, 0)) strategy_close_all();
             break;
         case Probe::CashFee:
             if (t == at(12, 0)) strategy_entry("A", true, kNaN, kNaN, 10);

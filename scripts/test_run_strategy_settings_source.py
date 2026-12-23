@@ -15,6 +15,7 @@ from unittest import mock
 import run_strategy
 
 
+# The record takes the digest of this file and no setting from its text.
 _CPP = """\
 GeneratedStrategy() {
     pineforge::source::PineStrategyConfig cfg{};
@@ -29,6 +30,7 @@ GeneratedStrategy() {
     cfg.close_entries_rule_any = true;
     configure_pine_strategy(cfg);
 }
+void init() { get_input_int("Length", 20); }
 """
 
 
@@ -42,8 +44,10 @@ def _setting(name, kind, value, *options):
 
 
 class _FakeLibrary:
-    def __init__(self, *, receipt=True, omitted=None):
+    def __init__(self, *, receipt=True, omitted=None, inputs=()):
         self.omitted = omitted
+        self.inputs = inputs
+        self.strategy_set_input = mock.Mock()
         self.strategy_settings_api_version = mock.Mock(return_value=1)
         if receipt:
             self.strategy_get_effective_settings = mock.Mock(side_effect=self._read)
@@ -73,7 +77,7 @@ class _FakeLibrary:
         for row in rows:
             if row["name"] in state:
                 row["effective_value"] = state[row["name"]]
-        data = json.dumps({"version": 1, "inputs": [], "overrides": rows}).encode()
+        data = json.dumps({"version": 1, "inputs": self.inputs, "overrides": rows}).encode()
         required._obj.value = len(data) + 1
         if capacity < len(data) + 1:
             return 4
@@ -115,13 +119,37 @@ class FingerprintSettingsTests(unittest.TestCase):
             self.assertEqual(run_strategy.main(), 0)
         return json.loads(self.output.read_text(encoding="utf-8"))
 
-    def test_renamed_config_uses_receipt(self):
-        self.cpp.write_text(_CPP.replace("PineStrategyConfig", "RunConfig"),
-                            encoding="utf-8")
-        strategy = self._fingerprint(_FakeLibrary())["provenance"]["strategy"]
-        self.assertEqual(strategy["initial_capital"], 43210.0)
-        self.assertEqual(strategy["default_qty_value"], 27.5)
-        self.assertEqual(strategy["default_qty_type"], "cash")
+    def test_inputs_are_those_that_the_library_tells(self):
+        self.cpp.write_text(_CPP, encoding="utf-8")
+        (self.root / "inputs.json").write_text(json.dumps({"Length": 5}), encoding="utf-8")
+        lib = _FakeLibrary(inputs=[
+            dict(_setting("Length", "int", "10"), effective_value="5"),
+            _setting("Factor", "float", "2"), _setting("Armed", "bool", "true"),
+            _setting("Text", "string", "14"),
+            dict(_setting("Source", "string", "close"), kind="source")])
+        told = self._fingerprint(lib)["provenance"]
+        self.assertEqual(told["inputs"], {
+            "Length": {"type": "int", "default": 10, "value": 5},
+            "Factor": {"type": "float", "default": 2.0, "value": 2.0},
+            "Armed": {"type": "bool", "default": True, "value": True},
+            "Text": {"type": "string", "default": "14", "value": "14"},
+            "Source": {"type": "source", "default": "close", "value": "close"},
+        })
+
+    def test_a_library_without_the_settings_interface_tells_no_setting(self):
+        self.cpp.write_text(_CPP, encoding="utf-8")
+        (self.root / "inputs.json").write_text(json.dumps({"Length": 5}), encoding="utf-8")
+        lib = _FakeLibrary(receipt=False)
+        del lib.strategy_settings_api_version
+        told = self._fingerprint(lib)["provenance"]
+        # docker/README.md, "Backtest fingerprint": null with the reason, and what the run gave.
+        untold = {"status": "unresolved", "reason": "receipt_unavailable", "raw_default": None}
+        self.assertEqual(told["inputs"], {"Length": {
+            "type": "unknown", "default": None, "value": None, "resolution": untold}})
+        self.assertEqual(told["strategy"], dict.fromkeys(run_strategy.STRATEGY_SEED))
+        self.assertEqual(told["strategy_resolution"],
+                         dict.fromkeys(run_strategy.STRATEGY_SEED, untold))
+        self.assertEqual(told["applied"], {"inputs": {"Length": "5"}, "overrides": {}})
 
     def test_missing_cpp_uses_receipt(self):
         strategy = self._fingerprint(_FakeLibrary())["provenance"]["strategy"]
@@ -132,23 +160,14 @@ class FingerprintSettingsTests(unittest.TestCase):
             "commission_value": 0.25, "slippage": 2, "close_entries_rule": "ANY",
         })
 
-    def test_missing_receipt_and_cpp_names_unknown_settings(self):
-        with self.assertRaisesRegex(RuntimeError, "fingerprint.*initial_capital"):
-            self._fingerprint(_FakeLibrary(receipt=False))
-        self.assertFalse(self.output.exists())
-
-    def test_only_a_missing_setting_uses_its_constructor_write(self):
-        self.cpp.write_text(_CPP.replace("43210.0", "501.0").replace("slippage = 2", "slippage = 4"),
-                            encoding="utf-8")
-        strategy = self._fingerprint(_FakeLibrary(omitted="slippage"))["provenance"]["strategy"]
-        self.assertEqual(strategy["initial_capital"], 43210.0)
-        self.assertEqual(strategy["slippage"], 4)
-
-    def test_a_commented_assignment_cannot_supply_a_missing_setting(self):
-        self.cpp.write_text(_CPP.replace("cfg.slippage", "// cfg.slippage"), encoding="utf-8")
-        with self.assertRaisesRegex(RuntimeError, "fingerprint.*slippage"):
-            self._fingerprint(_FakeLibrary(omitted="slippage"))
-        self.assertFalse(self.output.exists())
+    def test_settings_that_the_library_should_tell_are_named_when_missing(self):
+        self.cpp.write_text(_CPP, encoding="utf-8")
+        for lib, name in ((_FakeLibrary(receipt=False), "initial_capital"),
+                          (_FakeLibrary(omitted="slippage"), "slippage")):
+            with self.subTest(name=name), \
+                    self.assertRaisesRegex(RuntimeError, "fingerprint.*" + name):
+                self._fingerprint(lib)
+            self.assertFalse(self.output.exists())
 
     def test_current_config_keeps_digest(self):
         self.cpp.write_text(_CPP, encoding="utf-8")
@@ -156,11 +175,19 @@ class FingerprintSettingsTests(unittest.TestCase):
         (self.root / "inputs.json").write_text(
             json.dumps({"strategy_overrides": overrides}), encoding="utf-8")
         lib = _FakeLibrary()
-        expected = run_strategy.build_fingerprint(run_strategy.build_provenance(
+        expected = run_strategy.build_provenance(
             run_strategy.engine_version(lib), self.cpp, False, {}, overrides,
             run_strategy.build_runtime_provenance({}, None),
             source_feed_sha256=run_strategy._load_bars(self.feed)[2],
-        ))
+        )
+        # The values of the receipt, and the override as the run spelled it.
+        expected["strategy"] = {
+            "initial_capital": 43210.0, "process_orders_on_close": True,
+            "default_qty_type": "cash", "default_qty_value": 27.5,
+            "pyramiding": "5", "commission_type": "cash_per_order",
+            "commission_value": 0.25, "slippage": 2, "close_entries_rule": "ANY",
+        }
+        expected = run_strategy.build_fingerprint(expected)
         actual = self._fingerprint(lib)
         self.assertEqual(actual["digest"], expected["digest"])
         self.assertEqual(actual["provenance"], expected["provenance"])

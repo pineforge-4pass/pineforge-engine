@@ -110,6 +110,7 @@ EXPECTED_RUNTIME = frozenset({
     "strategy_set_symbol_feed_column",
     "strategy_set_symbol_facts",
     "strategy_set_recorded_series",
+    "strategy_set_chart_bars",
     "strategy_get_last_error_code",
     "strategy_get_last_error_args",
     "strategy_get_run_warnings",
@@ -157,6 +158,8 @@ EXPECTED_RUNTIME = frozenset({
     "pf_ta_lookback_limit_set_checked",
     # The host's scalar account-currency rate, beside the curve setter above.
     "strategy_set_account_currency_fx_scalar",
+    # The rates of one pair of currencies.
+    "strategy_set_currency_rate_series",
 })
 
 # The headers under include/pineforge/ whose PF_API declarations are read as one
@@ -170,7 +173,7 @@ RUNTIME_HEADERS = (
     "report_sink.h", "memory_plan.h", "bar_csv.h",
 )
 
-# Source inventory: pineforge.h 129 + observer 3 + window 3 + sink 6 + memory plan 1 + bars from CSV 1.
+# Source inventory: pineforge.h 131 + observer 3 + window 3 + sink 6 + memory plan 1 + bars from CSV 1.
 # strategy_set_account_currency_fx_scalar brought the counts to 126/106.
 # strategy_release_run_results_v1 brought the counts to 127/107.
 # expectation corrected: 127 -> 128 and 107 -> 108, because pineforge.h declares
@@ -198,9 +201,13 @@ RUNTIME_HEADERS = (
 # declares and c_abi.cpp implements pf_bar_csv_read_v1.
 # expectation corrected: 142 -> 143 and 122 -> 123, because report_sink.h
 # declares and c_abi.cpp implements pf_report_rows_take_v1.
-EXPECTED_PUBLIC_DECLARATIONS = 143
+# expectation corrected: 143 -> 144 and 123 -> 124, because pineforge.h
+# declares and c_abi.cpp implements strategy_set_currency_rate_series.
+# expectation corrected: 144 -> 145 and 124 -> 125, because pineforge.h
+# declares and c_abi.cpp implements strategy_set_chart_bars.
+EXPECTED_PUBLIC_DECLARATIONS = 145
 # Twenty declarations remain generated.
-EXPECTED_RUNTIME_IMPLEMENTATIONS = 123
+EXPECTED_RUNTIME_IMPLEMENTATIONS = 125
 
 # Per-module implementations, never static-runtime implementations. The
 # capability has its own declaration in native_module.hpp; the other eight
@@ -224,10 +231,10 @@ EXPECTED_OPTIONAL_MODULE_DECLARATIONS = 1
 
 # Runtime setters whose data a stream cannot take: the source host refuses
 # stream_begin() while any of them holds data (the native daily feed since its
-# lane, and lane XSYM-D's five symbol-data setters). Each declaration's own
-# doc comment in pineforge.h must say so, so the contract cannot drop out of
-# the header while the refusal stays in the host (or the other way round
-# unnoticed): the phrase is pinned below.
+# lane, lane XSYM-D's five symbol-data setters, and the chart's own bars). Each
+# declaration's own doc comment in pineforge.h must say so, so the contract
+# cannot drop out of the header while the refusal stays in the host (or the
+# other way round unnoticed): the phrase is pinned below.
 HISTORICAL_ONLY_RUNTIME = frozenset({
     "strategy_set_native_security_feed",
     "strategy_set_symbol_feed",
@@ -235,6 +242,7 @@ HISTORICAL_ONLY_RUNTIME = frozenset({
     "strategy_set_symbol_feed_column",
     "strategy_set_symbol_facts",
     "strategy_set_recorded_series",
+    "strategy_set_chart_bars",
 })
 HISTORICAL_ONLY_PHRASE = "stream_begin() fails closed"
 

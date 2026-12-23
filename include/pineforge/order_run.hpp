@@ -62,6 +62,8 @@ public:
     void set_after_fills(bool enabled) noexcept {
         when_.after_fills = after_fills_at_start_ && enabled;
     }
+    // It can give up the calculation at every point, for good.
+    void end_every_point() noexcept { when_.every_point = false; }
 
     // A jump has one point at the new price, including its reply and
     // departure. Use open alone to pause before the reply, for example

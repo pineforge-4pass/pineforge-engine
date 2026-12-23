@@ -5,7 +5,7 @@ that are pure data or a thin native wrapper, so each can be controlled on its ow
 
   * request validation (the documented flags, explicit timeframes, the legacy-flag conflict) and the
     typed refusal of the options this build does not offer (compact shape, curve budget, digest);
-  * the candidate support constants handed to request_feed_inventory.admit_selected_request;
+  * the support policy handed to request_feed_inventory.admit_selected_request;
   * the mapping of the native primary planner's refusal statuses to the window catalog codes;
   * the in-place trim view and the hash of the retained rows in the existing primary hash domain;
   * the exact report_window record R (its lookback member is the one triple of a build with no
@@ -37,11 +37,11 @@ from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tup
 import request_feed_inventory as _inventory
 
 __all__ = [
-    "CAPABILITY", "CONTRACT_REVISIONS", "FINGERPRINT_VERSION", "I53_MAX", "MAX_PREROLL_BARS",
+    "CAPABILITY", "CONTRACT_REVISIONS", "FINGERPRINT_VERSION", "I53_MAX",
     "METERING_BASIS", "POLICY", "REPORT_SHAPE", "SelectedWindowAbi", "SelectedWindowConfigC",
     "SelectedWindowCountsC", "SelectedWindowError", "WIRE_VERSION", "WindowRequest",
     "build_report_window", "calendar_record", "calendar_session", "calendar_timezone",
-    "canonical_timeframe", "capabilities_record", "check_native_counts",
+    "canonical_timeframe", "capabilities_record", "check_chart_bars", "check_native_counts",
     "check_report_placements", "check_selected_curve", "check_selected_sink_curve",
     "check_unsupported_options",
     "refusal_for_plan", "report_shape_full",
@@ -67,7 +67,6 @@ FINGERPRINT_VERSION = 2
 CONTRACT_REVISIONS = ("1.3",)
 REPORT_SHAPE = "full/v1"
 METERING_BASIS = "window-primary-input-bars/v1"
-MAX_PREROLL_BARS = 5000
 I53_MAX = (1 << 53) - 1
 # A request number is at most this many decimal digits (I53_MAX has 16). Every int() of request
 # text is preceded by a length test against it, so a number of thousands of digits is a typed
@@ -75,28 +74,21 @@ I53_MAX = (1 << 53) - 1
 _MAX_INTEGER_DIGITS = len(str(I53_MAX))
 CAPABILITY = "selected_window_v1"  # the one argument of window_mode_unsupported for the native ABI
 
-# The candidate support constants this build hands to admit_selected_request: the eight
-# intraday primary tokens, pre-roll supported, request feeds 1 and D. They are the internal
-# implementation target, NOT a release declaration: the release policy comes from the release's
-# acceptance alone, and run_json never reads or writes one.
-_PRIMARY_TIMEFRAMES = ("1", "3", "5", "15", "30", "60", "120", "240")
-_REQUEST_FEED_TIMEFRAMES = ("1", "D")
-
 
 def support_policy() -> Dict[str, Any]:
-    """A fresh copy of the candidate support constants."""
-    return {"primary_chart_timeframes": list(_PRIMARY_TIMEFRAMES),
-            "preroll": "supported",
-            "request_feed_timeframes": list(_REQUEST_FEED_TIMEFRAMES)}
+    """What this build hands to admit_selected_request: a range works on every chart timeframe
+    and with every request timeframe, so the inventory of the requests is not read. A request's
+    own bars are fed from their own beginning, as in a run without a range."""
+    return {"primary_chart_timeframes": "all", "preroll": "supported",
+            "request_feed_timeframes": "all"}
 
 
 # --- typed errors -----------------------------------------------------------
 
 _FIXED_TEXT = {
-    "window_mode_unsupported": "This runner does not support the requested window mode.",
     "window_request_invalid": "The selected-window request is invalid.",
     "window_range_invalid": "The selected-window range is invalid.",
-    "window_preroll_out_of_range": "Pre-roll must be between zero and 5000 script bars.",
+    "window_preroll_out_of_range": "Pre-roll must be zero or more script bars.",
     "window_legacy_flag_conflict":
         "The legacy trade-start option cannot be combined with selected-window mode.",
     "window_calendar_unsupported": "The requested window calendar is unsupported.",
@@ -139,6 +131,7 @@ def _invariant(text: str) -> SelectedWindowError:
 
 _TOKEN_UNITS = {"S": 1, "D": 86400, "W": 7 * 86400}
 _TOKEN_RE = re.compile(r"([1-9][0-9]*)([DWMS]?)")
+_ENGINE_INT_MAX = (1 << 31) - 1  # the engine counts a timeframe's seconds in an int
 
 
 def canonical_timeframe(value: Any) -> Optional[str]:
@@ -148,22 +141,29 @@ def canonical_timeframe(value: Any) -> Optional[str]:
 
 
 def timeframe_seconds(token: Any) -> Optional[int]:
-    """The nominal length in seconds of a CANONICAL token: n minutes, nS, nD or nW; None for
-    months, for anything that is not a canonical token and for a length that is not a u53
-    number of seconds. Only the report's input_tf_seconds unit conversion: no calendar.
+    """The length in seconds the engine reports for a CANONICAL token: n minutes, nS, nD or nW.
+    -1 where only the calendar knows it: for months, and for days or weeks past the engine's
+    int. None for anything that is not a canonical token, and for minutes or a count past that
+    int. Only the report's input_tf_seconds unit conversion: no calendar.
     Recognising a token stays unbounded (canonical_timeframe, unchanged); only this numeric
     conversion is bounded, by the decimal length of the count before int() is called, so a token
-    of thousands of digits gives None here and never Python's integer digit-limit error."""
+    of thousands of digits never meets Python's integer digit-limit error."""
     if not isinstance(token, str):
         return None
     if token in ("D", "W"):
         return _TOKEN_UNITS[token]
     match = _TOKEN_RE.fullmatch(token)
-    if match is None or match.group(2) == "M" or len(match.group(1)) > _MAX_INTEGER_DIGITS:
+    if match is None:
         return None
-    count, unit = int(match.group(1)), match.group(2)
-    seconds = count * (60 if unit == "" else _TOKEN_UNITS[unit])
-    return seconds if seconds <= I53_MAX else None
+    digits, unit = match.groups()
+    if unit == "M":
+        return -1
+    if len(digits) > _MAX_INTEGER_DIGITS or int(digits) > _ENGINE_INT_MAX:
+        return None
+    seconds = int(digits) * _TOKEN_UNITS.get(unit, 60)
+    if seconds <= _ENGINE_INT_MAX:
+        return seconds
+    return -1 if unit in ("D", "W") else None
 
 
 # --- the request ------------------------------------------------------------
@@ -202,7 +202,7 @@ def validate_request(*, policy: Any, window_start_ms: Any, window_end_ms: Any,
                      input_tf: str, script_tf: str) -> WindowRequest:
     """Validate the documented flags of a selected-window request, in this order: the policy, the
     four window arguments (present, written as integers, i53), the two explicit timeframes
-    (present and timeframe tokens), the legacy trade-start conflict, the pre-roll range, the
+    (present and timeframe tokens), the legacy trade-start conflict, a pre-roll below zero, the
     ranges T < E and F <= T. Raises SelectedWindowError with the window catalog code; the
     caller refuses before any feed, library or phase work."""
     if policy != POLICY:
@@ -224,11 +224,25 @@ def validate_request(*, policy: Any, window_start_ms: Any, window_end_ms: Any,
         raise _invalid("input_tf")
     if trade_start_ms is not None:
         raise _error("window_legacy_flag_conflict", option="trade_start_ms")
-    if not 0 <= preroll <= MAX_PREROLL_BARS:
+    if preroll < 0:
         raise _error("window_preroll_out_of_range", requested=preroll)
     if start >= end or fed_start > start:
         raise _error("window_range_invalid", start_ms=start, end_ms=end, fed_start_ms=fed_start)
     return WindowRequest(start, end, preroll, fed_start, input_tf, primary, seconds)
+
+
+def check_chart_bars(request: WindowRequest) -> None:
+    """Refuse a chart of several days from other bars, before any feed is read. Other
+    timeframes begin where the clock and the week or month say. A bar of several days begins
+    where the trading dates before it end, and the plan does not know them."""
+    primary = request.script_tf
+    if len(primary) > 1 and primary.endswith("D") and request.input_tf != primary:
+        raise SelectedWindowError(
+            "window_mode_unsupported",
+            f"selected-window mode builds no {primary} chart from {request.input_tf} bars: the "
+            "plan does not know the market's trading dates, and they decide where such a bar "
+            f"begins; pass {primary} bars",
+            {"capability": "selected_window_chart_timeframe", "timeframe": primary})
 
 
 def check_unsupported_options(*, selected: bool, report_shape: Any, curve_point_budget: Any,
@@ -255,9 +269,9 @@ def check_unsupported_options(*, selected: bool, report_shape: Any, curve_point_
 
 # --- calendar data ----------------------------------------------------------
 
-def calendar_timezone(chart_tz: str) -> str:
-    """R.calendar.timezone: the alignment timezone, --chart-tz, UTC when absent or empty."""
-    return chart_tz if chart_tz else "UTC"
+def calendar_timezone(timezone: str) -> str:
+    """R.calendar.timezone: the market's zone, which dates the bars; UTC when absent or empty."""
+    return timezone if timezone else "UTC"
 
 
 def calendar_session(session: str) -> Optional[str]:
@@ -265,8 +279,8 @@ def calendar_session(session: str) -> Optional[str]:
     return None if session in ("", "24x7") else session
 
 
-def calendar_record(chart_tz: str, session: str) -> Dict[str, Any]:
-    return {"timezone": calendar_timezone(chart_tz), "session": calendar_session(session)}
+def calendar_record(timezone: str, session: str) -> Dict[str, Any]:
+    return {"timezone": calendar_timezone(timezone), "session": calendar_session(session)}
 
 
 # --- the native planner's refusals ------------------------------------------
@@ -278,10 +292,8 @@ def refusal_for_plan(plan: Mapping[str, Any], request: WindowRequest, *, timezon
                      session: Optional[str]) -> Optional[SelectedWindowError]:
     """None for planner status 0 (Ok), else the typed error for the planner's refusal:
 
-      1 RequestInvalid        script_tf             -> window_mode_unsupported{capability, timeframe}
-                              input_tf              -> window_request_invalid{option}
+      1 RequestInvalid        script_tf / input_tf  -> window_request_invalid{option}
                               start_ms / end_ms / fed_start_ms -> window_range_invalid
-                              preroll_bars          -> window_preroll_out_of_range{requested}
                               any other option (rows, ...) -> harness_internal_error
       2 CalendarUnsupported   -> window_calendar_unsupported{timezone, session}
       3 BoundaryUnaligned     -> window_boundary_unaligned{bound, value_ms, previous, next}
@@ -297,18 +309,11 @@ def refusal_for_plan(plan: Mapping[str, Any], request: WindowRequest, *, timezon
         return None
     option = plan.get("option")
     if status == 1:
-        if option == "script_tf":
-            # A well-formed chart token the planner does not plan (it plans only the
-            # intraday tokens): the same unsupported mode the engine reports at run begin.
-            return _error("window_mode_unsupported", capability="selected_window_chart_timeframe",
-                          timeframe=request.script_tf)
-        if option == "input_tf":
+        if option in ("script_tf", "input_tf"):
             return _invalid(option)
         if option in ("start_ms", "end_ms", "fed_start_ms"):
             return _error("window_range_invalid", start_ms=request.start_ms,
                           end_ms=request.end_ms, fed_start_ms=request.fed_start_ms)
-        if option == "preroll_bars":
-            return _error("window_preroll_out_of_range", requested=request.preroll_bars)
         return _internal(f"the selected primary planner refused the call as invalid ({option!r})")
     if status == 2:
         return _error("window_calendar_unsupported", timezone=timezone, session=session)
@@ -502,8 +507,9 @@ def build_report_window(request: WindowRequest, plan: Mapping[str, Any], *, appl
         if not isinstance(value, str) or _SHA256_RE.fullmatch(value) is None:
             raise _internal(f"{key} is not a lowercase SHA-256 digest")
     seconds = feed["input_tf_seconds"]
-    if isinstance(seconds, bool) or not isinstance(seconds, int) or not 0 < seconds <= I53_MAX:
-        raise _internal("input_tf_seconds is not a positive u53")
+    if (isinstance(seconds, bool) or not isinstance(seconds, int)
+            or not (seconds == -1 or 0 < seconds <= I53_MAX)):
+        raise _internal("input_tf_seconds is neither a positive u53 nor -1")
     nonempty_window = window_script > 0
     return {
         "wire_version": WIRE_VERSION,

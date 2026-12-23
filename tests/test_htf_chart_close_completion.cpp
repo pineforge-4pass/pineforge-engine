@@ -504,7 +504,11 @@ void test_calendar_last_chart_slot() {
     // engine behaviour kept
     CHECK(calendar_slot_delivery(windows, 15, 525, 826, 810, "60", true));
     // The calendar shortens this day; the noon bar ends the last full slot.
-    CHECK(calendar_slot_delivery(windows, 15, 525, 737, 720, "D", true, false));
+    CHECK(calendar_slot_delivery(windows, 15, 525, 737, 720, "D", true));
+    // expectation corrected: with no next bar complete -> open, because a period completes "on the
+    // input whose chart bar's close reaches the period's close" (include/pineforge/timeframe.hpp),
+    // and the noon bar closes before the day does.
+    CHECK(calendar_slot_delivery(windows, 15, 525, 737, 720, "D", false, false));
 }
 
 }  // namespace

@@ -1215,6 +1215,25 @@ def test_case_without_inputs_uses_explicit_engine_clock_and_detected_timeframe(t
     assert not (case_dir / "inputs.json").exists()
 
 
+# The engine's own answers: test_detect_timeframe_is_the_distance in tests/test_timeframe.cpp.
+@pytest.mark.parametrize("minutes, timeframe", [
+    ([0.5] * 2, "30S"), ([45] * 2, "45"), ([720] * 2, "720"),
+    (([240, 1200] * 4 + [240, 4080]) * 2, "240"),
+    ([1440, 4320, 1440], "D"), ([2880] * 6, "2D"), ([10080] * 2, "W"), ([20160] * 2, "2W"),
+    ([44640, 40320, 44640, 43200], "M"),
+    ([1.5] * 2, None), ([780, 660] * 2, None), ([4320], None),
+])
+def test_detected_timeframe_is_the_engines(minutes, timeframe):
+    stamps = [0]
+    for distance in minutes:
+        stamps.append(stamps[-1] + round(distance * 60000))
+    if timeframe is None:
+        with pytest.raises(_adapter._Refusal, match="input_tf"):
+            _adapter._detected_timeframe(stamps)
+    else:
+        assert _adapter._detected_timeframe(stamps) == timeframe
+
+
 def test_selected_planner_positive_control(tmp_path):
     case = _selected_case_fixture(tmp_path)
     output = _output_fixture(tmp_path, case.case_id, stale=False)

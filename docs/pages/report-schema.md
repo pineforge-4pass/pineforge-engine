@@ -296,8 +296,8 @@ SUMMARY_ONLY's resident-curve fold skips `present_report`; FULL presents, while 
 An eligible Pine terminal quote can date the last equity point without replacing its price. Report net already deducts paid entry fees before presentation.
 This is the gap behind the `PineStrategyHost` refusals above; capture refusals are described in the admission, legacy-control and begin paragraphs.
 
-Transport selection is `--report-mode FULL|SUMMARY_ONLY|STREAMED`. A missing
-provider must refuse before execution with `report_mode_unsupported`, args
+A host that takes a report mode from its caller must refuse it before execution
+when no provider can return it: `report_mode_unsupported`, args
 `{"mode":"SUMMARY_ONLY","contract":"pineforge-report/v1"}` for that request,
 and diagnostic `unsupported report mode: SUMMARY_ONLY`. It must never return
 FULL, accept an empty legacy array as evidence, or ignore the requested mode.
@@ -308,7 +308,7 @@ configured, and no report sink is enabled. The refusal precedes callbacks and
 bars. Drop the window or the observer, or select `FULL`; bounded capture uses
 `STREAMED` with a sink.
 
-On the `run_json.py` transport an explicit `--report-mode FULL` is the legacy route and adds none of
+`run_json.py` has no option for a report mode: its report is the full one and has none of
 these keys; they appear only on a host that fills the v1 envelope (C++ `fill_report_envelope_v1`).
 On such a host the JSON includes `report_contract: "pineforge-report/v1"` and `report_capture`,
 containing `version`, the mode name, `complete`, and all seven sequence objects above. Flags become
@@ -431,8 +431,8 @@ It has an integer for each such end, with 0 for no end: `array_elements`,
 also in `fingerprint.provenance.runtime`.
 
 `/diagnostics/price_step_not_given` is an object. It is present only when the
-file for the symbol names no price step (neither `mintick` nor
-`variable_tick_size`) and one of the first 1,000 chart bars has a price that lies
+file for the symbol names no price step (no `mintick`, no `variable_tick_size` and
+no `pricescale` with `minmove`) and one of the first 1,000 chart bars has a price that lies
 between two steps of 0.01, so that fills are rounded. `price_step` is that 0.01,
 a number; `price` is the first such price, a number, and `time_ms` the open time
 of its bar, an integer. The screen (stderr) says the same once. The object is not
@@ -449,8 +449,7 @@ strategy release for ordinary and selected runs. Cache counters require
 | `/diagnostics/cache_bypass_reason` | string | Present only with a positive bypass count; exactly `"alloc_failed"`. |
 | `/diagnostics/allocation_bypass_count` | integer | Present only when greater than zero: the admitted run's total optional command-slab and ledger-directory/page allocation bypasses, including released command owners. Repeated reads of a sticky bypass do not add events. |
 | `/diagnostics/warnings` | array of objects | Present only when the getter returns a nonempty valid warning list. Each element has `code` (string) and `args` (object), in engine order. The first code is `request_timeframe_not_multiple`, with `input_tf` (feed timeframe string), `requested_tf` (requested timeframe string) and `sec_id` (integer site identity) in `args`. |
-| `/diagnostics/dropped_input_rows` | integer | Present only when greater than zero: the rows of a price file that `pineforge-run` left out of the run. Chart rows cut before a selected window are counted in `report_window.preroll.trimmed_input_bars` instead. |
-| `/diagnostics/dropped_input_rows_reason` | string | Present only with `dropped_input_rows`; exactly `"after_window_end"`: auxiliary rows at or after the end of a selected window. |
+| `/diagnostics/notes` | array of strings | Present only when there is something to say about the chart, in plain words. Today it has one sentence for a chart without a volume on any bar: volume is na there, and TradingView writes it only when the volume is shown on the chart. |
 
 The timeframe warning covers same-symbol `request.security` sites only;
 other-symbol sites have their own exact-timeframe rules. A site whose requested
@@ -461,13 +460,20 @@ a multiple of the chart timeframe. The warning still describes the requested
 timeframe's relationship to the evaluator's feed timeframe; providing native
 bars does not suppress it.
 
+`request_bars_not_loaded` warns once for each `request.security` or
+`request.security_lower_tf` of the chart's symbol that is finer than every bar the
+run was given. The value is `na`, the array is empty, and the run goes on. `args` has
+`symbol`, `requested_tf`, `input_tf` (the finest bars given) and `hint` (a sentence on
+how to hand finer bars in), all strings, and `sec_id` (integer).
+
 `currency_conversion_rate_unavailable` also warns when a `request.currency_rate`
 call using `ignore_invalid_currency` returns `na` because it could not read a
-rate. A run reports this once, for the first such request. The 1.14.0
+rate, and when a request with `currency =` gives `na` for a bar that opened
+before the first rate of its pair. A run reports this once, for the first such request. The 1.14.0
 `strategy_convert_identity_or_warn` helper uses the same
 code once per generated `strategy.convert_to_account` or
 `strategy.convert_to_symbol` call site when no rate is available: it returns
-`na` on a bar before the first point of a supplied rate curve, and the input
+`na` on a bar before the first rate of a supplied pair, and the input
 value otherwise. In both cases `args` are those of the run failure of the
 same name: `function`, `reason`, `from`, `to`, `account_currency`,
 `symbol_currency` (strings) and `time_ms` (integer, in Unix milliseconds).
@@ -687,6 +693,9 @@ result for the run, even when only part of its list is shown.
 | `script_tf_ratio` | `script_tf_seconds / input_tf_seconds`. |
 | `needs_aggregation` | `1` if input was aggregated up to script TF; `0` if pass-through. |
 | `bar_magnifier_enabled` | `1` if the magnifier ran on this backtest. |
+
+A month has no fixed number of seconds, so its seconds read `-1`. The ratio of
+a monthly chart is `1` on its own bars and `-1` if they were aggregated.
 
 See [Timeframes](@ref timeframes) for how the runtime resolves these
 values from the inputs to #run_backtest_full.

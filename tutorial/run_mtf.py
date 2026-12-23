@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tutorial MTF demo — script_tf switching, input_tf/script_tf pairs,
-and request.security_lower_tf sub-bar synthesis.
+and the bars of request.security_lower_tf.
 
 Three tables, three different switches. Each table prints the exact
 ``run_backtest_full(...)`` call signature above it so you can copy/paste
@@ -144,36 +144,37 @@ def table_b(lib, bars, n):
               f"{r['script_bars']:>8} {r['trades']:>7} {r['net_pnl']:>+10.2f}")
 
 
-# ─── Table C — request.security_lower_tf sub-bar synthesis ─────────────
+# ─── Table C — the bars of request.security_lower_tf ───────────────────
 def table_c(bars, n):
     lib = load_lib(SO_LTF)
     print()
     print("=" * 72)
-    print("Table C — request.security_lower_tf sub-bar synthesis (LTF .so)")
+    print("Table C — the bars of request.security_lower_tf (LTF .so)")
     print("=" * 72)
-    print('  Strategy registers a lower-TF target of "1" (one minute) inside')
-    print("  generated_ltf.cpp. The engine synthesizes input_tf / 1m sub-bars")
-    print("  per chart bar from each chart bar's OHLC path — there is no")
-    print("  separate finer feed (contrast TradingView).")
+    print('  Strategy registers a lower-TF target of "15" inside')
+    print("  generated_ltf.cpp. Every chart bar gets the 15m bars that the")
+    print("  input has in it. The engine makes no bars up: a target finer than")
+    print("  the input gives an empty array, as on TradingView without such bars.")
     print()
-    print('  Call: run_backtest_full(.., input_tf=<a>, script_tf=<a>, ..)')
-    print("  (lower_tf only makes sense when script_tf == input_tf,")
-    print("   since the lower-TF target must be strictly finer than input.)")
+    print('  Call: run_backtest_full(.., input_tf=b"15", script_tf=<a>, ..)')
+    print("  (the lower-TF target must be strictly finer than script_tf")
+    print("   and a whole multiple of input_tf.)")
     print()
-    print(f"{'input_tf':>10} {'in_s':>5} {'in_bars':>8} {'sec_feeds':>10} "
+    print(f"{'script_tf':>10} {'sc_s':>5} {'sc_bars':>8} {'sec_feeds':>10} "
           f"{'feeds/bar':>10} {'trades':>7} {'net_pnl':>10}")
     print("-" * 72)
-    # 15m chart → 15 sub-bars per chart bar.
-    # 60m chart → 60 sub-bars per chart bar.
-    for tf in [b"15", b"60"]:
-        r = run_one(lib, bars, n, input_tf=tf, script_tf=tf)
-        feeds_per_bar = r["sec_feeds"] / r["input_bars"] if r["input_bars"] else 0
+    # 60m chart → 4 sub-bars per whole chart bar.
+    # 240m chart → 16 sub-bars per whole chart bar.
+    for tf in [b"60", b"240"]:
+        r = run_one(lib, bars, n, input_tf=b"15", script_tf=tf)
+        feeds_per_bar = r["sec_feeds"] / r["script_bars"] if r["script_bars"] else 0
         print(f"{fmt_tf(tf):>10} "
-              f"{r['input_tf_seconds']:>5} {r['input_bars']:>8} "
+              f"{r['script_tf_seconds']:>5} {r['script_bars']:>8} "
               f"{r['sec_feeds']:>10} {feeds_per_bar:>10.1f} "
               f"{r['trades']:>7} {r['net_pnl']:>+10.2f}")
     print()
-    print("  feeds/bar should equal input_tf_seconds / 60 (the 1m divisor).")
+    print("  feeds/bar comes close to script_tf_seconds / 900. The data begin")
+    print("  inside a chart bar, so the first one has fewer.")
 
 
 def main() -> int:

@@ -110,8 +110,8 @@ docker run --rm \
   ghcr.io/pineforge-4pass/pineforge-release:latest > report.json
 ```
 
-The price file may also be TradingView's "Download chart data" file as it is,
-with the volume shown on the chart.
+The price file may also be TradingView's "Download chart data" file as it is.
+It has a volume only when the volume is shown on the chart; without one, `volume` is na.
 
 See [`docker/README.md`](https://github.com/pineforge-4pass/pineforge-engine/blob/main/docker/README.md)
 for the full mount + JSON schema reference. This tree keeps that harness

@@ -271,9 +271,9 @@ def test_fixture_sink_csv_equals_array_bytes(tmp_path, monkeypatch, empty, windo
         rs.write_engine_trades_csv(sink_rows, actual)
         assert actual.read_bytes() == expected.read_bytes()
         assert rs._report_terminal_quote_applied(
-            report, (bars.T0 + 420000, 1.), "15") == (
+            report, (bars.T0 + 420000, 1.)) == (
                 rs._report_terminal_quote_applied(
-                    array, (bars.T0 + 420000, 1.), "15"))
+                    array, (bars.T0 + 420000, 1.)))
     assert report.sink.closed and not Path(report.sink.path).exists()
     assert library.calls.index("report_free") < library.calls.index("strategy_free")
 

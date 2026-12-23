@@ -333,8 +333,8 @@ Result subscription_shapes(const std::vector<NativeTimeframeSubscription>& subsc
 }
 
 // The declared auxiliary feed, judged without a calendar: the detected
-// timeframe it must be finer than, its literal, and the bars themselves,
-// whose prices may be zero or below only where the run's tolerance says so.
+// timeframe it must be finer than, its literal, and the bars themselves. The
+// run's tolerance can free the sign of their prices and let a volume be missing.
 Result auxiliary_feed_shapes(const std::optional<NativeAuxiliaryFeed>& feed,
                              bool timeframe_undetected, NativeFeedTolerance tolerance) noexcept {
     if (!feed) return {};
@@ -447,7 +447,7 @@ Result subscription_pairings(const std::vector<NativeTimeframeSubscription>& sub
                 const auto period = native_calendar::parse_timeframe(other.tf);
                 if (!period || internal::native_feed_period(*period) != key) continue;
                 for (const auto& bar : other.authoritative_bars) {
-                    // Nothing trades on these bars, so the sign is free.
+                    // Nothing trades on these bars: the sign is free, and a volume can be missing.
                     if (!native_signed_bar_structurally_valid(bar))
                         return {Error::NotFinitePositive, Field::SubscriptionBars};
                 }
@@ -793,7 +793,7 @@ NativeRunSpecValidation validate_run_spec_views(const NativeRunSpec& spec,
                     return {Error::InvalidIntrabarPath, active_field};
             }
             // Configure admits the complete batch contract, including monthly.
-            // The host must apply stream_compatibility separately at stream begin.
+            // A stream takes the same pairings.
             if (!fits_chart(*input))
                 return {Error::IncompatibleTimeframes, active_field};
             std::optional<native_calendar::Timeframe> auxiliary;

@@ -9,28 +9,56 @@ paths, and they have different rules:
 | Surface | Pine call | Direction | Bars source |
 | --- | --- | --- | --- |
 | **Upward (HTF)** | `request.security(sym, "60", expr)` | target TF **coarser** than input | aggregated from input or auxiliary feed bars |
-| **Downward (LTF)** | `request.security_lower_tf(sym, "1", expr)` | target TF **finer** than the chart | chart symbol: input or auxiliary feed bars, **synthesized** from each bar's OHLC path when the target is finer than the source; another symbol: its **installed feed bars** inside each chart bar, in order (empty array if none) |
+| **Downward (LTF)** | `request.security_lower_tf(sym, "1", expr)` | target TF **finer** than the chart | the **handed-in bars** inside each chart bar, in order (empty array if none): for the chart symbol input or auxiliary feed bars, for another symbol its installed feed bars |
 | **Another symbol** | `request.security("TVC:DXY", "15", expr)` | any TF | **the other symbol's own bars**, installed before the run |
 
-For the chart symbol, the array uses input or auxiliary bars when their
-timeframe is fine enough. For a supported finer target, it uses bars
-synthesized from the source bar's OHLC path. For another symbol, the host
-installs that symbol's bars at the requested timeframe. A bar belongs to
-the chart interval where it opens, even if it closes later.
-See @ref magnifier for the OHLC path used for fill
-resolution.
+For the chart symbol, the array holds input or auxiliary bars, as they are or
+joined to the requested timeframe. For another symbol, the host installs that
+symbol's bars at the requested timeframe. A bar belongs to the chart bar in which
+it closes, even if it opens earlier.
+
+The engine makes no bars up. When nobody handed in bars of the requested
+timeframe or finer, `request.security` reads `na` and `request.security_lower_tf`
+gives an empty array, as on TradingView where it has no such bars. The run goes on
+and names each such request once in the warning `request_bars_not_loaded`, with the
+symbol, the timeframe and how to hand the bars in. This holds whichever way the bars
+come in, also for a chart fed by its own bars alone and for a timeframe chosen
+during the run. To hand finer bars in, give them as the run's input or as an
+auxiliary feed beside the chart's bars.
 
 **Limit.** A run attaches at most two auxiliary request feeds: the one set through
 `BacktestEngine::set_aux_security_feed` (C export `strategy_set_aux_security_feed`, or
 `strategy_set_aux_security_feed_borrowed_v1` to lend the bars instead of copying them) and,
 beside it, one strictly finer feed that divides it (C export
 `strategy_set_aux_security_finer_feed`) — a 5-second feed alongside a 1-minute feed. The
-second serves only the lookahead-off requests finer than the first feed and a whole
-multiple of its own timeframe. A request finer than every attached feed has no loaded bars
+second serves the requests finer than the first feed and a whole multiple of its own
+timeframe. A request finer than every attached feed has no loaded bars
 ([#1111](https://github.com/pineforge-4pass/pineforge-engine/issues/1111), [#1108](https://github.com/pineforge-4pass/pineforge-engine/issues/1108)).
+
+These feeds are cut by the chart's own bars, so the run needs those bars: as its
+input, or, where its input is finer than the chart, through
+`strategy_set_chart_bars`. The orders are then filled on the finer input, while
+the requests read the feeds. Without the chart's bars the run is refused.
 
 For the upward path and the chart-aggregation rules, see also
 @ref timeframes.
+
+A `request.security` of a timeframe finer than the chart's reads one of the
+requested bars that close in the chart bar: with lookahead on the one at the chart
+bar's opening, with lookahead off the last. So on a 60-minute chart a `"45"` request
+with lookahead off reads the bar from 0:00 to 0:45 on the first chart bar of the day,
+and the one from 0:45 to 1:30 on the second. Where no requested bar holds the
+opening, lookahead on keeps the last one before it, or `na` when there is none. The
+requested history takes every bar, so `expr[1]` with lookahead on is the last
+requested bar of the chart bar before. This holds whichever way the finer bars come
+in: as the run's own input, from an auxiliary feed or live.
+
+With lookahead on, a `request.security` of a timeframe longer than the chart's gives
+the final value of its period on every chart bar that opens in the period, from the
+first one on. With gaps on only the first of them has the value and the others read
+`na`. This holds whichever way the bars come in, and on Heikin-Ashi bars. A live run
+knows only the rows that have arrived, so a live chart bar reads the period up to its
+own end.
 
 A request can be longer than the chart's timeframe and no multiple of it, such
 as `"90"` on a 60-minute chart. Its periods can end inside a chart bar, so they
@@ -39,11 +67,18 @@ run's input or an auxiliary feed), or read from a feed installed for that
 timeframe. With lookahead off, a chart bar sees the last period that has ended by
 the chart bar's end. With lookahead on, it sees the period that holds the chart
 bar's start. With trading hours, the periods begin anew at each day's first bar,
-and the short last one ends with the day. Without such rows the values stay those
-of whole bars, and the request, fixed or chosen during the run, adds the warning
-`request_timeframe_not_multiple`. Where an auxiliary feed covers only part of the
-chart, a chart bar outside it counts whole; with lookahead on, a request with a
-fixed timeframe keeps its last value there.
+and the short last one ends with the day. Without such rows the periods are put
+together from whole chart bars: a chart bar belongs to the period in which it opens,
+and the chart bar that reaches the period's end completes it. The request, fixed or
+chosen during the run, then adds the warning `request_timeframe_not_multiple`. Where
+an auxiliary feed covers only part of the chart, a chart bar outside it counts whole.
+
+Inside a request every word of the time and of the session speaks of the
+requested bar, not of the chart's bar: `time`, `time_close`, `hour`,
+`time_tradingday`, `timeframe.period`, `timeframe.change()`, `session.ismarket`,
+`session.isfirstbar` and the others. This holds for every symbol and every
+timeframe, the chart's own too, with lookahead on, and on a chart with early and
+late bars.
 
 Windows joined by `U` share one grid, and the break between them counts. So a
 requested bar can open in the break and trade only behind it. With an extended
@@ -80,6 +115,11 @@ one ticker refuse the request):
 strategy_set_symbol_feed(s, "TVC:DXY", "15", bars, close_ms, n);   /* PINEFORGE_HAS_SYMBOL_FEED_V1 */
 strategy_set_symbol_facts(s, "TVC:DXY", "type", "index");           /* PINEFORGE_HAS_SYMBOL_FACTS_V1 */
 ```
+
+Inside the request `syminfo.tickerid` is the string the script passes.
+`syminfo.prefix` is what stands before the first colon of its symbol and
+`syminfo.ticker` what stands behind it: `SYN` and `LISTING` for `SYN:LISTING`
+and for `={"session":"extended","symbol":"SYN:LISTING"}`.
 
 Pass the requested symbol's local schedule separately from its session kind:
 
@@ -176,9 +216,10 @@ symbol's `syminfo` of the `--symbol-feeds` index, and in the
 
 On each chart bar the site sees the **last bar of the other symbol that has
 closed by the chart bar's close** (`lookahead_off`) or **that opened by the
-chart bar's open** (`lookahead_on`); no calendar is guessed for the other
-symbol, so a daily bar that closes after the chart's session close is seen one
-chart day late, as TradingView sees it. The site's expression runs on **every**
+chart bar's open** (`lookahead_on`). The chart bar's own times count, whether the
+chart's bars came in as they are or are cut from finer ones. No calendar is guessed
+for the other symbol, so a daily bar that closes after the chart's session close is
+seen one chart day late, as TradingView sees it. The site's expression runs on **every**
 bar of the other symbol, in order, so its history offsets and indicators run
 over that symbol's own bars; inside it `bar_index`, `time_close` and
 `syminfo.*` are the other symbol's. `gaps_on` reads na on a chart bar that
@@ -189,12 +230,16 @@ expression starts over after each such bar (a codegen limit, not the merge's).
 A symbol with no installed feed fails the run closed, naming the symbol and
 the timeframe; a feed installed with no bars reads na on every chart bar, and
 an invalid symbol reads na under `ignore_invalid_symbol`.
+A script can also work the symbol out on each bar. Hand in the bars of every
+symbol that it can name: each one is read by the same rules and keeps a history
+of its own. The chart's own symbol reads the chart's bars. A symbol without a feed
+then stops the run on the first bar that reads it.
 For another symbol, `request.security_lower_tf` stops the run on an invalid
 symbol by default and returns an empty array on every chart bar with
 `ignore_invalid_symbol = true`. Historical runs
 only: a stream refuses an installed symbol feed, and every setter answers -1
-while a run is in progress. The merge itself is the kernel's (`NativeRunSpec::instrument_feeds`,
-@ref native_engine) and holds for a native host too.
+while a run is in progress. A native host has a merge of its own, one per input bar
+(`NativeRunSpec::instrument_feeds`, @ref native_engine).
 
 `scripts/run_strategy.py` installs a probe's pinned feeds, facts and recorded
 request values (`strategy_set_recorded_series`, TradingView's per-chart-bar
@@ -218,9 +263,9 @@ run_backtest_full(s, bars, n,
 
 The runtime resolves them in order:
 
-1. `input_tf` — what the bar feed actually is. If empty, the runtime
-   computes the median delta between consecutive `pf_bar_t::timestamp`
-   values and snaps to a canonical Pine TF.
+1. `input_tf` — what the bar feed actually is. If empty, it is the most
+   frequent distance between consecutive `pf_bar_t::timestamp` values.
+   Where that is no timeframe, the run asks for `input_tf` (@ref timeframes).
 2. `script_tf` — what the strategy script believes it's running on.
    If empty, defaults to the resolved `input_tf`.
 3. If `script_tf > input_tf`, the runtime aggregates input bars up to
@@ -235,7 +280,7 @@ The report exposes the resolved values and the ratio:
 | `input_tf_seconds` | Resolved input TF (after auto-detect). |
 | `script_tf_seconds` | Resolved script TF (after defaulting). |
 | `script_tf_ratio` | `script_tf_seconds / input_tf_seconds`. |
-| `needs_aggregation` | `1` when ratio > 1, `0` otherwise. |
+| `needs_aggregation` | `1` if input was aggregated up to script TF, `0` otherwise. |
 
 ## Switching timeframes — C
 
@@ -275,7 +320,7 @@ for in_tf, script_tf in ((b"", b""), (b"15", b"60"), (b"15", b"")):
 ```
 
 The full runnable harness — three tables walking the script_tf sweep,
-the input_tf/script_tf pair matrix, and the lower-TF synthesis ratio
+the input_tf/script_tf pair matrix, and the bars of a lower timeframe
 — is in `tutorial/run_mtf.py`. See the **Worked example** section
 below.
 
@@ -320,7 +365,7 @@ Pine source host's (`source::PineStrategyHost`,
 `src/source/pine_security_eval.cpp`). The kernel underneath registers a plain
 aggregating evaluator and keeps the feed store; every `request.security`
 rule on this page — lookahead and gaps publication, Heikin-Ashi, the
-lower-timeframe emulation, the diagnostics below — is source-host state kept
+lower-timeframe arrays, the diagnostics below — is source-host state kept
 per `sec_id` beside it.
 
 ### Validation rules
@@ -329,11 +374,11 @@ The requested timeframe must be **strictly finer** than the chart for
 both chart-symbol and named-symbol arrays. The chart timeframe sets this
 bound even when the chart is built from finer input bars.
 
-- For the chart symbol, synthesis needs a supported target that evenly
-  divides the evaluator input. To gather real bars, the target must be
-  a whole multiple of that input and divide the chart timeframe.
+- For the chart symbol, the target must be a whole multiple of the evaluator
+  input. A target finer than that input has no loaded bars, so its array is
+  empty.
 - A named request reads its installed timeframe directly. The chart
-  input's grouping and synthesis rules do not apply to that feed.
+  input's grouping rules do not apply to that feed.
 - `lookahead` and `gaps` must be off (TV does not expose them on this
   builtin and PF refuses to fake them).
 
@@ -344,20 +389,14 @@ request.security_lower_tf: requested timeframe '30' must be finer than script
 timeframe '15'. Lower-TF API requires a strictly finer timeframe.
 ```
 
-### Sub-bar synthesis
+### Length of the array
 
-When the chart symbol uses synthesis, the engine walks the source bar's
-OHLC path and emits one bar per target interval. It splits the source
-volume across them, with the final bar taking the remainder.
-A named array uses the installed prices and volumes instead. Its length
-can vary from one chart bar to the next, including zero.
+An array has one element per requested bar inside the chart bar. Its length can
+vary from one chart bar to the next, including zero.
 
-For example, with one chart request, 15-minute input, a 15-minute chart
-and a 1-minute target served by synthesis, the report counts:
-
-```
-security_feeds_total == 15 * input_bars_processed
-```
+For example, with one chart request, 1-minute input, a 15-minute chart and a
+1-minute target, a chart bar without a hole gives 15 elements, and the report
+counts every input bar once in `security_feeds_total`.
 
 ## Worked example
 
@@ -366,8 +405,8 @@ security_feeds_total == 15 * input_bars_processed
 | File | Demonstrates |
 | --- | --- |
 | `tutorial/mtf/strategy_htf.pine` + `generated_htf.cpp` | `request.security` (HTF SMA filter on a 15m chart). HTF is an input — sweepable without rebuild. |
-| `tutorial/mtf/strategy_ltf.pine` + `generated_ltf.cpp` | `request.security_lower_tf("1", close)` — intra-bar 1m range as an entry signal. |
-| `tutorial/run_mtf.py` | Three tables: script_tf sweep, input_tf/script_tf pair matrix, lower-TF synthesis ratio. |
+| `tutorial/mtf/strategy_ltf.pine` + `generated_ltf.cpp` | `request.security_lower_tf("15", close)` on a chart cut from 15m bars — the range inside a chart bar as an entry signal. |
+| `tutorial/run_mtf.py` | Three tables: script_tf sweep, input_tf/script_tf pair matrix, the bars of a lower timeframe. |
 
 Build:
 
@@ -392,5 +431,5 @@ Numbers depend on the OHLCV snapshot.
 ## See also
 
 - @ref timeframes — TF strings, auto-detection, calendar vs ratio aggregation.
-- @ref magnifier — sub-bar synthesis for fill resolution (same primitive).
+- @ref magnifier — the path inside a bar for fill resolution.
 - @ref tutorial_macd — single-cadence baseline this tutorial extends.

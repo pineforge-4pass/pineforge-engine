@@ -114,6 +114,30 @@ def run(case, runner, module, work):
             runtime = json.loads(invoke(indexed + ["--syminfo", info]))["applied_runtime"]
             assert runtime["syminfo"] == hours, runtime
             assert runtime["symbol_feeds"]["symbols"]["SYN:OTHER"]["facts"] == hours, runtime
+    elif case == "record_fields":
+        # Some of these the engine works with, the others only a script reads.
+        texts = {"type": "stock", "currency": "EUR", "ticker": "LANTERN", "basecurrency": "JPY",
+                 "description": "Paper lanterns", "volumetype": "tick", "sector": "Paper"}
+        numbers = {"pricescale": 100, "minmove": 5, "employees": 40}
+        table = {"shareholders": 7}
+        nothing = {"industry": "", "root": None, "delisted": True, "aliases": ["LAMP"]}
+        flat = {**texts, **numbers, **nothing, "syminfo_metadata": table}
+        block = {"_pineforge_runner_syminfo": {
+                     "type": texts["type"],
+                     "strings": {key: text for key, text in texts.items() if key != "type"}},
+                 "syminfo_metadata": {**numbers, **table}}
+        index.write_text(json.dumps({"symbols": {"SYN:OTHER": {"syminfo": flat}}}))
+        info = work / "syminfo.json"
+        for given, single, listed in ((flat, {**texts, **numbers}, table),
+                                      (block, texts, {**numbers, **table})):
+            info.write_text(json.dumps(given))
+            expected = {**single, "syminfo_metadata": [[key, value] for key, value in listed.items()]}
+            for host in ([runner], [sys.executable, "-B", DOCKER / "run_json.py"]):
+                report = json.loads(invoke([*host, *indexed[1:], "--syminfo", info]))
+                runtime = report["applied_runtime"]
+                assert runtime["syminfo"] == expected, (host, runtime)
+                assert runtime["symbol_feeds"]["symbols"]["SYN:OTHER"]["facts"] == {
+                    **texts, **numbers, **table}, (host, runtime)
     else:
         raise ValueError(case)
 

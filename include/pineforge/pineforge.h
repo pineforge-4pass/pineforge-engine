@@ -167,7 +167,7 @@ typedef struct pf_trade_tick_s {
     int64_t  timestamp;  /**< Source event time, Unix milliseconds. */
     uint64_t sequence;   /**< Normalized per-stream sequence, or 0. */
     double   price;      /**< Finite trade price. Positive unless the feed admits signed prices. */
-    double   quantity;   /**< Traded quantity in symbol volume units (>= 0). */
+    double   quantity;   /**< Traded quantity in symbol volume units (>= 0), or NaN where a bar's volume may be. */
 } pf_trade_tick_t;
 
 /** Closed trade or range-end mark returned in pf_report_t::trades.
@@ -670,7 +670,7 @@ PF_API void strategy_set_input(pf_strategy_t s,
  *  Recognised @p key values: `initial_capital`, `commission_value`,
  *  `default_qty_value`, `pyramiding`, `slippage`,
  *  `process_orders_on_close`, `close_entries_rule`, `default_qty_type`,
- *  `commission_type`, `calc_on_order_fills`.
+ *  `commission_type`, `calc_on_order_fills`, `backtest_fill_limits_assumption`.
  *  A write during a batch or stream applies to the next run. */
 PF_API void strategy_set_override(pf_strategy_t s,
                                   const char* key,
@@ -1164,9 +1164,9 @@ PF_API int  strategy_last_run_status(pf_strategy_t s);
  *       is a retained successor.
  *
  *  Scope: the Pine host sets the session flags before publishing a script
- *  bar when the timeframe is supplied or detected. In `run(bars, n)` with
- *  fewer than two bars, the timeframe is undetected; `session.ismarket`
- *  and both last-bar flags stay false.
+ *  bar. In `run(bars, n)` with fewer than two bars, the timeframe is
+ *  undetected and nothing tells where the bar ends: both last-bar flags
+ *  stay false.
  *
  *  In intraday batches, including aggregation from a supported lower input
  *  timeframe, the kernel uses the first retained input after the current
@@ -1191,9 +1191,9 @@ PF_API void strategy_set_realtime_tail(pf_strategy_t s, int on, int horizon_bars
  *  calculation on the last script bar of every subsequent run(). The kernel
  *  still matches resting stop/limit orders. The scheduler advances source
  *  history and `bar_index`, settles matched fills and marks the report point.
- *  This step writes no range-end row. At the chart timeframe the run can
- *  still write one for an open position unless #strategy_set_realtime_tail
- *  is on; under aggregation, suppression itself skips the row.
+ *  A position that is still open has its `open_at_end` rows, as in every run,
+ *  whether the chart's bars were handed in or are joined from smaller ones.
+ *  Only #strategy_set_realtime_tail leaves these rows out.
  *  The host still runs its bar-close risk update and its TradingView
  *  margin-call checkpoint. A margin call due on the forming bar is booked
  *  on that bar.
@@ -1751,16 +1751,19 @@ PF_API void strategy_set_syminfo_session(pf_strategy_t s, const char* session);
  *  empty ignored. Call before #run_backtest / #run_backtest_full. */
 PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
 
-/** Set one of the remaining string members of ``syminfo`` by Pine member
+/** Set one of the texts of ``syminfo`` by Pine member
  *  name: "ticker", "tickerid", "currency", "basecurrency", "description",
- *  "country", "volumetype" (and "type"). Returns 0 when set, -1 for an unknown key,
+ *  "country", "volumetype" (and "type"). Returns 0 when set, -1 for an
  *  empty value or NULL. Call before #run_backtest / #run_backtest_full.
  *  "session_kind" sets the chart's syminfo.session to "regular" (default)
  *  or "extended". Other values return -1. Set the trading hours separately
  *  with #strategy_set_syminfo_session. "pro_name" sets the full id of the pro_name listing of the chart's ticker (a host with the source layer keeps it; one without returns -1).
- *  "session_legs" takes "leg" or "day" (default) and changes no trade and no
- *  script value; other values return -1. In the session string, a comma starts
- *  a risk day, and `U` continues it.
+ *  Any other name, such as "sector", is a text for the script alone: a host
+ *  with the source layer keeps it, one without returns -1. A number or a list,
+ *  such as "mintick", has a setter of its own and returns -1 here.
+ *  In the session string, a comma starts a risk day, and `U` continues it.
+ *  A setting of an earlier version returns -1, and a host with the source layer refuses its next run
+ *  (`setting_rejected`, `removed`).
  *
  *  "regular_hours" and "extended_hours" are the hours behind the words
  *  "regular" and "extended" in time() and time_close(). Give both, whichever
@@ -1822,19 +1825,19 @@ PF_API void strategy_set_syminfo_pointvalue(pf_strategy_t s, double pointvalue);
  *  Without either, entry and plain order sizes are cut down to six significant digits,
  *  with a step between `1e-8` and one whole unit.
  *  `series_origin_ms` starts the chart script at the first bar opening at or after that epoch ms.
- *  For requested series, `security_range_start_ms` names the start date. Otherwise
- *  the last of `series_origin_ms` and `security_range_start_na_warmup` supplies it,
- *  defaulting to the first loaded chart bar. Requested bars opening at or after
- *  00:00 UTC on that date contribute in full, including bars before the chart
- *  script begins.
+ *  A run over history ends with the last chart bar opening at or before `series_end_ms`, taken whole.
+ *  For requested series, `security_range_start_ms` names the start date. Otherwise `series_origin_ms`
+ *  supplies it, defaulting to the first loaded chart bar. Requested bars opening at or after 00:00 UTC
+ *  on that date contribute in full, including bars before the chart script begins.
+ *  Any other name, such as "employees", is a number for the script alone. After a setting of an earlier
+ *  version a host with the source layer refuses its next run (`setting_rejected`, `removed`).
  *  `bar_index_offset` shifts the public bar indices. For a Pine symbol calendar,
  *  set `symbol_calendar_days` to N. A nonfinite offset or a count outside the
  *  range declared in #PF_INSTRUMENT_METADATA_DOMAINS records `setting_rejected`
  *  (`integer_out_of_range`) before storing the value. The next run start is refused;
  *  the invalid write does not replace the offset or clear the calendar.
- *  For each i from 0 to N - 1,
- *  set `symbol_calendar_open:<i>` and `symbol_calendar_close:<i>` in epoch ms. The Pine host
- *  installs the ascending, nonoverlapping intervals at run begin.
+ *  For each i from 0 to N - 1, set `symbol_calendar_open:<i>` and `symbol_calendar_close:<i>` in epoch
+ *  ms. The Pine host installs the ascending, nonoverlapping intervals at run begin.
  *  Instrument facts written during a run wait for the next one. Terminal
  *  report quotes belong to the report being sealed. */
 PF_API void strategy_set_syminfo_metadata(pf_strategy_t s, const char* key,
@@ -1858,7 +1861,7 @@ PF_API void strategy_set_syminfo_metadata(pf_strategy_t s, const char* key,
  *  An unused curve remains installed for a later run on the same handle.
  *
  *  For TradingView's results give a Pine strategy one point for each daily bar
- *  of the currency pair, at the time that bar ends, and only for bars that
+ *  of the currency pair, at the time the next one opens, and only for bars that
  *  began at or after the run's first bar. If none is left, give one point later
  *  than the run: a conversion is na before the first point of a curve.
  *
@@ -1870,13 +1873,15 @@ PF_API int strategy_set_account_currency_fx_series(
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
 /** Copy a finer feed used exclusively by same-symbol request.security calls.
  *
- *  The next ordinary #run_backtest_full call must receive native chart bars
- *  with @c input_tf equal to @c script_tf and bar magnifier disabled. Chart
- *  OHLCV, broker fills, and @c bar_index continue to advance only from that
- *  native chart feed; @p bars advance only request.security evaluators.
- *  Every auxiliary bar must map to exactly one native chart bar and every
- *  native chart bar must have at least one auxiliary bar, otherwise the run
- *  fails closed via #strategy_get_last_error. Arrays are copied. Pass
+ *  The feed is cut by the chart's own bars. The next ordinary
+ *  #run_backtest_full call receives them as its input, with @c input_tf equal
+ *  to @c script_tf, or its input is finer and #strategy_set_chart_bars holds
+ *  them; the orders are then filled on the finer input. Chart OHLCV, broker
+ *  fills, and @c bar_index never advance from @p bars, which advance only
+ *  request.security evaluators.
+ *  Every auxiliary bar inside the chart must map to exactly one chart bar,
+ *  otherwise the run fails closed via #strategy_get_last_error. A chart bar
+ *  without auxiliary bars counts whole. Arrays are copied. Pass
  *  @p n == 0 to clear the auxiliary feed.
  *
  *  @return 0 on success, -1 for a null strategy or invalid input. */
@@ -1978,7 +1983,7 @@ PF_API int strategy_set_symbol_feed_column(pf_strategy_t s, const char* key,
 
 #ifdef PINEFORGE_HAS_SYMBOL_FACTS_V1
 /** Set one fact of the symbol a request site names by @p key: @p field is
- *  one of @c "canonical", @c "pro_name" (the full id of the pro_name listing of the key's ticker; a key whose pro_name is itself is the listing a request of its bare ticker, in the key's own letter case, reads), @c "valid" (@c "true" / @c "false"), @c "type",
+ *  one of @c "canonical" (or @c "tickerid"), @c "pro_name" (the full id of the pro_name listing of the key's ticker; a key whose pro_name is itself is the listing a request of its bare ticker, in the key's own letter case, reads), @c "valid" (@c "true" / @c "false"), @c "type",
  *  @c "timezone", @c "session", @c "currency", @c "country", @c "mintick" or @c "pointvalue".
  *  The last two take positive finite decimals and read na when omitted.
  *  @c "trading_hours" takes local hours such as "1700-1600" or "24x7".
@@ -1991,6 +1996,8 @@ PF_API int strategy_set_symbol_feed_column(pf_strategy_t s, const char* key,
  *  @c "session_corrections" appends a yyyymmdd=session row; @c "session_holidays" a yyyymmdd.
  *  @c "session_calendar" replaces this listing's trading days for every timeframe.
  *  Supply one open_ms,close_ms pair per line in order without overlap, or empty to clear.
+ *  @c "session_kind" is @c "regular" or @c "extended". Any other field, such as @c "sector" or
+ *  @c "employees", is kept as written, a number as its decimal text.
  *  The site's @c syminfo.* reads these facts; @c syminfo.tickerid reads
  *  @p key itself. A symbol whose @c valid is
  *  @c "false" makes a site with @c ignore_invalid_symbol read na and fails
@@ -1998,7 +2005,7 @@ PF_API int strategy_set_symbol_feed_column(pf_strategy_t s, const char* key,
  *  historical runs only: stream_begin() fails closed while a symbol feed is
  *  installed.
  *
- *  @return 0 on success, -1 for a null strategy, an unknown field, a value
+ *  @return 0 on success, -1 for a null strategy, a field without a name, a value
  *          the field refuses, or a host with no source layer. */
 PF_API int strategy_set_symbol_facts(pf_strategy_t s, const char* key, const char* field,
                                      const char* value);
@@ -2017,6 +2024,30 @@ PF_API int strategy_set_symbol_facts(pf_strategy_t s, const char* key, const cha
 PF_API int strategy_set_recorded_series(pf_strategy_t s, const char* key,
                                         const int64_t* chart_open_ms, const double* values,
                                         int n);
+#endif
+
+/** Feature probe for #strategy_set_chart_bars. */
+#define PINEFORGE_HAS_CHART_BARS_V1 1
+
+#ifdef PINEFORGE_HAS_CHART_BARS_V1
+/** Copy the chart's own bars for a run whose input is finer than the chart.
+ *
+ *  A chart bar that opens at the time of one of them has its open, high, low,
+ *  close and volume; the input gives only the path of the prices inside it. A
+ *  chart bar without one is built from the input. With the bar magnifier on,
+ *  a bar given here that has no input is a chart bar too. On a chart of
+ *  several days each bar given here opens a chart bar, and the last one goes
+ *  on to the end of the input.
+ *  Each bar must hold what a bar of the run must: finite prices, a high and a
+ *  low that enclose the open and the close, and a later time than the bar
+ *  before it. The bars stay for later runs on the same handle until a later
+ *  call replaces them; pass @p n == 0 to clear them. Historical runs only:
+ *  stream_begin() fails closed while they are installed.
+ *
+ *  @return 0 on success, -1 for a null strategy, a run in progress, bars it
+ *          refuses (the reason in #strategy_get_last_error) or a host with no
+ *          source layer. */
+PF_API int strategy_set_chart_bars(pf_strategy_t s, const pf_bar_t* bars, int n);
 #endif
 
 /** Returns the error message captured by the most recent #run_backtest /
@@ -2401,7 +2432,7 @@ PF_API int strategy_set_aux_security_feed_borrowed_v1(
 /* Layout 29 changed the sizes of BacktestEngine and NativeExecutionConsumer; 30 changes DrawingFile, DrawingLabelSource and DrawingSlot. */
 /* Layout 31 adds the run-memory stores to BacktestEngine. */
 /* Layout 32 passes the bar magnifier switch through the run virtuals as an int; 33 adds the regular and extended hours of a symbol. */
-/* It also keeps the bounds on a program's lists behind one pointer of NativeExecutionConsumer. Layout 34 keeps up to 1,024 values of a series in one block and stores in the consumer how far a run has come on its calendar. */
+/* It also keeps the bounds on a program's lists behind one pointer of NativeExecutionConsumer. Layout 34 keeps up to 1,024 values of a series in one block and stores in the consumer how far a run has come on its calendar. It also takes a member out of BacktestEngine that no run set. */
 #define PF_STREAM_ENGINE_LAYOUT_VERSION 34u
 
 /** Optional module declaration that its strategy handles point directly to
@@ -2482,8 +2513,9 @@ PF_API int pf_matrix_elements_limit_set_checked(const int64_t* maximum,
  *
  *  A finite positive @p rate is installed and marked as supplied by the host,
  *  1.0 included: an explicit 1.0 is host data, the default 1.0 is not. Only a
- *  supplied rate (this scalar, or a curve point in effect at the evaluated
- *  time) answers a script's `strategy.convert_to_account`,
+ *  supplied rate (this scalar, a curve point in effect at the evaluated time,
+ *  or one of #strategy_set_currency_rate_series) answers a script's
+ *  `strategy.convert_to_account`,
  *  `strategy.convert_to_symbol` and `request.currency_rate` when the account
  *  currency differs from the symbol's currency; with none they stop the run
  *  with the run-failure code `currency_conversion_rate_unavailable` instead of
@@ -2498,6 +2530,44 @@ PF_API int pf_matrix_elements_limit_set_checked(const int64_t* maximum,
  *  rate or a refused call. A runtime library without this export lacks the
  *  symbol: look it up with `dlsym`. */
 PF_API int strategy_set_account_currency_fx_scalar(pf_strategy_t s, double rate);
+
+/** @ingroup pf_config
+ *  Install the rates of one pair of currencies: units of @p to for one unit of
+ *  @p from, each from its time in epoch ms on. The script's conversions read
+ *  them: `strategy.convert_to_account`, `strategy.convert_to_symbol`,
+ *  `request.currency_rate` and a request with `currency =`. The broker reads
+ *  them as well when the pair joins the chart symbol's currency and the one
+ *  that the script declares for its account.
+ *
+ *  A conversion from A to B reads the pair A to B. Where only B to A was handed
+ *  in, it divides by that rate. TradingView keeps a rate of its own for each
+ *  direction, so hand in both where you have them. Two pairs never make a
+ *  third: with EUR to USD and USD to JPY there is no rate from EUR to JPY, and
+ *  before a pair's first time there is none either. The failure of a call
+ *  without a rate, `currency_conversion_rate_unavailable`, names the pair.
+ *
+ *  #strategy_set_account_currency_fx_scalar and
+ *  #strategy_set_account_currency_fx_series are the short form for one pair,
+ *  from the chart symbol's currency to the account's. They go before the same
+ *  pair handed in here.
+ *
+ *  For TradingView's results give one rate for each daily bar of the pair: the
+ *  close of the bar before it, at the time it opens. Leave out the closes of
+ *  bars that began before the run's first bar.
+ *
+ *  A code is letters and digits, like "EUR". Arrays are copied. Times must be
+ *  strictly increasing and rates positive and finite. The same pair again
+ *  replaces its rates, and `count == 0` takes the pair out. The pairs stay for
+ *  later runs on the handle. Hand them in before a run: a stream reads them on
+ *  confirmed bars, and refuses ticks while its broker reads a pair.
+ *
+ *  @return 0 on success, -1 for a null strategy, an invalid code, the same code
+ *  twice, invalid arrays, a call during a run, or a host with no source layer.
+ *  A runtime library without this export lacks the symbol: look it up with
+ *  `dlsym`. */
+PF_API int strategy_set_currency_rate_series(
+    pf_strategy_t s, const char* from, const char* to, const int64_t* times,
+    const double* rates, int64_t count);
 
 /** @ingroup pf_streaming
  *  Release the run's closed trade ledger, report scratch, native command
@@ -2550,8 +2620,8 @@ PF_API int pf_ta_lookback_limit_set_checked(const int64_t* maximum,
  *
  *  A plain request.security call whose timeframe is finer than the first
  *  auxiliary feed's reads na on every chart bar, because no bar of that
- *  timeframe is loaded. With this feed installed, such a call with
- *  lookahead off is evaluated on these bars instead when its timeframe is a
+ *  timeframe is loaded. With this feed installed, such a call is evaluated
+ *  on these bars instead, with lookahead on or off, when its timeframe is a
  *  whole multiple of @p input_tf (a "5S" or "15S" call on a "5S" feed beside
  *  a "1" first feed). Every other call, the chart and the broker read what
  *  they read without it, and a run that never installs it is unchanged.

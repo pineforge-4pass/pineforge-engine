@@ -139,13 +139,6 @@ std::uint64_t program_files() {
     return bytes;
 }
 
-// The buffer of read_file: pieces of 64 KiB, and twice the room when it is full.
-std::uint64_t text_room(std::uint64_t bytes) {
-    auto room_now = std::min(bytes, 64 * kib);
-    while (room_now < bytes) room_now *= 2;
-    return room_now;
-}
-
 // A kind of bar file, with the refusal of its loader for one that is not there.
 struct FileKind { const char *option, *code, *reason; };
 constexpr FileKind chart_file{"--ohlcv: ", "chart_bars_unreadable", "io"},
@@ -435,7 +428,7 @@ std::uint64_t BarFiles::area(std::uint64_t series) const {
     return std::max(least_area_bytes, sum({work_limit(series), mib - 1}) / mib * mib);
 }
 
-ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles& bar_files, bool checked)
+ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles& bar_files)
     : BarFiles(bar_files), limit_(o.process_limit), store_limit_(o.memory_limit), made_area_(o.area),
       container_limit_(o.container_limit), named_files_(size_of(o.so) + size_of(o.cpp)),
       limited_(o.limited()), contained_(o.contained()), recorded_(o.outputs), channel_(o.channel),
@@ -444,7 +437,9 @@ ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles&
     const auto now = mapped();
     const auto all = now.data + now.other, files = program_files();
     const auto held = all > files ? all - files : 0;
+#ifdef PINEFORGE_TEST_PROGRAM
     diagnostic("start bytes " + std::to_string(held));
+#endif
     // The texts read so far belong to the report's part.
     if (held > start_bytes + json_values * (size_of(o.index) + size_of(o.inventory) + settings))
         throw Failure("the program holds " + std::to_string(held) + " bytes when it starts, more than the " +
@@ -472,8 +467,6 @@ ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles&
         const auto facts = index.keys[i].size() + index.items[i].get("syminfo").dump().size();
         rest.fixed += json_copies * (std::max<std::uint64_t>(facts_bytes, facts) - facts_bytes);
     }
-    // The fingerprint reads the generated source of a library without a settings receipt.
-    if (!checked) rest.fixed += text_room(size_of(o.cpp)) * 3 / 2;
 
     // What loading a CSV file takes beyond its rows, one file after the other: a
     // piece of the text. A long line needs a longer piece, held twice while it

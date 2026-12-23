@@ -123,7 +123,8 @@ detail::MemoryParts NativeExecutionConsumer::memory_parts(
     }
     // Beside a finer feed the run keeps the chart rows as a feed of their own.
     if (chart_copy)
-        feed = plus(feed, times(run.bars, sizeof(Bar)), text_heap(run.script_tf.size()),
+        feed = plus(feed, times(parts.chart_rows.value_or(run.bars), sizeof(Bar)),
+                    text_heap(run.script_tf.size()),
                     times(growing_slots(own.size() + 1), sizeof(own[0])));
     // A rate curve: the engine's, the one that waits for the run, the run's,
     // and one more while the waiting one is replaced.

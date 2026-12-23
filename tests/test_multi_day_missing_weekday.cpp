@@ -247,7 +247,8 @@ int main() {
         if (d % 7 >= 5) continue;
         const auto open = first + d * kMsPerDay + 8 * hour;
         weekdays.emplace_back(open, open + 8 * hour);
-        if (d == 2 || d > 14) continue;
+        // The second chart bar needs all of its eight days, too.
+        if (d == 2 || d > 22) continue;
         const double price = 831 + d;
         bars.push_back({price, price, price, price, 1, open});
     }
@@ -257,6 +258,7 @@ int main() {
     ok &= run(bars, "cfd", {}, 7);
     // multi_day_periods.hpp: a supplied session calendar counts its listed Wednesday too.
     ok &= run(bars, "stock", weekdays, 7);
+    bars.resize(10);  // Up to January 15.
     ok &= requested_changes(bars, weekdays);
     ok &= evening_pairs(first);
     return ok ? 0 : 1;

@@ -669,7 +669,7 @@ classifies its own rows by order family instead. Which leg closed a row is its
 | `barmerge.gaps_on` | `NativeTimeframeSubscription::gaps` native_run_spec.hpp:418 set true | `pf_native_subscription_v1::gaps` = `PF_NATIVE_GAPS_CLEAR` native_c_api.h:811 | `native_htf_strategy.cpp` | The series is cleared on every input bar it delivers nothing on, so the pull answers empty — the native spelling of `na`. |
 | `barmerge.lookahead_off` | `NativeTimeframeSubscription::lookahead` native_run_spec.hpp:417 set false | `pf_native_subscription_v1::lookahead` = `PF_NATIVE_LOOKAHEAD_AT_COMPLETION` native_c_api.h:798 | `native_htf_strategy.cpp` | The default and the honest one: a bucket is delivered when it completes. |
 | `barmerge.lookahead_on` | `NativeTimeframeSubscription::lookahead` native_run_spec.hpp:417 set true | `pf_native_subscription_v1::lookahead` = `PF_NATIVE_LOOKAHEAD_AT_FIRST_INPUT` native_c_api.h:800 | `tests/test_native_htf_subscriptions.cpp` | Delivers a bucket's final values on the input that held its first bar. It is lookahead: use it to reproduce a chart, never to trade. |
-| `request.currency_rate()` | none — no FX data feed | `strategy_configure_native_fx_curve_v1` pineforge.h:564 | `native_fx_roll_strategy.cpp` / `tests/test_native_fx_curve.cpp` | The kernel converts with the curve you stage; it fetches nothing. |
+| `request.currency_rate()` | none — no FX data feed | `strategy_configure_native_fx_curve_v1` pineforge.h:564 | `native_fx_roll_strategy.cpp` / `tests/test_native_fx_curve.cpp` | The kernel converts with the curve you stage; it fetches nothing. For a Pine script the host hands in the rates of each pair (`strategy_set_currency_rate_series`). |
 | `request.dividends()` | none — no fundamentals feed | — | — | For a Pine script, pineforge-codegen 1.0.0 (0.10.4 rejects the call at transpile) reads TradingView's recorded answers by request key from the source host (`strategy_set_recorded_series` pineforge.h:2017), reads `na` when the value reaches only plots and alerts, and otherwise stops the run where the value is read if nothing is recorded. A native host fetches and models it itself. |
 | `request.earnings()` | none — no fundamentals feed | — | — | Same. |
 | `request.financial()` | none — no fundamentals feed | — | — | Same. |
@@ -686,6 +686,17 @@ series.hpp:1338-1359 is Pine's history operator as a fixed-capacity ring you pus
 you want to keep into. Pine's `input.*` becomes ordinary constructor
 parameters: `set_input` engine.hpp:2884 exists but its getters are protected,
 and a native host takes its parameters in C++.
+
+An indicator has two clocks. What it accumulates itself, a sum or the last
+values it was given, moves when it is called; the history of its source moves
+with the bars, and a bar that skipped the call shows the value given last.
+The close one bar back, which the true range in `ATR`, `TR`, `DMI`, `KC` and
+`Supertrend` reads, is that bar's own even if it skipped the call. A host that
+sets its own bars gives it to `ta::BarContextScope` as the third argument.
+`Linreg` and `RCI` alone read a ring of `length + 1` places instead, one for
+each bar in turn, because on TradingView a bar that skips `ta.linreg` or
+`ta.rci` shows there what an older round left, and 0 before the first, which no
+other function does (measured with owned scripts, 2026-12-22).
 
 ### Checked EMA-family source adapters {#pine_to_native_checked_ema_family}
 
@@ -749,9 +760,9 @@ toward zero. A nonpositive truncated length throws the family's
 `length_not_positive` error for `sma`; `na` and other nonfinite lengths throw
 its `length_na` error. These carry `pine_invalid_argument`. With a positive
 cap L, a length of L + 1 fits; a longer window raises `pine_runtime_limit`
-with `limit: max_bars_back` and `max: L`. The Docker runner's `--tv-compat`
-selects 15,000 unless a cap was supplied; `--limit-ta-lookback 0` selects
-unlimited. Invalid calls leave the logical checkpoint unchanged.
+with `limit: max_bars_back` and `max: L`. The Docker runner takes L from
+`--limit-ta-lookback`; without it, or with `0`, there is no cap.
+Invalid calls leave the logical checkpoint unchanged.
 For a valid length, warm-up returns `na` until N non-`na` samples are retained.
 
 `recompute` (src/source/pine_ta_length.cpp:474-475) replaces the most recent logical

@@ -46,45 +46,48 @@
 // is 64 bytes larger.
 // The consumer also keeps the bounds on a program's lists behind one pointer, where the number of
 // map pairs stood; that moves no size and no offset.
-// BacktestEngine also gains the virtuals set_aux_security_feed_borrowed and lists_trading_days,
-// which move none either.
+// BacktestEngine also gains the virtuals set_aux_security_feed_borrowed, lists_trading_days,
+// set_currency_rate_series and set_chart_bars, and has_account_currency_fx_at becomes one, which
+// move none either.
 // expectation corrected: 33u -> 34u, because up to 1,024 values of a series or of an indicator's
 // window lie in one block, the consumer stores how far a run has come on its calendar in place of
 // its interval cache, and the scratch stores, the lot totals, the aggregator and an order's
-// binding each keep one member more. No size and no offset below moves.
+// binding each keep one member more. The trail price that no run set left BacktestEngine, one
+// double: the class shrinks from 7584 to 7576 bytes, and trades_ and every member behind it sit
+// 8 bytes earlier.
 PF_STREAM_LAYOUT_STAMP(34u)
-PF_STREAM_LAYOUT_SIZE(BacktestEngine, 7584)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, active_equity_report_mode_, 1488, 4)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bar_magnifier_enabled_, 3216, 1)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bars_in_market_, 1408, 8)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, broker_state_hashes_, 1432, 24)
+PF_STREAM_LAYOUT_SIZE(BacktestEngine, 7576)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, active_equity_report_mode_, 1480, 4)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bar_magnifier_enabled_, 3208, 1)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bars_in_market_, 1400, 8)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, broker_state_hashes_, 1424, 24)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, chart_timezone_, 848, 32)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, current_bar_.close, 1016, 8)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_input_bars_processed_, 6488, 8)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_magnifier_sample_ticks_processed_, 6512, 8)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_magnifier_sub_bars_processed_, 6504, 8)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_needs_aggregation_, 6524, 1)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_script_bars_processed_, 6496, 8)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_script_tf_ratio_, 6520, 4)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, equity_curve_, 1384, 24)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, execution_consumer_slot_.ptr, 6568, 8)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, first_bar_open_, 1416, 8)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_input_bars_processed_, 6480, 8)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_magnifier_sample_ticks_processed_, 6504, 8)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_magnifier_sub_bars_processed_, 6496, 8)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_needs_aggregation_, 6516, 1)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_script_bars_processed_, 6488, 8)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_script_tf_ratio_, 6512, 4)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, equity_curve_, 1376, 24)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, execution_consumer_slot_.ptr, 6560, 8)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, first_bar_open_, 1408, 8)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, initial_capital_, 152, 8)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, input_tf_, 3240, 32)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, last_error_, 6528, 32)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, last_run_status_, 6372, 4)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, optional_report_mode_, 7433, 1)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, range_end_trades_, 1072, 184)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, report_mode_, 7376, 4)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, report_sink_state_.enabled, 6912, 1)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, report_sink_state_.receipt.complete, 7216, 4)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, report_sink_state_.selected_equity_stream, 7336, 8)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, script_tf_seconds_, 3304, 4)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, security_eval_states_, 4672, 24)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, stream_phase_, 4504, 4)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trace_buffer_, 6384, 24)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trace_names_, 6408, 24)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trades_, 1064, 8)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, input_tf_, 3232, 32)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, last_error_, 6520, 32)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, last_run_status_, 6364, 4)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, optional_report_mode_, 7425, 1)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, range_end_trades_, 1064, 184)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, report_mode_, 7368, 4)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, report_sink_state_.enabled, 6904, 1)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, report_sink_state_.receipt.complete, 7208, 4)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, report_sink_state_.selected_equity_stream, 7328, 8)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, script_tf_seconds_, 3296, 4)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, security_eval_states_, 4664, 24)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, stream_phase_, 4496, 4)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trace_buffer_, 6376, 24)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trace_names_, 6400, 24)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trades_, 1056, 8)
 PF_STREAM_LAYOUT_SIZE(NativeExecutionConsumer, 11712)
 PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, consumed_high_water_, 2296, 8)
 PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, rows_current_, 2304, 1)

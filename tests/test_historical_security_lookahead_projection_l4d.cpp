@@ -11,8 +11,10 @@
 #define coof_fill_recalc_active_ l4d_coof_fill_recalc_active()
 #define coof_cursor_is_bar_close_ l4d_coof_cursor_is_bar_close()
 
-// Pins the default-on historical batch projection for regular HTF
-// request.security(..., gaps_off, lookahead_on) sites.
+// Pins what request.security(..., lookahead_on) of a longer timeframe reads in
+// history: each period to its end, from the first chart bar that opens in it.
+// docs/order-machine.md says it: "Lookahead on gives its final value throughout."
+// Only the live bars of a run read a period as far as it has come.
 
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -62,6 +64,8 @@ public:
         visible_close = bar.close;
     }
 
+    void clear_security(int) override { visible_close = na<double>(); }
+
     void on_source_bar(const Bar&) override {
         chart_values.push_back(visible_close);
     }
@@ -96,29 +100,8 @@ std::vector<Bar> make_5m_feed() {
     return bars;
 }
 
-void test_default_projects_final_bucket() {
+void test_projects_full_bucket_then_holds() {
     ProjectionHarness harness;
-    const auto bars = make_feed();
-    harness.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
-
-    CHECK(harness.last_error().empty(), "default run succeeds");
-    CHECK(harness.dispatches.size() == 2, "default projects one dispatch per HTF bucket");
-    const double expected_htf[] = {40, 60};
-    for (std::size_t i = 0; i < harness.dispatches.size() && i < 2; ++i) {
-        CHECK(same(harness.dispatches[i].bar.close, expected_htf[i]), "default projected close");
-        CHECK(harness.dispatches[i].complete == (i == 0), "default projected completion cadence");
-    }
-    const double expected_chart[] = {40, 40, 40, 40, 60, 60};
-    CHECK(harness.chart_values.size() == 6, "default chart sees all children");
-    for (std::size_t i = 0; i < harness.chart_values.size() && i < 6; ++i) {
-        CHECK(same(harness.chart_values[i], expected_chart[i]), "default chart holds final bucket");
-    }
-}
-
-void test_flag_projects_full_bucket_then_holds() {
-    ProjectionHarness harness;
-    harness.set_syminfo_metadata(
-        "historical_security_lookahead_projection", 1.0);
     const auto bars = make_feed();
     harness.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
 
@@ -143,8 +126,6 @@ void test_flag_projects_full_bucket_then_holds() {
 
 void test_incomplete_tail_projects_available_aggregate() {
     ProjectionHarness harness;
-    harness.set_syminfo_metadata(
-        "historical_security_lookahead_projection", 1.0);
     const auto bars = make_feed();
     harness.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
 
@@ -160,10 +141,8 @@ void test_incomplete_tail_projects_available_aggregate() {
     }
 }
 
-void test_lookahead_off_ignores_projection_flag() {
+void test_lookahead_off_is_not_projected() {
     ProjectionHarness harness(/*lookahead_on=*/false, /*gaps_on=*/false);
-    harness.set_syminfo_metadata(
-        "historical_security_lookahead_projection", 1.0);
     const auto bars = make_feed();
     harness.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
 
@@ -183,27 +162,33 @@ void test_lookahead_off_ignores_projection_flag() {
     }
 }
 
-void test_gaps_on_ignores_projection_flag() {
+void test_gaps_on_reads_a_period_where_it_opens() {
     ProjectionHarness harness(/*lookahead_on=*/true, /*gaps_on=*/true);
-    harness.set_syminfo_metadata(
-        "historical_security_lookahead_projection", 1.0);
     const auto bars = make_feed();
     harness.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
 
-    CHECK(harness.dispatches.size() == 6,
-          "gaps_on keeps progressive lookahead behavior");
-    const double expected[] = {10, 20, 30, 40, 50, 60};
-    for (std::size_t i = 0; i < harness.dispatches.size() && i < 6; ++i) {
+    // expectation corrected: closes 10, 20, 30, 40, 50, 60 -> 40 and 60, because the
+    // page's sentence at the top of this file holds with gaps on too. Then only the
+    // chart bar that takes a period first has its value (PineSecurityEvalState::gaps_on).
+    CHECK(harness.dispatches.size() == 2, "gaps_on reads each period once");
+    const double expected[] = {40, 60};
+    for (std::size_t i = 0; i < harness.dispatches.size() && i < 2; ++i) {
         CHECK(same(harness.dispatches[i].bar.close, expected[i]),
-              "gaps_on progressive close sequence unchanged");
+              "gaps_on reads the period to its end");
+    }
+    const double expected_chart[] = {
+        40.0, na<double>(), na<double>(), na<double>(), 60.0, na<double>(),
+    };
+    CHECK(harness.chart_values.size() == 6, "gaps_on run has every chart child");
+    for (std::size_t i = 0; i < harness.chart_values.size() && i < 6; ++i) {
+        CHECK(same(harness.chart_values[i], expected_chart[i]),
+              "gaps_on leaves the later children empty");
     }
 }
 
-void test_equal_timeframe_ignores_projection_flag() {
+void test_equal_timeframe_is_not_projected() {
     ProjectionHarness harness(/*lookahead_on=*/true, /*gaps_on=*/false,
                               /*requested_tf=*/"15");
-    harness.set_syminfo_metadata(
-        "historical_security_lookahead_projection", 1.0);
     const auto bars = make_feed();
     harness.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
 
@@ -217,54 +202,59 @@ void test_equal_timeframe_ignores_projection_flag() {
     }
 }
 
-void test_heikinashi_ignores_projection_flag() {
+void test_heikinashi_reads_the_whole_period() {
     ProjectionHarness harness(/*lookahead_on=*/true, /*gaps_on=*/false,
                               /*requested_tf=*/"60", /*heikinashi=*/true);
-    harness.set_syminfo_metadata(
-        "historical_security_lookahead_projection", 1.0);
     const auto bars = make_feed();
     harness.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
 
-    CHECK(harness.dispatches.size() == 6,
-          "Heikin-Ashi security remains on its established progressive path");
+    // expectation corrected: 6 dispatches of a growing hour -> one for each hour,
+    // because the same sentence of the page holds for Heikin-Ashi bars.
+    CHECK(harness.dispatches.size() == 2, "Heikin-Ashi reads each period once");
+    if (harness.dispatches.size() != 2) return;
+    // The first hour's open is (10 + 40) / 2 and its close (10 + 44 + 6 + 40) / 4. The
+    // second one opens at the middle of that body and closes at (40 + 66 + 34 + 60) / 4.
+    CHECK(harness.dispatches[0].complete, "first Heikin-Ashi hour is complete");
+    CHECK(same(harness.dispatches[0].bar.open, 25.0), "first Heikin-Ashi open");
+    CHECK(same(harness.dispatches[0].bar.close, 25.0), "first Heikin-Ashi close");
+    CHECK(!harness.dispatches[1].complete, "Heikin-Ashi tail stays incomplete");
+    CHECK(same(harness.dispatches[1].bar.open, 25.0), "second Heikin-Ashi open");
+    CHECK(same(harness.dispatches[1].bar.close, 50.0), "second Heikin-Ashi close");
 }
 
-void test_input_tf_below_script_tf_ignores_projection_flag() {
+void test_finer_input_reads_the_whole_period() {
     ProjectionHarness harness;
-    harness.set_syminfo_metadata(
-        "historical_security_lookahead_projection", 1.0);
     const auto bars = make_5m_feed();
     harness.run(bars.data(), static_cast<int>(bars.size()), "5", "15");
 
     CHECK(harness.last_error().empty(), "5m-to-15m run succeeds");
-    CHECK(harness.dispatches.size() == 12,
-          "input-to-script aggregation keeps security progressive");
-    for (std::size_t i = 0;
-         i < harness.dispatches.size() && i < bars.size(); ++i) {
-        CHECK(same(harness.dispatches[i].bar.close, bars[i].close),
-              "raw input security close remains progressive");
+    // expectation corrected: 12 dispatches with the closes 1 to 12, read as 3, 6, 9
+    // and 12 -> the hour's final close on each chart bar, because the page's sentence
+    // does not ask how the bars came in.
+    CHECK(harness.dispatches.size() == 1, "finer input reads the period once");
+    if (harness.dispatches.size() == 1) {
+        CHECK(harness.dispatches[0].complete, "the hour is complete");
+        CHECK(same(harness.dispatches[0].bar.close, 12.0), "the hour's final close");
     }
 
-    const double expected_chart[] = {3.0, 6.0, 9.0, 12.0};
+    const double expected_chart[] = {12.0, 12.0, 12.0, 12.0};
     CHECK(harness.chart_values.size() == 4,
           "5m input produces four 15m script bars");
     for (std::size_t i = 0;
          i < harness.chart_values.size() && i < 4; ++i) {
         CHECK(same(harness.chart_values[i], expected_chart[i]),
-              "15m script sees latest progressive security close");
+              "15m script reads the hour's final close");
     }
 }
 
 void test_range_start_warmup_composes_with_projection() {
     ProjectionHarness harness;
-    harness.set_syminfo_metadata(
-        "historical_security_lookahead_projection", 1.0);
     // Range start on the 60m grid (the 01:00 bucket open): nothing precedes
     // it, so the finite projection aggregates the same feed as the plain
     // projection — the four-child historical 60m bucket, then the available
     // two-child tail — through the shared range-start suffix logic.
     harness.set_syminfo_metadata(
-        "security_range_start_na_warmup", 3'600'000.0);
+        "security_range_start_ms", 3'600'000.0);
     const auto bars = make_feed();
     harness.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
 
@@ -297,12 +287,10 @@ void test_range_start_warmup_composes_with_projection() {
 
 void test_stated_hour_keeps_same_date_projection() {
     ProjectionHarness harness;
-    harness.set_syminfo_metadata(
-        "historical_security_lookahead_projection", 1.0);
     // A stated 01:15 start resolves to 00:00. All four children of
     // the 01:00 hour see its close, then the two children of the tail.
     harness.set_syminfo_metadata(
-        "security_range_start_na_warmup", 4'500'000.0);
+        "security_range_start_ms", 4'500'000.0);
     const auto bars = make_feed();
     harness.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
 
@@ -334,20 +322,19 @@ void test_stated_hour_keeps_same_date_projection() {
     }
 }
 
-void test_stream_warmup_and_continuation_stay_progressive() {
+void test_stream_warmup_is_history_and_live_bars_grow() {
     ProjectionHarness harness;
-    harness.set_syminfo_metadata(
-        "historical_security_lookahead_projection", 1.0);
     const auto bars = make_feed();
 
     CHECK(harness.stream_begin(bars.data(), 4, "15", "15"),
           "stream begin succeeds");
-    CHECK(harness.dispatches.size() == 4,
-          "stream warmup ignores historical projection");
-    const double warmup_expected[] = {10, 20, 30, 40};
-    for (std::size_t i = 0; i < harness.dispatches.size() && i < 4; ++i) {
-        CHECK(same(harness.dispatches[i].bar.close, warmup_expected[i]),
-              "stream warmup stays progressive");
+    // expectation corrected: closes 10, 20, 30, 40 -> 40 once, because the bars before
+    // the live ones are history, for which the page's sentence holds.
+    CHECK(harness.dispatches.size() == 1, "stream warmup reads the period once");
+    if (harness.dispatches.size() == 1) {
+        CHECK(harness.dispatches[0].complete, "the warmup's hour is complete");
+        CHECK(same(harness.dispatches[0].bar.close, 40.0),
+              "stream warmup reads the hour's final close");
     }
 
     CHECK(harness.stream_push_tick(
@@ -355,7 +342,7 @@ void test_stream_warmup_and_continuation_stay_progressive() {
           "first realtime tick accepted");
     CHECK(harness.stream_advance_time(8'100'000),
           "first realtime input bar finalized");
-    CHECK(harness.dispatches.size() == 5,
+    CHECK(harness.dispatches.size() == 2,
           "realtime continuation dispatches next partial");
     CHECK(same(harness.dispatches.back().bar.close, 50.0),
           "realtime continuation exposes available close");
@@ -367,7 +354,7 @@ void test_stream_warmup_and_continuation_stay_progressive() {
           "second realtime tick accepted");
     CHECK(harness.stream_advance_time(9'000'000),
           "second realtime input bar finalized");
-    CHECK(harness.dispatches.size() == 6,
+    CHECK(harness.dispatches.size() == 3,
           "second realtime partial dispatched");
     CHECK(same(harness.dispatches.back().bar.close, 60.0),
           "realtime aggregation advances progressively");
@@ -376,42 +363,19 @@ void test_stream_warmup_and_continuation_stay_progressive() {
     CHECK(harness.stream_end(), "stream ends cleanly");
 }
 
-void test_explicit_option_off_stays_progressive() {
-    ProjectionHarness harness;
-    harness.set_syminfo_metadata(
-        "historical_security_lookahead_projection", 0.0);
-    const auto bars = make_feed();
-    harness.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
-
-    CHECK(harness.last_error().empty(), "explicit option off run succeeds");
-    CHECK(harness.dispatches.size() == 6,
-          "explicit option off dispatches every progressive child");
-    const double expected[] = {10, 20, 30, 40, 50, 60};
-    for (std::size_t i = 0; i < harness.dispatches.size() && i < 6; ++i) {
-        CHECK(same(harness.dispatches[i].bar.close, expected[i]),
-              "explicit option off progressive close sequence");
-        CHECK(harness.dispatches[i].complete == (i == 3),
-              "explicit option off completion cadence");
-        CHECK(same(harness.chart_values[i], expected[i]),
-              "explicit option off chart sees progressive value");
-    }
-}
-
 }  // namespace
 
 int main() {
-    test_default_projects_final_bucket();
-    test_flag_projects_full_bucket_then_holds();
+    test_projects_full_bucket_then_holds();
     test_incomplete_tail_projects_available_aggregate();
-    test_lookahead_off_ignores_projection_flag();
-    test_gaps_on_ignores_projection_flag();
-    test_equal_timeframe_ignores_projection_flag();
-    test_heikinashi_ignores_projection_flag();
-    test_input_tf_below_script_tf_ignores_projection_flag();
+    test_lookahead_off_is_not_projected();
+    test_gaps_on_reads_a_period_where_it_opens();
+    test_equal_timeframe_is_not_projected();
+    test_heikinashi_reads_the_whole_period();
+    test_finer_input_reads_the_whole_period();
     test_range_start_warmup_composes_with_projection();
     test_stated_hour_keeps_same_date_projection();
-    test_stream_warmup_and_continuation_stay_progressive();
-    test_explicit_option_off_stays_progressive();
+    test_stream_warmup_is_history_and_live_bars_grow();
     if (failures != 0) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;

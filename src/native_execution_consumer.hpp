@@ -195,6 +195,8 @@ public:
     void refuse_source_mutation(const char* operation) override;
     bool stage_account_currency_fx_series(const std::vector<std::int64_t>& timestamps,
                                           const std::vector<double>& rates) override;
+    // Whether that setter holds a series, as opposed to rates the host itself worked out.
+    bool caller_rate_series() const noexcept { return staged_ingress_fx_; }
     // A fill, look or calculation keeps its chart bar's opening quote,
     // even when its execution time reaches the next opening boundary.
     template<class ChartPoint>
@@ -213,10 +215,11 @@ public:
     std::uint64_t script_hash(std::uint64_t prefix) const noexcept;
     uint64_t order_fill_digest(const BacktestEngine& engine) const;
 
-    // Installed at run begin by an adapter that owns a chart partition.
+    // Installed at run begin by an adapter that owns a chart partition. A
+    // period that opens before `first_ms` is no chart bar.
     // Empty leaves all nominal calendar and completion paths unchanged.
     void set_script_period_source(std::shared_ptr<TimeframeAggregator::PeriodSource>,
-                                  const Bar* bars, std::size_t n);
+                                  const Bar* bars, std::size_t n, std::int64_t first_ms);
     // A path preview uses the same daily feed clock as execution.
     using DayLabels = std::vector<std::pair<std::int64_t, std::int64_t>>;
     static DayLabels resolve_day_labels(const BacktestEngine& engine,
@@ -226,21 +229,52 @@ public:
         const native_calendar::Timeframe& timeframe, const Bar* input, int count,
         std::size_t days, const std::function<std::int64_t(std::size_t)>& stamp);
     static std::int64_t chart_label(const DayLabels& labels, std::int64_t open);
+    // A bar belongs to the range in which it opens by the calendar. A stamp on the
+    // other side of a bound would move it, so such a bar keeps its calendar open.
+    static void keep_opens_in_range(DayLabels& labels, const pf_selected_window_config_v1& range);
+    // The labels of this run's chart bars. They take effect after the host's begin.
+    DayLabels run_day_labels(const BacktestEngine& engine, const Bar* input, int count) const;
     // The source and a daily request can label the same calendar
     // interval differently. Keep their clocks independent.
     void stage_chart_labels(DayLabels labels, std::vector<Bar> chart_only = {}) {
         pending_bar_views_.chart_labels = std::move(labels);
         pending_bar_views_.chart_only = std::move(chart_only);
     }
+    // How many chart bars without input run. The one that the start of a range cuts does not.
+    std::size_t chart_only_bars() const;
+    // When the first of them behind `time` opens.
+    std::optional<std::int64_t> chart_only_after(std::int64_t time) const {
+        const auto& bars = active_bar_views_.chart_only;
+        const auto bar = std::upper_bound(bars.begin(), bars.end(), time,
+            [](std::int64_t at, const Bar& later) { return at < later.timestamp; });
+        if (bar == bars.end()) return std::nullopt;
+        return bar->timestamp;
+    }
+    // When the last of them before `time` opens.
+    std::optional<std::int64_t> chart_only_before(std::int64_t time) const {
+        const auto& bars = active_bar_views_.chart_only;
+        const auto bar = std::lower_bound(bars.begin(), bars.end(), time,
+            [](const Bar& earlier, std::int64_t at) { return earlier.timestamp < at; });
+        if (bar == bars.begin()) return std::nullopt;
+        return (bar - 1)->timestamp;
+    }
     std::int64_t chart_open_for(std::int64_t script_open) const;
-    // Run-begin opt-in: include the available aggregate at a batch's input
-    // horizon. A selected calendar chart can request this seal when a dated
-    // schedule establishes an earlier close than the repeating calendar.
+    // Whether the repeating calendar leaves trading in the chart bar of a
+    // batch's last input, behind that input. Such a bar is not calculated.
+    bool script_tail_open(std::int64_t final_input_ms) const;
+    // Run-begin opt-in: calculate that bar all the same. A host asks for it
+    // when it knows that the bar is over: it holds the whole bar or a later
+    // input, or a dated schedule closes earlier than the repeating calendar.
     bool include_batch_script_tail(std::int64_t final_input_ms);
+    // Run-begin opt-in: the batch takes only the first inputs that it was handed.
+    void end_batch_after(std::size_t inputs) noexcept { batch_inputs_ = static_cast<int>(inputs); }
     // Read-only chart population over the admitted native intervals. Counts
     // lazy boundary seals and a final natural close or opted-in batch tail,
     // independently of the request-completion preview.
     std::optional<std::size_t> batch_script_population(const Bar*, std::size_t) const;
+    // The opening of the last chart bar over these inputs that is calculated.
+    // The bar that a stream still builds is calculated later, so it counts.
+    std::optional<std::int64_t> last_script_open(const Bar*, std::size_t) const;
     std::optional<native_calendar::NativeInterval> script_period_interval(
             std::int64_t stamp) const {
         return script_period_.source ? script_interval_at(stamp) : std::nullopt;
@@ -249,6 +283,11 @@ public:
     // execution uses raw passthrough labels. Does not change that partition.
     std::optional<native_calendar::NativeInterval> script_calendar_interval(
         std::int64_t stamp) const;
+    // The interval of an input, before the run has accepted any.
+    std::optional<native_calendar::NativeInterval> input_calendar_interval(
+            std::int64_t stamp) const {
+        return input_interval_at(stamp);
+    }
     // Day edges a clipped opening bar shares with the bar after it.
     native_calendar::ClippedDayEdges script_clipped_day_edges(std::int64_t stamp) const {
         return native_calendar::clipped_day_edges(calendar_, script_tf_, stamp, calendar_memo_);
@@ -732,14 +771,6 @@ public:
     bool first_bar_dates_periods() const noexcept { return first_bar_dates_periods_; }
     void set_fills_raise_position_peaks(bool raise) noexcept { fills_raise_position_peaks_ = raise; }
     bool fills_raise_position_peaks() const noexcept { return fills_raise_position_peaks_; }
-    // Where the bars of the input and of the chart are counted from if they take
-    // several weeks or months. Say it before anything asks for one of them.
-    void set_week_count(internal::WeekCount count) {
-        if (count == week_count()) return;
-        calendar_memo_.count_weeks(calendar_, count);
-        clock_.clear();
-    }
-    internal::WeekCount week_count() const noexcept { return calendar_memo_.week_count(); }
     // Which hooks the host implements. A capability of the host, kept
     // across runs and folded into nothing: the kernel skips only work whose
     // one reader is the missing hook, and the run is the one the host would
@@ -1531,11 +1562,11 @@ private:
         std::int64_t timestamp) const;
     std::optional<native_calendar::NativeInterval> script_interval_resolved(
         std::int64_t timestamp) const;
-    // The installed daily feed dates the script's D bars (prepare_day_labels,
-    // native_execution_consumer.cpp): per bar a stamp labels, the bar's
-    // calendar open and that stamp, ascending in both. Empty -- every label
-    // the calendar's -- unless an intraday input aggregates into "D" script
-    // bars with a daily feed installed. Derived from the installed feed at
+    // The chart's own bars or the installed daily feed date the script's D bars
+    // (prepare_day_labels, native_execution_consumer.cpp): per bar a stamp
+    // labels, the bar's calendar open and that stamp, ascending in both. Empty
+    // -- every label the calendar's -- unless an intraday input aggregates into
+    // "D" script bars with one of the two installed. Derived from them at
     // begin, never folded, as the feed store's own period stamps are not.
     DayLabels day_labels_;
     struct ScriptPeriod {
@@ -1545,6 +1576,8 @@ private:
         std::uint64_t digest = 0;
     } script_period_;
     bool batch_script_tail_ = false;
+    int batch_inputs_ = -1;  // every one that was handed in
+    int batch_inputs(int n) const noexcept { return batch_inputs_ < 0 ? n : std::min(n, batch_inputs_); }
     void prepare_day_labels(const NativeStrategyHost& engine, const Bar* input_bars, int n_input);
     std::int64_t calendar_open_for(std::int64_t label) const;
     // The instant a lookup by `timestamp` reads the calendar at: a label a
@@ -1644,6 +1677,12 @@ private:
     bool seal_stale_script(NativeStrategyHost& engine, std::int64_t script_key);
     void seal_script(NativeStrategyHost& engine, NativeCompletionKind kind);
     bool final_script_session_closed() const noexcept;
+    // Whether the chart bar that holds a run's last input is calculated.
+    bool last_script_runs(const native_calendar::NativeInterval& script,
+                          const native_calendar::NativeInterval& input, std::int64_t stamp) const;
+    // The chart bar that the start of a range cuts, by the stamps of its
+    // inputs. None of them runs. A stream's warm-up has its own input contract.
+    std::optional<native_calendar::NativeInterval> cut_start_period() const;
     // The selected window's consumption counts (pineforge/selected_window.h):
     // facts of the primary input and script callbacks that actually completed,
     // written into selected_epoch_.counts beside the two engine diagnostics they
@@ -2124,6 +2163,7 @@ private:
                                const TradeC& row) const;
     void fill_streamed_report(const BacktestEngine& engine, ReportC* out) const;
     uint64_t spec_digest(const NativeRunSpec& spec, uint64_t run_base) const noexcept;
+    std::optional<std::uint64_t> past_listed_days(const NativeRunSpec& spec) const;
     void forget_spec_digests() const noexcept;
 
     // Source services survive source-adapter destruction in the base consumer,
@@ -3364,15 +3404,16 @@ public:
         const void* holder;
     };
 
-    // `weeks` says where a chart of several weeks or months is counted from.
     explicit ScriptBucketCursor(const NativeRunSpec&,
         std::shared_ptr<TimeframeAggregator::PeriodSource> source = {},
         std::int64_t first_ms = 0, std::optional<std::int64_t> last_ms = std::nullopt,
-        After after = {}, internal::WeekCount weeks = internal::WeekCount::from_1969);
+        After after = {});
     Flags next(const Bar&);
     void reset();
     std::size_t position() const noexcept { return position_; }
     Flags last() const noexcept { return last_; }
+    // Whether no flag has completed yet the bar of the last input, one within a day.
+    bool pending() const { return aggregator_.has_pending_partial(); }
 
 private:
     std::string script_tf_;

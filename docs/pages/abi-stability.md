@@ -192,18 +192,31 @@ the mark and returns -1, as do a NULL handle and a call made once
 `strategy_set_syminfo_metadata` installs through the same rule, and
 `strategy_set_account_currency_fx_series` remains the timestamped curve.
 
-The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`
-and `request_currency_rate` share the `currency_conversion` lookup
-(`src/source/pine_strategy_host.cpp:5450`). For a supported pair of different
-currencies, they use the supplied scalar or the curve point in effect at the
-chart bar's open. The lookup never substitutes the ledger's 1.0 fallback for a
-missing rate. If the lookup fails, the direct conversion helpers stop the run
+`strategy_set_currency_rate_series(s, from, to, times, rates, count)` is an
+additive runtime setter; feature-probe the symbol in older modules. It installs
+the rates of one pair of currencies, `to` units for one unit of `from`, each from
+its time on. The same pair again replaces its rates and `count == 0` takes it
+out. It returns -1, and changes nothing, for a NULL handle, an invalid code, the
+same code twice, invalid arrays, a call during a run and a host with no source
+layer. The two setters above are its short form for the pair from the chart
+symbol's currency to the account's, and go before the same pair handed in by
+name.
+
+The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`,
+`request_currency_rate` and `request_bar_in_currency` share the
+`currency_conversion` lookup (`src/source/pine_strategy_host.cpp:5450`). For two
+different currencies it reads the pair as the call names it, else the pair
+turned round, whose rate it divides by, at the chart bar's open; a request with
+`currency =` reads at the open of the requested bar. The lookup never makes a
+rate out of two pairs, and never substitutes the ledger's 1.0 fallback for a
+missing one. If the lookup fails, the direct conversion helpers stop the run
 with `currency_conversion_rate_unavailable`, as does a required
 `request.currency_rate` ([run-failure codes](@ref run_failure_codes)). A request with
 `ignore_invalid_currency` returns `na` and warns instead. Generated
 `strategy.convert_to_account` and `strategy.convert_to_symbol` calls that use
-`strategy_convert_identity_or_warn` return the input value, or `na` on a bar
-before the first point of a supplied curve; the helper warns
+`strategy_convert_identity_or_warn` return the converted amount where the lookup
+has an answer, else the input value, or `na` on a bar
+before the first rate of the pair; the helper warns
 once per call site when it cannot read a required rate. The same currency on
 both sides needs no rate.
 
@@ -213,14 +226,17 @@ the chart has a valid quote code and the host supplied either a scalar other tha
 uses the chart's quote currency. If the resolved account and quote codes
 match, the broker leaves both the scalar and the curve unused. The broker
 still uses the supplied FX for a different account code or for a module
-that does not advertise v1 capabilities.
+that does not advertise v1 capabilities. Without either of the two, the broker
+takes the rates of the pair that joins the chart's quote currency and the account
+code of the receipt.
 
 The handle retains the supplied FX for reuse. The broker-state hash
 distinguishes a supplied scalar from the default and, when the broker leaves
 FX unused in `account_fx_identity_` mode (`src/engine_state_hash.cpp:150`),
-includes the mode and the retained scalar and curve.
+includes the mode and the retained scalar and curve. It also distinguishes the
+pairs that were handed in by name.
 
-The setter adds no C struct and changes neither existing C layouts nor the
+The scalar setter adds no C struct and changes neither existing C layouts nor the
 size of an installed host class; the public ABI and the 1.14.0 stream layout
 both remained at 5.
 
@@ -228,8 +244,8 @@ both remained at 5.
 
 The counts below describe the current API, including recorded outputs and the report sink; recorded outputs are not part of 1.4.0.
 
-The stable inventory contains 143 compiled-strategy `PF_API` declarations
-(123 implementations in `src/c_abi.cpp` plus twenty generated declarations)
+The stable inventory contains 145 compiled-strategy `PF_API` declarations
+(125 implementations in `src/c_abi.cpp` plus twenty generated declarations)
 and 43 native-host declarations. A module supplies the generated symbols it
 supports; a script that declares
 `use_bar_magnifier = true` also exports `strategy_declares_bar_magnifier`, and a
@@ -271,7 +287,9 @@ not the complete inventory:
 | `strategy_set_syminfo_metadata` | @ref pf_config |
 | `strategy_set_account_currency_fx_series` | @ref pf_config |
 | `strategy_set_account_currency_fx_scalar` | @ref pf_config |
+| `strategy_set_currency_rate_series` | @ref pf_config |
 | `strategy_set_aux_security_feed`, `strategy_set_aux_security_feed_borrowed_v1` | Finer bars for `request.security` on the chart's symbol, copied or lent |
+| `strategy_set_chart_bars` | The chart's own bars, for a run whose input is finer than the chart |
 | `pf_ta_lookback_limit_set_checked`, `pf_array_elements_limit_set_checked`, `pf_matrix_elements_limit_set_checked`, `pf_map_pairs_limit_set_checked` | Set the series-length TA lookback policy, or where each array, matrix or map of a program ends, before creating a strategy |
 | `strategy_configure_native_fx_curve_v1` | @ref pf_lifecycle |
 | `strategy_get_last_error` | Diagnostics |
@@ -356,7 +374,7 @@ are unchanged. Uncertified hosts and Off requests do not call admission or
 preparation.
 
 Sixteen per-strategy exports include the five create/run/free lifecycle
-functions. The 123 runtime implementations, including the
+functions. The 125 runtime implementations, including the
 closed-trade incarnation accessor, are force-linked into each strategy library,
 so consumers resolve the same complete ABI from the strategy `.so`. All
 additions remain covered by the minor-version append-only guarantee.
@@ -665,7 +683,7 @@ Stream layout 25 also stores `session_kind` in `SymInfo` and `NativeRunSpec`.
 Rebuild C++ callers and the live runner with matching headers for
 `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22` and layout 25. The C structures
 and setter signatures are unchanged.
-2.0.0 uses ABI 10 and stream layout 34, which keeps up to 1,024 values of a series or of an indicator's window in one block of memory and stores in `NativeExecutionConsumer` how far a run has come on its calendar. Layout 33 added the regular and extended hours of a symbol to `SymInfo` and `NativeRunSpec`, and keeps the bounds on a program's own lists behind one pointer of `NativeExecutionConsumer`. Layout 27 came with the order machine and native margin call notice. The preceding layout 26 added the `BacktestEngine` virtual `set_host_symbol_string`, changing its virtual table without moving any measured size or offset. Both `BacktestEngine::run` overloads with timeframes take the bar magnifier switch as `int`, and `NativeBeginArgs` ends with `bar_magnifier_not_given`; `PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1` announces that a negative number means "not given".
+2.0.0 uses ABI 10 and stream layout 34. It keeps up to 1,024 values of a series or of an indicator's window in one block of memory and stores in `NativeExecutionConsumer` how far a run has come on its calendar, and `BacktestEngine` loses a member that no run set: the class is 8 bytes smaller, and the members behind it sit 8 bytes earlier. The preceding layout 33 added the regular and extended hours of a symbol to `SymInfo` and `NativeRunSpec` and put the bounds on a program's own lists behind one pointer of `NativeExecutionConsumer`. It also holds the `BacktestEngine` virtual `set_chart_bars`, which moves no measured size or offset. Layout 27 came with the order machine and native margin call notice. The preceding layout 26 added the `BacktestEngine` virtual `set_host_symbol_string`, changing its virtual table without moving any measured size or offset. Both `BacktestEngine::run` overloads with timeframes take the bar magnifier switch as `int`, and `NativeBeginArgs` ends with `bar_magnifier_not_given`; `PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1` announces that a negative number means "not given".
 
 Stream layout 26 also introduced the unfilled order cap.
 `NativeRunSpec` gains `max_unfilled_orders`, a 64-bit word after
@@ -680,6 +698,12 @@ the `max_unfilled_orders` tail read under `PF_NATIVE_SPEC_EXT_MAX_UNFILLED_ORDER
 and `PF_NATIVE_RUN_SPEC_EXT_V1_TOLERANCE_SIZE` names the sixth. A C caller
 built before the tail keeps the default cap. Rebuild native hosts and the live
 runner against the 2.0.0 headers.
+
+Layout 33 also gives `NativeRunSpec` the `bool` `restart_periods_each_year` behind
+`exact_waypoint_execution`, and `native_calendar::SessionCalendar` one of its
+own. Both lie in former padding: no size and no offset moves. The spec digest
+folds the field only when it is `true`. `SelectedPlanRequest` and
+`SelectedRetainedRequest` have it behind `feed_tolerant`, in former padding too.
 
 In 2.0.0 `native_order::ActivationGrid` gains `move`, `scale` and `unit` at
 its end. Its namespace is `native_order_v9`. The host's move to

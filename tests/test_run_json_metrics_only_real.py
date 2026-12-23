@@ -278,12 +278,8 @@ def check_documents(tmp_path, *, certified, jailed):
     module = native_module(certified)
     tape = write_tape(tmp_path / "daily.bin", SMALL_COUNT)
     auto = run_cli(tmp_path, module, tape, option="--metrics-only", jailed=jailed)
-    legacy = run_cli(tmp_path, module, tape, option="--metrics-only=legacy", jailed=jailed)
     ordinary = run_cli(tmp_path, module, tape, jailed=jailed)
 
-    # This comparator consumes untouched stdout bytes, including the newline.
-    # Schema inspection below is independent and never normalizes this pair.
-    assert auto.stdout == legacy.stdout
     assert_nontrivial(auto.document, SMALL_COUNT)
     full, scalar = ordinary.document, auto.document
     assert set(full) - set(scalar) == OMITTED_TOP
@@ -295,6 +291,8 @@ def check_documents(tmp_path, *, certified, jailed):
         key: value for key, value in full["diagnostics"].items()
         if key not in OMITTED_DIAGNOSTICS}
     assert scalar == projection
+    # The bytes too, with the newline: a dict takes 0 and -0.0 for the same number.
+    assert auto.stdout == (json.dumps(projection, separators=(",", ":")) + "\n").encode()
     assert isinstance(full["trades"], list) and full["trades"]
     assert len(full["equity_curve"]) == SMALL_COUNT
     months = {
@@ -306,20 +304,19 @@ def check_documents(tmp_path, *, certified, jailed):
         assert full["diagnostics"]["scratch_arena_bytes"] == ARENA_BYTES
         assert 0 <= full["diagnostics"]["scratch_arena_high_water_bytes"] <= ARENA_BYTES
     assert len(ordinary.receipts) == 1, ordinary.receipts
-    for run in (ordinary, legacy, auto):
+    for run in (ordinary, auto):
         assert run.receipts[0]["last_equity_valid"] == 1
         assert run.receipts[0]["last_equity"] == full["equity_curve"][-1]["equity"]
-    assert_route(legacy, streaming=False, count=SMALL_COUNT)
     assert_route(auto, streaming=certified, count=SMALL_COUNT)
 
 
 @pytest.mark.parametrize("certified", [True, False], ids=["certified", "uncertified"])
-def test_default_documents_are_identical_to_legacy_and_project_ordinary(tmp_path, certified):
+def test_default_documents_project_ordinary(tmp_path, certified):
     check_documents(tmp_path, certified=certified, jailed=False)
 
 
 @pytest.mark.parametrize("certified", [True, False], ids=["certified", "uncertified"])
-def test_jailed_documents_are_identical_to_legacy_and_project_ordinary(tmp_path, certified):
+def test_jailed_documents_project_ordinary(tmp_path, certified):
     check_documents(tmp_path, certified=certified, jailed=True)
 
 
@@ -329,56 +326,49 @@ def test_peak_rss_saving_requires_the_certified_route(tmp_path):
                (("certified", True), ("uncertified", False))}
     tapes = {count: write_tape(tmp_path / f"bars-{count}.bin", count)
              for count in RSS_COUNTS}
-    samples = {name: {mode: {count: [] for count in RSS_COUNTS}
-                      for mode in ("auto", "legacy")} for name in modules}
+    samples = {name: {count: [] for count in RSS_COUNTS} for name in modules}
     observations, populations = [], set()
     for repeat in range(RSS_REPEATS):
-        # Alternate mode order and interleave the control to reduce ordering
-        # bias. Each peak belongs to a fresh process, not a cumulative maximum.
+        # Alternate the order of the two libraries to reduce ordering bias.
+        # Each peak belongs to a fresh process, not a cumulative maximum.
         for count in RSS_COUNTS:
-            for name, module in modules.items():
-                modes = ("auto", "legacy") if repeat % 2 == 0 else ("legacy", "auto")
-                runs = {}
-                for mode in modes:
-                    option = "--metrics-only" if mode == "auto" else "--metrics-only=legacy"
-                    run = run_cli(tmp_path, module, tapes[count], option=option)
-                    assert_nontrivial(run.document, count)
-                    samples[name][mode][count].append(run.peak_bytes)
-                    populations.add(run.document["summary"]["total_trades"])
-                    observations.append({
-                        "module": name, "mode": mode, "count": count, "repeat": repeat,
-                        "peak_bytes": run.peak_bytes, "receipts": run.receipts,
-                    })
-                    runs[mode] = run
-                assert runs["auto"].stdout == runs["legacy"].stdout
+            runs = {}
+            for name in sorted(modules, reverse=repeat % 2 == 1):
+                run = run_cli(tmp_path, modules[name], tapes[count], option="--metrics-only")
+                assert_nontrivial(run.document, count)
+                samples[name][count].append(run.peak_bytes)
+                populations.add(run.document["summary"]["total_trades"])
+                observations.append({
+                    "module": name, "count": count, "repeat": repeat,
+                    "peak_bytes": run.peak_bytes, "receipts": run.receipts,
+                })
+                runs[name] = run.document
+            for key in ("summary", "metrics"):
+                assert runs["certified"][key] == runs["uncertified"][key], key
     assert len(populations) == 1, populations
     small, large = RSS_COUNTS
     slopes = {
-        name: {mode: (statistics.median(by_count[large])
-                      - statistics.median(by_count[small])) / (large - small)
-               for mode, by_count in by_mode.items()}
-        for name, by_mode in samples.items()}
-    savings = {name: by_mode["legacy"] - by_mode["auto"]
-               for name, by_mode in slopes.items()}
+        name: (statistics.median(by_count[large])
+               - statistics.median(by_count[small])) / (large - small)
+        for name, by_count in samples.items()}
+    # The two libraries hold the same strategy. Only the certified one runs without the curve.
+    saving = slopes["uncertified"] - slopes["certified"]
     evidence = {
         "counts": RSS_COUNTS, "repeats": RSS_REPEATS,
         "samples": observations, "growth_bytes_per_bar": slopes,
-        "saving_bytes_per_bar": savings,
+        "saving_bytes_per_bar": saving,
     }
     artifact = tmp_path / "rss-measurements.json"
     artifact.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n",
                         encoding="utf-8")
     print(f"RSS measurements: {artifact}\n{json.dumps(evidence, sort_keys=True)}", flush=True)
-    if compares_memory(f"growth in bytes per bar {slopes}, saved {savings}, "
-                       "allowed at least 12 certified and less than 4 uncertified"):
-        assert all(slope > 0 for by_mode in slopes.values() for slope in by_mode.values()), evidence
-        assert savings["certified"] >= 12., evidence
-        assert abs(savings["uncertified"]) < 4., evidence
+    if compares_memory(f"growth in bytes per bar {slopes}, saved {saving}, "
+                       "allowed at least 12"):
+        assert all(slope > 0 for slope in slopes.values()), evidence
+        assert saving >= 12., evidence
     # Check actual routes after the RSS inequalities so a disabled capability
     # cannot masquerade as a smaller, unexecuted memory test.
     for observation in observations:
         run = Run(b"", {}, observation["receipts"], observation["peak_bytes"])
-        assert_route(
-            run, streaming=(observation["module"] == "certified"
-                            and observation["mode"] == "auto"),
-            count=observation["count"])
+        assert_route(run, streaming=observation["module"] == "certified",
+                     count=observation["count"])

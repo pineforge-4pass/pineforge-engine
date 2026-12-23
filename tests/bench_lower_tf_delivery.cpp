@@ -57,18 +57,18 @@ int main(int argc, char** argv) {
         return 2;
     }
     const bool request = std::string(argv[1]) == "request", audit = std::string(argv[2]) == "audit";
-    const int count = audit ? 128 : 12'288;
+    const int count = audit ? 128 : 12'288, minutes = 240 * count;
     std::vector<pineforge::Bar> bars;
-    for (int i = 0; i < count; ++i) {
+    for (int i = 0; i < minutes; ++i) {
         const double open = 43.0 + (i * 11 % 47) * 0.125;
         bars.push_back({open, open + 2.75, open - 1.5, open + (i % 5 - 2) * 0.375,
-                        731.0 + i % 19, (1440LL + 240LL * i) * 60'000});
+                        731.0 + i % 19, (1440LL + i) * 60'000});
     }
     Host host(request, audit);
     const auto start = std::chrono::steady_clock::now();
-    host.run(bars.data(), count, "240", "240");
+    host.run(bars.data(), minutes, "1", "240");
     const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
-    const int expected = request ? 240 * count : 0;
+    const int expected = request ? minutes : 0;
     if (!host.last_error().empty() || !host.valid || host.charts != count
         || host.callbacks != expected || host.trade_count() != count / 32) {
         std::fprintf(stderr, "NOT COMPARED: valid %d/1, charts %d/%d, callbacks %d/%d,"

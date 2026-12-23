@@ -13,9 +13,9 @@
  * advances on the executions only, but the true range always reads the
  * previous CHART bar's close (close[1]) — never the previous execution's.
  *
- * The engine's ta::ATR / ta::TR keep a per-object prev_close that only
- * moves when compute() is called, which is exactly model A. This test pins
- * the 4-argument form (prev chart close handed in by the caller) and the
+ * With no bar around the call, ta::ATR / ta::TR keep the close of their own
+ * last call, which is exactly model A. This test pins the 4-argument form
+ * (prev chart close handed in by the caller) and the
  * BacktestEngine::prev_chart_close() tracker a sparse call site must feed it.
  *
  * NDEBUG-PROOF: every assertion uses the returning CHECK macro.

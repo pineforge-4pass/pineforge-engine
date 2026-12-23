@@ -10,13 +10,13 @@
 // pending at the end. Pass 2 runs only when some pre-roll groups are trimmed
 // away while others are kept: it replays the same walk, from a fresh memo and
 // so the same answers, up to the first row of the first kept group. Auxiliary
-// storage is a fixed set of scalars, the parsed calendar and the memo's bounded
-// tables; no row, bar or interval is copied or kept.
+// storage is a fixed set of scalars, the last row's two intervals, the parsed
+// calendar and the memo's bounded tables; no row or bar is copied or kept.
 //
 // The retained count (count_selected_retained_primary) is pass 1 alone over rows
-// the caller has already retained: the same clock admission (admit_clock), the
-// E boundary check and the same row walk (walk_rows), with no F boundary, no
-// pre-roll request and no trimming. Its answer is the groups that opened before
+// the caller has already retained: the same clock admission (admit_clock) and
+// the same row walk (walk_rows), with no F, no pre-roll request and no
+// trimming. Its answer is the groups that opened before
 // T plus the window groups the walk sealed, so for the rows a plan keeps it is
 // that plan's fed_script_bars.
 
@@ -30,7 +30,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <iterator>
 #include <limits>
 #include <new>
 #include <optional>
@@ -45,31 +44,8 @@ namespace {
 namespace nc = native_calendar;
 
 constexpr std::int64_t kI53Max = (std::int64_t{1} << 53) - 1;
-constexpr std::uint32_t kMaxPrerollBars = 5000;
-// All selected-window paths use the same chart tokens.
-constexpr std::string_view kScriptTokens[] = {
-    "1", "3", "5", "15", "30", "60", "120", "240",
-    "1W",
-    "1M",
-};
-constexpr const char* kBoundOptions[] = {"start_ms", "end_ms", "fed_start_ms"};
-
-bool primary_token(std::string_view token) {
-    return std::find(std::begin(kScriptTokens), std::end(kScriptTokens), token) != std::end(kScriptTokens);
-}
 
 bool in_i53(std::int64_t value) noexcept { return value >= -kI53Max && value <= kI53Max; }
-
-// The conservative clock identity: after the empty default only the exact spellings
-// UTC, GMT, Etc/UTC and Etc/GMT are one token; every other zone string is its own
-// token, compared exactly (no trim, no case folding, no alias inference).
-std::string_view clock_token(const std::string& timezone) noexcept {
-    if (timezone.empty() || timezone == "UTC" || timezone == "GMT" || timezone == "Etc/UTC"
-        || timezone == "Etc/GMT") {
-        return "UTC";
-    }
-    return timezone;
-}
 
 SelectedPrimaryPlan refusal(SelectedPlanStatus status, const char* option, int bound = -1,
                             std::int64_t value_ms = 0, std::int64_t previous_boundary_ms = 0,
@@ -93,16 +69,13 @@ struct Clock {
     bool tolerant = true;
 };
 
-// The clock identity, then the native session, timezone and timeframe grammar
-// and the pairing. Both entries' requests (SelectedPlanRequest and
-// SelectedRetainedRequest) carry the same six members this reads. Returns a
-// refusal, or nothing with `clock` filled in. std::bad_alloc propagates; any
-// other exception is contained as a named status, never a guessed value.
+// The native session, timezone and timeframe grammar and the pairing. Both
+// entries' requests (SelectedPlanRequest and SelectedRetainedRequest) carry the
+// same six members this reads. Returns a refusal, or nothing with `clock`
+// filled in. std::bad_alloc propagates; any other exception is contained as a
+// named status, never a guessed value.
 template <class Request>
 std::optional<SelectedPrimaryPlan> admit_clock(const Request& request, Clock& clock) {
-    if (clock_token(request.chart_timezone) != clock_token(request.engine_timezone)) {
-        return refusal(SelectedPlanStatus::CalendarUnsupported, "timezone");
-    }
     // The adapter's spec builder: a missing or empty syminfo timezone is UTC, a
     // missing or empty session is 24x7. The session string is shared by the
     // alignment and the aggregation clock.
@@ -116,13 +89,17 @@ std::optional<SelectedPrimaryPlan> admit_clock(const Request& request, Clock& cl
         }
         std::optional<nc::SessionCalendar> calendar = nc::parse_session(session_text, zone_name);
         if (!calendar) return refusal(SelectedPlanStatus::CalendarUnsupported, "session");
+        if (request.restart_periods_each_year) calendar = calendar->restarting_periods_each_year();
         std::optional<nc::Timeframe> input_tf = nc::parse_timeframe(request.input_tf);
         if (!input_tf) return refusal(SelectedPlanStatus::RequestInvalid, "input_tf");
         std::optional<nc::Timeframe> script_tf = nc::parse_timeframe(request.script_tf);
         if (!script_tf) return refusal(SelectedPlanStatus::InternalError, "script_tf");
         const nc::TimeframeCompatibility pairing = nc::compatibility(*input_tf, *script_tf);
         const bool passthrough = pairing.pairing == nc::TimeframePairing::Passthrough;
-        if (!passthrough && !nc::pairing_aggregates(pairing)) {
+        // A fixed input that does not divide the chart builds it too when the run
+        // walks sub-bars. The run knows that and refuses the pair otherwise.
+        if (!passthrough && !nc::pairing_aggregates(pairing)
+            && !nc::can_straddle(*input_tf, *script_tf)) {
             return refusal(SelectedPlanStatus::CalendarUnsupported, "timeframes");
         }
         clock.calendar = std::move(*calendar);
@@ -161,26 +138,19 @@ bool resolve_row(const Clock& clock, nc::SessionDayMemo& memo, std::int64_t time
     if (!held && clock.tolerant) held = raw_partition(timestamp);
     if (!held) return false;
     input = *held;
-    held = nc::interval_containing(clock.calendar, clock.script_tf, input.open_ms, memo);
+    held = nc::chart_for_input(clock.calendar, clock.script_tf, clock.input_tf, input.open_ms, memo);
     if (!held && clock.tolerant) held = raw_partition(input.open_ms);
     if (!held) return false;
     script = *held;
     return true;
 }
 
-// E and F delimit the supplied feed. T is handled by the row walk.
-std::optional<SelectedPrimaryPlan> check_boundary(const Clock& clock, nc::SessionDayMemo& memo,
-                                                  int bound, std::int64_t at) {
-    const std::optional<nc::NativeInterval> held =
-        nc::interval_containing(clock.calendar, clock.script_tf, at, memo);
-    if (!held) {
-        return refusal(SelectedPlanStatus::CalendarUnsupported, kBoundOptions[bound], bound, at);
-    }
-    if (held->open_ms != at) {
-        return refusal(SelectedPlanStatus::BoundaryUnaligned, kBoundOptions[bound], bound, at,
-                       held->open_ms, held->next_period_open_ms);
-    }
-    return std::nullopt;
+// The script period that holds T, as in_partial_start_period reads it.
+std::optional<nc::NativeInterval> start_period_at(const Clock& clock, nc::SessionDayMemo& memo,
+                                                  std::int64_t start_ms) {
+    return nc::start_period_inputs(
+        nc::interval_containing(clock.calendar, clock.script_tf, start_ms, memo), clock.calendar,
+        clock.script_tf, clock.input_tf, clock.tolerant && clock.passthrough, start_ms, memo);
 }
 
 // The consumer's script bucket, replayed without its OHLC aggregate: the same
@@ -207,9 +177,7 @@ public:
             before_ = script.open_ms < start_ms_;
             key_ = script_key;
             label_ = script.open_ms;
-            eligible_open_ms_ = script.eligible_open_ms;
-            last_traded_close_ms_ = script.last_traded_close_ms;
-            next_period_open_ms_ = script.next_period_open_ms;
+            script_ = script;
             if (before_) {
                 if (opened_before_ == 0) {
                     first_key_ = key_;
@@ -221,21 +189,18 @@ public:
             opened_key_ = key_;
             opened_label_ = label_;
         }
-        input_last_traded_close_ms_ = input.last_traded_close_ms;
+        input_ = input;
         // contribute_input: an input that reaches the script interval's next
         // period open seals the group (Confirmed).
-        if (input.next_period_open_ms >= next_period_open_ms_) seal();
+        if (input.next_period_open_ms >= script_.next_period_open_ms) seal();
         return opened;
     }
 
-    // pump_batch's closing rule (final_script_session_closed): the final input
-    // reaches the pending group's last traded close. Any other pending group is
-    // never sealed.
-    void finish() noexcept {
-        if (open_ && last_traded_close_ms_ > eligible_open_ms_
-            && input_last_traded_close_ms_ >= last_traded_close_ms_) {
-            seal();
-        }
+    // pump_batch's closing rule (final_script_session_closed): the final input,
+    // the row at `at`, reaches the pending group's last traded close, or it is
+    // the print at the close. Any other pending group is never sealed.
+    void finish(const Clock& clock, std::int64_t at, nc::SessionDayMemo& memo) {
+        if (open_ && nc::trading_ends_with(clock.calendar, script_, input_, at, memo)) seal();
     }
 
     std::uint64_t opened_before() const noexcept { return opened_before_; }
@@ -258,10 +223,8 @@ private:
     bool before_ = false;  // the pending group's label precedes T
     std::int64_t key_ = 0;
     std::int64_t label_ = 0;
-    std::int64_t eligible_open_ms_ = 0;
-    std::int64_t last_traded_close_ms_ = 0;
-    std::int64_t next_period_open_ms_ = 0;
-    std::int64_t input_last_traded_close_ms_ = 0;  // last_accepted_input_
+    nc::NativeInterval script_{};
+    nc::NativeInterval input_{};  // last_accepted_input_
     std::uint64_t opened_before_ = 0;
     std::uint64_t sealed_window_ = 0;
     std::int64_t first_key_ = 0;
@@ -284,7 +247,8 @@ std::optional<SelectedPrimaryPlan> walk_rows(const Bar* rows, std::size_t count,
                                              std::size_t& first_window_row) {
     using Status = SelectedPlanStatus;
     first_window_row = count;  // count: no row at or after T
-    const auto start_period = nc::interval_containing(clock.calendar, clock.script_tf, start_ms, memo);
+    const auto start_period = start_period_at(clock, memo, start_ms);
+    std::int64_t last_fed_ms = 0;
     for (std::size_t i = 0; i < count; ++i) {
         const std::int64_t at = rows[i].timestamp;
         if (i != 0 && !(at > rows[i - 1].timestamp)) {
@@ -293,19 +257,22 @@ std::optional<SelectedPrimaryPlan> walk_rows(const Bar* rows, std::size_t count,
         if (floor_ms && at < *floor_ms) {
             return refusal(Status::FeedRangeInvalid, "rows", 2, at, *floor_ms, end_ms);
         }
-        if (at >= end_ms) {
-            return refusal(Status::FeedRangeInvalid, "rows", 1, at, floor_ms.value_or(0), end_ms);
-        }
         if (nc::in_partial_start_period(start_period, start_ms, at)) continue;
         nc::NativeInterval input;
         nc::NativeInterval script;
         if (!resolve_row(clock, memo, at, input, script)) {
             return refusal(Status::CalendarUnsupported, "rows", -1, at);
         }
+        // The bar that opens last before the end is whole, so its rows can lie
+        // at or after the end.
+        if (at >= end_ms && script.open_ms >= end_ms) {
+            return refusal(Status::FeedRangeInvalid, "rows", 1, at, floor_ms.value_or(0), end_ms);
+        }
         walk.feed(input, script);
+        last_fed_ms = at;
         if (first_window_row == count && at >= start_ms) first_window_row = i;
     }
-    walk.finish();
+    walk.finish(clock, last_fed_ms, memo);
     return std::nullopt;
 }
 
@@ -316,20 +283,9 @@ SelectedPrimaryPlan plan_rows(const Bar* rows, std::size_t count, const Selected
     const std::int64_t end_ms = request.end_ms;
     const std::int64_t fed_start_ms = request.fed_start_ms;
 
-    nc::SessionDayMemo memo;
-
-    // Only the supplied feed span must be aligned.
-    const std::int64_t boundaries[] = {end_ms, fed_start_ms};
-    for (int bound = 1; bound < 3; ++bound) {
-        if (std::optional<SelectedPrimaryPlan> refused =
-                check_boundary(clock, memo, bound, boundaries[bound - 1])) {
-            return std::move(*refused);
-        }
-    }
-
     // Pass 1. The memo starts fresh so pass 2 asks the same questions in the
     // same order and gets the same answers.
-    memo.reset();
+    nc::SessionDayMemo memo;
     BucketWalk walk(start_ms);
     std::size_t first_window_row = count;  // count: no row at or after T
     if (std::optional<SelectedPrimaryPlan> refused = walk_rows(
@@ -341,7 +297,7 @@ SelectedPrimaryPlan plan_rows(const Bar* rows, std::size_t count, const Selected
     const std::uint64_t used = std::min<std::uint64_t>(request.preroll_bars, available);
     const std::uint64_t trimmed = available - used;
     const std::uint64_t window_script = walk.sealed_window();
-    const auto start_period = nc::interval_containing(clock.calendar, clock.script_tf, start_ms, memo);
+    const auto start_period = start_period_at(clock, memo, start_ms);
 
     // The first kept row: the first row of the first kept pre-T group, or with
     // no kept group the first row at or after T (trim_start is then T itself).
@@ -441,13 +397,6 @@ SelectedRetainedCount count_rows(const Bar* rows, std::size_t count,
     nc::SessionDayMemo memo;
     const std::int64_t end_ms =
         unbounded_end ? std::numeric_limits<std::int64_t>::max() : request.end_ms;
-    if (!unbounded_end) {
-        if (std::optional<SelectedPrimaryPlan> refused =
-                check_boundary(clock, memo, 1, request.end_ms)) {
-            return retained_refusal(*refused);
-        }
-    }
-    memo.reset();
     BucketWalk walk(request.start_ms);
     std::size_t first_window_row = count;
     if (std::optional<SelectedPrimaryPlan> refused =
@@ -471,7 +420,7 @@ SelectedPrimaryPlan plan_selected_primary(const Bar* rows, std::size_t count,
     const std::int64_t end_ms = request.end_ms;
     const std::int64_t fed_start_ms = request.fed_start_ms;
 
-    if (!primary_token(request.script_tf)) return refusal(Status::RequestInvalid, "script_tf");
+    if (!nc::parse_timeframe(request.script_tf)) return refusal(Status::RequestInvalid, "script_tf");
     if (request.input_tf.empty()) return refusal(Status::RequestInvalid, "input_tf");
     if (!in_i53(start_ms)) return refusal(Status::RequestInvalid, "start_ms", 0, start_ms);
     if (!in_i53(end_ms)) return refusal(Status::RequestInvalid, "end_ms", 1, end_ms);
@@ -484,16 +433,11 @@ SelectedPrimaryPlan plan_selected_primary(const Bar* rows, std::size_t count,
     if (!(fed_start_ms <= start_ms)) {
         return refusal(Status::RequestInvalid, "fed_start_ms", 2, fed_start_ms, 0, start_ms);
     }
-    if (request.preroll_bars > kMaxPrerollBars) {
-        return refusal(Status::RequestInvalid, "preroll_bars", -1,
-                       static_cast<std::int64_t>(request.preroll_bars));
-    }
     if ((rows == nullptr && count != 0)
         || static_cast<std::uint64_t>(count) > static_cast<std::uint64_t>(kI53Max)) {
         return refusal(Status::RequestInvalid, "rows");
     }
 
-    // The clock identity is the first step of admit_clock.
     Clock clock;
     if (std::optional<SelectedPrimaryPlan> refused = admit_clock(request, clock)) {
         return std::move(*refused);
@@ -514,7 +458,7 @@ SelectedRetainedCount count_retained(const Bar* rows, std::size_t count,
                                      const SelectedRetainedRequest& request, bool unbounded_end) {
     using Status = SelectedPlanStatus;
 
-    if (!primary_token(request.script_tf)) {
+    if (!nc::parse_timeframe(request.script_tf)) {
         return retained_refusal(Status::RequestInvalid, "script_tf");
     }
     if (request.input_tf.empty()) return retained_refusal(Status::RequestInvalid, "input_tf");
@@ -530,7 +474,6 @@ SelectedRetainedCount count_retained(const Bar* rows, std::size_t count,
         return retained_refusal(Status::RequestInvalid, "rows");
     }
 
-    // The clock identity is the first step of admit_clock.
     Clock clock;
     if (std::optional<SelectedPrimaryPlan> refused = admit_clock(request, clock)) {
         return retained_refusal(*refused);

@@ -27,7 +27,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -88,6 +90,39 @@ inline const NativeCurrentPointView* live_callback_point(const NativeStrategyHos
 
 inline const NativeCurrentPointView* callback_point(const NativeStrategyHost& host) {
     return live_callback_point(host);
+}
+
+// The latest open that a chart bar of this run can have, from the symbol's
+// "series_end_ms". A live run and a run over a range have an end of their own.
+inline std::int64_t last_chart_open(double series_end_ms, bool own_end) {
+    return !own_end && series_end_ms > 0.0 && series_end_ms < 0x1p63
+        ? static_cast<std::int64_t>(std::llround(series_end_ms)) : std::numeric_limits<std::int64_t>::max();
+}
+
+// The timeframe of bars that came without one, for a chart of `chart_tf`. They
+// are the chart's own when more of their first 100 distances are as long as its
+// bars than shorter. Otherwise the distance between them is their timeframe.
+inline std::string timeframe_of_rows(const Bar* bars, int n, const std::string& chart_tf) {
+    using Unit = native_calendar::TimeframeUnit;
+    constexpr std::uint64_t second = 1'000, minute = 60 * second, hour = 60 * minute, day = 24 * hour;
+    const auto chart = native_calendar::parse_timeframe(chart_tf);
+    if (!chart) return detect_timeframe(bars, n);
+    const auto unit = chart->unit();
+    const auto length = static_cast<std::uint64_t>(chart->count())
+        * (unit == Unit::Second ? second : unit == Unit::Minute ? minute : unit == Unit::Day ? day
+           : unit == Unit::Week ? 7 * day : 28 * day);
+    // A clock change moves the open of a day by an hour. Days without trading put
+    // bars of days, weeks or months further apart, though not twice as far.
+    const auto shortest = chart->is_fixed() ? length : length - hour;
+    const auto longest = chart->is_fixed() ? length : 2 * length - 1;
+    int own = 0;
+    for (int i = 1; i < n && i <= 100; ++i) {
+        const auto earlier = bars[i - 1].timestamp, later = bars[i].timestamp;
+        if (later <= earlier) continue;
+        const auto distance = static_cast<std::uint64_t>(later) - static_cast<std::uint64_t>(earlier);
+        if (distance <= longest) own += distance < shortest ? -1 : 1;
+    }
+    return own > 0 ? chart_tf : detect_timeframe(bars, n);
 }
 
 // A null source is also a cacheable answer.

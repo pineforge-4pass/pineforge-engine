@@ -111,11 +111,11 @@
 |---|---|---|---|---|
 | `barstate.isconfirmed` | var | ✅ Runtime | `is_last_tick_` (batch approx.) | |
 | `barstate.isfirst` | var | ✅ Runtime | `bar_index == 0` (compiler-handled) | |
-| `barstate.ishistory` | var | ✅ Runtime | always `true` in batch | |
+| `barstate.ishistory` | var | ✅ Runtime | always `true` in batch; in a stream `false` on every new bar (`stream_is_realtime()`) | |
 | `barstate.islast` | var | ✅ Runtime | `barstate_islast_` | |
-| `barstate.islastconfirmedhistory` | var | ✅ Runtime | `barstate_islast_` (true on the run's final bar) | Approximation; codegen warns |
+| `barstate.islastconfirmedhistory` | var | ✅ Runtime | `barstate_islast_` in batch (true on the run's final bar); in a stream the warmup's last bar | Approximation; codegen warns |
 | `barstate.isnew` | var | ✅ Runtime | `is_first_tick_` | |
-| `barstate.isrealtime` | var | ✅ Runtime | always `false` in batch | |
+| `barstate.isrealtime` | var | ✅ Runtime | always `false` in batch; in a stream `true` on every new bar (`stream_is_realtime()`) | |
 
 ### Variables — chart
 
@@ -164,7 +164,7 @@
 | `session.isfirstbar_regular` | var | ✅ Runtime | The regular session day's first bar, `PineStrategyHost::session_isfirstbar_regular_` (the kernel's `opens_session_day`); on an extended-hours chart `session.isfirstbar` is the pre-market's first bar instead. The transpiler lowers it to that member | Sprint A |
 | `session.islastbar` | var | ✅ Runtime | `session_islastbar_` on the Pine host, worked out by `SessionFlags::update` when the script reads it: the bar that reaches the end of its day by the timetable, as TradingView's tapes flag it (private fixture set `session_islastbar`). On an extended-hours chart that is the end of the post-market; a day that brings no bar there has none. The end comes from a list of days and, on a day the list does not name, from the usual hours. Such a list is a session correction, a session holiday or TradingView's calendar for the symbol (`PineStrategyHost::set_symbol_calendar`, the harness's `PINEFORGE_RUN_SESSION_CALENDAR`): OANDA:XAUUSD's goes on past the feed's early closes (private fixture set `symbol_calendar`). Without a list of days, on a chart of the usual hours, it is the last bar before the next day. On a 1D+ chart every bar (the bar is its whole session) | Sprint A |
 | `session.islastbar_regular` | var | ✅ Runtime | The regular session day's last bar by the same rule, `PineStrategyHost::session_islastbar_regular_`; on an extended-hours chart `session.islastbar` is the bar that reaches the end of the post-market instead. The transpiler lowers it to that member | Sprint A |
-| `session.ismarket` | var | ✅ Runtime | On the chart, the session calendar asked at the bar's open (the transpiler's own helper over `native_calendar::session_day_at`), which holds a masked overnight session's Sunday open and a `0000-2400` day in market; always true on a 1D+ chart. Inside a `request.security` payload it is the requested bar's own flag (`source::PineStrategyHost::pine_session_ismarket`). Asked there for other hours or another instant, the same call gives `pine_session_ismarket(session, tz, bar_ms, chart_tf)` of `session_time.hpp` instead, which reads a weekday-masked overnight session's Sunday open (`1700-1600:23456`) and every bar of `0000-2400` in market. A check at the bar's open puts a bar that opens inside a break out of market, where the kernel's `in_session` holds it in market | Sprint A |
+| `session.ismarket` | var | ✅ Runtime | `session_ismarket_` on the Pine host, worked out by `SessionFlags::update` when the script reads it, from the kernel's `in_session`: a bar is read at the first instant of its interval that trades. A bar that opens inside a break and holds the reopening is in market, and so are a weekday-masked overnight session's Sunday open (`1700-1600:23456`) and every bar of `0000-2400`; always true on a 1D+ chart. Inside a `request.security` payload it is the requested bar's own flag, for every symbol and timeframe, with lookahead and on an extended-hours chart too, as are the four flags above. The transpiler lowers it to that member | Sprint A |
 | `session.ispostmarket` | var | ✅ Runtime | `pine_session_ispostmarket(...)` — from the session day's last close over every window to 20:00 local, on a bar not in session; none for a session that spans 24 hours or wraps midnight; always false on a 1D+ chart | Sprint A |
 | `session.ispremarket` | var | ✅ Runtime | `pine_session_ispremarket(...)` — from 04:00 local to the session day's first open over every window, on a bar not in session; none for a session that spans 24 hours or wraps midnight; always false on a 1D+ chart | Sprint A |
 
@@ -223,11 +223,11 @@
 | `syminfo.isin` | var | ⏭️ Parse-and-skip | Returns `na<std::string>()`; conditional-use warning emitted | Sprint G2; pineforge-data scope |
 | `syminfo.main_tickerid` | var | 🔧 Transpiler | Derived from `syminfo_.tickerid` via `_pf_derive_main_tickerid()` (strips futures `N!` suffix) | Sprint G2 (audit rescue) |
 | `syminfo.mincontract` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("mincontract")` — na until a feed injects; conditional-use warning emitted | Sprint G2 (audit fix) — was previously silently emitting 0; pineforge-data scope |
-| `syminfo.minmove` | var | ✅ Runtime | `get_syminfo_metadata("minmove")` — `na` unless the run supplies it in `syminfo_metadata`; `PF-W1520` notes each read | 2.0.0: read `na` in every run before |
+| `syminfo.minmove` | var | ✅ Runtime | `get_syminfo_metadata("minmove")` — `na` unless the run supplies it; `PF-W1520` notes each read | 2.0.0: read `na` in every run before |
 | `syminfo.mintick` | var | ✅ Runtime | `syminfo_.mintick` | |
 | `syminfo.pointvalue` | var | ✅ Runtime | `syminfo_.pointvalue` | |
 | `syminfo.prefix` | var | 🔧 Transpiler | Derived: `_pf_derive_prefix(syminfo_.tickerid)` (text before `:`) | 2026-06-10: was `na<std::string>()`; now derived like `country`/`main_tickerid` |
-| `syminfo.pricescale` | var | ✅ Runtime | `get_syminfo_metadata("pricescale")` — `na` unless the run supplies it in `syminfo_metadata`; `PF-W1520` notes each read | 2.0.0: read `na` in every run before |
+| `syminfo.pricescale` | var | ✅ Runtime | `get_syminfo_metadata("pricescale")` — `na` unless the run supplies it; `PF-W1520` notes each read | 2.0.0: read `na` in every run before |
 | `syminfo.recommendations_buy` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("recommendations_buy")` — na until a feed injects | Runtime metadata map; conditional-use warning |
 | `syminfo.recommendations_buy_strong` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("recommendations_buy_strong")` | Runtime metadata map |
 | `syminfo.recommendations_date` | var | ⏭️ Parse-and-skip | `get_syminfo_metadata("recommendations_date")` | Runtime metadata map; returns `double` (Pine types `series int` — known drift, see master audit F17) |
@@ -282,9 +282,9 @@
 | `timeframe.isseconds` | var | ✅ Runtime | `tf_is_seconds(script_tf_)` | |
 | `timeframe.isticks` | var | 🔧 Transpiler | Constant `false` (engine has no tick TF support) | Sprint E |
 | `timeframe.isweekly` | var | ✅ Runtime | `tf_is_weekly(script_tf_)` | |
-| `timeframe.main_period` | var | ✅ Runtime | `main_period()` getter on `BacktestEngine` → returns `script_tf_` | Sprint E |
+| `timeframe.main_period` | var | ✅ Runtime | `main_period()` getter on `BacktestEngine` → returns `script_tf_` | A single day, week or month as in `timeframe.period`; Sprint E |
 | `timeframe.multiplier` | var | ✅ Runtime | `tf_multiplier(script_tf_)` | |
-| `timeframe.period` | var | ✅ Runtime | `script_tf_` string | |
+| `timeframe.period` | var | ✅ Runtime | `script_tf_` string | The generated code writes a single day, week or month as `"1D"`, `"1W"` or `"1M"`, also where the host or the request says `"D"`, `"W"` or `"M"` |
 
 ---
 
@@ -319,7 +319,7 @@
 | `barmerge.gaps_off` | const | ✅ Runtime | `gaps_on=false` in `SecurityEvalState` | 2026-06-10: only valid as `request.security` gaps/lookahead kwargs; free-expression reads reject loudly (`UNSUPPORTED_CONST_NAMESPACES`, context-aware) |
 | `barmerge.gaps_on` | const | ✅ Runtime | `gaps_on=true` in `SecurityEvalState` | Same context-aware rejection |
 | `barmerge.lookahead_off` | const | ✅ Runtime | `lookahead_on=false` in `SecurityEvalState` | Same context-aware rejection |
-| `barmerge.lookahead_on` | const | ✅ Runtime | `lookahead_on=true` in `SecurityEvalState` | Lower-TF emulation rejects this; same context-aware rejection |
+| `barmerge.lookahead_on` | const | ✅ Runtime | `lookahead_on=true` in `SecurityEvalState` | Same context-aware rejection |
 
 ### Constants — color
 
@@ -677,7 +677,7 @@ All **✅ Runtime** — backed by `PineMatrix` (`matrix.hpp` / `matrix.cpp`) for
 | `request.footprint()` | fn | ❌ Unsupported | v0.10.4 rejects it at transpile. On codegen-oss 1.0.0: `na` when the value reaches only display sinks; `delta()` of a footprint that is another symbol's whole `request.security` expression reads that symbol's pinned feed column; otherwise the run stops where it is read | TradingView's delta depends on the chart range |
 | `request.quandl()` | fn | ❌ Unsupported | Deprecated upstream; rejected | |
 | `request.security()` | fn | ✅ Runtime | `SecurityEvalState` + full TF aggregation machinery | Same-symbol MTF + higher-TF aggregation; another symbol's installed bars (`strategy_set_symbol_feed`, XSYM-D), which codegen-oss 1.0.0 lowers onto |
-| `request.security_lower_tf()` | fn | ✅ Runtime | Lower-TF emulation via `synthesize_lower_tf_bars` | Intraday same-symbol only |
+| `request.security_lower_tf()` | fn | ✅ Runtime | The handed-in bars inside each chart bar (`publish_lower_tf_range`) | Empty array without bars that fine; another symbol's installed bars |
 | `request.seed()` | fn | ❌ Unsupported | TV-infrastructure-dependent; rejected | |
 | `request.splits()` | fn | ✅ Runtime | v0.10.4 rejects it at transpile; codegen-oss 1.0.0 reads TradingView's recorded answers by request key (`strategy_set_recorded_series`) and `na` when the value reaches only display sinks | No corporate actions feed |
 
@@ -767,8 +767,8 @@ All **✅ Runtime** — backed by `PineMatrix` (`matrix.hpp` / `matrix.cpp`) for
 
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
-| `syminfo.prefix()` | fn | ✅ Runtime | `syminfo_.prefix` via free helper | |
-| `syminfo.ticker()` | fn | ✅ Runtime | `syminfo_.ticker` | |
+| `syminfo.prefix()` | fn | ✅ Runtime | `source::ticker_id_prefix` of its argument | |
+| `syminfo.ticker()` | fn | ✅ Runtime | `source::ticker_id_ticker` of its argument | |
 
 ### Functions — ta.*
 
@@ -850,17 +850,17 @@ All **⏭️ Parse-and-skip** — table drawing methods; no runtime backing.
 | `ticker.new()` | fn | ❌ Unsupported | Hard-reject: "cross-symbol construction not supported" | Sprint G2 |
 | `ticker.pointfigure()` | fn | ❌ Unsupported | Hard-reject | Sprint G2 |
 | `ticker.renko()` | fn | ❌ Unsupported | Hard-reject | Sprint G2 |
-| `ticker.standard()` | fn | 🔧 Transpiler | Passthrough — emits `symbol` argument unchanged | Sprint G2 rescue |
+| `ticker.standard()` | fn | 🔧 Transpiler | The symbol of its argument, without data settings: `source::ticker_id_symbol` | Sprint G2 rescue |
 
 ### Functions — time / time_close / timeframe.* / timestamp
 
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
-| `time()` | fn | ✅ Runtime | `pine_time(bar_ms, tf, session, tz, chart_tf)` in `session_time.hpp`; with `bars_back` / `timeframe_bars_back`, `PineStrategyHost::pine_time_offset` | Another bar's time reads the bars the chart's history holds, the session calendar past them (`tests/test_time_bars_back_tapes.cpp`); where the run holds TradingView's calendar for the symbol (`PineStrategyHost::set_symbol_calendar`), the chart bars ahead on an intraday or 1D chart, a timeframe's bars stepped either way and a day's open and close are the calendar's (`tests/test_symbol_calendar_tapes.cpp`) |
+| `time()` | fn | ✅ Runtime | `pine_time(bar_ms, tf, session, tz, chart_tf)` in `session_time.hpp`; with `bars_back` / `timeframe_bars_back`, `PineStrategyHost::pine_time_offset` | Another bar's time reads the bars the chart's history holds, the session calendar past them (`tests/test_time_bars_back_tapes.cpp`); where the run holds TradingView's calendar for the symbol (`PineStrategyHost::set_symbol_calendar`), the chart bars ahead on an intraday or 1D chart, a timeframe's bars stepped either way and a day's open and close are the calendar's (`tests/test_symbol_calendar_tapes.cpp`); a run that lists its days off counts the bars that its data lack by the usual hours and those days (`tests/test_one_list_of_days.cpp`) |
 | `time_close()` | fn | ✅ Runtime | `pine_time_close(...)` in `session_time.hpp`; with `bars_back` / `timeframe_bars_back`, `PineStrategyHost::pine_time_offset` | As `time()` |
 | `timeframe.change()` | fn | ✅ Runtime | `PineStrategyHost::tf_change`, the class-scope call generated code makes; it compares several days, weeks or months itself, and every other timeframe goes on to `tf_change(prev_ms, curr_ms, tf, tz, session)` in `timeframe.hpp` | An N-day timeframe (`"2D"`, `"3D"`, …) is compared by TradingView's N-day periods, N trading dates counted from the year's first, the partition an N-day `request.security` reads (`tests/test_n_day_chart_timeframe.cpp`). Several weeks (`"2W"`, …) are counted from each year's first Monday, several months (`"3M"`, …) from each January, as `time()` and requests count them (`tests/test_counted_weeks.cpp`) |
-| `timeframe.from_seconds()` | fn | ❌ Unsupported | Hard-reject via `NOT_YET_FUNC` (`support_checker.py`) | Codegen would have emitted `false` → wrong TF strings |
-| `timeframe.in_seconds()` | fn | ✅ Runtime | `tf_to_seconds(tf)` | |
+| `timeframe.from_seconds()` | fn | 🔧 Transpiler | Computed in the generated code | Rounds up: to 1, 5, 10, 15 or 30 seconds, then to whole minutes, and from one day on to whole days. A whole number of weeks or months stays in that unit; 365 days and more are `"12M"` |
+| `timeframe.in_seconds()` | fn | ✅ Runtime | `tf_to_seconds(tf)` | A text that is no timeframe, such as `"4H"`, stops the run, as in `time()`, `time_close()`, `timeframe.change()` and the two `request.security` functions |
 | `timestamp()` | fn | 🔧 Transpiler | Numeric form inline; `dateString` literals parsed to Unix-ms at transpile time | 2026-06-10: bad arities reject loudly (year/month/day required); `dateString` supports ISO-8601 + "DD MMM YYYY" forms, GMT+0 default; non-literal `dateString` rejected; tz-first overload handled |
 
 ### Functions — volume_row.* (8 entries)

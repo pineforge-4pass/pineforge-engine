@@ -56,9 +56,16 @@ const double kNaN = std::numeric_limits<double>::quiet_NaN();
 const double kInf = std::numeric_limits<double>::infinity();
 
 const char kCode[] = "currency_conversion_rate_unavailable";
-const char kNoRate[] = "the host supplied no rate in effect at that time";
-const char kOtherPair[] =
-    "the host-supplied rate converts only between the symbol currency and the account currency";
+// expectation corrected: "... at that time" -> "... at that time; strategy_set_currency_rate_series
+// ...", and "the host-supplied rate converts only between the symbol currency and the account
+// currency" -> "the host supplied no rate for this pair; ...", because a rate can be handed in for
+// any pair: the text names the pair that is missing and how to hand it in
+// (docs/pages/run-failure-codes.md, currency_conversion_rate_unavailable).
+#define HOW_TO_HAND_IN                                                          \
+    "; strategy_set_currency_rate_series takes the rates of a pair, and the "   \
+    "programs read them as currency_rates"
+const char kNoRate[] = "the host supplied no rate in effect at that time" HOW_TO_HAND_IN;
+const char kOtherPair[] = "the host supplied no rate for this pair" HOW_TO_HAND_IN;
 const char kBadCode[] = "a currency is missing or invalid";
 
 // A source host whose script body is the case's own.
@@ -224,7 +231,9 @@ void absent_different_currency_refuses() {
     CHECK(pinned.text
           == "strategy.convert_to_account: no account-currency conversion rate for \"USDT\" to "
              "\"EUR\" at time 1704067200000 (symbol currency \"USDT\", account currency "
-             "\"EUR\"): the host supplied no rate in effect at that time");
+             "\"EUR\"): the host supplied no rate in effect at that time; "
+             "strategy_set_currency_rate_series takes the rates of a pair, and the programs read "
+             "them as currency_rates");
 
     // In a run the refusal is the run's coded failure, at the bar that asked,
     // and nothing after it executes.
@@ -699,8 +708,8 @@ void rerun_reset_and_diagnostic_dedup() {
                                         "USDT", later[0].timestamp)));
 }
 
-// #376: strategy_convert_identity_or_warn returns each bar's own input, and a
-// call site that lacked a rate warns once per run with that call's first time;
+// #376: without a rate strategy_convert_identity_or_warn returns each bar's own
+// input, and the call site warns once per run with that call's first time;
 // the same currency, a supplied rate and an unexecuted site stay quiet.
 void convert_identity_or_warn_sites() {
     using Dir = source::PineStrategyHost::CurrencyConversionDirection;
@@ -755,7 +764,11 @@ void convert_identity_or_warn_sites() {
                                 "USDT", bars[0].timestamp)
                  + ",\"code\":\"" + kCode + "\"}]");
 
-    // Rerun with a supplied rate: same returned values, no warning.
+    // Rerun with a supplied rate: the amount is converted, no warning.
+    // expectation corrected: the input -> the input times 1.25 to the account, divided by 1.25
+    // to the symbol, because the helper asks the same rule as the two conversions
+    // (pine_strategy_host.hpp, "answered from the rates the embedding host supplied"). TradingView
+    // converts from the first rate on (conversions_around_the_first_rate below).
     CHECK(set_scalar(host, 1.25) == 0);
     in_acct.clear(); out_acct.clear(); in_sym.clear(); out_sym.clear(); late_out.clear();
     late_calls = 0;
@@ -763,8 +776,8 @@ void convert_identity_or_warn_sites() {
     run(host, bars);
     CHECK(host.last_run_status() == 0);
     for (std::size_t i = 0; i < out_acct.size(); ++i) {
-        CHECK(out_acct[i] == in_acct[i]);
-        CHECK(out_sym[i] == in_sym[i]);
+        CHECK(out_acct[i] == in_acct[i] * 1.25);
+        CHECK(out_sym[i] == in_sym[i] / 1.25);
     }
     CHECK(warnings(host) == "[]");
 

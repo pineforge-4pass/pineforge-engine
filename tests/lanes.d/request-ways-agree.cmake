@@ -1,0 +1,6 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_request_ways_agree)
+    pineforge_add_unit_test(test_request_ways_agree)
+    list(APPEND TEST_SOURCES test_request_symbol_in_run)
+    pineforge_add_unit_test(test_request_symbol_in_run)
+endif()

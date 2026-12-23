@@ -2211,6 +2211,53 @@ void run_ticks_native_config(const std::string& runner, const std::string& libra
     }
 }
 
+// The market's calendar gives the opening and the end of a module's bars, on
+// minutes, hours and days.
+void run_native_config_input(const std::string& runner, const std::string& library) {
+    StrategyLib lib(library);
+    {
+        // 25 = 8 whole script bars and the first third of the ninth.
+        CaseSpec m5;
+        m5.name = "native-config-input-5m-to-15m";
+        m5.native = base_native_config("replay-native-input-5m", "15");
+        m5.native.input_tf = "5";
+        m5.bars = make_calendar_bars("5", "UTC", "24x7", INT64_C(1735689600000), 150, 3.0, 1.5);
+        m5.split = 25;
+        verify_case(runner, library, lib, m5);
+        m5.name = "native-config-input-ticks-5m-to-15m";
+        verify_tick_case(runner, library, lib, m5);
+    }
+    {
+        // Monday 2025-01-06 09:30 EST (14:30 UTC). A day has seven bars, the
+        // last one of half an hour.
+        CaseSpec hours;
+        hours.name = "native-config-input-60m-ny-rth";
+        hours.native = base_native_config("replay-native-input-60m", "60");
+        hours.native.input_tf = "60";
+        hours.native.timezone = "America/New_York";
+        hours.native.chart_timezone = "America/New_York";
+        hours.native.session = "0930-1600:23456";
+        hours.bars = make_calendar_bars("60", "America/New_York", "0930-1600:23456",
+                                        INT64_C(1736173800000), 100);
+        hours.split = 25;
+        verify_case(runner, library, lib, hours);
+    }
+    {
+        // Monday 2025-03-03 09:30 EST (14:30 UTC), daily bars across March 9 DST.
+        CaseSpec daily;
+        daily.name = "native-config-input-1D-ny-dst";
+        daily.native = base_native_config("replay-native-input-1D", "1D");
+        daily.native.input_tf = "1D";
+        daily.native.timezone = "America/New_York";
+        daily.native.chart_timezone = "America/New_York";
+        daily.native.session = "0930-1600:23456";
+        daily.bars = make_calendar_bars("1D", "America/New_York", "0930-1600:23456",
+                                        INT64_C(1741012200000), 60);
+        daily.split = 17;
+        verify_case(runner, library, lib, daily);
+    }
+}
+
 void run_batch_intake_pine(const std::string& runner, const std::string& library) {
     StrategyLib lib(library);
     {
@@ -6347,6 +6394,7 @@ int main(int argc, char** argv) {
     if (argc != 4) {
         std::cerr << "usage: " << argv[0]
                   << " <pineforge-live> <strategy.so> <bars-1m|bars-chart-tf|bars-native-config"
+                     "|native-config-input"
                      "|ticks-pine|ticks-native-config|batch-intake-pine|batch-intake-native-config"
                      "|stop-resume-pine|stop-resume-native-config|http-polling-pine"
                      "|http-polling-native-config|websocket-pine|websocket-native-config"
@@ -6364,6 +6412,7 @@ int main(int argc, char** argv) {
         else if (mode == "bars-native-config") run_bars_native_config(runner, library);
         else if (mode == "ticks-pine") run_ticks_pine(runner, library);
         else if (mode == "ticks-native-config") run_ticks_native_config(runner, library);
+        else if (mode == "native-config-input") run_native_config_input(runner, library);
         else if (mode == "batch-intake-pine") run_batch_intake_pine(runner, library);
         else if (mode == "batch-intake-native-config")
             run_batch_intake_native_config(runner, library);

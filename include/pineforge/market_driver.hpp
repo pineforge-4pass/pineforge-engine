@@ -233,13 +233,13 @@ public:
 /// it is also what refuses a bar of an auxiliary feed (InvalidAuxiliaryFeedBar).
 bool native_bar_structurally_valid(const Bar& bar) noexcept;
 
-/// The same rule with the sign of the prices left free. An auxiliary feed under
-/// BatchStructuralBars is asked this, and in every run a series' own bars of a
-/// period that the input does not divide evenly.
+/// The same rule in a run that sets BatchStructuralBars: the sign of the prices is
+/// free, and NaN is a volume that the feed does not have. In every run a series' own
+/// bars of a period that the input does not divide evenly are asked this, too.
 bool native_signed_bar_structurally_valid(const Bar& bar) noexcept;
 
-/// Finished live bars, and bars appended to an auxiliary feed, use the run's price
-/// range and require finite volume.
+/// A finished live bar, and a bar appended to an auxiliary feed, is taken when a run
+/// over history takes it as a bar of the chart.
 bool native_live_bar_structurally_valid(const NativeRunSpec& spec, const Bar& bar) noexcept;
 
 // Confirmed-bar labels admitted by v9: the immutable nominal slot origin
@@ -273,11 +273,14 @@ inline int64_t native_canonical_input_completion(
 // on each call. Batch may be sparse; StreamWarmup refuses missing
 // in-session bars after a closed gap by walking next_input_open_ms
 // through interval_containing (Fri 16 -> Mon 11 cannot skip Mon 09:30).
+// FeedWarmup is a StreamWarmup with a feed's own labels: a bar of days,
+// weeks or months opens with any trading day of its period.
 // Warmup complete-script policy is NOT decided here.
 // ---------------------------------------------------------------------------
 enum class NativeInputPolicy : std::uint8_t {
     Batch = 0,
     StreamWarmup = 1,
+    FeedWarmup = 2,
 };
 
 /// Why a bar array was refused before the run touched anything. NullArray and
@@ -325,6 +328,11 @@ NativeInputPreflightResult preflight_native_inputs(
         const Bar* bars,
         int n,
         NativeInputPolicy policy);
+
+/// The calendar of a run: the hours and the zone of its spec, and its count of
+/// several weeks or months. The run and the check in front of it both ask this one.
+/// Absent when the hours or the zone cannot be read.
+std::optional<native_calendar::SessionCalendar> run_calendar(const NativeRunSpec& spec);
 
 }  // inline namespace native_driver_v5
 }  // namespace pineforge

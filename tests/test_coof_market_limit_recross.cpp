@@ -73,7 +73,7 @@ public:
                     : (eur_ ? 1.168520271815603 : 11.854525710631547),
                 N, N, N, 100, "TP");
         }
-        if (bar_index_ == 4) strategy_close("", "END");
+        if (bar_index_ == 4) strategy_close_all("END");
     }
     uint64_t fills() const { return broker_fill_event_seq_; }
 private:

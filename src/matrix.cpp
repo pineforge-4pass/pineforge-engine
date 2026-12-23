@@ -596,6 +596,11 @@ NumericMatrix NumericMatrix::diff(const NumericMatrix& other) const {
 NumericMatrix NumericMatrix::mult(const NumericMatrix& other) const {
     const auto& a = require_storage();
     const auto& b = other.require_storage();
+    // Each cell is a row of the first matrix times a column of the second one.
+    if (a.cols() != b.rows())
+        matrix_call_error<std::invalid_argument>("matrix.mult", "columns_rows_mismatch",
+            "Number of columns in the matrix 'id1' must be equal to the number of rows "
+            "in the matrix (or number of elements in the array) 'id2'.");
     DenseInput left, right;
     // Result, checked before it is worked out, plus the packed operand panels.
     const auto work = a.workspace(detail::matrix_extent(a.rows(), b.cols())

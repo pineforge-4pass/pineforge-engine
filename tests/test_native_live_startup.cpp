@@ -6,6 +6,7 @@
 
 #include <cassert>
 #include <cmath>
+#include <cstdio>
 #include <functional>
 #include <iostream>
 #include <stdexcept>
@@ -151,12 +152,12 @@ void parse_refusals() {
                                  "\"max_open_lots\":null,\"allowed_open_directions\":3,"
                                  "\"initial_margin_fraction\":null}}"); },
         "fee_kind"));
-    n.input_tf = "M";
-    n.script_tf = "M";
-    CHECK(throws_containing([&] { validate_native_config(n); }, "monthly"));
-    n.input_tf = "3M";
-    n.script_tf = "3M";
-    CHECK(throws_containing([&] { validate_native_config(n); }, "monthly"));
+    // expectation corrected: refused -> taken, because "a live run starts
+    // wherever a run over history starts" (runner/README.md, "Warmup and feeds").
+    for (const char* months : {"M", "3M"}) {
+        n.input_tf = n.script_tf = months;
+        CHECK(!throws_containing([&] { validate_native_config(n); }, ""));
+    }
     n = complete_native();
     n.session_key.clear();
     CHECK(throws_containing([&] { validate_native_config(n); }, "empty required"));
@@ -338,39 +339,6 @@ void warmup_refusal_reasons() {
     CHECK(reason(at(12, 45), at(13, 0)) == closed(at(13, 0)));
 }
 
-// A chart period as the calendar reports it: its nominal open, its first
-// trading instant, the next period's nominal open and the next opening the
-// calendar expects after it.
-pineforge::native_calendar::NativeInterval chart_period(std::int64_t open, std::int64_t first_trade,
-                                                        std::int64_t next_open,
-                                                        std::int64_t next_trade) {
-    pineforge::native_calendar::NativeInterval period;
-    period.open_ms = open;
-    period.eligible_open_ms = first_trade;
-    period.last_traded_close_ms = next_open;
-    period.next_period_open_ms = next_open;
-    period.next_input_open_ms = next_trade;
-    return period;
-}
-
-// A period that trades from its own open and is followed at once by the next.
-pineforge::native_calendar::NativeInterval chart_period(std::int64_t open, std::int64_t next_open) {
-    return chart_period(open, open, next_open, next_open);
-}
-
-// The session day of a trading date. It opens `opens_after` milliseconds after
-// 00:00 UTC of that date and trades for `trades_for`.
-pineforge::native_calendar::NativeSessionDay session_day(int year, int month, int day,
-                                                         std::int64_t opens_after = 0,
-                                                         std::int64_t trades_for = kDayMs) {
-    pineforge::native_calendar::NativeSessionDay out;
-    out.ordinal = pineforge::native_calendar::native_civil_days(year, month, day);
-    out.origin_ms = out.ordinal * kDayMs + opens_after;
-    out.next_origin_ms = out.origin_ms + kDayMs;
-    out.spans.emplace_back(out.origin_ms, out.origin_ms + trades_for);
-    return out;
-}
-
 // True when startup admits the chart; the refusal is printed when it does not.
 bool admits(const std::function<void()>& startup) {
     try {
@@ -382,207 +350,196 @@ bool admits(const std::function<void()>& startup) {
     }
 }
 
-// The step rule of the startup walk for a chart whose periods restart on
-// 1 January (#811): the year's short last period is admitted in its exact
-// shape, and every other gap, overlap or short period is refused.
-void chart_period_tiling() {
-    const auto two = *pineforge::native_calendar::parse_timeframe("2D");
-    const auto three = *pineforge::native_calendar::parse_timeframe("3D");
-    const auto five = *pineforge::native_calendar::parse_timeframe("5D");
-    const auto seven = *pineforge::native_calendar::parse_timeframe("7D");
-    const auto two_weeks = *pineforge::native_calendar::parse_timeframe("2W");
-
-    // Whole periods tile: one period read on its second day, and the period
-    // right after it.
-    CHECK(chart_periods_tile(two, chart_period(utc(2025, 6, 10), utc(2025, 6, 12)),
-                             chart_period(utc(2025, 6, 10), utc(2025, 6, 12)),
-                             session_day(2025, 6, 11)));
-    CHECK(chart_periods_tile(two, chart_period(utc(2025, 6, 10), utc(2025, 6, 12)),
-                             chart_period(utc(2025, 6, 12), utc(2025, 6, 14)),
-                             session_day(2025, 6, 12)));
-
-    // Admitted: the year's short last period. 2025 has 365 days, so a 2D chart
-    // ends it with 31 December alone and a 3D chart with 30 and 31 December;
-    // 2028 has 366 days, so a 5D chart ends it with 31 December alone.
-    CHECK(chart_periods_tile(two, chart_period(utc(2025, 12, 31), utc(2026, 1, 1)),
-                             chart_period(utc(2026, 1, 1), utc(2026, 1, 3)),
-                             session_day(2026, 1, 1)));
-    CHECK(chart_periods_tile(three, chart_period(utc(2025, 12, 30), utc(2026, 1, 1)),
-                             chart_period(utc(2026, 1, 1), utc(2026, 1, 4)),
-                             session_day(2026, 1, 1)));
-    CHECK(chart_periods_tile(five, chart_period(utc(2028, 12, 31), utc(2029, 1, 1)),
-                             chart_period(utc(2029, 1, 1), utc(2029, 1, 6)),
-                             session_day(2029, 1, 1)));
-    // The same on a session that opens at 09:30: the period opens with the
-    // session day of 1 January, not at midnight.
-    constexpr std::int64_t opens = 34200000;   // 09:30
-    constexpr std::int64_t trades = 23400000;  // until 16:00
-    CHECK(chart_periods_tile(two,
-                             chart_period(utc(2025, 12, 31) + opens, utc(2026, 1, 1) + opens),
-                             chart_period(utc(2026, 1, 1) + opens, utc(2026, 1, 3) + opens),
-                             session_day(2026, 1, 1, opens, trades)));
-
-    // Refused: a mid-year gap. On a weekday session the 2D period of Sunday 8
-    // and Monday 9 June 2025 first trades on the Monday, three days after the
-    // period of Friday 6 June did.
-    CHECK(!chart_periods_tile(two,
-        chart_period(utc(2025, 6, 6), utc(2025, 6, 6), utc(2025, 6, 8), utc(2025, 6, 9)),
-        chart_period(utc(2025, 6, 8), utc(2025, 6, 9), utc(2025, 6, 10), utc(2025, 6, 10)),
-        session_day(2025, 6, 9)));
-    // Refused: an overlap. The period of 31 December 2024 and 1 January 2025,
-    // which the grid counted from 1970 has, under the period that opens on
-    // 1 January.
-    CHECK(!chart_periods_tile(two,
-        chart_period(utc(2024, 12, 31), utc(2024, 12, 31), utc(2025, 1, 2), utc(2025, 1, 1)),
-        chart_period(utc(2025, 1, 1), utc(2025, 1, 3)), session_day(2025, 1, 1)));
-    // Refused: a short period that does not end at the year boundary, in June
-    // and at the start of another month.
-    CHECK(!chart_periods_tile(two, chart_period(utc(2025, 6, 10), utc(2025, 6, 11)),
-                              chart_period(utc(2025, 6, 11), utc(2025, 6, 13)),
-                              session_day(2025, 6, 11)));
-    CHECK(!chart_periods_tile(two, chart_period(utc(2025, 1, 31), utc(2025, 2, 1)),
-                              chart_period(utc(2025, 2, 1), utc(2025, 2, 3)),
-                              session_day(2025, 2, 1)));
-    // Refused: a year end in another shape. 1 January 2028 is a Saturday, so
-    // on a weekday session the 7D period it opens first trades on Monday
-    // 3 January.
-    CHECK(!chart_periods_tile(seven,
-        chart_period(utc(2027, 12, 31), utc(2027, 12, 31), utc(2028, 1, 1), utc(2028, 1, 3)),
-        chart_period(utc(2028, 1, 1), utc(2028, 1, 3), utc(2028, 1, 8), utc(2028, 1, 10)),
-        session_day(2028, 1, 3)));
-    // A last period that is an hour short of one day, as a clock moved forward
-    // on 31 December leaves it.
-    CHECK(!chart_periods_tile(two, chart_period(utc(2025, 12, 31), utc(2026, 1, 1) - 3600000),
-                              chart_period(utc(2026, 1, 1) - 3600000, utc(2026, 1, 3) - 3600000),
-                              session_day(2026, 1, 1, -3600000)));
-    // A last period longer than the chart's count, although it ends at 1 January.
-    CHECK(!chart_periods_tile(three, chart_period(utc(2025, 12, 28), utc(2026, 1, 1)),
-                              chart_period(utc(2026, 1, 1), utc(2026, 1, 4)),
-                              session_day(2026, 1, 1)));
-    // Weekly periods do not restart with the year, so no short week is admitted.
-    CHECK(!chart_periods_tile(two_weeks, chart_period(utc(2025, 12, 29), utc(2026, 1, 1)),
-                              chart_period(utc(2026, 1, 1), utc(2026, 1, 15)),
-                              session_day(2026, 1, 1)));
-}
-
-// The same rule through the startup walk over real calendars.
-void multi_day_chart_year_ends() {
-    // 2025, 2026 and 2027 have 365 days, so in the three years after
-    // 2025-01-01 each of these charts ends every year with a short period:
-    // two days for 3D, one for 4D and 7D, five for 6D.
-    for (const auto* timeframe : {"3D", "4D", "6D", "7D"})
-        CHECK(admits([&] { require_chart_calendar(timeframe, "UTC", utc(2025, 1, 1)); }));
-    // 5D has a short period only where a leap year ends: 31 December 2028.
-    CHECK(admits([] { require_chart_calendar("5D", "UTC", utc(2028, 1, 1)); }));
-    // A session that opens at 09:30 every day: the year's last 2D bar opens at
-    // 09:30 on 31 December and the next one at 09:30 on 1 January. The session
-    // names all seven days, so "every day" is the input and not a guess.
-    CHECK(admits([] {
-        require_chart_calendar("2D", "UTC", utc(2025, 1, 1) + 34200000, "0930-1600:1234567");
+// The bars of a warmup are those that a run over history takes.
+void warmup_takes_what_history_takes() {
+    auto n = complete_native();
+    validate_native_config(n);
+    const std::string header = "timestamp,open,high,low,close,volume\n";
+    // A market without volume: an empty cell, NaN or no such column. For the
+    // file of another symbol docker/README.md says "an empty volume is a symbol
+    // that publishes none".
+    for (const auto& text : {header + "0,100,102,99,101,\n300000,100,102,99,101, \r\n",
+                             header + "0,100,102,99,101,NaN\n300000,100,102,99,101,nan",
+                             std::string("timestamp,open,high,low,close\n0,100,102,99,101\n"
+                                         "300000,100,102,99,101\n")}) {
+        CHECK(admits([&] {
+            const auto bars = history(text);
+            require_native_warmup(n, bars);
+            CHECK(bars.size() == 2);
+            for (const auto& one : bars)
+                CHECK(one.close == 101 && std::isnan(one.volume));
+        }));
+    }
+    // Prices at zero and below (docs/pages/streaming.md: scripts "accept zero
+    // and negative prices in warmup, confirmed bars and ticks").
+    CHECK(admits([&] {
+        const auto bars = history(header + "0,0,0,0,0,4\n300000,1,2,-3,-2.5,4\n");
+        require_native_warmup(n, bars);
+        CHECK(bars.size() == 2 && bars[0].low == 0 && bars[1].low == -3 && bars[1].close == -2.5);
     }));
-    // Still refused: a short period in the middle of a year. Novosibirsk moved
-    // from UTC+6 to UTC+7 on 24 July 2016, a 23-hour day, so that 2D period is
-    // 47 hours long.
-    CHECK(throws_containing(
-        [] { require_chart_calendar("2D", "Asia/Novosibirsk", utc(2016, 1, 1)); },
-        "its bars do not tile the calendar's trading days"));
-    // Still refused: a year end in another shape. On a weekday session the 7D
-    // bar after Friday 31 December 2027 opens on Monday 3 January 2028, because
-    // 1 January is a Saturday.
-    CHECK(throws_containing(
-        [] { require_chart_calendar("7D", "UTC", utc(2027, 1, 1), "24x7:23456"); },
-        "its bars do not tile the calendar's trading days"));
+    // A bar before 1970 has a time below zero.
+    CHECK(admits([&] {
+        const auto bars = history(header + "-300000,100,102,99,101,4\n0,100,102,99,101,4\n");
+        require_native_warmup(n, bars);
+        CHECK(bars.size() == 2 && bars[0].timestamp == -300000);
+    }));
+    // A volume below zero, a cell that is no number, a cell too few, a high
+    // under the close, a low over the open, and a price that is no number.
+    for (const auto* row : {"0,100,102,99,101,-1\n", "0,100,102,99,101,x\n", "0,100,102,99,101\n",
+                            "0,100,100,99,101,4\n", "0,100,102,101,101,4\n", "0,NaN,102,99,101,4\n"})
+        CHECK(throws_containing([&] { history(header + row); }, ""));
 }
 
-void chart_calendar_admission() {
-    constexpr std::int64_t start = 1735689600000;
-    // expectation corrected: confirmed D/W DST refusal -> admission, because
-    // civil session successors handle NY/Paris's 71/73 h weekday weekends
-    // and 167/169 h weeks (24x7 days: 23/25 h), including NY aliases/POSIX
-    // rules; Lord Howe moves 30 minutes (24x7 days: 23.5/24.5 h).
-    for (const auto* timeframe : {"D", "1D", "W", "1W"}) {
-        for (const auto* timezone : {"UTC", "Etc/UTC", "UTC+05:30", "EST5", "Asia/Taipei", "Asia/Kolkata"})
-            require_chart_calendar(timeframe, timezone, start);
-        for (const auto* timezone : {"America/New_York", "US/Eastern", "Europe/Paris", "Australia/Lord_Howe",
-                                     "EST5EDT", "EST5EDT,M3.2.0,M11.1.0"})
-            require_chart_calendar(timeframe, timezone, start); // Calendar successors, not elapsed-day/week tiling.
+// The bars of one chart open at these clock times of its market.
+struct Chart {
+    const char* timeframe;
+    const char* timezone;
+    const char* session;
+    std::vector<const char*> opens;
+    bool script = false;  // the chart of a script, without a native configuration
+};
+
+// With a native configuration, or with the labels of a feed.
+void start(const Chart& chart, bool native = true) {
+    auto n = complete_native();
+    n.present = native && !chart.script;
+    n.input_tf = n.script_tf = chart.timeframe;
+    n.timezone = chart.timezone;
+    n.session = chart.session;
+    validate_native_config(n);
+    std::vector<pf_bar_t> bars;
+    for (const auto* open : chart.opens) {
+        int year = 0, month = 0, day = 0, hour = 0, minute = 0;
+        std::sscanf(open, "%d-%d-%d %d:%d", &year, &month, &day, &hour, &minute);
+        const auto found =
+            pineforge::native_calendar::resolve_civil(chart.timezone, year, month, day, hour, minute);
+        if (!found)
+            throw std::runtime_error(std::string("NOT COMPARED: no such time ") + open);
+        bars.push_back(bar(found->epoch_ms));
     }
-    for (const auto* timeframe : {"2D", "2W"}) {
-        for (const auto* timezone : {"UTC", "Etc/UTC", "UTC+05:30", "EST5", "Asia/Taipei", "Asia/Kolkata"})
-            require_chart_calendar(timeframe, timezone, start);
-        for (const auto* timezone : {"America/New_York", "US/Eastern", "Europe/Paris", "Australia/Lord_Howe",
-                                     "EST5EDT", "EST5EDT,M3.2.0,M11.1.0"})
-            CHECK(throws_containing([&] { require_chart_calendar(timeframe, timezone, start); },
-                                    "daily/weekly chart delivery on a daylight-saving calendar is not supported yet"));
+    require_native_warmup(n, bars);
+}
+
+// The calendar says where each bar begins, for every period, count and market,
+// and a warmup of such bars starts a live run. The openings come from
+// include/pineforge/native_calendar.hpp: bars of minutes "add elapsed UTC
+// seconds/minutes from the session-day origin". "A comma starts a new grid at
+// its window's open." Several days "restart on January 1", and a bar is named
+// by the "first in-session instant of this interval". Weeks count from "Monday
+// 1969-12-29", and on a script's chart "in each year from its first Monday"
+// (include/pineforge/native_run_spec.hpp).
+void warmup_opens_where_the_calendar_does() {
+    std::vector<Chart> charts{
+        // The clock goes from 02:00 to 03:00 on 9 March 2025, so 4 hours after
+        // midnight it says 05:00. The day's last bar is cut at midnight.
+        {"240", "America/New_York", "24x7",
+         {"2025-03-08 20:00", "2025-03-09 00:00", "2025-03-09 05:00", "2025-03-09 09:00", "2025-03-09 13:00",
+          "2025-03-09 17:00", "2025-03-09 21:00", "2025-03-10 00:00", "2025-03-10 04:00"}},
+        {"120", "America/New_York", "24x7",
+         {"2025-03-09 00:00", "2025-03-09 03:00", "2025-03-09 05:00", "2025-03-09 07:00", "2025-03-09 09:00",
+          "2025-03-09 11:00", "2025-03-09 13:00", "2025-03-09 15:00", "2025-03-09 17:00", "2025-03-09 19:00",
+          "2025-03-09 21:00", "2025-03-09 23:00", "2025-03-10 00:00"}},
+        {"45", "America/New_York", "24x7",
+         {"2025-03-09 00:00", "2025-03-09 00:45", "2025-03-09 01:30", "2025-03-09 03:15", "2025-03-09 04:00"}},
+        // It goes back from 02:00 to 01:00 on 2 November: 4 hours after
+        // midnight it says 03:00, and the 25th hour is a bar of its own.
+        {"240", "America/New_York", "24x7",
+         {"2025-11-01 20:00", "2025-11-02 00:00", "2025-11-02 03:00", "2025-11-02 07:00", "2025-11-02 11:00",
+          "2025-11-02 15:00", "2025-11-02 19:00", "2025-11-02 23:00", "2025-11-03 00:00", "2025-11-03 04:00"}},
+        // Hours that open behind the change count from their own opening.
+        {"240", "America/New_York", "1700-1700:23456",
+         {"2025-03-07 13:00", "2025-03-09 17:00", "2025-03-09 21:00", "2025-03-10 01:00"}},
+        {"240", "America/New_York", "0930-1600:23456",
+         {"2025-03-07 09:30", "2025-03-07 13:30", "2025-03-10 09:30", "2025-03-10 13:30"}},
+        // A clock that goes forward by half an hour, from 02:00 to 02:30.
+        {"60", "Australia/Lord_Howe", "24x7",
+         {"2025-10-05 00:00", "2025-10-05 01:00", "2025-10-05 02:30", "2025-10-05 03:30"}},
+        {"60", "Australia/Lord_Howe", "24x7",
+         {"2025-10-05 22:30", "2025-10-05 23:30", "2025-10-06 00:00", "2025-10-06 01:00"}},
+        // A break at noon: the count starts again behind it.
+        {"60", "UTC", "0930-1130,1300-1500:23456",
+         {"2025-01-06 09:30", "2025-01-06 10:30", "2025-01-06 13:00", "2025-01-06 14:00", "2025-01-07 09:30"}},
+        {"45", "Asia/Tokyo", "0900-1130,1230-1500:23456",
+         {"2025-01-06 09:00", "2025-01-06 09:45", "2025-01-06 10:30", "2025-01-06 11:15", "2025-01-06 12:30",
+          "2025-01-06 13:15", "2025-01-06 14:00", "2025-01-06 14:45", "2025-01-07 09:00"}},
+        {"120", "Asia/Tokyo", "0900-1130,1230-1500:23456",
+         {"2025-01-06 09:00", "2025-01-06 11:00", "2025-01-06 12:30", "2025-01-06 14:30", "2025-01-07 09:00"}},
+        {"60", "Asia/Hong_Kong", "0930-1200,1300-1600:23456",
+         {"2025-01-06 09:30", "2025-01-06 10:30", "2025-01-06 11:30", "2025-01-06 13:00", "2025-01-06 14:00",
+          "2025-01-06 15:00", "2025-01-07 09:30"}},
+        // A day has 205 bars of 7 minutes and a last one of 5.
+        {"7", "UTC", "24x7",
+         {"2025-01-06 23:41", "2025-01-06 23:48", "2025-01-06 23:55", "2025-01-07 00:00", "2025-01-07 00:07"}},
+        // Several days, across a change of the clock. 8 March 2026 is a Sunday,
+        // so its bar opens on the Monday, and so does the one of 14 to 16 March.
+        {"2D", "America/New_York", "0930-1600:23456",
+         {"2026-03-04 09:30", "2026-03-06 09:30", "2026-03-09 09:30", "2026-03-10 09:30", "2026-03-12 09:30"}},
+        {"3D", "America/New_York", "0930-1600:23456",
+         {"2026-03-02 09:30", "2026-03-05 09:30", "2026-03-09 09:30", "2026-03-11 09:30", "2026-03-16 09:30"}},
+        {"2D", "Asia/Novosibirsk", "24x7", {"2016-07-21 00:00", "2016-07-23 00:00", "2016-07-25 00:00"}},
+        // Several days, without the weekend and across a new year. 1 January
+        // 2028 is a Saturday.
+        {"2D", "UTC", "24x7:23456",
+         {"2025-01-03 00:00", "2025-01-06 00:00", "2025-01-07 00:00", "2025-01-09 00:00"}},
+        {"3D", "UTC", "24x7", {"2025-12-27 00:00", "2025-12-30 00:00", "2026-01-01 00:00", "2026-01-04 00:00"}},
+        {"7D", "UTC", "24x7:23456",
+         {"2027-12-24 00:00", "2027-12-31 00:00", "2028-01-03 00:00", "2028-01-10 00:00"}},
+        // Weeks, across a change of the clock.
+        {"W", "Europe/Paris", "24x7", {"2025-03-24 00:00", "2025-03-31 00:00", "2025-04-07 00:00"}},
+        {"2W", "America/New_York", "24x7", {"2025-02-24 00:00", "2025-03-10 00:00", "2025-03-24 00:00"}},
+        // Months and quarters. 1 June 2025 is a Sunday.
+        {"M", "UTC", "0930-1600:23456", {"2025-05-01 09:30", "2025-06-02 09:30", "2025-07-01 09:30"}},
+        {"3M", "America/New_York", "24x7", {"2025-01-01 00:00", "2025-04-01 00:00", "2025-07-01 00:00"}},
+        // A script's chart. The first Mondays are 6 January 2025 and 5 January
+        // 2026, so the bar of 29 December holds one week.
+        {"3W", "America/New_York", "24x7",
+         {"2025-12-08 00:00", "2025-12-29 00:00", "2026-01-05 00:00", "2026-01-26 00:00"}, true},
+        // Its months begin anew with January: the bar of November holds two.
+        {"5M", "America/New_York", "24x7",
+         {"2025-06-01 00:00", "2025-11-01 00:00", "2026-01-01 00:00", "2026-06-01 00:00"}, true},
+        // Days: a zone that moves for good on 1 March, and one of the far future.
+        {"D", "Asia/Almaty", "24x7",
+         {"2024-02-28 00:00", "2024-02-29 00:00", "2024-03-01 00:00", "2024-03-02 00:00"}},
+        {"D", "America/New_York", "24x7", {"2040-03-10 00:00", "2040-03-11 00:00", "2040-03-12 00:00"}},
+    };
+    // Every way to name a zone.
+    for (const auto* timezone : {"US/Eastern", "EST5EDT", "EST5EDT,M3.2.0,M11.1.0", "Australia/Lord_Howe", "UTC",
+                                 "Etc/UTC", "UTC+05:30", "EST5", "Asia/Taipei", "Asia/Kolkata"})
+        charts.push_back({"D", timezone, "24x7", {"2025-03-08 00:00", "2025-03-09 00:00", "2025-03-10 00:00"}});
+    for (const auto& chart : charts)
+        if (!admits([&] { start(chart); })) {
+            std::cerr << "FAIL " << chart.timeframe << ' ' << chart.timezone << ' ' << chart.session << " from "
+                      << chart.opens.front() << '\n';
+            ++failures;
+        }
+
+    // A bar that begins inside one of the calendar's, and one that is missing.
+    CHECK(throws_containing([] { start({"60", "America/New_York", "0930-1600:23456", {"2025-03-07 10:00"}}); },
+                            "not aligned"));
+    CHECK(throws_containing(
+        [] { start({"240", "America/New_York", "24x7", {"2025-03-09 00:00", "2025-03-09 04:00"}}); }, "not aligned"));
+    CHECK(throws_containing(
+        [] { start({"240", "America/New_York", "24x7", {"2025-03-09 00:00", "2025-03-09 09:00"}}); },
+        "in-session gap"));
+
+    // Behind a holiday a feed's week opens on Tuesday, the 21st, and its January
+    // on the 2nd. A native configuration has the calendar's own labels.
+    static constexpr const char* hours = "0930-1600:23456";
+    for (const Chart& chart : {Chart{"W", "UTC", hours, {"2025-01-13 09:30", "2025-01-21 09:30", "2025-01-27 09:30"}},
+                               Chart{"M", "UTC", hours, {"2024-12-02 09:30", "2025-01-02 09:30", "2025-02-03 09:30"}}}) {
+        CHECK(admits([&] { start(chart, false); }));
+        CHECK(throws_containing([&] { start(chart); }, "not aligned"));
     }
-    for (const auto* timeframe : {"1", "5", "15", "60", "30S"})
-        require_chart_calendar(timeframe, "America/New_York", start);
-    for (const auto* timeframe : {"240", "120", "45"})
-        require_chart_calendar(timeframe, "UTC", start);
-    for (const auto* timeframe : {"7", "7S"})
-        CHECK(throws_containing([&] { require_chart_calendar(timeframe, "UTC", start); },
-                                "its bars do not tile the calendar's trading days"));
-    for (const auto* timeframe : {"240", "120", "45"})
-        CHECK(throws_containing([&] { require_chart_calendar(timeframe, "America/New_York", start); },
-                                "its bars do not tile the calendar's trading days"));
-    for (const auto* session : {"24x7", "1700-1700:23456", "0930-1600:23456"}) {
-        require_chart_calendar("60", "America/New_York", start, session);
-        require_chart_calendar("240", "America/New_York", start, session, false);
-        CHECK(throws_containing([&] { require_chart_calendar("240", "America/New_York", start, session); },
-                                "its bars do not tile the calendar's trading days"));
-    }
-    require_chart_calendar("7", "UTC", start, "24x7", false);
-    CHECK(throws_containing([&] { require_chart_calendar("D", "America/New_York", start, "24x7", false); },
-                            "daily/weekly chart delivery on a daylight-saving calendar is not supported yet"));
-    CHECK(throws_containing([&] { require_chart_calendar("60", "Australia/Lord_Howe", start); },
-                            "its bars do not tile the calendar's trading days"));
-    CHECK(throws_containing([&] { require_chart_calendar("D", "Invalid/Timezone", start); }, "timezone"));
-    // expectation corrected: 2040 D refusal -> admission, because future civil
-    // session successors also follow DST (23/25 h 24x7 days; 71/73 h weekday weekends).
-    require_chart_calendar("D", "America/New_York", 2208988800000);
-    CHECK(throws_containing([&] { require_chart_calendar("60", "UTC", start, "0930-1130,1300-1500:23456"); },
-                           "its bars do not tile the calendar's trading days"));
-    require_chart_calendar("30", "UTC", start, "0930-1130,1300-1500:23456");
-    require_chart_calendar("60", "UTC", start, "0900-1200,1300-1500:23456");
-    // A reopen 210 minutes after the first opening is on the 15- and 30-minute
-    // grids only, so Tokyo and Hong Kong lunch breaks refuse 45, 60 and 120. The
-    // Tokyo 120 row is conservative: the bucket that holds the reopen has already
-    // traded before the break, keeps its nominal label, and the engine would run
-    // it. The check refuses it by name at startup, never mid-run, until
-    // calendar-aware chart labels ship.
-    // expectation corrected: the reason of the Hong Kong rows, "the reopen is off
-    // the chart grid" -> "the check measures the reopen from the first opening",
-    // because that session's bars are now counted from 09:00 (TradingView's
-    // HKEX:700 charts open 60-minute bars 09:30, 10:00, 11:00, 13:00, 14:00, 15:00
-    // and 240-minute bars 09:30, 13:00). Its 13:00 reopen is a bar open at 60 and
-    // 120 minutes, so those two rows are conservative too; at 45 it is still
-    // inside a bar that opens in the break. The check itself is unchanged.
-    for (const auto* timeframe : {"45", "60", "120"}) {
-        CHECK(throws_containing([&] { require_chart_calendar(timeframe, "Asia/Tokyo", start, "0900-1130,1230-1500:23456"); },
-                               "its bars do not tile the calendar's trading days"));
-        CHECK(throws_containing([&] { require_chart_calendar(timeframe, "Asia/Hong_Kong", start, "0930-1200,1300-1600:23456"); },
-                               "its bars do not tile the calendar's trading days"));
-    }
-    for (const auto* timeframe : {"15", "30"}) {
-        require_chart_calendar(timeframe, "Asia/Tokyo", start, "0900-1130,1230-1500:23456");
-        require_chart_calendar(timeframe, "Asia/Hong_Kong", start, "0930-1200,1300-1600:23456");
-    }
-    for (const auto* timeframe : {"2D", "3D"}) {
-        CHECK(throws_containing([&] { require_chart_calendar(timeframe, "UTC", start, "24x7:23456"); },
-                               "its bars do not tile the calendar's trading days"));
-    }
-    CHECK(throws_containing([&] { require_chart_calendar("D", "Asia/Almaty", 1709078400000); },
-                           "its bars do not tile the calendar's trading days"));
-    CHECK(throws_containing([&] {
-        require_chart_calendar("D", "Asia/Almaty", 1546300800000, "24x7", false, 1735689600000);
-    }, "its bars do not tile the calendar's trading days"));
-    for (const auto* timeframe : {"2D", "2W"})
-        CHECK(throws_containing([&] {
-            require_chart_calendar(timeframe, "America/New_York", start, "0930-1600:23456", true);
-        }, "only confirmed count-1 daily/weekly bars are supported"));
-    CHECK(throws_containing([&] {
-        require_chart_calendar("D", "America/New_York", start, "0930-1600:23456", false);
-    }, "tick/clock delivery"));
+    // A feed's label opens a trading day too, and each week has one bar.
+    CHECK(throws_containing([] { start({"W", "UTC", hours, {"2025-01-13 09:30", "2025-01-21 10:30"}}, false); },
+                            "not aligned"));
+    CHECK(throws_containing([] { start({"W", "UTC", hours, {"2025-01-21 09:30", "2025-01-22 09:30"}}, false); },
+                            "overlap"));
+    CHECK(throws_containing([] { start({"W", "UTC", hours, {"2025-01-13 09:30", "2025-01-28 09:30"}}, false); },
+                            "in-session gap"));
+    auto n = complete_native();
+    n.timezone = "Invalid/Timezone";
+    CHECK(throws_containing([&] { require_native_warmup(n, {bar(0)}); }, "calendar validation failed"));
 }
 
 }  // namespace
@@ -592,13 +549,12 @@ int main() {
     parse_refusals();
     explicit_cli();
     native_history_gaps();
+    warmup_takes_what_history_takes();
     warmup_refusal_reasons();
     daily_dst_continuity();
     timezone_identity();
     native_identity_changes();
-    chart_period_tiling();
-    multi_day_chart_year_ends();
-    chart_calendar_admission();
+    warmup_opens_where_the_calendar_does();
     if (failures) {
         std::cerr << "test_native_live_startup failures: " << failures << '\n';
         return 1;

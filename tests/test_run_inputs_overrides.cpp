@@ -19,7 +19,7 @@
 //   3. The timeframe auto-detection branch (line 301): call the TF-aware
 //      overload with an EMPTY script_tf (and empty input_tf) so
 //      detect_timeframe runs over the bar timestamps; assert the report's
-//      input_tf_seconds / script_tf_seconds match the detected median delta.
+//      input_tf_seconds / script_tf_seconds match the detected distance.
 //
 // The base manifest and registered twin record the same getter expectations.
 // The twin ledger records the seven corrections for issue #918.
@@ -419,13 +419,13 @@ void test_override_commission_reduces_pnl() {
 // ── Group 3: timeframe auto-detection (empty tf strings) ─────────────────
 //
 // With an EMPTY input_tf AND empty script_tf, the TF-aware overload runs
-// detect_timeframe over the bar timestamps. detect_timeframe takes the
-// MEDIAN inter-bar delta and snaps to the nearest standard TF label, then
+// detect_timeframe over the bar timestamps. detect_timeframe returns the
+// most frequent distance between the bars as a TF label, then
 // fill_report converts that label back to seconds via tf_to_clock_seconds.
 void test_empty_tf_triggers_detect_timeframe() {
     std::printf("test_empty_tf_triggers_detect_timeframe\n");
 
-    // 5-minute spacing → median delta 300s → detect_timeframe → "5".
+    // 5-minute spacing → distance 300s → detect_timeframe → "5".
     {
         PyramidEntryStrat s;
         constexpr int N = 6;
@@ -447,7 +447,7 @@ void test_empty_tf_triggers_detect_timeframe() {
         BacktestEngine::free_report(&rep);
     }
 
-    // 60-minute spacing → median delta 3600s → detect_timeframe → "60".
+    // 60-minute spacing → distance 3600s → detect_timeframe → "60".
     {
         PyramidEntryStrat s;
         constexpr int N = 6;
@@ -464,7 +464,7 @@ void test_empty_tf_triggers_detect_timeframe() {
         BacktestEngine::free_report(&rep);
     }
 
-    // Daily spacing → median delta 86400s → detect_timeframe → "D" → 86400s.
+    // Daily spacing → distance 86400s → detect_timeframe → "D" → 86400s.
     {
         PyramidEntryStrat s;
         constexpr int N = 6;

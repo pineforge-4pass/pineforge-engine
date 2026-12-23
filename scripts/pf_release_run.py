@@ -40,7 +40,7 @@ DEFAULT_IMAGE = os.environ.get(
     "PINEFORGE_RELEASE_IMAGE", "ghcr.io/pineforge-4pass/pineforge-release:latest")
 # The reviewed engine-step/v1 producer from this tree: docker/entrypoint.sh.
 # An older installed producer could ignore BUILD_ONLY and execute bars.
-_BUILD_ONLY_ENTRYPOINT_SHA256 = "ee168e0a0691993138f0c8fdca3caa872bedec9c996d58bd67e30ce8a7825941"
+_BUILD_ONLY_ENTRYPOINT_SHA256 = "976aa3fccb033bc339fabc5da18e8934b551edf1e745bc83aea1c9ee34703071"
 # Earlier producers support build-only, but omit the auxiliary feed flags.
 _PREVIOUS_BUILD_ONLY_ENTRYPOINTS = (
     "f02db119a172d142fd7b6ce1346c140e5f1c43da392964d35775aad9efac6c7e",

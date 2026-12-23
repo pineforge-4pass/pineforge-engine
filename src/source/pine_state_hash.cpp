@@ -164,6 +164,10 @@ void source::PineRuntimeSecurityCursor::hash_request_state(BrokerStateHashSink& 
         f.s("runtime-request-row/v1");
         f.u(next_row);
     }
+    if (gaps_on && lookahead_on && slot_chart != std::numeric_limits<std::int64_t>::min()) {
+        f.s("runtime-request-slot-chart/v1");
+        f.i(slot_chart);
+    }
     hash_last_bars(f, 0, first_bar_ms);
     hash_request_delivery(f, last_request_delivery, "runtime-last-request/v1");
     hash_request_delivery(f, selected_request_delivery, "runtime-selected-request/v1");
@@ -460,6 +464,13 @@ void hash_loss_limit(BrokerStateHashSink& f, const source::PineLossLimit& limit)
     }
 }
 
+// The daily limit of filled orders. The first value and the three bytes after
+// the limit belonged to retired fields: without them every stored digest would move.
+void hash_fill_limit(BrokerStateHashSink& f, bool limited, bool attached, int limit) {
+    f.i(limited || attached ? 0 : 1); f.i(limit);
+    f.b(limited); f.b(limited); f.b(limited);
+}
+
 void hash_native_request(BrokerStateHashSink& f, const native_order::Request& request) {
     hash_native_intent(f, request.intent);
     f.s(request.label); f.s(request.comment);
@@ -576,8 +587,8 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     f.s(staged_.syminfo.basecurrency); f.s(staged_.syminfo.type); f.s(staged_.syminfo.timezone);
     f.s(staged_.syminfo.session); f.s(staged_.syminfo.volumetype); f.s(staged_.syminfo.description);
     if (staged_.syminfo.session_kind != "regular") f.s(staged_.syminfo.session_kind);
-    hash_symbol_metadata(f, staged_.syminfo);
-    if (session_flags_per_leg_) f.b(true);
+    // The run's own hash holds the listed days, each of them once it counts.
+    hash_symbol_metadata(f, staged_.syminfo, false);
     f.d(staged_.syminfo.mintick); f.d(staged_.syminfo.pointvalue); f.d(staged_.syminfo.qty_step); staged_.syminfo.tick_table.hash_into(f);
     f.s(staged_.chart_timezone); f.d(staged_.account_fx);
     f.u(staged_values_ ? staged_values_->timestamps.size() : 0);
@@ -914,13 +925,8 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
     hash_native_handle(f, short_seed_long_candidate_);
     f.i(last_bar_dual_entry_path_); f.i(last_bar_dual_entry_script_open_ms_);
     f.b(pending_view_.owner_ != nullptr);
-    f.i(static_cast<std::int64_t>(cap.attachment())); f.i(limits.cap_configuration.limit);
-    f.b(cap.configuration().skip_noop_market); f.b(cap.configuration().defer_pooc_close);
-    f.b(cap.configuration().count_pooc_full_close);
-    // Which switches the host declared (rule CAP-ON) decides only an active
-    // cap's count, so it folds only while one is active.
-    if (limits.cap_attachment != compat::pine::CapAttachment::None &&
-        limits.cap_configuration.limit > 0) f.u(cap.declared());
+    hash_fill_limit(f, cap.active(), priority.attached(), limits.cap_configuration.limit);
+    if (limits.cap_configuration.limit > 0) f.u(0);
     const auto& cap_budget = cap.budget();
     f.b(cap_budget.day().has_value());
     if (cap_budget.day()) f.i(cap_budget.day()->key);
@@ -935,8 +941,8 @@ void source::PineExecutionAdapter::hash_state(BrokerStateHashSink& f) const {
         f.u(due->action_id); f.i(due->charged_day.key); f.i(due->charged_slots);
         f.i(due->trigger_bar); f.u(due->trigger_order);
     }
-    f.u(cap.next_action()); f.b(priority.attached());
-    f.b(priority.retained_parent_first());
+    // The second byte is a retired field's, kept for the stored digests.
+    f.u(cap.next_action()); f.b(priority.attached()); f.b(true);
     // A retired prefix substitutes for its events, without adding hash bytes.
     fold_admission_events();
     f.u(admission_journal.sequence_frontier());
@@ -1068,6 +1074,9 @@ void source::PineScheduler::hash_state(BrokerStateHashSink& f) const {
     if (chart_origin_ms_ != 0) {
         f.s("pine-chart-origin/v1"); f.i(chart_origin_ms_); f.i(chart_prefix_bars_);
     }
+    if (chart_first_bar_ != 0) {
+        f.s("pine-chart-first-bar/v1"); f.i(chart_first_bar_); f.i(chart_prefix_bars_);
+    }
     f.b(expected_source_bars_ >= source_bar_count_);
     f.u(applied_cursor_); f.i(coof_callback_script_open_);
     f.i(last_published_script_open_ms_);
@@ -1100,7 +1109,8 @@ void source::PineScheduler::hash_state(BrokerStateHashSink& f) const {
     f.i(deferred_boundary_input_.next_input_ms);
     f.i(deferred_boundary_input_.prior_script_open_ms);
     f.b(deferred_boundary_input_.calling_bar_complete);
-    f.b(deferred_boundary_input_.all_security_states);
+    // The byte of a retired field: without it every stored digest would move.
+    f.b(false);
     f.b(deferred_boundary_input_.active);
     // Folded only when set, so unused request state keeps its prior digest.
     if (deferred_boundary_input_.input_caller != 0
@@ -1169,14 +1179,13 @@ void hash_intent_config(Sink& f, const source::PineStrategyConfig& config) {
 }
 
 // The saved declarations and cap configuration, without running balances.
-void hash_intent_risk(BrokerStateHashSink& f, const source::PineReplayRiskConfig& risk) {
+void hash_intent_risk(BrokerStateHashSink& f, const source::PineReplayRiskConfig& risk, bool attached) {
     f.i(risk.direction); f.i(risk.max_cons_loss_days);
     hash_loss_limit(f, risk.drawdown);
     hash_loss_limit(f, risk.intraday_loss);
     f.d(risk.max_position_size);
-    f.i(static_cast<std::int64_t>(risk.cap_attachment)); f.i(risk.cap_configuration.limit);
-    f.b(risk.cap_configuration.skip_noop_market); f.b(risk.cap_configuration.defer_pooc_close);
-    f.b(risk.cap_configuration.count_pooc_full_close); f.u(risk.cap_declared);
+    const int limit = risk.cap_configuration.limit;
+    hash_fill_limit(f, limit > 0, attached, limit); f.u(0);
 }
 
 template<class Sink>
@@ -1285,7 +1294,8 @@ void hash_intent_payload(Sink& f,
     f.d(v.value);
 }
 
-void hash_selected_intents(BrokerStateHashSink& f, const source::detail::PineIntentState& state) {
+void hash_selected_intents(BrokerStateHashSink& f, const source::detail::PineIntentState& state,
+                           bool attached) {
     f.s(kSourceIntentDomain);
     // The native run follows the source identity normalization of a handle's run
     // (hash_source_run_identity): it protects a stale state and is not a
@@ -1295,7 +1305,7 @@ void hash_selected_intents(BrokerStateHashSink& f, const source::detail::PineInt
     f.u(0);
     f.b(state.has_evaluation); f.b(state.replayed); f.i(state.label_ms);
     hash_intent_config(f, state.start_config); hash_intent_config(f, state.end_config);
-    hash_intent_risk(f, state.start_risk); hash_intent_risk(f, state.end_risk);
+    hash_intent_risk(f, state.start_risk, attached); hash_intent_risk(f, state.end_risk, attached);
     hash_intent_point(f, state.terminal_point);
     f.u(state.rows.size());
     state.rows.replay(f);
@@ -1343,6 +1353,9 @@ void source::fold_setting(BrokerStateHashSink& f, const StrategyOverrides& value
     if (value.max_unfilled_orders >= 0) {
         f.s("max-unfilled-orders-override/v1"); f.i(value.max_unfilled_orders);
     }
+    if (value.backtest_fill_limits_assumption >= 0) {
+        f.s("fill-limits-override/v1"); f.i(value.backtest_fill_limits_assumption);
+    }
 }
 
 void source::detail::fold_setting(BrokerStateHashSink& f, const PineIntentPayload& row) {
@@ -1355,7 +1368,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
     if (const auto* held = detail::held_host_run(*this)) {
         if (held->initial_limits) {
             f.s("host-limits/v1");
-            hash_intent_risk(f, *held->initial_limits);
+            hash_intent_risk(f, *held->initial_limits, adapter_.priority.attached());
         }
         if (!held->next.empty()) {
             f.s("next-settings/v1");
@@ -1391,6 +1404,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
     fold_setting(f, override_);
     f.i(source_bar_index_); f.u(source_callback_count_);
     f.b(source_configuration_.configured); f.b(source_prepare_failed_);
+    if (source_configuration_.history_ticks_set_aside) f.s("history-ticks-set-aside/v1");
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // The auxiliary feed and its chart ranges never change during a run;
     // their digest is taken when they are set (refresh_aux_security_digest:
@@ -1406,12 +1420,6 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
         f.b(aux_security_finer_feeding_);
     }
 #endif
-    // Folded only when explicitly set so runs that never set the option keep
-    // their digests.
-    if (historical_security_lookahead_projection_explicit_) {
-        f.s("historical-lookahead-projection-explicit/v1");
-        f.b(historical_security_lookahead_projection_explicit_);
-    }
     if (!pine_security_states_.empty() || !foreign_security_sites_.empty()
         || request_next_runtime_instance_ != 1) {
         f.s("request-data-window/v1");
@@ -1427,10 +1435,10 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
             f.i(sec_id);
             f.b(pine.lookahead_on);
             f.b(pine.gaps_on);
-            if (pine.historical_lookahead_projection) {
-                f.s("historical-lookahead-site/v1");
+            if (pine.slot_before_chart != -1) {
+                f.s("security-slot-before-chart/v1");
+                f.i(pine.slot_before_chart);
             }
-            if (pine.separate_chart_publication) f.s("security-chart-publication/v1");
             if (pine.series_selected_timeframe) f.s("series-selected-timeframe/v1");
             hash_last_bars(f, pine.bar_limit, pine.first_bar_ms);
             if (pine.native_gap_chart_open) {
@@ -1442,7 +1450,8 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
                 f.s("security-request-row/v1");
                 f.u(pine.next_row);
             }
-            f.i(pine.publish_gate_tf_seconds);
+            // The zero of a retired field: without it every stored digest would move.
+            f.i(0);
             f.b(pine.calling_close_completes_partial);
             // Folded only when set: every other site keeps the digest it had.
             if (pine.no_loaded_bars) f.b(pine.no_loaded_bars);
@@ -1469,7 +1478,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
                 f.b(projection.is_complete);
             }
             f.b(pine.lower_tf_requested);
-            f.b(pine.lower_tf_emulation);
+            f.b(false);  // Retired: bars made up from a coarser one.
             f.i(pine.lower_tf_ratio);
             f.i(pine.lower_tf_seconds);
             f.b(pine.lower_tf_array_requested);
@@ -1489,7 +1498,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
             for (const auto& held : pine.deferred_aux) {
                 f.d(held.bar.open); f.d(held.bar.high); f.d(held.bar.low);
                 f.d(held.bar.close); f.d(held.bar.volume); f.i(held.bar.timestamp);
-                f.i(held.next_input_ms);
+                f.i(held.next_input_ms.value_or(0));
                 f.b(held.calling_bar_complete);
                 if (held.input_caller != 0 || held.release_after_body != 0
                     || held.chart_caller != 0) {
@@ -1499,13 +1508,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
                     f.u(held.chart_caller);
                 }
             }
-            if (pine.request_selection_enabled || pine.selected_request_available) {
-                f.s("security-request-selection/v1");
-                f.b(pine.request_selection_enabled);
-                f.b(pine.selected_request_available);
-            }
             hash_request_delivery(f, pine.last_request_delivery, "security-last-request/v1");
-            hash_request_delivery(f, pine.selected_request_delivery, "security-selected-request/v1");
         }
     }
     if (!request_caller_ids_.empty() || !request_chart_callers_.empty()
@@ -1525,6 +1528,18 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
         });
         for (const auto& row : request_chart_callers_) hash_chart_caller(f, row);
     }
+    // The rates of pairs of currencies decide the script's conversions. Only
+    // when handed in, so a host without them keeps the hash it had.
+    if (!currency_pairs_.empty()) {
+        f.s("currency_pairs");
+        f.u(currency_pairs_.size());
+        for (const auto& pair : currency_pairs_) {
+            f.s(pair.from);
+            f.s(pair.to);
+            f.u(pair.digest);
+        }
+        f.b(account_rates_from_pairs_);
+    }
     // The chart's pro_name decides how a bare ticker request reads
     // (chart_reads_bare_ticker), so it is run state. The symbol-data digest
     // below holds it too, but that digest folds only when request data is
@@ -1533,6 +1548,20 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
     if (!chart_pro_name_.empty()) {
         f.s("chart_pro_name");
         f.s(chart_pro_name_);
+    }
+    // The script can trade by the chart's texts. Only when set, as above.
+    if (!chart_texts_.empty()) {
+        f.s("chart_texts");
+        f.u(chart_texts_.size());
+        for (const auto& [name, text] : chart_texts_) {
+            f.s(name);
+            f.s(text);
+        }
+    }
+    // The chart's own bars, only when installed: a run without them keeps its hash.
+    if (!chart_bars_.empty()) {
+        f.s("chart-bars/v1");
+        f.u(chart_bars_.digest());
     }
     // Lane XSYM-D: the request sites of other symbols -- registration and
     // per-run cursors -- and the request data the run was handed (the feeds'
@@ -1548,10 +1577,6 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
         f.u(symbol_facts_.size());
         f.u(recorded_series_.size());
         f.u(symbol_data_digest_);
-        f.i(foreign_input_index_);
-        f.u(foreign_security_series_.size());
-        for (std::size_t i = 0; i < foreign_security_series_.size(); ++i)
-            f.i(foreign_security_series_[i]);
         f.u(foreign_security_sites_.size());
         for (const auto& [sec_id, site] : foreign_security_sites_) {
             f.i(sec_id);
@@ -1565,20 +1590,17 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
             if (site.kind == ForeignSecuritySite::Kind::IntrabarArray) f.s("array-request/v1");
             f.s(site.tf);
             f.b(site.invalid);
-            f.i(site.subscription);
             f.u(site.feed);
             f.i(site.delivered);
             f.i(site.column_row);
             f.i(site.eval.feed_count);
             f.i(site.close_ms);
-            f.i(site.last_input);
-            f.i(site.handed);
         }
     }
     // The selected window's pre-roll capture, only while a selected run parks it
     // (selected_intents allocates nothing and is null for every other run).
     if (const source::detail::PineIntentState* const intents = detail::selected_intents(*this))
-        hash_selected_intents(f, *intents);
+        hash_selected_intents(f, *intents, adapter_.priority.attached());
     adapter_.hash_state(f); scheduler_.hash_state(f);
     const auto& feed = NativeExecutionConsumer::bound(*this);
     if (!feed.running_calculations() && feed.has_stream_marks())

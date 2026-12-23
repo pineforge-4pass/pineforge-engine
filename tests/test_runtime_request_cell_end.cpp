@@ -113,10 +113,11 @@ bool uneven_hour() {
         std::cerr << "FAIL 45 to 60: expected the first input to leave its hour open\n";
         return false;
     }
-    // The run has no finer bars, and an hour is shorter than two inputs: both
-    // requests read each chart bar as it is (test_request_no_multiple.cpp).
-    const std::vector<double> each{10, 20, 30, 40, 50, 60};
-    return batch("45 to 60", session, "45", bars, each, each, {}, "60", "stock");
+    // The run has no finer bars: an hour is put together from the chart bars
+    // that open in it (test_request_no_multiple.cpp). Their ends (10:30, 11:15,
+    // 12:00) each cross one hour, and tomorrow's open ends the last one.
+    return batch("45 to 60", session, "45", bars, {na<double>(), 20, 30, 40, 50, 50},
+                 {20, 30, 40, 50}, {}, "60", "stock");
 }
 
 bool live() {

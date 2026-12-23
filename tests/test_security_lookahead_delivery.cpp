@@ -85,9 +85,11 @@ bool matches(double got, double want) {
 }
 
 bool check(const std::string& chart, int bars_per_day, int days_per_week,
-           const std::string& tf, int days_per_request, bool ahead, bool native = false) {
+           const std::string& tf, int days_per_request, bool ahead, bool native = false,
+           const std::string& input = "") {
     const auto label = chart + "->" + tf + (ahead ? " on" : " off")
-        + (native ? " native" : "") + " days=" + std::to_string(days_per_week);
+        + (native ? " native" : "") + " days=" + std::to_string(days_per_week)
+        + (input.empty() ? "" : " input=" + input);
     const int width = days_per_request * bars_per_day;
     const int count = 6 * days_per_week * bars_per_day;
     const bool weekdays = days_per_week == 5;
@@ -127,7 +129,7 @@ bool check(const std::string& chart, int bars_per_day, int days_per_week,
                   << host.last_error() << '\n';
         return false;
     }
-    host.run(bars.data(), count, chart, chart);
+    host.run(bars.data(), count, input.empty() ? chart : input, chart);
     if (!host.last_error().empty() || host.reads.size() != bars.size()) {
         std::cerr << label << " NOT COMPARED: expected " << count << " chart reads without error, got "
                   << host.reads.size() << " error=" << host.last_error() << '\n';
@@ -179,6 +181,10 @@ int main() {
                 if (children > 1) ok &= check(chart, children, days, "D", 1, ahead, true);
             }
         }
+        // The input can name the chart's timeframe in another word.
+        ok &= check("D", 1, 7, "W", 7, ahead, false, "1D");
+        ok &= check("1D", 1, 7, "W", 7, ahead, false, "D");
+        ok &= check("720", 2, 7, "D", 1, ahead, false, "43200S");
     }
     return ok ? 0 : 1;
 }

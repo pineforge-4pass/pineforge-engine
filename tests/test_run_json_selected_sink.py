@@ -215,7 +215,7 @@ def invoke(tmp_path, monkeypatch, *, runner=run_json, library=None, plan=None,
             plan=lambda *args, **kwargs: dict(plan)))
         patch.setattr(phases, "RunPhaseWriter", writer)
         patch.setattr(runner, "normalize_release_provenance",
-                      normalize or (lambda provenance, cpp, receipt, checked: provenance))
+                      normalize or (lambda provenance, *args: provenance))
         patch.setattr(runner, "require_outputs", lambda lib: None)
         patch.setattr(runner, "enable_outputs", lambda lib, state: None)
         patch.setattr(runner, "make_outputs_reader", array_outputs)

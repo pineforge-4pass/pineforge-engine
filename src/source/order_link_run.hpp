@@ -228,7 +228,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     // collected leg retains its winning text through settlement.
     memlink_a::TextNumbers text_numbers{note_pool};
     memlink_a::Texts texts{borrowed, text_numbers};
-    std::size_t text(const std::string& comment, const std::string& alert = {});
+    std::size_t text(const std::string& comment, std::string_view alert = {});
 
     mutable ::pineforge::detail::HashPrefix note_hash, text_hash, name_hash;
 

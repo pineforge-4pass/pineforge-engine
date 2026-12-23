@@ -22,7 +22,7 @@ struct Reading {
 };
 
 struct DailyChart final : source::PineStrategyHost {
-    bool lookahead;
+    bool lookahead, gaps = false;
     double weekly = na<double>();
     double completed = na<double>();
     Bar half_hour{};
@@ -38,7 +38,7 @@ struct DailyChart final : source::PineStrategyHost {
 
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        register_security_eval(0, "W", input_tf_, lookahead, false, false);
+        register_security_eval(0, "W", input_tf_, lookahead, gaps, false);
         register_security_eval(1, "30", input_tf_, false, false, false);
     }
 
@@ -142,7 +142,8 @@ bool shortened_week(const char* name, const char* type, bool lookahead) {
     host.set_syminfo_timezone("America/New_York");
     host.set_syminfo_session("1700-1700");
     host.set_syminfo_type(type);
-    host.set_syminfo_metadata("historical_security_lookahead_projection", 0);
+    // With gaps a look-ahead request shows the week as it grows.
+    host.gaps = lookahead;
     if (!read_days(name, host, days, quarters)) return false;
 
     // Sample either side of the missing day. Rule 24 keeps the prior price

@@ -18,7 +18,8 @@
 //
 // Grouping is the consumer's own (NativeExecutionConsumer for a batch run): the
 // input interval at the row's timestamp, then the script interval at that input
-// interval's open, both from native_calendar and its session-day memo. A
+// interval's open, both from native_calendar and its session-day memo. A fixed
+// input that does not divide the chart goes to the interval it last trades in. A
 // group's key and its published label are both the script interval's open_ms
 // and are held separately. A FeedTolerant request on a Passthrough pairing
 // groups on each row's own timestamp; otherwise a failed interval lookup falls
@@ -26,40 +27,43 @@
 // groups a run executes follow the consumer's three seal rules: an input that
 // reaches the script interval's next_period_open, the first input of a later
 // group, and, at the end of the batch, a final input that reaches the script
-// interval's last_traded_close. A final window group none of them seals is
-// never executed and is not counted.
+// interval's last_traded_close or is the print at the close, a group of its own.
+// A final window group none of them seals is never executed and is not counted.
 //
-// Admission order: the script token (eight intraday tokens, 1W or 1M)
+// Admission order: the script timeframe, any the native grammar reads,
 // and an explicit input timeframe; T/E/F as signed 53-bit
-// integers with T < E and F <= T; preroll_bars <= 5000; the row array; the
-// conservative clock identity (after the empty default only the exact spellings
-// UTC, GMT, Etc/UTC and Etc/GMT fold together, every other zone string is
-// compared exactly, and the one session string serves both clocks); the native
+// integers with T < E and F <= T; the row array; the native
 // session, timezone and timeframe grammar and the pairing;
-// E and F must be chart opens; the rows must increase strictly in [F,E).
-// When T falls inside a chart period, skip that period, preserving earlier
-// pre-roll. T itself stays the report anchor.
+// the rows, which must increase strictly from F on.
+// engine_timezone, the market's zone, dates the bars. chart_timezone is the zone
+// a script's clock times are shown in and decides nothing here. preroll_bars is
+// any number: the rows before T say how many of them there are.
+// T, E and F can lie inside a chart period. A period belongs to the window in
+// which it opens.
+// A chart period that still trades at T is cut by it: skip that period,
+// preserving earlier pre-roll. One whose trading has ended by T is whole.
+// The period that opens last before E is whole too, so its rows can lie at or
+// after E. A row there that opens a later period is refused.
+// T itself stays the report anchor.
 //
 // On a refusal only status, option, bound, value_ms, previous_boundary_ms and
 // next_boundary_ms are set; every count is zero. `option` names the faulty
 // request member:
 //   RequestInvalid       script_tf, input_tf, start_ms, end_ms, fed_start_ms,
-//                        preroll_bars (value_ms = the count), rows. A bound
+//                        rows. A bound
 //                        carries bound 0/1/2 and value_ms; end_ms <= start_ms
 //                        carries previous_boundary_ms = T, fed_start_ms > T
 //                        carries next_boundary_ms = T.
-//   CalendarUnsupported  timezone (the clock identities differ), engine_timezone
+//   CalendarUnsupported  engine_timezone
 //                        (grammar), session (grammar), calendar (a native
 //                        calendar exception), timeframes (a pairing the
-//                        consumer does not group), end_ms/fed_start_ms
-//                        (no native interval holds the boundary), rows (no input
+//                        consumer does not group), rows (no input
 //                        or script interval holds a row, value_ms = its
 //                        timestamp).
-//   BoundaryUnaligned    end_ms or fed_start_ms with bound 1 or 2,
-//                        value_ms = the boundary, previous_boundary_ms and
-//                        next_boundary_ms = the open and next_period_open of the
-//                        native script interval that holds it.
-//   FeedRangeInvalid     rows; bound 2 below F, bound 1 at or after E, value_ms =
+//   BoundaryUnaligned    kept for its number. No plan answers it, because a
+//                        bound can lie anywhere.
+//   FeedRangeInvalid     rows; bound 2 below F, bound 1 at or after E in a
+//                        period that opens there too, value_ms =
 //                        the row's timestamp, previous_boundary_ms = F,
 //                        next_boundary_ms = E.
 //   RowsUnordered        rows; value_ms = the row's timestamp,
@@ -85,6 +89,7 @@ struct SelectedPlanRequest {
     std::uint32_t preroll_bars;
     std::string input_tf, script_tf, chart_timezone, engine_timezone, session;
     bool feed_tolerant = true;
+    bool restart_periods_each_year = false;  // As in the run's NativeRunSpec.
 };
 struct SelectedPrimaryPlan {
     SelectedPlanStatus status = SelectedPlanStatus::InternalError;
@@ -112,28 +117,28 @@ SelectedPrimaryPlan plan_selected_primary(const Bar* rows, std::size_t count,
 // The bounded retained primary count over rows the caller has already
 // retained (any pre-roll trimming happened before them). It is
 // plan_selected_primary's fed_script_bars for a feed that plan would not trim
-// further, taken from the same clock admission, boundary check and consumer
-// bucket walk (no second calendar), with no F boundary, no pre-roll request and
-// no 5000 cap: a native caller's retained prehistory is its own. Every group
+// further, taken from the same clock admission and consumer
+// bucket walk (no second calendar), with no F and no pre-roll
+// request: a native caller's retained prehistory is its own. Every group
 // wholly before T is counted (each is executed, a last pending one by the
 // completion at the accepted T) together with every window group the consumer's
 // seal rules execute; an unsealed window tail adds none. Pure and read-only like
 // the planner: it constructs no strategy or consumer and reads only timestamps.
 //
-// Admission order: the same script tokens as the planner
+// Admission order: the script timeframe, as the planner reads it,
 // and an explicit input timeframe; T and E as signed 53-bit integers with
-// T < E; the row array; the conservative clock identity, the native session,
+// T < E; the row array; the native session,
 // timezone and timeframe grammar and the pairing, exactly as the planner
-// admits them; E on the chart grid; then the rows (strictly increasing,
-// each < E). The period containing T strictly inside it is omitted.
-// A refusal keeps the planner's status and option and leaves script_bars zero.
-// When a boundary is unaligned, its index, value and adjacent boundaries come
-// from the planner. No boundary snaps. As in the planner, std::bad_alloc
+// admits them; then the rows (strictly increasing, one at or after E only in
+// a period that opens before E). The period cut by T is omitted, as in the
+// planner. A refusal keeps the planner's status, option and bound values and
+// leaves script_bars zero. No boundary snaps. As in the planner, std::bad_alloc
 // propagates and other native calendar exceptions become a status.
 struct SelectedRetainedRequest {
     std::int64_t start_ms, end_ms;
     std::string input_tf, script_tf, chart_timezone, engine_timezone, session;
     bool feed_tolerant = true;
+    bool restart_periods_each_year = false;  // As in the run's NativeRunSpec.
 };
 struct SelectedRetainedCount {
     SelectedPlanStatus status = SelectedPlanStatus::InternalError;

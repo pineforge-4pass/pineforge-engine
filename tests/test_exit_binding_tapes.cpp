@@ -154,8 +154,7 @@ public:
                     strategy_close(op.id, "", kNaN, kNaN, false, op.token);
                     break;
                 case Kind::CloseAll:
-                    // strategy.close_all(comment = ...) as generated code calls it.
-                    strategy_close("", op.comment, kNaN, kNaN, false);
+                    strategy_close_all(op.comment);
                     break;
                 case Kind::Cancel:
                     strategy_cancel(op.id);

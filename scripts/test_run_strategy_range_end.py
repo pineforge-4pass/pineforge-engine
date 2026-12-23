@@ -654,7 +654,6 @@ def _run_main(strategy_dir: Path, feed: Path, out: Path,
             mock.patch.object(run_strategy, "find_strategy_lib",
                               lambda d, so_name="strategy.so": d / so_name), \
             mock.patch.object(run_strategy, "Strategy", strategy), \
-            mock.patch.object(run_strategy, "REFERENCE_OHLCV", feed), \
             mock.patch.object(sys, "argv", argv), \
             contextlib.redirect_stdout(buf):
         rc = run_strategy.main()
@@ -975,17 +974,18 @@ class RangeEndRowSymmetryTests(unittest.TestCase):
             feed, out = self._probe(d, [], BROWSER_METRICS)
             printed = _run_main(d, feed, out)
             rows = _csv_trades(out)
-            # The emit window falls back to the reference feed's span (the
-            # feed here starts 04-29, so the 04-28 entry is outside it, as
-            # before); both range-end rows are written as ordinary exits.
+            # expectation corrected: 2 trades -> 3, because no window cuts the
+            # list any more. Both range-end rows are ordinary exits.
             self.assertEqual([(r["Trade #"], r["Type"], r["Date and time"], r[ENGINE_RANGE_END_COLUMN])
                               for r in rows],
-                             [("2", "Exit long", "2026-05-01 00:00", "open"),
-                              ("2", "Entry long", "2026-04-30 12:45", ""),
-                              ("1", "Exit long", "2026-05-01 00:00", "open"),
-                              ("1", "Entry long", "2026-04-30 10:00", "")])
+                             [("3", "Exit long", "2026-05-01 00:00", "open"),
+                              ("3", "Entry long", "2026-04-30 12:45", ""),
+                              ("2", "Exit long", "2026-05-01 00:00", "open"),
+                              ("2", "Entry long", "2026-04-30 10:00", ""),
+                              ("1", "Exit long", "2026-04-29 02:15", ""),
+                              ("1", "Entry long", "2026-04-28 01:00", "")])
             self.assertNotIn("range-end:", printed)
-            self.assertIn("2 trades (3 raw) (2 range-end),", printed)
+            self.assertIn("3 trades (2 range-end),", printed)
             self.assertIsNone(_FakeStrategy.calls[0].get("ohlcv_end_ms"))
 
     def test_a_flat_engine_counts_no_range_end_rows(self) -> None:
@@ -1128,11 +1128,13 @@ def _write_request_feed(path: Path, stamps: list[int]) -> None:
 class _FeedRecordingLibrary:
     """A strategy library for the real Strategy.run: accepts every feed and
     records the timestamps each request.security feed setter (``requests``)
-    and the chart run (``chart``) receive; ``report`` is the run's report."""
+    and the chart run (``chart``) receive, and the symbol's numbers
+    (``metadata``); ``report`` is the run's report."""
 
     def __init__(self) -> None:
         self.requests: dict[str, list[int]] = {}
         self.chart: list[int] = []
+        self.metadata: dict[str, float] = {}
         self.report: dict = {}
 
     @staticmethod
@@ -1141,6 +1143,15 @@ class _FeedRecordingLibrary:
 
     def strategy_create(self, _params):
         return 7
+
+    def strategy_set_syminfo_metadata(self, _state, key, value):
+        self.metadata[key.decode()] = value
+
+    def strategy_set_realtime_tail(self, _state, _on, _horizon):
+        pass
+
+    def strategy_set_probe_suppress_tail_logic(self, _state, _on):
+        pass
 
     def strategy_set_aux_security_feed(self, _state, bars, count, _input_tf):
         self.requests["aux"] = self._stamps(bars, count)
@@ -1815,6 +1826,166 @@ class RangeEndConventionTests(unittest.TestCase):
                 }}
                 self.assertEqual(self._run_range(metrics),
                                  (self.END - 1, self.END, [self.PREVIOUS_STAMP]))
+
+
+class LastChartBarTests(unittest.TestCase):
+    """The last chart bar is whole. Recorded on TradingView: a range that ends inside a
+    bar of two, three or five days closes that bar at the price of its last day. A chart
+    that joins its bars from shorter rows gets all rows, and ``series_end_ms`` names the
+    end. A chart on its own rows is cut at the end."""
+
+    TO = 3 * DAY
+    JOINED = {"input_tf": "360", "script_tf": "1D"}
+
+    def _probe(self, d: Path, inputs: dict, *, exclusive: bool = False) -> tuple[Path, list[int]]:
+        """Three days in rows of six hours. The range ends where the second day begins."""
+        stamps = list(range(self.TO - DAY, self.TO + 2 * DAY, DAY // 4))
+        _write_request_feed(d / "feed.csv", stamps)
+        _write_tape(d / "tv_trades.csv", [(1, "Entry long", "1970-01-03 06:00", "", "2300")])
+        record: dict = {"requestedRange": {"to": self.TO}}
+        if exclusive:
+            record["openTradeNumbers"] = []
+        _write_metrics(d / "metrics.json", {"rangeProvenance": record})
+        (d / "inputs.json").write_text(json.dumps({"tv_trades_csv_tz": "utc", **inputs}),
+                                       encoding="utf-8")
+        return d / "feed.csv", stamps
+
+    def _run(self, inputs: dict, *flags: str, exclusive: bool = False
+             ) -> tuple[_FeedRecordingLibrary, list[int], str]:
+        _FeedRecordingStrategy.libraries.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, stamps = self._probe(d, inputs, exclusive=exclusive)
+            printed = _run_main(d, feed, d / "engine_trades.csv", None, *flags,
+                                strategy=_FeedRecordingStrategy)
+        return _FeedRecordingStrategy.libraries[0], stamps, printed
+
+    def test_a_chart_of_shorter_rows_gets_all_of_them_and_the_end(self) -> None:
+        for inputs, exclusive, end in (
+                (self.JOINED, False, self.TO),
+                (self.JOINED, True, self.TO - 1),
+                ({"script_tf": "1D"}, False, self.TO),
+                ({"input_tf": "1M", "script_tf": "3M"}, False, self.TO)):
+            with self.subTest(inputs=inputs, exclusive=exclusive):
+                library, stamps, printed = self._run(inputs, exclusive=exclusive)
+                self.assertEqual(library.chart, stamps)
+                self.assertEqual(library.metadata, {"series_end_ms": end})
+                self.assertIn("  last-bar: whole, the one that opens last at or before "
+                              f"{run_strategy._fmt_utc_ms(end)}\n", printed)
+
+    def test_a_chart_on_its_own_rows_is_cut_at_the_end(self) -> None:
+        for inputs in ({}, {"script_tf": "360"}, {"input_tf": "1D", "script_tf": "D"},
+                       {"input_tf": "M", "script_tf": "1M"}):
+            with self.subTest(inputs=inputs):
+                library, stamps, printed = self._run(inputs)
+                self.assertEqual(library.chart, [ts for ts in stamps if ts <= self.TO])
+                self.assertEqual(library.metadata, {})
+                self.assertNotIn("last-bar:", printed)
+
+    def test_a_case_that_names_its_own_last_bar_keeps_it(self) -> None:
+        own = {"series_end_ms": self.TO - DAY}
+        library, stamps, _ = self._run(
+            {**self.JOINED, "runtime_overrides": {"syminfo_metadata": own}})
+        self.assertEqual(library.chart, [ts for ts in stamps if ts <= self.TO])
+        self.assertEqual(library.metadata, own)
+
+    def test_a_bar_that_is_still_forming_ends_with_the_cut_rows(self) -> None:
+        for flags in (("--realtime-tail", "1"), ("--probe-suppress-tail",)):
+            with self.subTest(flags=flags):
+                library, stamps, _ = self._run(self.JOINED, *flags)
+                self.assertEqual(library.chart, [ts for ts in stamps if ts <= self.TO])
+                self.assertEqual(library.metadata, {})
+
+    def test_the_docker_runner_cuts_the_rows_and_says_so(self) -> None:
+        import pf_release_run
+
+        seen = []
+
+        def run(_source, ohlcv, **kwargs):
+            seen.append((run_strategy._feed_timestamps(ohlcv), kwargs["syminfo"]))
+            return {}
+
+        errors = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            feed, stamps = self._probe(d, self.JOINED)
+            (d / "generated.cpp").write_text("// generated\n", encoding="utf-8")
+            with mock.patch.object(pf_release_run, "run_release", side_effect=run), \
+                    contextlib.redirect_stderr(errors):
+                _run_main(d, feed, d / "engine_trades.csv", None, "--runner", "docker")
+        self.assertEqual(seen, [([ts for ts in stamps if ts <= self.TO], None)])
+        self.assertIn("--runner docker cuts the rows at the end of the run", errors.getvalue())
+
+    def test_beside_a_magnifier_the_end_is_the_last_bar_of_the_chart(self) -> None:
+        # The rows are minutes, and the chart's file says which bar is the last.
+        kwargs = {"input_tf": "1", "script_tf": "15", "ohlcv_start_ms": self.TO,
+                  "ohlcv_end_ms": self.TO + 2 * FIFTEEN_MIN - 1,
+                  "chart_opens": [self.TO, self.TO + FIFTEEN_MIN],
+                  "syminfo_metadata": {"mincontract": 0.25}}
+        self.assertEqual(run_strategy._with_whole_last_bar(kwargs, Path("unread.csv")), {
+            **kwargs, "ohlcv_end_ms": None,
+            "syminfo_metadata": {"mincontract": 0.25, "series_end_ms": self.TO + FIFTEEN_MIN}})
+        # The chart's own bars show by themselves that the last one is over.
+        own = {**kwargs, "magnifier_chart": {"path": "chart.csv"}}
+        self.assertIs(run_strategy._with_whole_last_bar(own, Path("unread.csv")), own)
+
+    def test_the_jailed_command_gets_all_rows_and_the_end(self) -> None:
+        import run_parity_jailed
+
+        # The rows came without a timeframe, and their distance says that they are of six hours.
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            _, stamps = self._probe(d, {"script_tf": "1D", "ohlcv_csv": "feed.csv"})
+            (d / "generated.cpp").touch()
+            (d / "strategy.so").touch()
+            work = d / "run"
+            work.mkdir()
+            case = run_parity_jailed._case_metadata(d)
+            try:
+                request = run_parity_jailed._prepare(
+                    case, work, SimpleNamespace(run_json=d / "run_json.py"))
+                symbol = Path(request.argv[request.argv.index("--syminfo") + 1])
+                self.assertEqual(json.loads(symbol.read_text(encoding="utf-8")),
+                                 {"syminfo_metadata": {"series_end_ms": self.TO}})
+                self.assertEqual(request.stamps, stamps)
+                self.assertEqual(request.argv[request.argv.index("--input-tf") + 1], "360")
+            finally:
+                work.chmod(0o755)
+
+    def test_the_jailed_command_takes_a_charts_own_bars_as_the_engine_does(self) -> None:
+        # The charts of tests/test_last_chart_bar.cpp. The distance between these bars
+        # is no timeframe, and only the chart's timeframe says what they are.
+        import run_parity_jailed
+
+        hours = 60 * MINUTE
+        for chart_tf, stamps in (
+                ("1M", [0, 31 * DAY, 59 * DAY]),
+                ("3D", [day * DAY for day in (0, 3, 8, 11, 16, 21)]),
+                ("240", [0, 4 * hours, DAY, DAY + 4 * hours])):
+            with self.subTest(chart_tf=chart_tf):
+                self.assertEqual(run_parity_jailed._detected_timeframe(stamps, chart_tf), chart_tf)
+                with self.assertRaisesRegex(run_parity_jailed._Refusal, "input_tf"):
+                    run_parity_jailed._detected_timeframe(stamps)
+        # Shorter rows have the timeframe of their own distance.
+        rows = [i * 10 * MINUTE for i in range(288)]
+        self.assertEqual(run_parity_jailed._detected_timeframe(rows, "1D"), "10")
+
+    def test_waiting_orders_are_sized_at_the_last_close_of_the_run(self) -> None:
+        # The library takes two of the three rows. The third is behind the last bar.
+        strategy = _FeedRecordingStrategy(Path("strategy.so"))
+        strategy.IntentRowV1 = object()
+
+        def run(_state, _bars, _count, *rest):
+            rest[-1]._obj.input_bars_processed = 2
+
+        strategy.lib.run_backtest_full = run
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+                strategy, "read_pending_orders", side_effect=lambda _state, close: [close]):
+            feed = Path(tmp) / "feed.csv"
+            feed.write_text("timestamp,open,high,low,close,volume\n" + "".join(
+                f"{i * MINUTE},{i},{i},{i},{i},1\n" for i in (1, 2, 3)), encoding="utf-8")
+            report = strategy.run(feed, dump_book=True)
+        self.assertEqual(report["pending_orders"], [2.0])
 
 
 if __name__ == "__main__":

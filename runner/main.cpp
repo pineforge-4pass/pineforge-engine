@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "json.hpp"
 #include "capabilities.hpp"
+#include "currency_rates.hpp"
 #include "deployment_identity.hpp"
 #include "native_startup.hpp"
 #include "live_memory.hpp"
@@ -16,11 +17,13 @@
 #include <pineforge/pineforge.h>
 #include <pineforge/native_calendar.hpp>
 #include "../src/native_calendar_memo.hpp"
+#include "../src/session_grid_policy.hpp"
 #include "../src/live_report.hpp"
+#include "../src/source/multi_day_periods.hpp"
 #include "../src/trade_text_writer.hpp"
 #include <pineforge/trade_text_source.hpp>
 #include <pineforge/detail/scratch_directory.hpp>
-
+#include <pineforge/source/pine_ticker_id.hpp>
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -137,12 +140,16 @@ struct Config {
     std::string session = "24x7", timezone = "UTC", chart_timezone = "UTC", secret_env, feed_url,
                 subscribe_path, native_config, routes_path;
     std::string status_file, control_dir, trade_text_path;
+    // The timeframe of closed input bars that are finer than a Pine chart's, else empty. The runner
+    // cuts chart bars out of them, and `input_tf`, which the strategy is told, is the chart's.
+    std::string finer_tf;
     RoutingConfig routing;
     std::vector<std::pair<std::string, std::string>> inputs, overrides, syminfo;
     std::set<std::string> explicit_flags;
     NativeConfigValues native;
     std::uint32_t native_limit_fill_penetration_ticks = 0;
     std::optional<pineforge::native_calendar::Timeframe> input_clock;
+    std::optional<pineforge::native_calendar::Timeframe> chart_clock;  // only beside `finer_tf`
     std::optional<pineforge::native_calendar::SessionCalendar> input_calendar;
     mutable pineforge::native_calendar::SessionDayMemo input_calendar_memo;
     pineforge::SymInfo input_symbol;  // the hours of that calendar, and the dates that the run lists
@@ -174,7 +181,8 @@ void help() {
                  "       --script-tf 15 --mode ticks|bars --ledger orders.sqlite3\n"
                  "       --symbol EXCHANGE:SYMBOL [--webhook-url https://receiver.example/events]\n"
                  "       [--feed events.jsonl|- | --feed-url https://...|wss://...]\n"
-                 "Options: --input-tf SCRIPT_TF (default) --name NAME --session 24x7 --timezone UTC\n"
+                 "Options: --input-tf SCRIPT_TF (default; in bars mode also a finer one that divides it)\n"
+                 "         --name NAME --session 24x7 --timezone UTC\n"
                  "         --input TITLE=VALUE --override KEY=VALUE (repeatable)\n"
                  "         --syminfo KEY=VALUE --chart-timezone UTC\n"
                  "         --limit-output-series N (N >= 0; 0 or absent = unlimited)\n"
@@ -235,16 +243,10 @@ std::uint64_t seconds_arg(const std::string& value) {
     return seconds;
 }
 void validate_script_tf(const std::string &tf) {
-    std::string digits = tf;
-    std::uint64_t seconds = 60;
-    if (!tf.empty() && (tf.back() == 'D' || tf.back() == 'W')) {
-        seconds = tf.back() == 'D' ? 86400 : 604800;
-        digits.pop_back();
-        if (digits.empty())
-            digits = "1";
-    }
-    auto count = unsigned_arg(digits);
-    if (!count || count > static_cast<std::uint64_t>(INT_MAX) / seconds)
+    const auto seconds = period_seconds(tf);
+    if (!seconds)
+        throw std::runtime_error("script timeframe names no seconds, minutes, days, weeks or months: " + tf);
+    if (*seconds > INT_MAX)
         throw std::runtime_error("script timeframe exceeds native integer range");
 }
 std::pair<std::string, std::string> pair_arg(const std::string &s) {
@@ -252,6 +254,17 @@ std::pair<std::string, std::string> pair_arg(const std::string &s) {
     if (n == 0 || n == std::string::npos)
         throw std::runtime_error("expected KEY=VALUE");
     return {s.substr(0, n), s.substr(n + 1)};
+}
+// The numbers of a symbol that the engine works with, and which of them may be zero or less.
+// Nothing for any other name.
+enum class SymbolNumber { Any, NotNegative, Positive };
+std::optional<SymbolNumber> symbol_number(std::string_view name) {
+    for (const char* step : {"mintick", "pointvalue", "qty_step", "mincontract", "pricescale", "minmove",
+                             "account_currency_fx", "series_origin_ms", "security_range_start_ms"})
+        if (name == step) return SymbolNumber::Positive;
+    if (name == "margin_long" || name == "margin_short") return SymbolNumber::NotNegative;
+    if (name == "bar_index_offset" || name.rfind("symbol_calendar_", 0) == 0) return SymbolNumber::Any;
+    return std::nullopt;
 }
 std::uint64_t memory_bytes(std::string_view value,
                            const char* refusal = "expected a whole number of bytes for --memory-limit") {
@@ -288,8 +301,6 @@ Config args(int argc, char **argv) {
     std::set<std::string> seen;
     for (int i = 2; i < argc; ++i) {
         std::string a = argv[i];
-        if (a == "--parser" || a == "--parser-config")
-            throw std::runtime_error("in-runner parsers were removed; use an external feed adapter (runner/README.md#feed-format)");
         if (a == "--report-jsonl" || a.rfind("--report-jsonl=", 0) == 0) {
             if (!seen.insert("--report-jsonl").second)
                 throw std::runtime_error("duplicate option: --report-jsonl");
@@ -370,8 +381,13 @@ Config args(int argc, char **argv) {
             c.secret_env = v;
         else if (a == "--chart-timezone")
             c.chart_timezone = v;
-        else if (a == "--syminfo")
+        else if (a == "--syminfo") {
             c.syminfo.push_back(pair_arg(v));
+            for (const auto& [field, option] : {std::pair<const char*, const char*>{"session", "--session"},
+                                                {"timezone", "--timezone"}, {"tickerid", "--symbol"}})
+                if (c.syminfo.back().first == field)
+                    throw std::runtime_error(std::string("--syminfo ") + field + ": use " + option);
+        }
         else if (a == "--subscribe")
             c.subscribe_path = v;
         else if (a == "--input")
@@ -455,11 +471,19 @@ Config args(int argc, char **argv) {
             throw std::runtime_error("symbol and script-tf are required");
         validate_script_tf(c.script_tf);
         if (c.input_tf.empty()) c.input_tf = c.script_tf;
-        const auto input = pineforge::native_calendar::parse_timeframe(c.input_tf);
-        const auto script = pineforge::native_calendar::parse_timeframe(c.script_tf);
-        if (!input || !script || input->unit() != script->unit() || input->count() != script->count())
+        namespace calendar = pineforge::native_calendar;
+        const auto input = calendar::parse_timeframe(c.input_tf);
+        const auto script = calendar::parse_timeframe(c.script_tf);
+        const auto pairing = input && script ? calendar::compatibility(*input, *script) : calendar::TimeframeCompatibility{};
+        // A finer input bar has to end by its chart bar's end. Groups of days don't end with the week,
+        // and weeks don't end with the month.
+        const bool finer_bars = c.mode == "bars" && calendar::pairing_aggregates(pairing) &&
+            (pairing.pairing != calendar::TimeframePairing::CalendarToCalendar ||
+             (input->unit() == calendar::TimeframeUnit::Day && input->count() == 1));
+        if (pairing.pairing != calendar::TimeframePairing::Passthrough && !finer_bars)
             throw std::runtime_error("chart delivery refuses --input-tf " + c.input_tf + " with --script-tf " + c.script_tf +
                                      "; omit --input-tf or set it to " + c.script_tf + "; existing input-1 ledgers must redeploy with a new ledger");
+        if (finer_bars) c.finer_tf = c.input_tf;
         c.input_tf = c.script_tf;
         if (c.chart_timezone.empty())
             c.chart_timezone = "UTC";
@@ -502,13 +526,6 @@ Config args(int argc, char **argv) {
             if (!keys.insert(k).second)
                 throw std::runtime_error("duplicate strategy setting: " + k);
         }
-    }
-    // These semantics are not supplied by the existing native stream engine.
-    for (const auto &[k, v] : c.overrides) {
-        if ((k == "calc_on_every_tick" || k == "calc_on_order_fills") && v != "false" && v != "0")
-            throw std::runtime_error("native runner supports close-only strategy calculation");
-        if (k == "backtest_fill_limits_assumption")
-            (void)parse_limit_fill_penetration_assumption(v);
     }
     auto ledger = fs::weakly_canonical(fs::absolute(c.ledger));
     if (!c.status_file.empty()) {
@@ -662,6 +679,7 @@ class Strategy {
     decltype(&strategy_free) free = nullptr;
     decltype(&strategy_get_last_error) error = nullptr;
     decltype(&strategy_stream_push_tick) tick = nullptr;
+    decltype(&strategy_stream_push_calculation) calculation = nullptr;  // set for a script that wants one a trade
     decltype(&strategy_stream_push_bar) bar = nullptr;
     decltype(&strategy_stream_advance_time) advance = nullptr;
     decltype(&strategy_stream_end) end = nullptr;
@@ -951,22 +969,11 @@ class Strategy {
                 set_input(state, key.c_str(), value.c_str());
             }
         }
-        auto set_metadata = optional_symbol<decltype(&strategy_set_syminfo_metadata)>(
-            "strategy_set_syminfo_metadata");
         for (const auto &[key, value] : c.overrides) {
-            if (key == "backtest_fill_limits_assumption") {
-                const auto penetration = parse_limit_fill_penetration_assumption(value);
-                if (set_override_checked_) {
-                    char message[512]{};
-                    if (set_override_checked_(state, key.c_str(), value.c_str(), message,
-                                              sizeof(message)) != PF_SETTINGS_OK && !set_metadata)
-                        throw std::runtime_error("override '" + key + "' refused: " + message);
-                } else if (!set_metadata) {
-                    set_override(state, key.c_str(), value.c_str());
-                }
-                if (set_metadata)
-                    set_metadata(state, "backtest_fill_limits_assumption",
-                                 static_cast<double>(penetration));
+            // A library that doesn't list this one among its settings leaves it to the engine.
+            if (key == "backtest_fill_limits_assumption" && !lists_override(effective_settings(), key)) {
+                symbol<decltype(&strategy_set_syminfo_metadata)>("strategy_set_syminfo_metadata")(
+                    state, key.c_str(), parse_limit_fill_penetration_assumption(value));
                 continue;
             }
             if (set_override_checked_) {
@@ -988,15 +995,18 @@ class Strategy {
             symbol<decltype(&strategy_set_syminfo_string)>("strategy_set_syminfo_string");
         if (set_string(state, "tickerid", c.symbol.c_str()) != 0)
             throw std::runtime_error("strategy rejected tickerid");
-        auto ticker = c.symbol.substr(
-            c.symbol.find(':') == std::string::npos ? 0 : c.symbol.find(':') + 1);
+        // The chart's ID can carry data settings around its symbol.
+        const auto ticker = pineforge::source::ticker_id_ticker(c.symbol);
         if (set_string(state, "ticker", ticker.c_str()) != 0)
             throw std::runtime_error("strategy rejected ticker");
+        const auto set_number = [&](const std::string& key, double value) {
+            symbol<decltype(&strategy_set_syminfo_metadata)>("strategy_set_syminfo_metadata")(
+                state, key.c_str(), value);
+        };
         for (const auto &[key, value] : c.syminfo) {
-            if (key == "type" || key == "currency" || key == "basecurrency" ||
-                key == "description" || key == "country" || key == "volumetype") {
+            if (pineforge::detail::symbol_text(key).first) {
                 if (set_string(state, key.c_str(), value.c_str()) != 0)
-                    throw std::runtime_error("strategy rejected string metadata");
+                    throw std::runtime_error("strategy rejected --syminfo " + key);
             } else if (key == "session_corrections") {
                 auto add = symbol<decltype(&strategy_add_syminfo_session_correction)>(
                     "strategy_add_syminfo_session_correction");
@@ -1008,18 +1018,32 @@ class Strategy {
                     "strategy_add_syminfo_session_holiday");
                 if (add(state, pineforge::parse_session_date(value)))
                     throw std::runtime_error("session_holidays requires yyyymmdd");
-            } else {
+            } else if (key == "currency_rates") {
+                const auto pairs = pineforge::runner::currency_pairs(parse_json(value));
+                auto set = symbol<decltype(&strategy_set_currency_rate_series)>(
+                    "strategy_set_currency_rate_series");
+                for (const auto& pair : pairs)
+                    if (set(state, pair.from.c_str(), pair.to.c_str(), pair.times.data(),
+                            pair.rates.data(), static_cast<std::int64_t>(pair.times.size())))
+                        throw std::runtime_error("strategy rejected the currency_rates from " + pair.from +
+                                                 " to " + pair.to + ": a pair has two different currency codes, "
+                                                 "rising times and positive rates");
+            } else if (key == "variable_tick_size") {
+                // A tick, then pairs of a price and the tick from that price on.
+                std::vector<double> prices, ticks;
+                std::istringstream numbers(value);
+                for (double number; numbers >> number;)
+                    (ticks.size() > prices.size() ? prices : ticks).push_back(number);
+                if (!numbers.eof() || prices.empty() || ticks.size() != prices.size() + 1 ||
+                    symbol<decltype(&strategy_set_syminfo_tick_table)>("strategy_set_syminfo_tick_table")(
+                        state, prices.data(), ticks.data(), static_cast<int>(prices.size())) != 0)
+                    throw std::runtime_error("variable_tick_size requires a tick, then prices and ticks in turn");
+            } else if (const auto range = symbol_number(key)) {
                 double v = parse_json(value).real();
-                if (key == "mintick" || key == "pointvalue" || key == "qty_step" ||
-                    key == "mincontract") {
-                    if (v <= 0)
-                        throw std::runtime_error(
-                            "symbol tick/point/quantity steps must be positive");
-                } else if (key == "margin_long" || key == "margin_short") {
-                    if (v < 0)
-                        throw std::runtime_error("symbol margins must be nonnegative");
-                } else
-                    throw std::runtime_error("unsupported syminfo key: " + key);
+                if (*range == SymbolNumber::Positive && v <= 0)
+                    throw std::runtime_error("symbol " + key + " must be positive");
+                if (*range == SymbolNumber::NotNegative && v < 0)
+                    throw std::runtime_error("symbol margins must be nonnegative");
                 if (key == "mintick")
                     symbol<decltype(&strategy_set_syminfo_mintick)>("strategy_set_syminfo_mintick")(
                         state, v);
@@ -1027,16 +1051,26 @@ class Strategy {
                     symbol<decltype(&strategy_set_syminfo_pointvalue)>(
                         "strategy_set_syminfo_pointvalue")(state, v);
                 else
-                    symbol<decltype(&strategy_set_syminfo_metadata)>(
-                        "strategy_set_syminfo_metadata")(state, key.c_str(), v);
+                    set_number(key, v);
+            } else {
+                // Only the script knows whether it reads this field as a text or as a number.
+                std::optional<double> number;
+                try {
+                    number = parse_json(value).real();
+                } catch (const std::exception&) {}
+                if (number) set_number(key, *number);
+                if (set_string(state, key.c_str(), value.c_str()) != 0 && !number) {
+                    const char* why = error(state);
+                    throw std::runtime_error("strategy rejected --syminfo " + key + (why && *why ? ": " : "")
+                                             + (why ? why : ""));
+                }
+                std::cerr << "pineforge-live: notice: --syminfo " << key << " is no field that this runner knows; "
+                             "the strategy gets it as written\n";
             }
         }
     }
-    void apply_limit_fill_penetration(std::uint32_t ticks) {
-        if (auto set_metadata = optional_symbol<decltype(&strategy_set_syminfo_metadata)>(
-                "strategy_set_syminfo_metadata")) {
-            set_metadata(state, "backtest_fill_limits_assumption", static_cast<double>(ticks));
-        }
+    void calculate_on_each_trade() {
+        calculation = symbol<decltype(calculation)>("strategy_stream_push_calculation");
     }
     void begin(const Config &c, const std::vector<pf_bar_t> &warmup) {
         check(begin_(state, warmup.data(), static_cast<int>(warmup.size()), c.input_tf.c_str(),
@@ -1049,28 +1083,114 @@ struct Cursor {
     std::uint64_t tick_seq = 0;
     bool seen_tick = false;
     std::int64_t bar_timestamp = -1;
+    std::optional<pf_bar_t> chart_bar;  // the finer input bars that the strategy doesn't have yet, as one
+    std::string recorded_hash;          // in a replay the state's hash after this input, else empty
     // The last `time` event: nothing traded before it, so no bar is missing there.
     std::int64_t quiet_until = pineforge::native_calendar::kNothingSaid;
 };
 struct InputGap : std::runtime_error { using std::runtime_error::runtime_error; };
 struct FinalLedgerError : std::runtime_error { using std::runtime_error::runtime_error; };
-// Chart delivery is the Pine path: warmup and feed follow the script clock's
-// calendar. Hand-written --native-config modules keep their one-minute input rule.
-bool chart_delivery(const Config& config) {
-    return !config.native.present;
-}
-pineforge::native_calendar::NativeInterval input_interval(const Config& config, std::int64_t timestamp) {
+// Every run asks the market's calendar where a bar opens and where it ends,
+// whoever wrote the strategy.
+pineforge::native_calendar::NativeInterval interval_at(const Config& config,
+        const pineforge::native_calendar::Timeframe& clock, std::int64_t timestamp) {
     const auto interval = pineforge::native_calendar::interval_containing(
-        *config.input_calendar, *config.input_clock, timestamp, config.input_calendar_memo);
+        *config.input_calendar, clock, timestamp, config.input_calendar_memo);
     if (!interval)
         throw std::runtime_error("input bar is outside the configured calendar");
     return *interval;
 }
 std::int64_t input_close(const Config& config, std::int64_t timestamp) {
-    return chart_delivery(config) ? input_interval(config, timestamp).last_traded_close_ms
-                                  : timestamp + 60000;
+    const auto slot = interval_at(config, *config.input_clock, timestamp);
+    if (slot.last_traded_close_ms > slot.eligible_open_ms) return slot.last_traded_close_ms;
+    // Hours that name no days leave out the weekend. A bar there ends as on any other day.
+    const auto any_day = pineforge::native_calendar::interval_containing(
+        config.input_calendar->without_day_mask(), *config.input_clock, timestamp);
+    return any_day ? any_day->last_traded_close_ms : slot.last_traded_close_ms;
+}
+// Where the chart bar that holds a finer input bar opens by the usual hours: its first traded instant.
+std::int64_t chart_open(const Config& config, std::int64_t timestamp) {
+    return interval_at(config, *config.chart_clock, timestamp).eligible_open_ms;
+}
+// The label of the chart bar that begins with the finer input bar at `timestamp`. A bar of days, weeks
+// or months carries the opening of its first day that trades, by the listed days too.
+std::int64_t chart_label(const Config& config, std::int64_t timestamp) {
+    using Days = pineforge::internal::TradingCalendarScope;
+    const auto slot = interval_at(config, *config.chart_clock, timestamp);
+    if (config.chart_clock->is_fixed()) return slot.eligible_open_ms;
+    const auto& symbol = config.input_symbol;
+    pineforge::internal::EarlyOpenings openings;
+    Days::note_early_opening(timestamp, symbol, openings);
+    const Days days(nullptr, nullptr, &symbol, &openings);
+    return Days::first_traded_open(slot.eligible_open_ms, slot.next_period_open_ms, symbol.timezone,
+                                   symbol.session);
+}
+// Whether another input bar can come in the chart bar of the one at `timestamp`, by the usual hours,
+// the `listed` days and, if it was said, the time before which nothing traded. Where trading on a
+// weekend or on a listed day off ends, only that time tells.
+bool chart_bar_goes_on(const Config& config, const pineforge::SymInfo& listed, std::int64_t timestamp,
+                       std::int64_t quiet = pineforge::native_calendar::kNothingSaid) {
+    namespace calendar = pineforge::native_calendar;
+    const auto slot = interval_at(config, *config.input_clock, timestamp);
+    const auto opens = chart_open(config, timestamp);
+    if (calendar::closed_until(*config.input_calendar, listed, slot.eligible_open_ms, timestamp, timestamp,
+                               config.input_calendar_memo)) {
+        const auto last = quiet == calendar::kNothingSaid ? std::nullopt : calendar::interval_containing(
+            config.input_calendar->without_day_mask(), *config.input_clock, quiet - 1);
+        return !last || chart_open(config, last->next_input_open_ms) == opens;
+    }
+    auto due = slot.next_input_open_ms;
+    while (chart_open(config, due) == opens) {
+        const auto next = calendar::next_open_with_bars(*config.input_calendar, listed, *config.input_clock, due,
+                                                        timestamp, due + 1, config.input_calendar_memo, quiet);
+        if (next == due) return true;
+        due = next;
+    }
+    return false;
+}
+// Gives the input bars in `part` to the strategy as one chart bar.
+template <class Give>
+void hand_over(const Config& config, std::optional<pf_bar_t>& part, const Give& give) {
+    auto whole = *part;
+    whole.timestamp = chart_label(config, whole.timestamp);
+    part.reset();
+    give(whole);
+}
+// Cuts chart bars out of finer input bars. The strategy gets a chart bar with the last input bar
+// that is due in it, or else, and where it `waits`, with the first one of the next chart bar.
+template <class Waits, class Give>
+void gather(const Config& config, const pineforge::SymInfo& listed, std::optional<pf_bar_t>& part,
+            const pf_bar_t& bar, const Waits& waits, const Give& give) {
+    if (part && chart_open(config, part->timestamp) != chart_open(config, bar.timestamp))
+        hand_over(config, part, give);
+    if (part) {
+        part->high = std::max(part->high, bar.high);
+        part->low = std::min(part->low, bar.low);
+        part->close = bar.close;
+        part->volume += bar.volume;
+    } else {
+        part = bar;
+    }
+    if (!chart_bar_goes_on(config, listed, bar.timestamp) && !waits()) hand_over(config, part, give);
+}
+// A market that publishes no volume sends null, or leaves the field out.
+double volume_of(const Json &event, const char *field) {
+    const auto *volume = event.find(field);
+    return volume && volume->kind != Json::Kind::Null ? volume->real()
+                                                      : std::numeric_limits<double>::quiet_NaN();
 }
 void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
+    const auto give = [&](const pf_bar_t& whole) {
+        // No finer bar is missing before this chart bar, so no chart bar is.
+        if (c.chart_clock && cursor.quiet_until != pineforge::native_calendar::kNothingSaid)
+            s.check(s.advance(s.state, whole.timestamp));
+        s.check(s.bar(s.state, &whole));
+    };
+    // A short day that was listed later ends a chart bar for which the recorded run still
+    // waited here: the strategy already has all that it had got by this input.
+    const auto waits = [&] {
+        return !cursor.recorded_hash.empty() && cursor.recorded_hash == std::to_string(s.state_hash());
+    };
     auto type = frame.at("type").text();
     if (type == "tick") {
         only_fields(frame, {"type", "ts", "seq", "price", "qty"});
@@ -1080,13 +1200,15 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         t.timestamp = frame.at("ts").integer<std::int64_t>();
         t.sequence = frame.at("seq").integer<std::uint64_t>();
         t.price = frame.at("price").real();
-        t.quantity = frame.at("qty").real();
-        if (t.timestamp < 0 || !t.sequence || t.quantity <= 0 || t.price <= 0)
+        t.quantity = volume_of(frame, "qty");
+        if (t.timestamp < 0 || !t.sequence)
             throw std::runtime_error("invalid trade tick");
         if (cursor.seen_tick &&
             (cursor.tick_seq == UINT64_MAX || t.sequence != cursor.tick_seq + 1))
             throw InputGap("tick sequence gap or regression");
         s.check(s.tick(s.state, &t));
+        if (s.calculation)
+            s.check(s.calculation(s.state, t.price, t.timestamp));
         cursor.tick_seq = t.sequence;
         cursor.seen_tick = true;
     } else if (type == "bar") {
@@ -1103,11 +1225,13 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         b.high = j.at("h").real();
         b.low = j.at("l").real();
         b.close = j.at("c").real();
-        b.volume = j.at("v").real();
+        b.volume = volume_of(j, "v");
         // The engine's calendar answers here as it did for the warmup.
-        if (chart_delivery(c)
-            && !pineforge::native_calendar::follows_without_gap(*c.input_calendar, c.input_symbol, *c.input_clock,
-                cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until)) {
+        if (!pineforge::native_calendar::follows_without_gap(*c.input_calendar, c.input_symbol, *c.input_clock,
+                cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until)
+            // The strategy has this chart bar already: a week, for example, ends before its weekend.
+            || (c.chart_clock && !cursor.chart_bar &&
+                chart_open(c, cursor.bar_timestamp) == chart_open(c, b.timestamp))) {
             std::string words = "input bar cadence must follow the configured input timeframe and session calendar";
             const auto missing = pineforge::native_calendar::missing_bar(*c.input_calendar, c.input_symbol,
                 *c.input_clock, cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until);
@@ -1119,14 +1243,28 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
             }
             throw InputGap(pineforge::native_calendar::gap_text(words.c_str(), *c.input_calendar, missing));
         }
-        s.check(s.bar(s.state, &b));
+        if (!c.chart_clock) {
+            give(b);
+        } else {
+            // The strategy can't refuse a bar that it doesn't see.
+            if (b.high < std::max(b.open, b.close) || b.low > std::min(b.open, b.close) || b.volume < 0)
+                throw std::runtime_error("native confirmed bar has invalid OHLCV");
+            gather(c, c.input_symbol, cursor.chart_bar, b, waits, give);
+        }
         cursor.bar_timestamp = b.timestamp;
     } else if (type == "time") {
         only_fields(frame, {"type", "ts"});
         auto ts = frame.at("ts").integer<std::int64_t>();
         if (ts < 0)
             throw std::runtime_error("negative time boundary");
-        s.check(s.advance(s.state, ts));
+        // The time can lie inside a chart bar, whose opening the strategy would then refuse. So it
+        // hears of the time when the next chart bar comes. One that has ended by then it gets here.
+        if (!c.chart_clock)
+            s.check(s.advance(s.state, ts));
+        else if (ts < std::max(cursor.quiet_until, input_close(c, cursor.bar_timestamp)))
+            throw std::runtime_error("native stream refused: native time advance regresses the decision floor");
+        else if (cursor.chart_bar && !chart_bar_goes_on(c, c.input_symbol, cursor.bar_timestamp, ts) && !waits())
+            hand_over(c, cursor.chart_bar, give);
         cursor.quiet_until = ts;
     } else if (type == "stream_end") {
         only_fields(frame, {"type"});
@@ -1326,7 +1464,7 @@ void require_feed_event(const Json &event) {
         event.at("ts").integer<std::int64_t>();
         event.at("seq").integer<std::uint64_t>();
         event.at("price").real();
-        event.at("qty").real();
+        volume_of(event, "qty");
     } else if (type == "time") {
         only_fields(event, {"type", "ts"});
         event.at("ts").integer<std::int64_t>();
@@ -1337,8 +1475,9 @@ void require_feed_event(const Json &event) {
         if (bar.find("trade_count"))
             bar.at("trade_count").integer<std::uint64_t>();
         bar.at("ts_open").integer<std::int64_t>();
-        for (const auto *field : {"o", "h", "l", "c", "v"})
+        for (const auto *field : {"o", "h", "l", "c"})
             bar.at(field).real();
+        volume_of(bar, "v");
     } else
         throw std::runtime_error("expected tick, time or confirmed bar event");
 }
@@ -1448,12 +1587,46 @@ pineforge::SymInfo listed_dates(const Config& config) {
     pineforge::SymInfo symbol;
     symbol.timezone = config.input_calendar->timezone();
     symbol.session = config.input_calendar->literal();
+    symbol.session_corrections = config.native.session_corrections;
+    symbol.session_holidays = config.native.session_holidays;
     for (const auto& [key, value] : config.syminfo) {
         const auto date = pineforge::parse_session_date(std::string_view(value).substr(0, 8));
         if (key == "session_corrections") symbol.session_corrections.emplace_back(date, value.substr(9));
         if (key == "session_holidays") symbol.session_holidays.push_back(date);
     }
     return symbol;
+}
+// The currency that --syminfo names, else the one that the engine gives a symbol.
+std::string symbol_currency(const Config& config) {
+    for (const auto& [key, value] : config.syminfo)
+        if (key == "currency") return value;
+    return pineforge::SymInfo{}.currency;
+}
+// Of the listed days the identity has those before the trading day of the warmup's last bar.
+// That day and later ones can turn out to be short or off while the deployment runs. The
+// library's state counts a listed day once a bar of a later day has come, and the replay
+// compares it.
+std::string run_identity(const Config& c, const ArtifactDigests& artifacts, std::int64_t warmup_end) {
+    namespace calendar = pineforge::native_calendar;
+    const auto last = calendar::session_day_ordinal(*c.input_calendar, warmup_end);
+    const auto coming = [&](std::int32_t date) {
+        return last && calendar::native_civil_days(date / 10000, date / 100 % 100, date % 100) >= *last;
+    };
+    const auto drop = [](auto& rows, const auto& which) {
+        rows.erase(std::remove_if(rows.begin(), rows.end(), which), rows.end());
+    };
+    if (c.native.present) {
+        auto native = c.native;
+        drop(native.session_corrections, [&](const auto& row) { return coming(row.first); });
+        drop(native.session_holidays, coming);
+        return native_identity(native, c.mode, c.name, c.webhook, artifacts);
+    }
+    auto fields = legacy_fields(c);
+    drop(fields.syminfo, [&](const auto& row) {
+        return (row.first == "session_corrections" || row.first == "session_holidays")
+            && coming(pineforge::parse_session_date(std::string_view(row.second).substr(0, 8)));
+    });
+    return identity(fields, artifacts);
 }
 int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) {
     c.routing = c.routes_path.empty()
@@ -1471,7 +1644,6 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
         validate_websocket(feed);
     }
     if (!c.native_config.empty()) {
-        if (c.input_tf.empty()) c.input_tf = "1";
         const auto native_text = read_file(c.native_config, MAX_FRAME);
         c.native = parse_native_config(native_text);
         c.native_limit_fill_penetration_ticks =
@@ -1486,8 +1658,6 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
         c.chart_timezone = clock.chart_timezone;
         c.symbol = clock.symbol;
         validate_native_config(c.native);
-        if (c.input_tf != "1")
-            throw std::runtime_error("native runner input-tf currently must be 1 minute");
     }
     const bool counted = c.counts_memory();
     WarmupFile original;
@@ -1511,14 +1681,18 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
     }
     if (original.refused) std::rethrow_exception(original.refused);
     auto& warmup = original.bars;
-    if (chart_delivery(c)) {
-        c.input_clock = pineforge::native_calendar::parse_timeframe(c.input_tf);
-        c.input_calendar = pineforge::native_calendar::parse_session(c.session, c.timezone);
-        if (!c.input_clock || !c.input_calendar)
-            throw std::runtime_error("input timeframe or session calendar is invalid");
-    }
+    // What the warmup and the feed hold: the chart's own bars, or finer ones.
+    const auto& bars_tf = c.finer_tf.empty() ? c.input_tf : c.finer_tf;
+    c.input_clock = pineforge::native_calendar::parse_timeframe(bars_tf);
+    if (!c.finer_tf.empty()) c.chart_clock = pineforge::native_calendar::parse_timeframe(c.script_tf);
+    require_timezone_files(c.timezone, c.chart_timezone);
+    c.input_calendar = pineforge::native_calendar::parse_session(c.session, c.timezone);
+    if (!c.input_clock || !c.input_calendar)
+        throw std::runtime_error("input timeframe or session calendar is invalid");
+    // The same count of weeks and months as in native_run_spec.
+    if (!c.native.present) c.input_calendar = c.input_calendar->restarting_periods_each_year();
     if (!counted) strategy.configure(c);
-    if (chart_delivery(c)) c.input_symbol = listed_dates(c);
+    c.input_symbol = listed_dates(c);
     // The events of a limited run may not grow with its inputs.
     if (counted && c.native.present) c.native_event_retention = pineforge::NativeEventRetention::Window;
     // The v1 native configuration keeps the kernel's whole event record: a row
@@ -1544,50 +1718,41 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
     const auto settings_receipt = strategy.effective_settings();
     const auto capabilities_receipt = strategy.capabilities();
     const auto confirmed_bar_receipt = strategy.capabilities(true);
-    if (chart_delivery(c))
-        require_chart_calendar(c.script_tf, c.timezone, warmup.front().timestamp, c.session,
-                               c.mode == "bars", warmup.back().timestamp);
     NativeConfigValues clock = c.native;
-    clock.input_tf = c.input_tf;
+    clock.input_tf = bars_tf;
     clock.script_tf = c.script_tf;
     clock.timezone = c.timezone;
     clock.chart_timezone = c.chart_timezone;
     clock.session = c.session;
-    std::optional<std::uint32_t> override_limit_penetration;
-    for (const auto& [name, value] : c.overrides) {
-        if (name == "backtest_fill_limits_assumption")
-            override_limit_penetration = parse_limit_fill_penetration_assumption(value);
-    }
+    // The strategy asks the same for a run over all bars, with the same hours.
+    const auto ends_early = [&c](std::int64_t seconds) {
+        return pineforge::session_grid_policy::opens_in_break(c.session, c.timezone, seconds * 1000);
+    };
     if (!capabilities_receipt.empty()) {
-        require_close_only_capabilities(capabilities_receipt, confirmed_bar_receipt,
+        require_close_only_capabilities(capabilities_receipt,
+                                       confirmed_bar_receipt,
                                        c.mode, c.input_tf, c.script_tf,
-                                       !c.native.present && c.session == "24x7" &&
-                                       c.timezone == "UTC" && c.chart_timezone == "UTC", c.overrides,
-                                       strategy.tells_requested_periods());
-        const auto declared_limit_penetration =
-            capabilities_limit_fill_penetration(capabilities_receipt);
-        if (!c.native.present && !override_limit_penetration)
-            strategy.apply_limit_fill_penetration(declared_limit_penetration);
-    } else if (!c.native.present) {
-        const auto reported = settings_limit_fill_penetration(settings_receipt);
-        if (reported) {
-            if (!override_limit_penetration)
-                strategy.apply_limit_fill_penetration(*reported);
-        } else if (!override_limit_penetration) {
-            std::cerr << "pineforge-live: notice: compiled strategy cannot report "
-                         "backtest_fill_limits_assumption; taking backtest_fill_limits_assumption as 0\n";
-            strategy.apply_limit_fill_penetration(0u);
-        }
+                                       c.overrides,
+                                       strategy.tells_requested_periods(), ends_early);
+        // A native configuration states its rate. Elsewhere the engine knows whether it was given one.
+        // Closed bars take rates that change, ticks one rate that holds at every time.
+        const bool has_rate = c.native.present || (strategy.has_current_engine_layout &&
+            static_cast<const pineforge::BacktestEngine*>(strategy.state)
+                ->has_account_currency_fx_at(c.mode == "bars" ? warmup.back().timestamp
+                                                              : std::numeric_limits<std::int64_t>::min()));
+        require_account_rate(capabilities_receipt, symbol_currency(c), has_rate);
+        if (declares_switch(capabilities_receipt, "calc_on_every_tick"))
+            strategy.calculate_on_each_trade();
+        for (const auto& idle : idle_switches(capabilities_receipt))
+            std::cerr << "pineforge-live: notice: " << idle << '\n';
+    } else if (!c.native.present && !strategy.has_current_engine_layout) {
+        // The engine of this version holds the script's own number. Any other library has to know it.
+        require_fill_limits(settings_receipt, c.overrides);
     }
-    if (chart_delivery(c)) {
-        clock.session_corrections = c.input_symbol.session_corrections;
-        clock.session_holidays = c.input_symbol.session_holidays;
-        require_native_warmup(clock, warmup);
-    }
-    std::string deployment =
-        c.native.present
-            ? native_identity(c.native, c.mode, c.name, c.webhook, artifacts)
-            : identity(legacy_fields(c), artifacts);
+    clock.session_corrections = c.input_symbol.session_corrections;
+    clock.session_holidays = c.input_symbol.session_holidays;
+    require_native_warmup(clock, warmup);
+    std::string deployment = run_identity(c, artifacts, warmup.back().timestamp);
     if (c.native.present && c.native_limit_fill_penetration_ticks > 0)
         deployment = sha256_hex(deployment + ":limit-fill-penetration-ticks-v1:" +
                                 std::to_string(c.native_limit_fill_penetration_ticks));
@@ -1599,6 +1764,23 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
         deployment = sha256_hex(deployment + ":ratio-interval-v1:" + std::to_string(c.ratio_interval));
     if (c.order_events)
         deployment = sha256_hex(deployment + ":order-events-v1");
+    const auto warmup_end = warmup.back().timestamp;
+    Cursor cursor;
+    cursor.bar_timestamp = warmup_end;
+    if (c.chart_clock) {
+        // The strategy warms up on whole chart bars, and the rest of the rows waits for the feed.
+        // The usual hours alone tell the last one's end: a day listed later must not move it.
+        pineforge::SymInfo usual;
+        usual.timezone = c.input_symbol.timezone;
+        usual.session = c.input_symbol.session;
+        std::size_t whole = 0;
+        for (const auto bar : warmup)
+            gather(c, usual, cursor.chart_bar, bar, [] { return false; },
+                   [&](const pf_bar_t& chart) { warmup[whole++] = chart; });
+        if (!whole)
+            throw std::runtime_error("warmup requires at least one bar");
+        warmup.resize(whole);
+    }
     try {
         // A switched PineStrategyHost is native-bound but owns its run spec
         // through prepare_native_begin.  Let that provider admit the stream
@@ -1622,12 +1804,9 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
     }
     // The run has registered the periods that come from inputs. No ledger exists yet.
     if (strategy.tells_requested_periods())
-        require_requested_periods(strategy.requested_periods(), confirmed_bar_receipt, c.script_tf);
-    if (c.native.present)
-        require_native_warmup(c.native, warmup);
+        require_requested_periods(strategy.requested_periods(), confirmed_bar_receipt, c.script_tf, ends_early);
     // A Pine strategy keeps its own copy of the bars and a native module keeps
     // none. The runner reads only the time of the last one from here on.
-    const auto warmup_end = warmup.back().timestamp;
     std::vector<pf_bar_t>().swap(warmup);
     OrderEventTracker order_event_tracker;
     if (c.order_events)
@@ -1648,13 +1827,15 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
         std::cerr << "pineforge-live: warning: the live report's settled rows stay in memory: "
                   << cause << '\n';
     });
-    // Test seam, unset in production: the bytes one spool file may hold.
+#ifdef PINEFORGE_TEST_PROGRAM
+    // The bytes that one spool file may hold in a test.
     if (const char* limit = std::getenv("PINEFORGE_LIVE_TEST_SPOOL_FILE_LIMIT"); limit && *limit) {
         const std::string text(limit);
         if (text.size() > 18 || text.find_first_not_of("0123456789") != std::string::npos)
             throw std::invalid_argument("PINEFORGE_LIVE_TEST_SPOOL_FILE_LIMIT must be a byte count");
         pineforge::live::report_spool_file_limit().store(std::stoull(text));
     }
+#endif
     Ledger ledger(c.ledger, deployment, c.max_ledger_bytes, ledger_options);
     ServiceFile service(c.status_file, c.status_interval * 1000);
     ledger.bind_routing(c.routing.stored_document());
@@ -1749,8 +1930,6 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
     } else {
         verify_report(0);
     }
-    Cursor cursor;
-    cursor.bar_timestamp = warmup_end;
     std::optional<CheckpointDiagnostic> checkpoint_diagnostic;
     const auto note_checkpoint_diagnostic = [&](std::optional<CheckpointDiagnostic> diagnostic) {
         if (!diagnostic || (checkpoint_diagnostic &&
@@ -1793,6 +1972,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
             ledger_final = row->canonical_json == kStreamEndRecord;
         const auto parsed_input = parse_json(row->canonical_json);
         std::vector<Event> events;
+        cursor.recorded_hash = row->state_hash;
         try {
             if (c.order_events) {
                 events = apply_record_with_order_events(
@@ -1818,6 +1998,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
         recovering.members["metrics"].members["report_cursor"] = num(ledger.report_cursor());
         service.publish(recovering);
     }
+    cursor.recorded_hash.clear();
     std::uint64_t feed_recorded = ledger_final ? recorded - 1 : recorded;
     ledger.checkpoint_recovered_report(recorded);
     if (c.from_input > feed_recorded)

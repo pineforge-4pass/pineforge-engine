@@ -1,4 +1,7 @@
-"""Box differential check using signed case IDs and the repository's own input builders."""
+"""Box differential check using signed case IDs and the repository's own input builders.
+
+--binary is pineforge-run-test: only the test program takes a clock and writes the trace.
+"""
 import argparse
 import ast
 import contextlib
@@ -636,23 +639,20 @@ def capture_release(command, args, dest, *, strict=None, inherited=False, jailed
             parents.enter_context(terminal)
             status_fd = borrowed(child, sender.fileno())
             sender.close()
-            read_fd, write_fd = os.pipe()
-            attestation = borrowed(child, read_fd)
-            os.close(read_fd)
             attempt = os.urandom(16).hex()
-            with os.fdopen(write_fd, "wb") as writer:
-                writer.write(json.dumps({"schema": "pf-report-test-only-host-attestation",
-                                         "version": 1, "attempt_id": attempt,
-                                         "test_only_unisolated_process_fixture": True,
-                                         "grants": {}}).encode() + b"\n")
-            descriptors.extend([status_fd, attestation])
+            descriptors.append(status_fd)
             controls.extend(["--report-channel", "supervised/v1",
-                             "--terminal-status-fd", str(status_fd), "--attempt-id", attempt,
-                             "--test-only-host-attestation-fd", str(attestation)])
+                             "--terminal-status-fd", str(status_fd), "--attempt-id", attempt])
+            # It vouches for the run, which no host does yet.
+            start = str(ROOT / "tests/report_channel/attested_start.py")
+            env["PF_REPORT_TEST_ATTESTATION"] = "{}"
             if reference_side:
-                command = [sys.executable, "-B", str(REFERENCE.with_name("pineforge_report_supervise.py")),
+                command = [sys.executable, "-B", start,
+                           str(REFERENCE.with_name("pineforge_report_supervise.py")),
                            *controls, "--", *command]
                 controls = []
+            else:
+                env["PF_BATCH_TEST_SUPERVISOR"] = start
         else:
             trace = child.enter_context((dest / "handoff.txt").open("xb"))
             descriptors.append(trace.fileno())

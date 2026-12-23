@@ -77,8 +77,9 @@ Schema:
 
 applied_runtime (and so provenance.runtime) also holds "syminfo" for a lot grid
 ({"qty_step": float}, with "mincontract" when supplied), a flat series_origin_ms
-(see series_origin_echo), or the runner's ordered syminfo_metadata object.
-The latter is recorded as [name, value] pairs in setter order, including explicit
+(see series_origin_echo), every other text and number of the chart's record except
+mintick, pointvalue, timezone and session, or the runner's ordered syminfo_metadata
+object. The latter is recorded as [name, value] pairs in setter order, including explicit
 zeros; nonfinite doubles use their text spelling. An origin enables both warmup
 contexts; later raw settings win. Without these declarations the key is absent.
 
@@ -144,9 +145,9 @@ nonfinite report values are absent, represented by JSON null.
 Selected-window mode (selected-window wire v1.3, full/v1 report, no digest). Opt in
 with --report-policy selected-window/v1, --window-start-ms T, --window-end-ms E,
 --preroll-bars N, --fed-start-ms F and an explicit --input-tf and --script-tf (the
-primary chart token); --request-feed-inventory names the inventory bound to --so.
-The request is admitted first, from the inventory and the build's candidate support
-constants, before any feed, library or strategy is touched. The native planner then
+primary chart token). --request-feed-inventory is accepted and not read: a range works
+with every request. The request is admitted first, before any feed, library or strategy
+is touched. The native planner then
 plans the window; the engine runs the retained rows (pre-roll plus window) and
 supplies the selected trades, curve and metrics. The report gains report_window (R),
 report_shape, diagnostics.phase_timing, fingerprint.version 2 and
@@ -168,11 +169,6 @@ and --report-sink-fd 5 is reserved for the arena in every profile.
 An older library missing either admission API is a typed incompatibility.
 The default profile is unjailed.
 See docs/pages/scratch-tables.md for the policy tier and remaining jail work.
-
---report-mode FULL is identical to omitting the option and uses the legacy route.
-SUMMARY_ONLY and STREAMED request the opt-in report envelope. This ctypes host
-has no envelope provider bridge and refuses those modes as report_mode_unsupported
-before reading feeds, loading a library or creating a handle.
 """
 from __future__ import annotations
 
@@ -212,12 +208,9 @@ except ImportError:  # pragma: no cover
     _ilmd = None
 
 # Canonical strategy() defaults: the member defaults of
-# source::PineStrategyConfig (include/pineforge/source/pine_adapter.hpp),
-# which a generated constructor fills and hands to configure_pine_strategy.
-# The constructor declares only what the script (or, for Pine v6, TradingView's
-# default) sets -- a script that omits process_orders_on_close or
-# close_entries_rule leaves them to the struct -- so this seed supplies the
-# rest. KEEP IN SYNC with PineStrategyConfig.
+# source::PineStrategyConfig (include/pineforge/source/pine_adapter.hpp).
+# A record starts with them; what the library tells takes their place.
+# KEEP IN SYNC with PineStrategyConfig.
 STRATEGY_SEED = {
     "initial_capital": 1000000.0,
     "process_orders_on_close": False,
@@ -229,43 +222,6 @@ STRATEGY_SEED = {
     "slippage": 0,
     "close_entries_rule": "FIFO",
 }
-
-_QTY_TYPE = {"FIXED": "fixed", "PERCENT_OF_EQUITY": "percent_of_equity", "CASH": "cash"}
-_COMM_TYPE = {"PERCENT": "percent", "CASH_PER_ORDER": "cash_per_order",
-              "CASH_PER_CONTRACT": "cash_per_contract"}
-
-# PineStrategyConfig member -> provenance key: the generated constructor's
-# `cfg.<member> = <value>;` lines (pineforge-codegen since R4-C).
-_CFG_FIELD_KEY = {
-    "initial_capital": "initial_capital",
-    "process_orders_on_close": "process_orders_on_close",
-    "default_qty_type": "default_qty_type",
-    "default_qty_value": "default_qty_value",
-    "pyramiding": "pyramiding",
-    "commission_type": "commission_type",
-    "commission_value": "commission_value",
-    "slippage": "slippage",
-    "close_entries_rule_any": "close_entries_rule",
-}
-_QTY_TYPE_INDEX = {0: "fixed", 1: "percent_of_equity", 2: "cash"}
-_COMM_TYPE_INDEX = {0: "percent", 1: "cash_per_order", 2: "cash_per_contract"}
-_CFG_DECL_RE = re.compile(r"\bPineStrategyConfig\s+(\w+)\s*(?:\{\s*\}|\(\s*\))?\s*;")
-
-# Pre-R4-C generated.cpp ctor member write -> provenance key.
-_STRAT_FIELD_KEY = {
-    "initial_capital_": "initial_capital",
-    "process" + "_orders_on_close_": "process_orders_on_close",
-    "default_qty_type_": "default_qty_type",
-    "default_qty_value_": "default_qty_value",
-    "pyramiding_": "pyramiding",
-    "commission_type_": "commission_type",
-    "commission_value_": "commission_value",
-    "slippage_": "slippage",
-    "close_entries_rule_any_": "close_entries_rule",
-}
-
-_INPUT_RE = re.compile(
-    r'get_input_(\w+)\(\s*"((?:[^"\\]|\\.)*)"\s*,\s*((?:[^();]|\([^()]*\))*?)\s*\)')
 
 # Canonical primary-feed identity. Hash the numeric BarC values in source-row
 # order, before any validation-only start/end slicing. The domain prefix makes
@@ -285,29 +241,6 @@ def _update_source_feed_hash(h, row) -> None:
     h.update(_SOURCE_FEED_RECORD.pack(*row))
 
 
-def _ctor_body(cpp_text: str) -> str:
-    """Return the GeneratedStrategy constructor body, or '' if not found.
-
-    Scoping to the ctor is load-bearing: set_strategy_override() also contains
-    `initial_capital_ = std::stod(value);` lines that must NOT be parsed as
-    defaults. The member-init list (`_ta_ema_1(5)`) has no `=` so it cannot
-    false-match the field regex."""
-    m = re.search(r"GeneratedStrategy\s*\([^)]*\)\s*(?::[^{]*)?\{", cpp_text)
-    if not m:
-        return ""
-    i = m.end() - 1  # index of the opening '{'
-    depth = 0
-    for j in range(i, len(cpp_text)):
-        c = cpp_text[j]
-        if c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-            if depth == 0:
-                return cpp_text[i + 1:j]
-    return ""
-
-
 def _coerce_scalar(rhs: str):
     rhs = rhs.strip()
     if rhs in ("true", "false"):
@@ -319,96 +252,6 @@ def _coerce_scalar(rhs: str):
         return f if (f == f and f not in (float("inf"), float("-inf"))) else rhs
     except ValueError:
         return rhs
-
-
-def _unwrap_std_string(expr: str) -> str:
-    """Codegen wraps string input defaults as std::string("..."); unwrap to the
-    inner literal so the recorded default is the value, not the C++ expression."""
-    m = re.fullmatch(r'std::string\((.*)\)', expr.strip(), re.DOTALL)
-    return m.group(1).strip() if m else expr
-
-
-def _strategy_value(key: str, rhs: str):
-    """One declared strategy() value as the provenance spells it. The generated
-    constructor stores PineStrategyConfig's enum members as int
-    (`static_cast<int>(QtyType::FIXED)`); a pre-R4-C one assigned the enum."""
-    rhs = rhs.strip()
-    cast = re.fullmatch(r"static_cast<\s*\w+\s*>\((.*)\)", rhs, re.DOTALL)
-    if cast:
-        rhs = cast.group(1).strip()
-    if key in ("default_qty_type", "commission_type"):
-        names, index = ((_QTY_TYPE, _QTY_TYPE_INDEX) if key == "default_qty_type"
-                        else (_COMM_TYPE, _COMM_TYPE_INDEX))
-        value = _coerce_scalar(rhs)
-        if isinstance(value, int) and not isinstance(value, bool):
-            return index.get(value, rhs)
-        return names.get(rhs.split("::")[-1], rhs)
-    if key == "close_entries_rule":
-        return "ANY" if _coerce_scalar(rhs) is True else "FIFO"
-    return _coerce_scalar(rhs)
-
-
-def parse_strategy_params(cpp_text: str) -> dict:
-    """Parse strategy() header defaults from the constructor body only: the
-    PineStrategyConfig the generated constructor fills (`cfg.<member> = ...;`),
-    or a pre-R4-C constructor's member writes (`<member>_ = ...;`)."""
-    out: dict = {}
-    body = _ctor_body(cpp_text)
-    decl = _CFG_DECL_RE.search(body)
-    if decl:
-        field = re.compile(r"\b" + re.escape(decl.group(1)) + r"\.(\w+)\s*=\s*([^;]+);")
-        for fld, rhs in field.findall(body):
-            key = _CFG_FIELD_KEY.get(fld)
-            if key:
-                out[key] = _strategy_value(key, rhs)
-    for fld, rhs in re.findall(r"(\w+_)\s*=\s*([^;]+);", body):
-        key = _STRAT_FIELD_KEY.get(fld)
-        if key:
-            out[key] = _strategy_value(key, rhs)
-    return out
-
-
-def effective_strategy(cpp_text: str, overrides: dict | None) -> dict:
-    """Canonical seed -> ctor-parsed defaults -> user overrides (string wins)."""
-    s = dict(STRATEGY_SEED)
-    s.update(parse_strategy_params(cpp_text))
-    for k, v in (overrides or {}).items():
-        s[k] = v
-    return s
-
-
-def parse_inputs(cpp_text: str) -> dict:
-    """Parse every get_input_*("title", default) call; dedup by title (first wins)."""
-    out: dict = {}
-    for typ, title, dflt in _INPUT_RE.findall(cpp_text):
-        if title in out:
-            continue
-        d = _unwrap_std_string(dflt.strip())
-        if d.startswith('"') and d.endswith('"') and len(d) >= 2:
-            val = d[1:-1]
-        elif typ == "source":
-            val = d
-        else:
-            val = _coerce_scalar(d)
-        out[title] = {"type": typ, "default": val}
-    return out
-
-
-def effective_inputs(cpp_text: str, inputs_applied: dict | None) -> dict:
-    """All declared inputs with {type, default, value}; value = override or default.
-    Applied inputs with no matching declaration are appended best-effort."""
-    applied = inputs_applied or {}
-    out: dict = {}
-    for title, meta in parse_inputs(cpp_text).items():
-        out[title] = {
-            "type": meta["type"],
-            "default": meta["default"],
-            "value": applied.get(title, meta["default"]),
-        }
-    for title, v in applied.items():
-        if title not in out:
-            out[title] = {"type": "unknown", "default": None, "value": v}
-    return out
 
 
 def _sha256_file(path) -> str | None:
@@ -439,15 +282,6 @@ def build_provenance(engine: dict, cpp_path, transpiled: bool,
     if not isinstance(source_feed_sha256, str) or not re.fullmatch(
             r"[0-9a-f]{64}", source_feed_sha256):
         raise ValueError("source_feed_sha256 must be a lowercase SHA-256 hex digest")
-    cpp_text = ""
-    cpp_sha = None
-    if cpp_path:
-        cpp_sha = _sha256_file(cpp_path)
-        try:
-            with open(cpp_path, "r", encoding="utf-8", errors="replace") as f:
-                cpp_text = f.read()
-        except OSError:
-            cpp_text = ""
     return {
         "engine": engine,
         "feed": {
@@ -456,17 +290,30 @@ def build_provenance(engine: dict, cpp_path, transpiled: bool,
         },
         "codegen": {
             "version": _codegen_version(),
-            "generated_cpp_sha256": cpp_sha,
+            "generated_cpp_sha256": _sha256_file(cpp_path) if cpp_path else None,
             "transpiled_from_pine": bool(transpiled),
         },
-        "strategy": effective_strategy(cpp_text, overrides_applied),
-        "inputs": effective_inputs(cpp_text, inputs_applied),
+        # The caller lays the settings that the library tells over these.
+        "strategy": {**STRATEGY_SEED, **(overrides_applied or {})},
+        "inputs": {title: {"type": "unknown", "default": None, "value": value}
+                   for title, value in (inputs_applied or {}).items()},
         "applied": {
             "inputs": dict(inputs_applied or {}),
             "overrides": dict(overrides_applied or {}),
         },
         "runtime": runtime or {},
     }
+
+
+def untold_settings(provenance: dict, names) -> dict:
+    """The record of a library without the settings interface: it tells none of
+    its settings. What the run gave it stays under "applied", as it was given."""
+    untold = {"status": "unresolved", "reason": "receipt_unavailable", "raw_default": None}
+    for row in provenance["inputs"].values():
+        row.update(value=None, resolution=dict(untold))
+    provenance["strategy"].update(dict.fromkeys(names))
+    provenance["strategy_resolution"] = {name: dict(untold) for name in names}
+    return provenance
 
 
 # Product accepted-type domain for exact Python integers: JavaScript
@@ -755,863 +602,13 @@ def _release_scalar(value, declared_type):
     raise ValueError("unsupported declared scalar type")
 
 
-def _release_legacy_number(text, declared_type):
-    """Use the same C conversions underlying std::stoi/stoll/stod."""
-    library = ctypes.CDLL(None, use_errno=True)
-    integer = declared_type in ("int", "int64")
-    function = library.strtoll if integer else library.strtod
-    function.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
-    function.restype = ctypes.c_longlong if integer else ctypes.c_double
-    if integer:
-        function.argtypes.append(ctypes.c_int)
-    buffer = ctypes.create_string_buffer(text.encode("utf-8"))
-    end = ctypes.c_void_p()
-    ctypes.set_errno(0)
-    arguments = [buffer, ctypes.byref(end)]
-    if integer:
-        arguments.append(10)
-    result = function(*arguments)
-    if end.value == ctypes.addressof(buffer) or ctypes.get_errno():
-        raise ValueError("legacy numeric conversion failed")
-    if declared_type == "int" and not -(2 ** 31) <= result < 2 ** 31:
-        raise ValueError("legacy integer conversion out of range")
-    return result
-
-
-# Exact character predicates from the pinned producer's Lexer._read_ident /
-# identifier start and NamingHelper._cpp_string_escape inverse. The real-image
-# class matrix binds both producer source blobs and exercises every class.
-def _release_codegen_identifier(value):
-    return bool(value) and (value[0].isalpha() or value[0] == "_") and all(
-        char.isalnum() or char == "_" for char in value)
-
-
-_RELEASE_EMITTED_ESCAPES = {"\\": "\\", '"': '"', "n": "\n", "r": "\r", "t": "\t"}
-
-
-def _release_cpp_input_name(spelling):
-    """Decode an emitted narrow C++ literal, then apply its C-string boundary."""
-    simple = {key: ord(value) for key, value in _RELEASE_EMITTED_ESCAPES.items()}
-    # Preserve the existing pre-transpiled C++ literal extensions as well.
-    simple.update({"a": 7, "b": 8, "f": 12, "v": 11, "'": 39, "?": 63})
-    pieces = re.findall(r'\\(?:[0-7]{1,3}|x[0-9a-fA-F]+|u[0-9a-fA-F]{4}'
-                        r'|U[0-9a-fA-F]{8}|[\s\S]|$)|[^\\]+', spelling)
-    raw = bytearray()
-    for piece in pieces:
-        if not piece.startswith("\\"):
-            raw.extend(piece.encode("utf-8"))
-            continue
-        escape = piece[1:]
-        if escape in simple:
-            raw.append(simple[escape])
-        elif re.fullmatch(r'[0-7]{1,3}|x[0-9a-fA-F]+', escape):
-            # Out-of-byte-range escapes are implementation-defined; refuse
-            # them instead of inventing a native name.
-            raw.append(int(escape[1:], 16) if escape.startswith("x") else int(escape, 8))
-        elif re.fullmatch(r'u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}', escape):
-            raw.extend(chr(int(escape[1:], 16)).encode("utf-8"))
-        else:
-            raise ValueError("unsupported C++ input-name escape")
-    return bytes(raw).split(b"\0", 1)[0].decode("utf-8")
-
-
-class _ReleaseUnreadable(ValueError):
-    """A literal, comment or conditional the lexical scan cannot delimit."""
-
-
-class _ReleaseTokens(list):
-    """Scanned tokens; .groups maps a conditional instance to its branches."""
-
-    groups = None
-
-
-# Positive allowlist of the legacy declaration reader. A value is certified
-# only when every token it relies on is in one of these forms; any other
-# occurrence refuses (resolution reason), never "no bad shape detected".
-_RELEASE_GETTERS = {
-    "get_input_int": "int", "get_input_int64": "int64", "get_input_double": "double",
-    "get_input_bool": "bool", "get_input_string": "string", "get_input_source": "source",
-}
-# Native receipt `type` a getter is compared against; never coerced to it.
-_RELEASE_RECEIPT_TYPES = {
-    "int": ("int", "enum"), "int64": ("int",), "double": ("float",),
-    "bool": ("bool",), "string": ("string",), "source": ("source",),
-}
 # PineScheduler::source_series: the finite native source selector vocabulary.
 _RELEASE_SOURCE_SELECTORS = ("open", "high", "low", "close", "volume",
                              "hl2", "hlc3", "ohlc4", "hlcc4")
-_RELEASE_DECIMAL = re.compile(
-    r'[+-]?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
-_RELEASE_INTEGER = re.compile(r'[+-]?(?:0|[1-9][0-9]*)')
-# Tokens a recognized getter call follows: the producer's expression contexts.
-# (`>`, `>>` and `}` are left out: they can end the type of a declaration.)
-_RELEASE_CALL_CONTEXT = frozenset({
-    "=", "(", ",", "?", ":", "return", "{", "[", "!", "+", "-", "*", "/", "%",
-    "<", "<=", ">=", "==", "!=", "&&", "||", ";", "&", "|", "^", "~",
-    "<<", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="})
-# Keywords whose parenthesis opens an expression, never a declarator.
-_RELEASE_EXPRESSION_KEYWORDS = frozenset({
-    "if", "while", "switch", "for", "return", "sizeof", "alignof", "decltype",
-    "static_assert", "case", "noexcept"})
-# The only conditional branch a recognized getter or symbol use may sit in:
-# the producer's checked-settings metadata. Anything else is unrecognized.
-_RELEASE_SETTINGS_BRANCH = ("ifdef", "PF_SETTINGS_API_VERSION")
-# The producer's guard around another symbol's request
-# (emit_top.py _emit_foreign_security_registration): every branch is code, and
-# a getter in it is certified only when all branches agree or a native receipt
-# row picks exactly one.
-_RELEASE_SECURITY_GUARD = ("ifdef", "PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1")
-# C-style casts the producer emits (helpers.py, tables.py, drawing.py); one may
-# stand right before a getter call. Any other cast refuses.
-_RELEASE_PRODUCER_CASTS = frozenset({"int", "double", "int64_t"})
-_RELEASE_BUILTIN_TYPES = frozenset({
-    "int", "double", "float", "bool", "char", "short", "long", "unsigned", "signed",
-    "int64_t", "int32_t", "int16_t", "int8_t", "uint64_t", "uint32_t", "uint16_t",
-    "uint8_t", "size_t", "auto", "wchar_t", "char8_t", "char16_t", "char32_t"})
-# Every #define line the pinned producer emits, verbatim (emit_top.py
-# _emit_includes; run_stops.py). A macro name alone does not authenticate a
-# replacement list: any other #define, any #undef, refuses.
-_RELEASE_PRODUCER_DEFINES = frozenset(r'''#define _PF_NO_DATA_STOP(function, call, line, english) ::pineforge::pine_no_data_stop(function, call, line, english)
-#define _PF_OTHER_SYMBOL_STOP(function, symbol, call, line, english) ::pineforge::pine_other_symbol_stop(function, symbol, call, line, english)
-#define _PF_ARRAY_STOP(reason, method, english) ::pineforge::pine_array_stop(reason, method, std::string(english).c_str())
-#define _PF_COLLECTION_STOP(reason, object, english) ::pineforge::pine_collection_stop(object, reason, english)
-#define _PF_NA_STOP(object, english) ::pineforge::pine_na_stop(object, english)
-#define _PF_LIMIT_STOP(limit, max, english) ::pineforge::pine_limit_stop(limit, max, english)
-#define _PF_UNSUPPORTED_STOP(reason, line, english) ::pineforge::pine_unsupported_stop(reason, line, english)
-#define _PF_STRING_STOP(reason, english) ::pineforge::pine_string_stop(reason, english)
-#define _PF_ENGINE_INVARIANT(english, legacy_type) ::pineforge::pine_engine_invariant(english)
-#define _PF_INVARIANT_AT(container, index) _pf_invariant_at(container, index)
-#define _PF_SETTING_FAILURE(strategy, entrypoint, message, reason) (strategy)->_pf_record_setting_failure(entrypoint, message, [] { return reason ? ::pineforge::RunFailureInfo(::pineforge::RunFailureCode::setting_rejected, {{"entrypoint", entrypoint}, {"reason", reason}}) : ::pineforge::RunFailureInfo(::pineforge::RunFailureCode::setting_rejected, {{"entrypoint", entrypoint}}); })
-#define _PF_NO_DATA_STOP(function, call, line, english) pine_runtime_error(std::string(english))
-#define _PF_OTHER_SYMBOL_STOP(function, symbol, call, line, english) pine_runtime_error(std::string(english))
-#define _PF_ARRAY_STOP(reason, method, english) pine_runtime_error(english)
-#define _PF_COLLECTION_STOP(reason, object, english) pine_runtime_error(english)
-#define _PF_NA_STOP(object, english) throw std::runtime_error(english)
-#define _PF_LIMIT_STOP(limit, max, english) throw std::length_error(english)
-#define _PF_UNSUPPORTED_STOP(reason, line, english) pine_runtime_error(std::string(english))
-#define _PF_STRING_STOP(reason, english) pine_runtime_error(std::string(english))
-#define _PF_ENGINE_INVARIANT(english, legacy_type) throw legacy_type(english)
-#define _PF_INVARIANT_AT(container, index) (container).at(index)
-#define _PF_SETTING_FAILURE(strategy, entrypoint, message, reason) (strategy)->_pf_record_setting_failure(entrypoint, message)
-#define PF_PINE_TIME_SESSION_DAY_ARGS(tz, sess) , tz, sess
-#define PF_PINE_TIME_SESSION_DAY_ARGS(tz, sess)
-#define PF_VWAP_SESSION_ANCHOR_ARGS(tz, sess) , tz, sess
-#define PF_VWAP_SESSION_ANCHOR_ARGS(tz, sess)'''.splitlines())
-# Macro spellings used by the producer subset and its standard-library calls.
-# This is not a table of every macro available to arbitrary C++; foreign
-# sources require native receipt confirmation independently of this scanner.
-_RELEASE_MACROS = frozenset(
-    re.match(r"#define ([A-Za-z_][A-Za-z0-9_]*)\(", line).group(1)
-    for line in _RELEASE_PRODUCER_DEFINES) | frozenset({
-        "assert", "offsetof", "setjmp", "va_arg", "va_copy", "va_end", "va_start",
-        "INT8_C", "INT16_C", "INT32_C", "INT64_C", "INTMAX_C",
-        "UINT8_C", "UINT16_C", "UINT32_C", "UINT64_C", "UINTMAX_C"})
-_RELEASE_OPERATORS = ("...", "->*", "::", "&&", "||", "==", "!=", "<=", ">=",
-                      "++", "--", "->", ".*", "+=", "-=", "*=", "/=", "%=",
-                      "&=", "|=", "^=", "<<", ">>", "##")
-_RELEASE_STRATEGY_ENUMS = {
-    "default_qty_type": ("QtyType", ("FIXED", "PERCENT_OF_EQUITY", "CASH")),
-    "commission_type": ("CommissionType", ("PERCENT", "CASH_PER_ORDER", "CASH_PER_CONTRACT")),
-}
-# The producer's adapter hooks, the only other constructor statements it emits.
-_RELEASE_ADAPTER_STATEMENTS = tuple(
-    ["pineforge", "::", "source", "::", "PineStrategyHost", "::", hook, "(", ")", ";"]
-    for hook in ("attach_pine_execution_adapter", "enable_pine_intraday_cap"))
-# The producer's other PineStrategyConfig members: recognized, not provenance.
-_RELEASE_CONFIG_OTHER = frozenset({"margin_long", "margin_short", "src_series_active"})
-
-
-def _release_domain(value):
-    """The product scalar domain; known out-of-domain evidence is refused."""
-    if type(value) is int and not _JS_MIN_SAFE_INTEGER <= value <= _JS_MAX_SAFE_INTEGER:
-        raise ValueError("native integer outside the product domain")
-    if type(value) is float and not math.isfinite(value):
-        raise ValueError("native number outside the product domain")
-    return value
-
-
-def _release_receipt_value(text, receipt_type):
-    """One receipt scalar parsed by the receipt's own declared type, or None."""
-    if not isinstance(text, str):
-        return None
-    if receipt_type in ("int", "enum"):
-        return int(text) if re.fullmatch(r'[+-]?[0-9]+', text) else None
-    if receipt_type == "float":
-        # The settings receipt spells a non-finite native number "na".
-        if text == "na":
-            return math.nan
-        if text.strip().lower().lstrip("+-") in ("inf", "infinity", "nan"):
-            return float(text)
-        return float(text) if _RELEASE_DECIMAL.fullmatch(text) else None
-    if receipt_type == "bool":
-        return {"true": True, "false": False}.get(text)
-    if receipt_type in ("string", "source"):
-        return text
-    return None
-
-
-def _release_cpp_tokens(text):
-    """Flat lexical scan: no C++ evaluation, scopes or name lookup.
-
-    Each token is (text, start, end, kind, directive, branches): kind is
-    ident/number/string (unprefixed ordinary literal)/literal/op, directive
-    marks a preprocessor line and branches the enclosing conditional groups.
-    Returns (tokens, trusted). trusted is False for a line splice, a backslash
-    outside a literal (universal-character names), or a directive the producer
-    never emits. Raises _ReleaseUnreadable for an undelimitable context."""
-    tokens = _ReleaseTokens()
-    tokens.groups = {}
-    trusted = re.search(r'\\[ \t\f\v]*(?:\r\n|\n|\r)', text) is None
-    stack = []
-    position = 0
-    line_start = True
-    directive = None
-    settings_include = False
-    inactive_settings = set()
-    length = len(text)
-
-    def close_directive():
-        nonlocal trusted, settings_include
-        words = [token[0] for token in directive]
-        name = words[1] if len(words) > 1 else ""
-        if name in ("if", "ifdef", "ifndef"):
-            opener = tuple([name] + words[2:])
-            instance = len(tokens.groups)
-            tokens.groups[instance] = [opener]
-            if opener == _RELEASE_SETTINGS_BRANCH and not settings_include:
-                inactive_settings.add(instance)
-            stack.append((opener, opener, instance))
-        elif name in ("elif", "else"):
-            if not stack:
-                raise _ReleaseUnreadable("unbalanced conditional")
-            opener, _, instance = stack[-1]
-            branch = tuple([name] + words[2:])
-            tokens.groups[instance].append(branch)
-            stack[-1] = (opener, branch, instance)
-        elif name == "endif":
-            if not stack:
-                raise _ReleaseUnreadable("unbalanced conditional")
-            stack.pop()
-        elif name == "include":
-            # Only the producer's engine and standard headers, never a path
-            # that could reach a header of the caller's.
-            header = "".join(words[3:-1])
-            if not (len(words) > 3 and words[2] == "<" and words[-1] == ">"
-                    and ".." not in header
-                    and re.fullmatch(r"pineforge/[A-Za-z0-9_/]+\.hpp|[a-z_]+", header)):
-                trusted = False
-            # The pinned producer includes this header before emitting any
-            # settings guard. Its first include defines PF_SETTINGS_API_VERSION.
-            if (header == "pineforge/checked_settings.hpp" and
-                    (not stack or all(opener == branch == (
-                        "if", "__has_include", "(", "<", "pineforge", "/",
-                        "checked_settings", ".", "hpp", ">", ")")
-                                      for opener, branch, _ in stack))):
-                settings_include = True
-        elif name == "define":
-            line = re.sub(r"\s+", " ", text[directive[0][1]:directive[-1][2]])
-            if line not in _RELEASE_PRODUCER_DEFINES:
-                trusted = False
-        elif name not in ("", "error"):
-            trusted = False
-
-    while position < length:
-        start = position
-        char = text[position]
-        if char in "\r\n":
-            if directive is not None:
-                close_directive()
-                directive = None
-            line_start = True
-            position += 1
-            continue
-        if char.isspace():
-            position += 1
-            continue
-        if text.startswith("//", position):
-            end = text.find("\n", position)
-            position = length if end < 0 else end
-            continue
-        if text.startswith("/*", position):
-            end = text.find("*/", position + 2)
-            if end < 0:
-                raise _ReleaseUnreadable("unterminated C++ comment")
-            if directive is not None and "\n" in text[position:end]:
-                raise _ReleaseUnreadable("multi-line comment in a directive")
-            position = end + 2
-            continue
-        kind = "op"
-        if char == "#" and line_start and directive is None:
-            directive = []
-            position += 1
-        elif char.isalpha() or char == "_":
-            position += 1
-            while position < length and (text[position].isalnum() or text[position] == "_"):
-                position += 1
-            word = text[start:position]
-            kind = "ident"
-            if position < length and text[position] == '"' and word in ("R", "u8R", "uR", "UR", "LR"):
-                match = re.compile(r'"([^ ()\\\t\v\f\r\n]{0,16})\(').match(text, position)
-                if not match:
-                    raise _ReleaseUnreadable("malformed raw string literal")
-                end = text.find(")" + match.group(1) + '"', match.end())
-                if end < 0:
-                    raise _ReleaseUnreadable("unterminated raw string literal")
-                position = end + len(match.group(1)) + 2
-                kind = "literal"
-            elif position < length and text[position] in "\"'" and word in ("u8", "u", "U", "L"):
-                kind = None
-        elif "0" <= char <= "9" or (char == "." and position + 1 < length
-                                    and "0" <= text[position + 1] <= "9"):
-            position += 1
-            while position < length:
-                current = text[position]
-                if current in "+-" and text[position - 1] in "eEpP":
-                    position += 1
-                elif current == "'":
-                    # No producer number contains a digit separator. Refuse
-                    # before a quote can be misread as the start of a literal.
-                    trusted = False
-                    position += 1
-                elif current.isascii() and (current.isalnum() or current in "_."):
-                    position += 1
-                else:
-                    break
-            kind = "number"
-        elif char not in "\"'":
-            if char == "\\":
-                trusted = False
-            # Digraphs (%: <% %> <: :>) would hide a directive or a brace;
-            # `<::` not followed by `:` or `>` is the ordinary `<` `::`.
-            pair = text[position:position + 2]
-            if pair in ("%:", "<%", "%>", ":>") or (
-                    pair == "<:" and (text[position:position + 3] != "<::"
-                                      or text[position + 3:position + 4] in (":", ">"))):
-                trusted = False
-            operator = next((op for op in _RELEASE_OPERATORS
-                             if text.startswith(op, position)), char)
-            position += len(operator)
-        if kind is None or (kind == "op" and char in "\"'"):
-            quote = text[position]
-            kind = "string" if start == position and quote == '"' else "literal"
-            position += 1
-            while position < length and text[position] != quote:
-                if text[position] in "\r\n":
-                    raise _ReleaseUnreadable("unterminated C++ literal")
-                position += 2 if text[position] == "\\" else 1
-            if position >= length:
-                raise _ReleaseUnreadable("unterminated C++ literal")
-            position += 1
-        line_start = False
-        token = (text[start:position], start, position, kind,
-                 directive is not None, tuple(stack))
-        if directive is not None:
-            directive.append(token)
-        # Before the defining include this metadata branch is inactive. Do
-        # not treat its getters, symbol reads or constructor text as code.
-        if token[4] or not any(instance in inactive_settings for _, _, instance in stack):
-            tokens.append(token)
-    if directive is not None:
-        close_directive()
-    if stack:
-        raise _ReleaseUnreadable("unterminated conditional")
-    brackets = []
-    closing = {"(": ")", "[": "]", "{": "}"}
-    for token in tokens:
-        if token[4] or token[3] != "op":
-            continue
-        if token[0] in closing:
-            brackets.append(closing[token[0]])
-        elif token[0] in (")", "]", "}"):
-            if not brackets or token[0] != brackets[-1]:
-                trusted = False
-            else:
-                brackets.pop()
-    # Alternative preprocessor arms can repeat an opening function brace
-    # before a shared closing brace. This flat scan checks mismatched closers,
-    # not the balance of the concatenation of mutually exclusive arms.
-    # The producer's leading-comma macros are invoked only as
-    # `NAME(syminfo_.timezone, syminfo_.session)` (tables.py, visit_call.py,
-    # visit_expr.py); any other invocation could splice a declarator.
-    for index, token in enumerate(tokens):
-        if (token[3] == "ident" and not token[4] and token[0] in (
-                "PF_PINE_TIME_SESSION_DAY_ARGS", "PF_VWAP_SESSION_ANCHOR_ARGS")
-                and [item[0] for item in tokens[index + 1:index + 10]] != [
-                    "(", "syminfo_", ".", "timezone", ",", "syminfo_", ".", "session", ")"]):
-            trusted = False
-    # Names a certified form relies on are never redeclared or aliased: `std`
-    # and `checked_settings` only qualify, `pineforge` only qualifies or is the
-    # producer's `using namespace pineforge;`.
-    for index, token in enumerate(tokens):
-        if token[3] != "ident" or token[0] not in ("std", "pineforge", "checked_settings"):
-            continue
-        following = tokens[index + 1][0] if index + 1 < len(tokens) else None
-        preceding = [item[0] for item in tokens[max(0, index - 2):index]]
-        if token[4] and (preceding[-1:] in (["<"], ["/"]) and following in ("/", ".", ">")):
-            continue  # a header-name component of #include / __has_include
-        if following == "::" and (token[0] != "checked_settings" or preceding[-1:] == ["::"]):
-            continue
-        if (token[0] == "pineforge" and following == ";" and preceding == ["using", "namespace"]
-                and not token[4] and token[5] == ()):
-            continue
-        trusted = False
-    return tokens, trusted
-
-
-def _release_code_context(token):
-    """Code the producer emits: no directive line, and only inside the first
-    branch of its settings guard or the #ifdef / #else branch of its security
-    guard."""
-    return not token[4] and all(
-        (opener == _RELEASE_SETTINGS_BRANCH and branch == opener)
-        or (opener == _RELEASE_SECURITY_GUARD and branch in (opener, ("else",)))
-        for opener, branch, _ in token[5])
-
-
-def _release_previous(tokens, index):
-    """The previous code token, skipping preprocessor lines."""
-    index -= 1
-    while index >= 0 and tokens[index][4]:
-        index -= 1
-    return tokens[index] if index >= 0 else None
-
-
-def _release_closing(tokens, index, directives=False):
-    """Index of the token closing the bracket opened at index, or None. A
-    preprocessor line inside refuses unless directives (a body) are allowed."""
-    pairs = {"(": ")", "[": "]", "{": "}"}
-    expected = []
-    for position in range(index, len(tokens)):
-        word = tokens[position][0]
-        if tokens[position][4]:
-            if directives:
-                continue
-            return None
-        if word in pairs and tokens[position][3] == "op":
-            expected.append(pairs[word])
-        elif word in (")", "]", "}") and tokens[position][3] == "op":
-            if not expected or expected.pop() != word:
-                return None
-            if not expected:
-                return position
-    return None
-
-
-def _release_declarator_risk(tokens, index):
-    """True when the call at index could be spelled as a declarator instead:
-    right after a comma at statement level (an init-declarator list), or
-    wrapped only in parentheses that follow `>` or a (qualified) name at the
-    start of a statement, as in `T (get_input_int("x", 1));`."""
-    previous = _release_previous_index(tokens, index)
-    if previous >= 0 and tokens[previous][0] == ",":
-        depth = 0
-        position = _release_previous_index(tokens, previous)
-        while position >= 0:
-            token = tokens[position]
-            if token[3] == "op" and token[0] in (")", "]", "}"):
-                depth += 1
-            elif token[3] == "op" and token[0] in ("(", "[", "{"):
-                if not depth:
-                    if token[0] == "{":
-                        return True
-                    # for/if/switch/while parentheses admit a declaration.
-                    opener = _release_previous(tokens, position)
-                    if token[0] == "(" and opener is not None and opener[0] in (
-                            "for", "if", "switch", "while"):
-                        return True
-                    break
-                depth -= 1
-            elif token[0] == ";" and not depth:
-                return True
-            position = _release_previous_index(tokens, position)
-        else:
-            return True
-    while previous >= 0 and tokens[previous][0] == "(":
-        before = _release_previous_index(tokens, previous)
-        if before >= 0 and tokens[before][0] == "(":
-            previous = before
-            continue
-        if before >= 0 and tokens[before][0] in (">", ">>"):
-            return True
-        if before < 0 or tokens[before][3] != "ident" or tokens[before][0] in \
-                _RELEASE_EXPRESSION_KEYWORDS:
-            return False
-        head = before
-        while True:
-            prior = _release_previous_index(tokens, head)
-            if prior >= 0 and tokens[prior][0] == "::":
-                qualifier = _release_previous_index(tokens, prior)
-                if qualifier >= 0 and tokens[qualifier][3] == "ident":
-                    head = qualifier
-                    continue
-                prior = qualifier
-            return prior < 0 or tokens[prior][0] in (";", "{", "}", ":")
-    return False
-
-
-def _release_getter_calls(tokens):
-    """Recognized getter calls, and whether every getter-family token is one.
-
-    A recognized call is one of the six producer getters in code context,
-    after an expression token, with a plain literal title and exactly one
-    balanced default argument: name ( "title" , default ). A getter call of
-    that shape inside a macro argument is returned apart (never certified)."""
-    calls = []
-    macro_calls = []
-    intact = True
-    # Code tokens inside an argument of a function-like macro invocation.
-    in_macro = [False] * len(tokens)
-    stack = []
-    for index, token in enumerate(tokens):
-        if token[4]:
-            continue
-        in_macro[index] = any(marker for _, marker in stack)
-        if token[3] == "op" and token[0] in ("(", "[", "{"):
-            previous = _release_previous(tokens, index)
-            stack.append(({"(": ")", "[": "]", "{": "}"}[token[0]],
-                          token[0] == "(" and previous is not None and previous[3] == "ident"
-                          and previous[0] in _RELEASE_MACROS))
-        elif token[3] == "op" and token[0] in (")", "]", "}"):
-            if not stack or stack[-1][0] != token[0]:
-                intact = False
-            else:
-                stack.pop()
-    for index, token in enumerate(tokens):
-        if token[3] != "ident" or not token[0].startswith("get_input_"):
-            continue
-        if in_macro[index]:
-            close = (_release_closing(tokens, index + 1)
-                     if index + 4 < len(tokens) and tokens[index + 1][0] == "(" else None)
-            if (token[0] in _RELEASE_GETTERS and _release_code_context(token)
-                    and close is not None and tokens[index + 2][3] == "string"
-                    and tokens[index + 3][0] == "," and close > index + 4):
-                macro_calls.append((index, close, _RELEASE_GETTERS[token[0]],
-                                    tokens[index + 2][0][1:-1], tokens[index + 4:close]))
-            else:
-                intact = False
-            continue
-        previous = _release_previous(tokens, index)
-        position = _release_previous_index(tokens, index)
-        if previous is not None and previous[0] == ")" and previous[3] == "op":
-            # `( <producer cast type> ) get_input_*(...)`: read the context
-            # before the cast; the cast is not part of the input.
-            kind = _release_previous_index(tokens, position)
-            opening = _release_previous_index(tokens, kind) if kind >= 0 else -1
-            if (kind >= 0 and tokens[kind][0] in _RELEASE_PRODUCER_CASTS
-                    and opening >= 0 and tokens[opening][0] == "("):
-                previous = _release_previous(tokens, opening)
-        elif previous is not None and previous[0] == "(":
-            # A function-style cast `int(get_input_*(...))` is not on the list.
-            callee = _release_previous(tokens, position)
-            if callee is not None and callee[0] in _RELEASE_BUILTIN_TYPES:
-                previous = None
-        close = (_release_closing(tokens, index + 1)
-                 if index + 4 < len(tokens) and tokens[index + 1][0] == "(" else None)
-        if (token[0] not in _RELEASE_GETTERS or not _release_code_context(token)
-                or previous is None or previous[0] not in _RELEASE_CALL_CONTEXT
-                or previous[3] not in ("op", "ident")
-                or close is None or tokens[index + 2][3] != "string"
-                or tokens[index + 3][0] != "," or close <= index + 4
-                or _release_declarator_risk(tokens, index)):
-            intact = False
-            continue
-        default = tokens[index + 4:close]
-        depth = 0
-        for item in default:
-            if item[3] == "op" and item[0] in ("(", "[", "{"):
-                depth += 1
-            elif item[3] == "op" and item[0] in (")", "]", "}"):
-                depth -= 1
-            elif depth == 0 and item[0] == ",":
-                intact = False
-                break
-        else:
-            calls.append((index, close, _RELEASE_GETTERS[token[0]], tokens[index + 2][0][1:-1],
-                          default))
-    return calls, intact, macro_calls
-
-
-def _release_previous_index(tokens, index):
-    """Index of the previous code token, skipping preprocessor lines, or -1."""
-    index -= 1
-    while index >= 0 and tokens[index][4]:
-        index -= 1
-    return index
-
-
-def _release_pure_read(tokens, index):
-    """The closed list of producer read positions for a symbolic default.
-
-    R1 `auto _pna_l|_pna_r = ( SYMBOL ) ;` (visit_expr.py _emit_na_relational):
-    the parenthesis follows `=`, so it is the initializer's expression, never
-    a declarator. R2 `( __switch_val_<n> == SYMBOL ) {` (visit_stmt.py
-    _visit_switch / _visit_if_switch_expr): an equality operand is an
-    expression, never a declarator."""
-    def words(start, stop):
-        if start < 0 or stop > len(tokens) or any(tokens[i][4] for i in range(start, stop)):
-            return None
-        return [tokens[i][0] for i in range(start, stop)]
-    if (words(index - 4, index) in (["auto", "_pna_l", "=", "("], ["auto", "_pna_r", "=", "("])
-            and words(index + 1, index + 3) == [")", ";"]):
-        return True
-    before = words(index - 3, index)
-    return (before is not None and before[0] == "(" and before[2] == "=="
-            and re.fullmatch(r"__switch_val_[0-9]+", before[1]) is not None
-            and words(index + 1, index + 3) == [")", "{"])
-
-
-def _release_symbol_occurrences(tokens, symbol, calls):
-    """Classify every occurrence of symbol: (declarations, other count).
-
-    Recognized: the global `[static] const|constexpr int SYMBOL = ...;`, a
-    whole numeric getter default, the producer's checked-settings metadata
-    default `{"title", "enum", ::pineforge::checked_settings::number(SYMBOL),`,
-    and the pure reads of _release_pure_read. Every other occurrence, in any
-    syntactic position, is counted against it."""
-    uses = {call[4][0][1] for call in calls
-            if len(call[4]) == 1 and call[4][0][0] == symbol
-            and call[2] in ("int", "int64", "double")}
-    metadata = ("{", None, ",", '"enum"', ",", "::", "pineforge", "::",
-                "checked_settings", "::", "number", "(")
-    declarations = []
-    others = 0
-    depth = 0
-    for index, token in enumerate(tokens):
-        if not token[4] and token[3] == "op" and token[0] in ("{", "}"):
-            depth += 1 if token[0] == "{" else -1
-        if token[0] != symbol or token[3] != "ident":
-            continue
-        if token[1] in uses:
-            continue
-        if _release_code_context(token) and _release_pure_read(tokens, index):
-            continue
-        window = tokens[index - 12:index] if index >= 12 else []
-        if (_release_code_context(token) and window
-                and all(not item[4] and expected in (None, item[0])
-                        for expected, item in zip(metadata, window))
-                and window[1][3] == "string" and window[3][3] == "string"
-                and index + 2 < len(tokens)
-                and tokens[index + 1][0] == ")" and tokens[index + 2][0] == ","):
-            continue
-        end = index + 2
-        while end < len(tokens) and tokens[end][0] != ";" and not tokens[end][4]:
-            end += 1
-        kind = _release_previous_index(tokens, index)
-        qualifier = _release_previous_index(tokens, kind) if kind >= 0 else -1
-        head = _release_previous_index(tokens, qualifier) if qualifier >= 0 else -1
-        if head >= 0 and tokens[head][0] == "static":
-            head = _release_previous_index(tokens, head)
-        if (not token[4] and token[5] == () and depth == 0
-                and kind >= 0 and tokens[kind][0] == "int"
-                and qualifier >= 0 and tokens[qualifier][0] in ("const", "constexpr")
-                and (head < 0 or tokens[head][0] in (";", "}"))
-                and index + 2 < end < len(tokens) and tokens[index + 1][0] == "="
-                and tokens[end][0] == ";"):
-            declarations.append((index, tokens[index + 2:end]))
-        else:
-            others += 1
-    return declarations, others
-
-
-def _release_symbolic_default(tokens, trusted, calls, symbol, declared_type):
-    """A unique, positively recognized global integer constant, or a reason."""
-    if not trusted:
-        return None, "unsupported_binding"
-    declarations, others = _release_symbol_occurrences(tokens, symbol, calls)
-    if len(declarations) + others > 1:
-        return None, "ambiguous_binding"
-    if len(declarations) != 1:
-        return None, "unsupported_binding"
-    words = "".join(item[0] for item in declarations[0][1])
-    if (not all(item[3] in ("number", "op") for item in declarations[0][1])
-            or not _RELEASE_INTEGER.fullmatch(words)
-            or not -(2 ** 31) <= int(words) < 2 ** 31):
-        return None, "unsupported_default"
-    return _release_scalar(words, declared_type), None
-
-
-def _release_source_bound(tokens, calls, symbol):
-    """`_src_<selector>_` is only a getter default or a member access."""
-    defaults = {call[4][0][1] for call in calls
-                if len(call[4]) == 1 and call[4][0][0] == symbol}
-    for index, token in enumerate(tokens):
-        if token[0] == symbol and token[3] == "ident" and token[1] not in defaults:
-            if token[4] or index + 1 >= len(tokens) or tokens[index + 1][0] != ".":
-                return False
-    return True
-
-
-def _release_literal_default(words, kinds, declared_type):
-    """A recognized literal default for a getter type, or a refusal reason."""
-    text = "".join(words)
-    if declared_type in ("int", "int64", "double"):
-        if (not 1 <= len(words) <= 2 or kinds[-1] != "number"
-                or (len(words) == 2 and words[0] not in "+-")
-                or not _RELEASE_DECIMAL.fullmatch(text)):
-            return None, "unsupported_default"
-        value = float(text)
-        _release_domain(value)
-        if declared_type == "double":
-            return value, None
-        if not value.is_integer():
-            return None, "unsupported_default"
-        integer = int(text) if _RELEASE_INTEGER.fullmatch(text) else int(value)
-        bits = 32 if declared_type == "int" else 64
-        if not -(2 ** (bits - 1)) <= integer < 2 ** (bits - 1):
-            return None, "unsupported_default"
-        return _release_domain(integer), None
-    if declared_type == "bool":
-        if words in (["true"], ["false"]):
-            return words == ["true"], None
-        return None, "unsupported_default"
-    if declared_type == "string":
-        if kinds == ["string"]:
-            literal = words[0]
-        elif (words[:4] == ["std", "::", "string", "("] and len(words) == 6
-                and kinds[4] == "string" and words[5] == ")"):
-            literal = words[4]
-        else:
-            return None, "unsupported_default"
-        try:
-            return _release_cpp_input_name(literal[1:-1]), None
-        except ValueError:
-            return None, "unsupported_default"
-    return None, "unsupported_default"
-
-
-def _release_resolve_default(tokens, trusted, calls, declared_type, words, default):
-    """One getter occurrence's default: (value, reason, symbolic)."""
-    kinds = [item[3] for item in default]
-    if declared_type == "source":
-        selector = re.fullmatch(r"_src_([a-z0-9]+)_", words[0]) if len(words) == 1 else None
-        if not selector or selector.group(1) not in _RELEASE_SOURCE_SELECTORS:
-            return None, "unsupported_default", False
-        if not _release_source_bound(tokens, calls, words[0]):
-            return None, "unsupported_binding", False
-        return selector.group(1), None, False
-    if (declared_type in ("int", "int64", "double") and len(words) == 1
-            and kinds == ["ident"] and _release_codegen_identifier(words[0])):
-        value, reason = _release_symbolic_default(tokens, trusted, calls, words[0], declared_type)
-        return value, reason, True
-    value, reason = _release_literal_default(list(words), kinds, declared_type)
-    return value, reason, False
-
-
-def _release_branch_dependent(tokens, occurrences):
-    """True when an occurrence sits in the producer's security guard and some
-    branch of that conditional (an implicit empty #else included) lacks an
-    identical (getter type, default) occurrence of the same title."""
-    for declared_type, words, _, _, branches in occurrences:
-        for opener, _, instance in branches:
-            if opener != _RELEASE_SECURITY_GUARD:
-                continue
-            arms = tokens.groups.get(instance, [opener])
-            if arms != [opener, ("else",)]:
-                # Coverage needs the producer's explicit #else; otherwise a
-                # branch (an implicit empty one included) is missing.
-                return True
-            for arm in arms:
-                if not any(other[0] == declared_type and other[1] == words
-                           and (opener, arm, instance) in other[4] for other in occurrences):
-                    return True
-    return False
-
-
-def _release_legacy_declarations(cpp_text, receipt=None, *, allow_unresolved=False):
-    """Typed legacy defaults certified by the positive allowlist above.
-
-    Returns {native name: {"type", "default", "_raw_default", "_reason"}}; an
-    uncertified default is None with a stable reason. A title read by getters
-    that disagree, or whose getter depends on a security-guard branch, carries
-    its resolvable `_candidates` for receipt arbitration in normalization.
-    Raises ValueError for a reason unless allow_unresolved, and for known
-    out-of-domain evidence."""
-    try:
-        tokens, trusted = _release_cpp_tokens(cpp_text)
-    except _ReleaseUnreadable:
-        if not allow_unresolved:
-            raise
-        return None
-    calls, intact, macro_calls = _release_getter_calls(tokens)
-    for _, _, declared_type, _, default in calls + macro_calls:
-        if declared_type in ("int", "int64", "double"):
-            # Concrete literal evidence meets the domain before any refusal.
-            _release_literal_default([item[0] for item in default],
-                                     [item[3] for item in default], declared_type)
-    in_macros = {}
-    for _, _, declared_type, spelling, default in macro_calls:
-        try:
-            name = _release_cpp_input_name(spelling)
-        except ValueError:
-            intact = False
-            continue
-        in_macros.setdefault(name, (declared_type, cpp_text[default[0][1]:default[-1][2]]))
-    rows = {}
-    for index, close, declared_type, spelling, default in calls:
-        try:
-            name = _release_cpp_input_name(spelling)
-        except ValueError:
-            intact = False
-            continue
-        words = [item[0] for item in default]
-        raw = cpp_text[default[0][1]:default[-1][2]]
-        rows.setdefault(name, []).append(
-            (declared_type, tuple(words), raw, default, tokens[index][5]))
-    declared = {}
-    for name, occurrences in rows.items():
-        declared_type, words, raw, default, _ = occurrences[0]
-        metadata = {"type": declared_type, "default": None, "_raw_default": raw,
-                    "_reason": None, "_types": sorted({item[0] for item in occurrences})}
-        pairs = []
-        for occurrence in occurrences:
-            if all(occurrence[:2] != pair[:2] for pair in pairs):
-                pairs.append(occurrence)
-        if not intact or not trusted:
-            metadata["_reason"] = "unsupported_binding"
-        elif len(pairs) > 1 or _release_branch_dependent(tokens, occurrences):
-            # Never first-wins: the native receipt must pick exactly one.
-            candidates = []
-            failures = []
-            for pair_type, pair_words, pair_raw, pair_default, _ in pairs:
-                value, reason, _ = _release_resolve_default(
-                    tokens, trusted, calls, pair_type, list(pair_words), pair_default)
-                if reason is not None:
-                    failures.append(reason)
-                elif all((pair_type, repr(value)) != (kind, repr(seen))
-                         for kind, seen, _ in candidates):
-                    candidates.append((pair_type, value, pair_raw))
-            metadata["_candidates"] = candidates
-            # With no readable declaration the first one's own refusal stands
-            # (as before this round); otherwise the receipt has to choose.
-            metadata["_reason"] = (failures[0] if failures and not candidates
-                                   else "ambiguous_binding")
-        else:
-            metadata["default"], metadata["_reason"], symbolic = _release_resolve_default(
-                tokens, trusted, calls, declared_type, list(words), default)
-            if symbolic:
-                metadata["_symbolic"] = True
-        if name in in_macros:
-            # A getter of this title sits in a macro argument, which the
-            # replacement list may drop or repeat: no declaration to certify.
-            metadata.pop("_candidates", None)
-            metadata.pop("_symbolic", None)
-            metadata["_reason"] = "macro_argument"
-        if metadata["_reason"]:
-            metadata["default"] = None
-            if not allow_unresolved:
-                raise ValueError(metadata["_reason"])
-        declared[name] = metadata
-    for name, (declared_type, raw) in in_macros.items():
-        if name not in declared:
-            if not allow_unresolved:
-                raise ValueError("macro_argument")
-            declared[name] = {"type": declared_type, "default": None, "_raw_default": raw,
-                              "_reason": "macro_argument", "_types": [declared_type]}
-    return declared
 
 
 def _release_settings_receipt(lib, state, checked):
-    if not hasattr(lib, "strategy_get_effective_settings"):
+    if not checked or not hasattr(lib, "strategy_get_effective_settings"):
         return None
     try:
         required = ctypes.c_size_t()
@@ -1652,515 +649,79 @@ def _release_receipt_rows(receipt, section):
     return result
 
 
-class _ReleaseRefusal:
-    """An uncertified legacy strategy() default: a stable reason and raw token."""
-
-    __slots__ = ("reason", "raw")
-
-    def __init__(self, reason, raw=None):
-        self.reason = reason
-        self.raw = raw
-
-
-def _release_statements(tokens, start, end):
-    """Top-level statements of a body, as token index lists (no directives)."""
-    statements = []
-    statement = []
-    depth = 0
-    for index in range(start, end):
-        token = tokens[index]
-        if token[4]:
-            continue
-        statement.append(index)
-        if token[3] == "op" and token[0] in ("(", "[", "{"):
-            depth += 1
-        elif token[3] == "op" and token[0] in (")", "]", "}"):
-            depth -= 1
-            following = index + 1
-            while following < end and tokens[following][4]:
-                following += 1
-            if (depth == 0 and token[0] == "}"
-                    and (following >= end or tokens[following][0] not in (";", ",", ")"))):
-                statements.append(statement)
-                statement = []
-        elif depth == 0 and token[0] == ";":
-            statements.append(statement)
-            statement = []
-    if statement:
-        statements.append(statement)
-    return statements
+def _generated_cpp_sha256(path):
+    """The digest of the C++ file the run names. A file that cannot be read raises."""
+    if not path:
+        return None
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        for piece in iter(lambda: source.read(65536), b""):
+            digest.update(piece)
+    return digest.hexdigest()
 
 
-def _release_strategy_value(key, rhs, enum_bound):
-    """One recognized strategy() default, or a _ReleaseRefusal."""
-    words = [token[0] for token in rhs]
-    kinds = [token[3] for token in rhs]
-    declared_type = _RELEASE_OVERRIDE_TYPES[key]
-    if key in _RELEASE_STRATEGY_ENUMS:
-        enum_name, members = _RELEASE_STRATEGY_ENUMS[key]
-        names = _QTY_TYPE if key == "default_qty_type" else _COMM_TYPE
-        inner = words
-        if inner[:5] == ["static_cast", "<", "int", ">", "("] and inner[-1:] == [")"]:
-            inner = inner[5:-1]
-        for prefix in ([], ["::"], ["pineforge", "::"], ["::", "pineforge", "::"]):
-            if (enum_bound and len(inner) == len(prefix) + 3
-                    and inner[:len(prefix)] == prefix
-                    and inner[len(prefix):len(prefix) + 2] == [enum_name, "::"]
-                    and inner[-1] in members):
-                return names[inner[-1]]
-        if words in (["0"], ["1"], ["2"]) and kinds == ["number"]:
-            return names[members[int(words[0])]]
-        return _ReleaseRefusal("unsupported_default")
-    if declared_type == "bool" or key == "close_entries_rule":
-        # close_entries_rule_any is a native bool: only true/false are read.
-        if words in (["true"], ["false"]):
-            value = words == ["true"]
-            return ("ANY" if value else "FIFO") if key == "close_entries_rule" else value
-        return _ReleaseRefusal("unsupported_default")
-    text = "".join(words)
-    if (not 1 <= len(words) <= 2 or kinds[-1] != "number"
-            or (len(words) == 2 and words[0] not in "+-")
-            or not _RELEASE_DECIMAL.fullmatch(text)):
-        return _ReleaseRefusal("unsupported_default")
-    # A recognized literal is concrete evidence: its domain failure refuses.
-    value = _release_domain(_release_scalar(text, declared_type))
-    if declared_type == "int" and not -(2 ** 31) <= value < 2 ** 31:
-        # PineStrategyConfig's pyramiding and slippage are native int.
-        return _ReleaseRefusal("unsupported_default")
-    return value
-
-
-def _release_legacy_strategy(cpp_text):
-    """strategy() defaults from the one generated constructor, by allowlist.
-
-    Every release key maps to a typed value (the PineStrategyConfig seed when
-    the constructor leaves it alone) or a _ReleaseRefusal. Recognized: one
-    `GeneratedStrategy() [: init] { ... }` holding one
-    `PineStrategyConfig cfg;` with top-level `cfg.<field> = <rhs>;` statements
-    before its single closing `configure_pine_strategy(cfg);`. Pre-R4-C
-    member writes and any other occurrence refuse."""
-    keys = list(_RELEASE_OVERRIDE_TYPES)
-
-    def refuse(reason):
-        return {key: _ReleaseRefusal(reason) for key in keys}
-
-    try:
-        tokens, trusted = _release_cpp_tokens(cpp_text)
-    except _ReleaseUnreadable:
-        return refuse("unsupported_binding")
-    if not trusted:
-        return refuse("unsupported_binding")
-    bodies = []
-    for index, token in enumerate(tokens):
-        previous = _release_previous(tokens, index)
-        if (token[0] != "GeneratedStrategy" or token[3] != "ident" or token[4]
-                or index + 1 >= len(tokens) or tokens[index + 1][0] != "("
-                or (previous is not None and previous[0] == "~")):
-            continue
-        close = _release_closing(tokens, index + 1)
-        if close is None or close + 1 >= len(tokens):
-            return refuse("unsupported_binding")
-        opening = None
-        if tokens[close + 1][0] in ("{", ":") and close != index + 2:
-            # The producer's constructor takes no parameters.
-            return refuse("unsupported_binding")
-        if tokens[close + 1][0] == "{":
-            opening = close + 1
-        elif tokens[close + 1][0] == ":":
-            position = close + 2
-            while position < len(tokens):
-                if tokens[position][3] == "op" and tokens[position][0] in ("(", "{"):
-                    if tokens[position][0] == "{" and tokens[position - 1][0] in (")", "}"):
-                        opening = position
-                        break
-                    skipped = _release_closing(tokens, position, directives=True)
-                    if skipped is None:
-                        break
-                    position = skipped + 1
-                    continue
-                position += 1
-            if opening is None:
-                return refuse("unsupported_binding")
-        else:
-            continue
-        closing = _release_closing(tokens, opening, directives=True)
-        if closing is None:
-            return refuse("unsupported_binding")
-        bodies.append((opening, closing))
-    if len(bodies) != 1:
-        return refuse("ambiguous_binding" if bodies else "unsupported_binding")
-    opening, closing = bodies[0]
-    # The engine's config type and its one configure call, never a local one.
-    for index, token in enumerate(tokens):
-        if token[0] == "PineStrategyConfig" and (
-                token[4] or [item[0] for item in tokens[max(0, index - 4):index]]
-                != ["pineforge", "::", "source", "::"]):
-            return refuse("unsupported_binding")
-    if sum(token[0] == "configure_pine_strategy" for token in tokens) > 1:
-        return refuse("unsupported_binding")
-    enum_bound = {}
-    for key, (enum_name, members) in _RELEASE_STRATEGY_ENUMS.items():
-        enum_bound[key] = all(
-            not token[4] and index + 2 < len(tokens) and tokens[index + 1][0] == "::"
-            and tokens[index + 2][0] in members
-            for index, token in enumerate(tokens) if token[0] == enum_name)
-    cfg_fields = dict(_CFG_FIELD_KEY, calc_on_order_fills="calc_on_order_fills")
-    member_fields = dict(_STRAT_FIELD_KEY, calc_on_order_fills_="calc_on_order_fills")
-    statements = _release_statements(tokens, opening + 1, closing)
-    words_of = [[tokens[index][0] for index in statement] for statement in statements]
-    declarations = []
-    declaring = set()
-    for number, (statement, words) in enumerate(zip(statements, words_of)):
-        if "PineStrategyConfig" not in words:
-            continue
-        at = words.index("PineStrategyConfig")
-        prefix, rest = words[:at], words[at + 1:]
-        if (prefix in (["pineforge", "::", "source", "::"],
-                       ["::", "pineforge", "::", "source", "::"])
-                and len(rest) >= 2 and tokens[statement[at + 1]][3] == "ident"
-                and rest[1:] in ([";"], ["{", "}", ";"], ["(", ")", ";"])
-                and words.count("PineStrategyConfig") == 1):
-            declarations.append(rest[0])
-            declaring.add(number)
-        else:
-            return refuse("unsupported_binding")
-    if len(declarations) > 1:
-        return refuse("ambiguous_binding")
-    variable = declarations[0] if declarations else None
-    assigned = {}
-    configured = 0
-    for number, (statement, words) in enumerate(zip(statements, words_of)):
-        if words in _RELEASE_ADAPTER_STATEMENTS:
-            continue
-        # Nothing else of the constructor may sit in a conditional, the
-        # declaration included.
-        if any(tokens[index][5] != () for index in statement):
-            return refuse("unsupported_binding")
-        if number in declaring:
-            if assigned or configured:
-                return refuse("unsupported_binding")
-            continue
-        if variable is not None and words == ["configure_pine_strategy", "(", variable, ")", ";"]:
-            if number != len(statements) - 1:
-                return refuse("unsupported_binding")
-            configured += 1
-            continue
-        if (variable is not None and len(words) >= 6 and words[0] == variable
-                and words[1] == "." and words[3] == "="
-                and (words[2] in cfg_fields or words[2] in _RELEASE_CONFIG_OTHER)
-                and words[-1] == ";" and words.count(variable) == 1
-                and not any(word in member_fields for word in words)):
-            if configured:
-                return refuse("unsupported_binding")
-            if words[2] in cfg_fields:
-                assigned[cfg_fields[words[2]]] = statement[4:-1]
-            continue
-        # The producer's constructor holds nothing else: refuse the rest.
-        return refuse("unsupported_binding")
-    if variable is None or configured != 1:
-        # Pre-R4-C member writes are not certified: nothing establishes which
-        # member an unqualified field write reaches.
-        return refuse("unsupported_binding")
-    result = dict(STRATEGY_SEED, calc_on_order_fills=False)
-    raws = {}
-    for key in keys:
-        if key in assigned:
-            rhs = [tokens[index] for index in assigned[key]]
-            value = _release_strategy_value(key, rhs, enum_bound.get(key, True))
-            raws[key] = cpp_text[rhs[0][1]:rhs[-1][2]]
-            if isinstance(value, _ReleaseRefusal):
-                value.raw = raws[key]
-            result[key] = value
-    result["_raws"] = raws
-    return result
-
-
-def _release_legacy_receipt_rows(receipt, section="inputs"):
-    """Legacy receipt rows by native name: (unique rows, native-ambiguous
-    names with their number of distinct uncoerced (type, default) pairs, every
-    row, or None when the section is missing or malformed). An empty list
-    therefore means a completely parsed empty section, not a parse failure.
-    A malformed row makes the receipt unusable; a name the receipt lists
-    more than once with differing settings is native-ambiguous (several inputs
-    share that title) and is never used to certify."""
-    rows = receipt.get(section) if isinstance(receipt, dict) else None
-    if not isinstance(rows, list):
-        return {}, {}, None
-    by_name = {}
-    for row in rows:
-        if (not isinstance(row, dict) or not isinstance(row.get("name"), str)
-                or type(row.get("supported")) is not bool
-                or not all(isinstance(row.get(key), str)
-                           for key in ("type", "default", "effective_value"))):
-            return {}, {}, None
-        by_name.setdefault(row["name"], []).append(row)
-    unique = {}
-    ambiguous = {}
-    for name, items in by_name.items():
-        if len({(item["type"], item["default"], item["effective_value"], item["supported"])
-                for item in items}) == 1:
-            unique[name] = items[0]
-        else:
-            ambiguous[name] = len({(item["type"], item["default"]) for item in items})
-    return unique, ambiguous, rows
-
-
-def normalize_release_provenance(provenance, cpp_text, receipt, checked):
+def normalize_release_provenance(provenance, receipt, checked):
     """Normalize only the fresh release document, before its fingerprint."""
+    if not checked:
+        return untold_settings(provenance, _RELEASE_OVERRIDE_TYPES)
+    applied_inputs = provenance["applied"]["inputs"]
+    applied_overrides = provenance["applied"]["overrides"]
     # This is the entrypoint's internal run fact, set only by its successful
     # Pine transpile branch. Source contents never establish producer origin.
     producer_source = provenance["codegen"].get("transpiled_from_pine") is True
-    if not producer_source and (not isinstance(receipt, dict)
-                                or type(receipt.get("version")) is not int
-                                or receipt["version"] != 1):
-        receipt = None
-    applied_inputs = provenance["applied"]["inputs"]
-    applied_overrides = provenance["applied"]["overrides"]
-    input_rows = {}
-    override_rows = {}
-    if checked:
-        if receipt is None:
-            raise ValueError("checked settings receipt unavailable")
-        input_rows = _release_receipt_rows(receipt, "inputs")
-        override_rows = _release_receipt_rows(receipt, "overrides")
+    if receipt is None or not producer_source and (
+            not isinstance(receipt, dict) or type(receipt.get("version")) is not int
+            or receipt["version"] != 1):
+        raise ValueError("checked settings receipt unavailable")
+    input_rows = _release_receipt_rows(receipt, "inputs")
+    override_rows = _release_receipt_rows(receipt, "overrides")
 
-    if checked:
-        # Receipt names are native decoded identities. Getter regex captures
-        # contain C++ escapes and must never be joined to these verbatim.
-        declared = {}
-        for name, row in input_rows.items():
-            declared_type = ("source" if row.get("kind") == "source"
-                             else row["type"])
-            scalar_type = ("int" if declared_type == "enum" and row["supported"]
-                           else declared_type)
-            value = _release_scalar(row["effective_value"], scalar_type)
-            # Unsupported means the setter cannot honour an override. Its
-            # getter still evaluates the default; metadata can be a placeholder.
-            default = (_release_scalar(row["default"], scalar_type)
-                       if row["supported"] else value)
-            if declared_type == "source" and not (
-                    value in _RELEASE_SOURCE_SELECTORS and default in _RELEASE_SOURCE_SELECTORS):
-                raise ValueError("noncanonical checked source selector")
-            if not producer_source and row["supported"] is not True:
-                declared[name] = {"type": declared_type, "default": None, "value": None,
-                                  "resolution": {"status": "unresolved",
-                                      "reason": "foreign_unverified_source",
-                                      "raw_default": row["default"]}}
-                continue
-            declared[name] = {"type": declared_type, "default": default,
-                              "value": value}
-        for name, text in applied_inputs.items():
-            # ctypes passes UTF-8 C strings: embedded NUL terminates a key.
-            # Keep the raw applied key, but use the native key for its value.
-            native_name = name.split("\0", 1)[0]
-            if native_name in declared:
-                if "resolution" not in declared[native_name]:
-                    applied_inputs[name] = declared[native_name]["value"]
-            else:
-                declared[name] = {"type": "unknown", "default": None,
-                                  "value": str(text)}
-        provenance["inputs"] = declared
-    else:
-        native_inputs = {name.split("\0", 1)[0]: value.split("\0", 1)[0]
-                         for name, value in applied_inputs.items()}
-        legacy_rows, native_ambiguous, receipt_rows = _release_legacy_receipt_rows(receipt)
-        _, _, override_receipt_rows = _release_legacy_receipt_rows(receipt, "overrides")
-        # Known native scalars meet the product domain before any refusal.
-        for row in (receipt_rows or []) + (override_receipt_rows or []):
-            if row["type"] in ("int", "float") or (row["type"] == "enum" and row["supported"]):
-                for key in ("default", "effective_value"):
-                    # Parse by the row's own type (an integer row's leading
-                    # zeros included) and as a number; check whatever parses.
-                    native_value = _release_receipt_value(row[key], "float")
-                    if native_value is not None:
-                        _release_domain(native_value)
-                        if row["type"] != "float" and native_value.is_integer():
-                            _release_domain(int(native_value))
-                    if row["type"] != "float":
-                        exact = _release_receipt_value(row[key], "int")
-                        if exact is not None:
-                            _release_domain(exact)
-        declared = _release_legacy_declarations(cpp_text, receipt, allow_unresolved=True)
-        unreadable = declared is None
-        declared = declared or {}
-        for name, metadata in declared.items():
-            raw_default = metadata.pop("_raw_default")
-            reason = metadata.pop("_reason")
-            symbolic = metadata.pop("_symbolic", False)
-            candidates = metadata.pop("_candidates", None)
-            # A numeric override the recognized getter consumes is concrete
-            # evidence even when the default itself is refused.
-            for kind in metadata.pop("_types", ()):
-                if kind in ("int", "int64", "double") and name in native_inputs:
-                    try:
-                        converted = _release_legacy_number(native_inputs[name], kind)
-                    except ValueError:
-                        continue
-                    _release_domain(_release_scalar(converted, kind))
-            native = legacy_rows.get(name)
-            distinct = native_ambiguous.get(name, 0)
-            if name in native_ambiguous:
-                # The native settings list this title more than once with
-                # different settings: no single declaration to certify.
-                candidates = None
-                # TOP ruling 2026-10-07 22:58: two or more distinct native
-                # (type, default) pairs share the title; name it, with the count.
-                reason = "duplicate_title" if distinct >= 2 else reason or "ambiguous_binding"
-            if candidates is not None and native is not None and native["supported"] is True:
-                # The receipt arbitrates: exactly one (getter type, default)
-                # must match its own type and default, without coercion.
-                native_default = _release_receipt_value(native["default"], native["type"])
-                matches = [(kind, value) for kind, value, _ in candidates
-                           if native["type"] in _RELEASE_RECEIPT_TYPES[kind]
-                           and type(native_default) is type(value) and native_default == value]
-                if len(matches) == 1:
-                    metadata["type"], metadata["default"] = matches[0]
-                    reason = None
-            declared_type = metadata["type"]
-            default = metadata["default"]
-            value = default
-            if reason is None and name in native_inputs:
-                text = native_inputs[name]
-                if declared_type == "bool":
-                    value = (True if text in ("true", "1") else
-                             False if text in ("false", "0") else default)
-                elif declared_type in ("int", "int64", "double"):
-                    try:
-                        value = _release_legacy_number(text, declared_type)
-                    except ValueError:
-                        value = default
-                    value = _release_domain(_release_scalar(value, declared_type))
-                elif declared_type == "source":
-                    # The native getter falls back from any other selector.
-                    if text not in _RELEASE_SOURCE_SELECTORS:
-                        reason = "unsupported_override"
-                    value = text
-                else:
-                    value = text
-            if reason is None and native is not None:
-                # Each side keeps its own declared type: never coerce one
-                # through the other to hide a type, default or value conflict.
-                if native["type"] not in _RELEASE_RECEIPT_TYPES[declared_type]:
-                    reason = "ambiguous_binding"
-                elif native["supported"] is True:
-                    receipt_default = _release_receipt_value(native["default"], native["type"])
-                    receipt_value = _release_receipt_value(
-                        native["effective_value"], native["type"])
-                    if (type(receipt_default) is not type(default) or receipt_default != default
-                            or type(receipt_value) is not type(value) or receipt_value != value):
-                        reason = "ambiguous_binding"
-            if reason is None and symbolic and (native is None or native["supported"] is not True):
-                reason = "receipt_unavailable"
-            if not producer_source and reason != "duplicate_title":
-                confirmed = (native is not None and native["supported"] is True
-                             and native["type"] in _RELEASE_RECEIPT_TYPES[declared_type]
-                             and type(_release_receipt_value(native["default"], native["type"])) is type(default)
-                             and _release_receipt_value(native["default"], native["type"]) == default
-                             and type(_release_receipt_value(native["effective_value"], native["type"])) is type(value)
-                             and _release_receipt_value(native["effective_value"], native["type"]) == value)
-                if not confirmed:
-                    reason = "foreign_unverified_source"
-            if reason is None:
-                metadata["default"] = default
-                metadata["value"] = value
-            else:
-                metadata.update(default=None, value=None, resolution={
-                    "status": "unresolved", "reason": reason, "raw_default": raw_default})
-                if reason == "duplicate_title":
-                    metadata["resolution"]["distinct_native_inputs"] = distinct
-        declared_names = frozenset(declared)
-        for raw_name, text in applied_inputs.items():
-            native_name = raw_name.split("\0", 1)[0]
-            if native_name in declared_names:
-                if "resolution" not in declared[native_name]:
-                    applied_inputs[raw_name] = declared[native_name]["value"]
-            elif unreadable or (not producer_source and (
-                    receipt_rows is None or native_name in legacy_rows
-                    or native_name in native_ambiguous)):
-                declared[raw_name] = {"type": "unknown", "default": None, "value": None,
-                                      "resolution": {"status": "unresolved",
-                                                     "reason": ("unsupported_binding" if producer_source
-                                                                else "foreign_unverified_source"),
-                                                     "raw_default": None}}
-            else:
-                declared[raw_name] = {"type": "unknown", "default": None,
-                                      "value": str(text)}
-        provenance["inputs"] = declared
-
-    legacy_defaults = None if checked else _release_legacy_strategy(cpp_text)
-    legacy_raws = legacy_defaults.pop("_raws", {}) if legacy_defaults else {}
-    legacy_overrides, ambiguous_overrides, _ = (
-        ({}, frozenset(), []) if checked else _release_legacy_receipt_rows(receipt, "overrides"))
-    unresolved = {}
-    for name, declared_type in _RELEASE_OVERRIDE_TYPES.items():
-        if checked:
-            row = override_rows.get(name)
-            if (row is None or row["type"] != declared_type
-                    or row["supported"] is not True):
-                raise ValueError("declared override missing or mistyped in receipt")
-            value = _release_scalar(row["effective_value"], declared_type)
-            if name in _RELEASE_ENUM_WORDS and value not in _RELEASE_ENUM_WORDS[name]:
-                raise ValueError("noncanonical checked strategy enum")
+    declared = {}
+    for name, row in input_rows.items():
+        declared_type = ("source" if row.get("kind") == "source"
+                         else row["type"])
+        scalar_type = ("int" if declared_type == "enum" and row["supported"]
+                       else declared_type)
+        value = _release_scalar(row["effective_value"], scalar_type)
+        # Unsupported means the setter cannot honour an override. Its
+        # getter still evaluates the default; metadata can be a placeholder.
+        default = (_release_scalar(row["default"], scalar_type)
+                   if row["supported"] else value)
+        if declared_type == "source" and not (
+                value in _RELEASE_SOURCE_SELECTORS and default in _RELEASE_SOURCE_SELECTORS):
+            raise ValueError("noncanonical checked source selector")
+        if not producer_source and row["supported"] is not True:
+            declared[name] = {"type": declared_type, "default": None, "value": None,
+                              "resolution": {"status": "unresolved",
+                                  "reason": "foreign_unverified_source",
+                                  "raw_default": row["default"]}}
+            continue
+        declared[name] = {"type": declared_type, "default": default,
+                          "value": value}
+    for name, text in applied_inputs.items():
+        # ctypes passes UTF-8 C strings: embedded NUL terminates a key.
+        # Keep the raw applied key, but use the native key for its value.
+        native_name = name.split("\0", 1)[0]
+        if native_name in declared:
+            if "resolution" not in declared[native_name]:
+                applied_inputs[name] = declared[native_name]["value"]
         else:
-            value = legacy_defaults[name]
-            if not isinstance(value, _ReleaseRefusal):
-                value = _release_scalar(value, declared_type)
-            # A later alias may be a no-op. Replay the setter order instead
-            # of collapsing aliases and losing the preceding accepted value.
-            for raw_name, raw_text in applied_overrides.items():
-                if raw_name.split("\0", 1)[0] != name:
-                    continue
-                text = raw_text.split("\0", 1)[0]
-                if declared_type == "bool":
-                    value = text in ("true", "1")
-                elif name == "close_entries_rule":
-                    value = "ANY" if text in ("ANY", "any", "1") else "FIFO"
-                elif name in _RELEASE_ENUM_WORDS:
-                    prefix = ("strategy.commission." if name == "commission_type"
-                              else "strategy.")
-                    for index, word in enumerate(_RELEASE_ENUM_WORDS[name]):
-                        if text in (word, prefix + word, str(index)):
-                            value = word
-                            break
-                else:
-                    converted = _release_legacy_number(text, declared_type)
-                    ignored = (converted < 0 if declared_type == "int"
-                               else math.isnan(converted))
-                    if not ignored:
-                        value = _release_domain(_release_scalar(converted, declared_type))
-            native_override = legacy_overrides.get(name)
-            if not isinstance(value, _ReleaseRefusal) and (
-                    name in ambiguous_overrides or (
-                        native_override is not None and native_override["supported"] is True
-                        and (native_override["type"] != declared_type
-                             or type(_release_receipt_value(native_override["effective_value"],
-                                                            declared_type)) is not type(value)
-                             or _release_receipt_value(native_override["effective_value"],
-                                                       declared_type) != value))):
-                # The native receipt disagrees: no strategy() value is certified.
-                value = _ReleaseRefusal("ambiguous_binding", legacy_raws.get(name))
-            if not producer_source:
-                confirmed = (not isinstance(value, _ReleaseRefusal)
-                             and native_override is not None and native_override["supported"] is True
-                             and native_override["type"] == declared_type
-                             and type(_release_receipt_value(native_override["effective_value"],
-                                                            declared_type)) is type(value)
-                             and _release_receipt_value(native_override["effective_value"],
-                                                       declared_type) == value)
-                if not confirmed:
-                    value = _ReleaseRefusal("foreign_unverified_source", legacy_raws.get(name))
-            if isinstance(value, _ReleaseRefusal):
-                # Applied overrides keep their wire strings; no value is guessed.
-                provenance["strategy"][name] = None
-                unresolved[name] = {"status": "unresolved", "reason": value.reason,
-                                    "raw_default": value.raw}
-                continue
+            declared[name] = {"type": "unknown", "default": None,
+                              "value": str(text)}
+    provenance["inputs"] = declared
+
+    for name, declared_type in _RELEASE_OVERRIDE_TYPES.items():
+        row = override_rows.get(name)
+        if (row is None or row["type"] != declared_type
+                or row["supported"] is not True):
+            raise ValueError("declared override missing or mistyped in receipt")
+        value = _release_scalar(row["effective_value"], declared_type)
+        if name in _RELEASE_ENUM_WORDS and value not in _RELEASE_ENUM_WORDS[name]:
+            raise ValueError("noncanonical checked strategy enum")
         provenance["strategy"][name] = value
         for raw_name in applied_overrides:
             if raw_name.split("\0", 1)[0] == name:
                 applied_overrides[raw_name] = value
-    if unresolved:
-        provenance["strategy_resolution"] = unresolved
     return provenance
 
 
@@ -3000,7 +1561,7 @@ def _time_reader(whole):
 
 def _price_columns(header, whole):
     """How the rows of a price file are read: the header's own spelling for each of our names,
-    what gives the open time of a cell in milliseconds, and whether that is a `time` column.
+    and what gives the open time of a cell in milliseconds.
 
     A file with `timestamp`, and one with neither, is read by our names and its open time by
     `whole`. One with `time` and no `timestamp` is TradingView's: `time` is the open time of
@@ -3016,8 +1577,8 @@ def _price_columns(header, whole):
             for name in _BAR_NAMES:
                 columns[name] = exact.get(name, loose.get(name, name))
             columns["timestamp"] = exact["time"]
-            return columns, _time_reader(whole), True
-    return columns, whole, False
+            return columns, _time_reader(whole)
+    return columns, whole
 
 
 def _load_bars_legacy(csv_path: Path, source: _CsvFile, *, auxiliary=False):
@@ -3030,7 +1591,7 @@ def _load_bars_legacy(csv_path: Path, source: _CsvFile, *, auxiliary=False):
     try:
         with source.text(encoding) as f:
             reader = csv.DictReader(f)
-            columns, opened, by_time = _price_columns(reader.fieldnames or [], timestamp)
+            columns, opened = _price_columns(reader.fieldnames or [], timestamp)
             for row in reader:
                 try:
                     parsed = (
@@ -3038,14 +1599,12 @@ def _load_bars_legacy(csv_path: Path, source: _CsvFile, *, auxiliary=False):
                         float(row[columns["high"]]),
                         float(row[columns["low"]]),
                         float(row[columns["close"]]),
-                        float(row[columns["volume"]]),
+                        float((row.get(columns["volume"]) or "").strip() or "nan"),
                         opened(row[columns["timestamp"]]),
                     )
                 except KeyError as e:
-                    advice = ("; show the volume on the chart and export again"
-                              if by_time and e.args[0] == "volume" else "")
                     raise _bars_unreadable(
-                        f"{option}: {csv_path}: no column {e.args[0]}{advice}", "columns") from None
+                        f"{option}: {csv_path}: no column {e.args[0]}", "columns") from None
                 except _BadTime as e:
                     raise _bars_unreadable(
                         f"{option}: {csv_path} line {reader.line_num}: {e}", "value") from None
@@ -3095,7 +1654,8 @@ class _MappedBars(dict):
     def close(self):
         self["bars"] = self["close_ms"] = None
         for mm in reversed(self.maps):
-            mm.close()
+            with suppress(BufferError):  # a failure on its way out still holds the rows
+                mm.close()
         self.maps.clear()
 
     def __enter__(self):
@@ -3340,6 +1900,12 @@ def load_strategy(so_path: Path) -> ctypes.CDLL:
             ctypes.c_void_p, ctypes.POINTER(ctypes.c_double),
             ctypes.POINTER(ctypes.c_double), ctypes.c_int]
         lib.strategy_set_syminfo_tick_table.restype = ctypes.c_int
+    # The rates between two currencies (syminfo.currency_rates): from, to, times, rates, count.
+    if hasattr(lib, "strategy_set_currency_rate_series"):
+        lib.strategy_set_currency_rate_series.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p,
+            ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_double), ctypes.c_int64]
+        lib.strategy_set_currency_rate_series.restype = ctypes.c_int
     for _n in ("strategy_set_syminfo_timezone", "strategy_set_syminfo_session",
                "strategy_set_syminfo_type"):
         if hasattr(lib, _n):
@@ -3796,10 +2362,71 @@ def _parse_variable_tick_size(raw):
     return thresholds, ticks, " ".join(tokens)
 
 
+def _parse_currency_rates(raw):
+    """Read syminfo.currency_rates, the rates between two currencies: a list of
+    {"from": "EUR", "to": "JPY", "times": [unix ms, ...], "rates": [number, ...]},
+    where a rate says what one unit of `from` is worth in `to` from its time on.
+    Returns (from, to, times, rates) for each pair. Any other form is SyminfoError
+    syminfo_unreadable{reason: value_type}. runner/currency_rates.hpp reads the same."""
+    refused = SyminfoError(
+        'syminfo.currency_rates must be a list of pairs, each {"from": "EUR", "to": "JPY", '
+        '"times": [unix ms, ...], "rates": [number, ...]} with one rate for each time',
+        "syminfo_unreadable", {"reason": "value_type"})
+    if not isinstance(raw, list):
+        raise refused
+    pairs = []
+    for row in raw:
+        if not isinstance(row, dict):
+            raise refused
+        one, other, times, rates = (row.get(key) for key in ("from", "to", "times", "rates"))
+        if not (isinstance(one, str) and isinstance(other, str)
+                and isinstance(times, list) and isinstance(rates, list)
+                and len(times) == len(rates)
+                and all(type(ms) is int and -2**63 <= ms < 2**63 for ms in times)
+                and all(type(rate) in (int, float) and abs(rate) <= sys.float_info.max
+                        for rate in rates)):
+            raise refused
+        pairs.append((one, other, times, [float(rate) for rate in rates]))
+    return pairs
+
+
+def _currency_rates_record(one, other, times, rates):
+    """What applied_runtime records of one pair: its numbers by their hash, made as
+    scripts/run_strategy.py makes the one of the account's rates."""
+    digest = hashlib.sha256(b"pineforge:account-currency-fx:i64-f64-le:v1\0")
+    digest.update(struct.pack("<" + "qd" * len(times), *chain.from_iterable(zip(times, rates))))
+    return {"from": one, "to": other, "points": len(times),
+            "effective_values_sha256": digest.hexdigest()}
+
+
 class _SyminfoRecord(dict):
     """apply_syminfo's record of what it set, which also remembers whether the file names the
-    price step (a mintick or a tick table)."""
+    price step (a mintick, a tick table, or a pricescale with its minmove)."""
     names_price_step = False
+
+
+# The texts and numbers of the chart's record that apply_syminfo checks one by one.
+_SYMINFO_CHECKED = frozenset((
+    "qty_step", "mincontract", "series_origin_ms", "variable_tick_size", "country",
+    "session_kind", "regular_hours", "extended_hours", "tickerid", "pro_name", "mintick",
+    "pointvalue", "timezone", "session"))
+
+
+def _other_fields(record, checked):
+    """Every other text and number of a symbol's record, in the record's own order: the engine
+    knows which of them it works with, and a script reads all of them by name. An empty text, a
+    number that is not finite and a text that C cannot hold set nothing."""
+    for key, value in record.items():
+        if key in checked or isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            continue
+        try:
+            value = value if isinstance(value, str) else float(value)
+            written = f"{key}{value}".encode()
+        except (OverflowError, UnicodeEncodeError):  # an int beyond binary64, half a character
+            continue
+        if key and value != "" and b"\0" not in written and (
+                isinstance(value, str) or math.isfinite(value)):
+            yield key, value
 
 
 # This file is vendored: pineforge-release copies it from the pineforge-engine
@@ -3831,11 +2458,17 @@ def apply_syminfo(lib, strat, syminfo_path):
     other setter and recorded as variable_tick_size; a malformed one, and a
     table the engine refuses, is symbol_metadata_rejected{field:
     price_tick_table}.
-    The catalog sets country, session_kind, regular_hours, extended_hours, tickerid and
-    pro_name through the string setter.
+    currency_rates lists the rates between two currencies (_parse_currency_rates).
+    Absent/null applies nothing. Each pair is installed through
+    strategy_set_currency_rate_series; another form, and a pair that the engine
+    refuses, is syminfo_unreadable{reason: value_type}.
+    country, session_kind, regular_hours, extended_hours, tickerid and pro_name must be
+    text and go through the string setter. So does every other text of the record, and
+    every other number goes through the metadata setter (_other_fields).
     The runner sends numeric syminfo_metadata in order and optional overrides
-    in _pineforge_runner_syminfo (runner-syminfo/v1). PINEFORGE_STRICT_METADATA
-    makes missing optional exports errors instead of warnings.
+    in _pineforge_runner_syminfo (runner-syminfo/v1), which win over the same fields of
+    the record. PINEFORGE_STRICT_METADATA makes missing optional exports errors instead
+    of warnings.
     Return the applied_runtime["syminfo"] record, or {} if nothing was set."""
     def unreadable(text, reason):
         return SyminfoError(text, "syminfo_unreadable", {"reason": reason})
@@ -3863,7 +2496,8 @@ def apply_syminfo(lib, strat, syminfo_path):
         raise unreadable(f"--syminfo: {syminfo_path}: the syminfo is not a JSON object",
                          "not_object")
     applied = _SyminfoRecord()
-    applied.names_price_step = "mintick" in si or si.get("variable_tick_size") is not None
+    applied.names_price_step = ("mintick" in si or si.get("variable_tick_size") is not None
+                                or {"pricescale", "minmove"} <= si.keys())
     calls = []
     lot_values = {}
     for key in ("qty_step", "mincontract"):
@@ -3929,6 +2563,15 @@ def apply_syminfo(lib, strat, syminfo_path):
             raise unreadable("syminfo.session_kind must be regular or extended", "value_type")
         calls.append((setter("strategy_set_syminfo_string", key), key.encode(), value.encode()))
         applied[key] = value
+    for key, value in _other_fields(si, _SYMINFO_CHECKED):
+        text = isinstance(value, str)
+        name = "strategy_set_syminfo_string" if text else "strategy_set_syminfo_metadata"
+        if hasattr(lib, name):
+            calls.append((getattr(lib, name), key.encode(), value.encode() if text else value))
+            applied[key] = value
+        else:
+            optional_missing.append(key)
+            optional_missing_exports.append(name)
     if isinstance(runner, dict):
         sys.stderr.write("pineforge: runner syminfo protocol=1\n")
         sys.stderr.flush()
@@ -3937,6 +2580,7 @@ def apply_syminfo(lib, strat, syminfo_path):
             if hasattr(lib, "strategy_set_syminfo_type"):
                 with suppress(UnicodeEncodeError):
                     calls.append((lib.strategy_set_syminfo_type, str(member).encode()))
+                    applied["type"] = str(member)
             else:
                 optional_missing.append("type")
                 optional_missing_exports.append("strategy_set_syminfo_type")
@@ -3949,8 +2593,7 @@ def apply_syminfo(lib, strat, syminfo_path):
                     with suppress(UnicodeEncodeError):
                         calls.append((lib.strategy_set_syminfo_string,
                                       key.encode(), str(member).encode()))
-                        if key in ("country", "session_kind", "regular_hours", "extended_hours"):
-                            applied[key] = str(member)
+                        applied[key] = str(member)
                 else:
                     optional_missing.append(str(key))
                     optional_missing_exports.append("strategy_set_syminfo_string")
@@ -3973,6 +2616,12 @@ def apply_syminfo(lib, strat, syminfo_path):
             submitted.append([key, number if math.isfinite(number) else str(number)])
         if submitted:
             applied["syminfo_metadata"] = submitted
+    rate_pairs = []
+    if si.get("currency_rates") is not None:
+        rate_pairs = _parse_currency_rates(si["currency_rates"])
+    if rate_pairs:
+        install_rates = setter("strategy_set_currency_rate_series", "currency_rates")
+        applied["currency_rates"] = [_currency_rates_record(*pair) for pair in rate_pairs]
     for key, name, present, convert, kind in (
             ("mintick", "strategy_set_syminfo_mintick", "mintick" in si, float, "a number"),
             ("pointvalue", "strategy_set_syminfo_pointvalue", "pointvalue" in si, float,
@@ -4017,6 +2666,13 @@ def apply_syminfo(lib, strat, syminfo_path):
         if install(strat, *args):
             raise SyminfoError(f"the engine refused syminfo.{key} date {args[0]}",
                                "symbol_metadata_rejected", {"field": key})
+    for one, other, times, rates in rate_pairs:
+        count = len(times)
+        if install_rates(strat, one.encode("utf-8", "replace"), other.encode("utf-8", "replace"),
+                         (ctypes.c_int64 * count)(*times), (ctypes.c_double * count)(*rates), count):
+            raise unreadable(
+                f"the engine refused syminfo.currency_rates from {one} to {other}: a pair has "
+                "two different currency codes, rising times and positive rates", "value_type")
     if tick_table is not None:
         thresholds, ticks, shown, install = tick_table
         count = len(thresholds)
@@ -4273,7 +2929,7 @@ def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
             bars, closes = _Records(BarC, source.rows), _Records(ctypes.c_int64, source.rows)
             reader = csv.DictReader(source.text("utf-8-sig"))
             header = reader.fieldnames or []
-            columns, opened, _ = _price_columns(header, int)
+            columns, opened = _price_columns(header, int)
             missing = [c for c in ("timestamp", "open", "high", "low", "close")
                        if columns[c] not in header]
             if missing:
@@ -4350,7 +3006,8 @@ def _session_rows(si):
 
 def _symbol_facts(doc, symbol: str) -> list:
     """Catalog facts and local session rows to pass to strategy_set_symbol_facts.
-    Absent, null or empty values set nothing; unknown keys are ignored."""
+    Absent, null or empty values set nothing. The fields checked here come first, then
+    every other text and number of the record and of its syminfo_metadata table."""
     if doc is None:
         return []
     si = doc.get("syminfo", doc) if isinstance(doc, dict) else None
@@ -4384,6 +3041,10 @@ def _symbol_facts(doc, symbol: str) -> list:
             facts.append((field, str(date) if session is None else f"{date}={session}"))
     except TypeError as error:
         raise SymbolFeedsError(f"--symbol-feeds: {symbol}: {error}", "session_date_invalid") from None
+    checked = {key for key, _ in _SYMBOL_FACT_KEYS}
+    for table in (si, si.get("syminfo_metadata")):
+        if isinstance(table, dict):
+            facts.extend(_other_fields(table, checked))
     return facts
 
 
@@ -5391,7 +4052,7 @@ def run_failure(lib, strat):
 # The order of a selected run; each step ends the run with its typed failure line:
 #   1. validate the flags and the request: nothing is read, nothing is loaded;
 #   2. open the phase writer (its descriptor is checked before any strategy code loads);
-#   3. ADMISSION from the request-feed inventory and the candidate support constants, before
+#   3. ADMISSION of the chart's timeframe and of the bars it is built from, before
 #      load_bars, load_symbol_feeds, any ctypes load (the planner included), any strategy
 #      construction and the first phase record;
 #   4. phase preflight; load the primary feed once; plan with the native planner; trim by a
@@ -5711,15 +4372,27 @@ def _capabilities_main(args) -> int:
     (ABI check, required exports) and no strategy is constructed."""
     import selected_window_report as swr
     lib = load_strategy(args.so)
-    document = swr.capabilities_record(_runtime_supports_selected_window(lib))
+    ready = _runtime_supports_selected_window(lib)
+    document = swr.capabilities_record(ready)
     # The harness now implements the full file contract; the borrowed runtime
     # export is the remaining library requirement (QC7a). Old builds omit it.
-    if (sys.byteorder == "little" and ctypes.sizeof(BarC) == 48
-            and all(hasattr(lib, name) for name in (*_SYMBOL_FEED_SETTERS, "strategy_set_symbol_feed_borrowed_v1"))):
+    binary = (sys.byteorder == "little" and ctypes.sizeof(BarC) == 48
+              and all(hasattr(lib, name) for name in (*_SYMBOL_FEED_SETTERS, "strategy_set_symbol_feed_borrowed_v1")))
+    if binary:
         document["capabilities"]["bars_bin_version"] = 1
-    # Selected-window mode still requires a CSV chart.
-    document["capabilities"]["selected_window_bars_bin_version"] = 0
+    # A range takes binary bars where a run without one does.
+    document["capabilities"]["selected_window_bars_bin_version"] = 1 if ready and binary else 0
     return _write_report(json.dumps(document, separators=(",", ":"), allow_nan=False) + "\n")
+
+
+def _load_chart(args, binary_inputs):
+    """(chart, row count, source_values_sha256) of a run's chart, text or binary. The rows are
+    in chart["bars"] and nowhere else: another name for them would keep a binary map open."""
+    if args.ohlcv_bin is not None:
+        chart = binary_inputs.enter_context(load_bars_bin(args.ohlcv_bin, verify_bin=args.verify_bin))
+        return chart, chart["n"], chart["source_values_sha256"]
+    bars, n, source_values_sha256 = load_bars(args.ohlcv, args.so)
+    return {"bars": bars}, n, source_values_sha256
 
 
 def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
@@ -5739,10 +4412,10 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
     # 2. The phase transport is checked before any strategy code loads. Validation only runs
     #    no strategy and has no phases.
     phases = None if args.validate_window_only else _open_phases(args.run_phase_fd, always=True)
-    # 3. Admission: the candidate support constants against the primary chart token and the
-    #    artifact's request-feed inventory (this --so, hashed and never loaded; the inventory
-    #    beside it). Raises InventoryAdmissionError (window_mode_unsupported) before any feed,
-    #    ctypes library, strategy or phase record. The refusal keeps its code and detail.
+    # 3. Admission: the build's support policy against the chart's timeframe, then the bars that
+    #    the chart is built from. The policy takes every request, so their inventory stays
+    #    unread. A refusal is window_mode_unsupported, before any feed, ctypes library,
+    #    strategy or phase record, and keeps its code and detail.
     inventory_limits = ({"max_inventory_bytes": args.max_inventory_bytes}
                         if args.max_inventory_bytes else {})
     try:
@@ -5751,16 +4424,13 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             swr.support_policy(), **inventory_limits)
     except request_feed_inventory.InventoryAdmissionError as error:
         raise RunFailure(error.message, error.code, error.detail) from None
-
-    # Keep admission ahead of all index/feed I/O. Selected chart identity is
-    # still CSV-only in 1.7.0 (QC6a); its symbol feeds may be borrowed binaries.
+    swr.check_chart_bars(request)
+    # Keep admission ahead of all index/feed I/O.
     _resolve_chart_source(args)
-    if args.ohlcv_bin is not None:
-        raise _request_invalid("error: selected-window mode requires a CSV chart", "ohlcv_bin")
     _plan_memory(args, inputs, overrides, bar_magnifier, magnifier_samples)
     # 4. Preflight: the primary feed is read once and planned by the native planner.
     _advance(phases, "preflight")
-    bars, n, source_values_sha256 = load_bars(args.ohlcv)
+    chart, n, source_values_sha256 = _load_chart(args, binary_inputs)
     source_bytes_sha256 = _sha256_file(args.ohlcv)
     if source_bytes_sha256 is None:
         raise _bars_unreadable(f"--ohlcv: {args.ohlcv}: the file cannot be read", "io")
@@ -5768,25 +4438,25 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
     import selected_window_plan
     planner = selected_window_plan.SelectedPrimaryPlanner(trusted_planner_path())
     plan = planner.plan(
-        bars, n, start_ms=request.start_ms, end_ms=request.end_ms,
-        fed_start_ms=request.fed_start_ms, preroll_bars=request.preroll_bars,
-        input_tf=request.input_tf, script_tf=request.script_tf,
+        chart["bars"], n, start_ms=request.start_ms, end_ms=request.end_ms,
+        # The plan's field ends at 32 bits. No chart has so many bars.
+        fed_start_ms=request.fed_start_ms, preroll_bars=min(request.preroll_bars, 0xFFFFFFFF),
+        input_tf=request.input_tf, script_tf=script_tf.decode("utf-8"),
         chart_timezone=args.chart_tz, engine_timezone=timezone_text, session=session_text,
         feed_tolerant=True)
     refusal = swr.refusal_for_plan(
-        plan, request, timezone=swr.calendar_timezone(args.chart_tz),
+        plan, request, timezone=swr.calendar_timezone(timezone_text),
         session=swr.calendar_session(session_text))
     if refusal is not None:
         raise refusal
     # The retained rows are a view of the same allocation, up to its end: fed_count includes the
     # rows of a period cut by the start, the plan's count does not. The hash covers all of them.
-    retained, fed_count = swr.retained_rows(
-        bars, n, plan["trim_index"], plan["fed_input_bars"], BarC)
+    chart["bars"], fed_count = swr.retained_rows(
+        chart["bars"], n, plan["trim_index"], plan["fed_input_bars"], BarC)
     evaluated_values_sha256 = source_values_sha256
     if plan["trim_index"]:
         hasher = _new_source_feed_hasher()
-        swr.update_rows_hash(hasher, bars, plan["trim_index"], fed_count, BarC,
-                             _SOURCE_FEED_RECORD)
+        swr.update_rows_hash(hasher, chart["bars"], 0, fed_count, BarC, _SOURCE_FEED_RECORD)
         evaluated_values_sha256 = hasher.hexdigest()
     feed = {
         "input_tf_seconds": request.input_tf_seconds,
@@ -5794,7 +4464,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         "source_values_sha256": source_values_sha256,
         "evaluated_source_values_sha256": evaluated_values_sha256,
     }
-    calendar = swr.calendar_record(args.chart_tz, session_text)
+    calendar = swr.calendar_record(timezone_text, session_text)
     if args.validate_window_only:
         # Not execution evidence: the counts are the plan's, no strategy was loaded or run.
         window = swr.build_report_window(request, plan, applied=False, feed=feed,
@@ -5834,7 +4504,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
                 price_step_named = getattr(r, "names_price_step", False)
                 syminfo_applied = series_origin_echo(
                     dict(r) if isinstance(r, dict) else {},
-                    retained[0].timestamp if fed_count else None)
+                    chart["bars"][0].timestamp if fed_count else None)
             if symbol_feeds:
                 install_symbol_feeds(lib, st, symbol_feeds)
             if args.chart_tz and hasattr(lib, "strategy_set_chart_timezone"):
@@ -5876,7 +4546,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         if abort is not None:
             abort.begin_call()
         lib.run_backtest_full(
-            state, retained, fed_count,
+            state, chart["bars"], fed_count,
             input_tf, script_tf,
             bar_magnifier, magnifier_samples, magnifier_dist,
             ctypes.byref(report))
@@ -5920,7 +4590,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
                 raise _bars_unreadable(
                     f"--ohlcv: {args.ohlcv}: timestamp {ts} is out of the calendar's range",
                     "value") from None
-        price_step = _price_step_note(lib, price_step_named, retained, fed_count)
+        price_step = _price_step_note(lib, price_step_named, chart["bars"], fed_count)
         window = swr.build_report_window(request, plan, applied=True, feed=feed,
                                          calendar=calendar)
         applied_runtime = {
@@ -5975,6 +4645,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
+        _add_notes(out["diagnostics"], chart["bars"], fed_count)
         out["report_window"] = window
         out["report_shape"] = swr.report_shape_full(
             equity_points, sink.counts["T"] if sink is not None else len(out["trades"]))
@@ -5993,14 +4664,8 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             applied_runtime,
             source_feed_sha256=source_values_sha256,
         )
-        provenance["codegen"]["generated_cpp_sha256"] = (
-            _sha256_file(args.generated_cpp) if args.generated_cpp else None)
-        cpp_text = ""
-        if args.generated_cpp:
-            with open(args.generated_cpp, encoding="utf-8", errors="replace") as source:
-                cpp_text = source.read()
-        provenance = normalize_release_provenance(
-            provenance, cpp_text, settings_receipt, checked)
+        provenance["codegen"]["generated_cpp_sha256"] = _generated_cpp_sha256(args.generated_cpp)
+        provenance = normalize_release_provenance(provenance, settings_receipt, checked)
         provenance["schema_version"] = swr.FINGERPRINT_VERSION
         fingerprint = build_fingerprint(provenance)
         fingerprint["version"] = swr.FINGERPRINT_VERSION
@@ -6141,37 +4806,14 @@ def main(argv=None) -> int:
     return 1  # A fault after library publication was diagnosed by the run guard.
 
 
-def _legacy_abbreviations(argv, legacy_long, all_long):
-    """argv (sys.argv[1:] when None) as a list, with every FORMERLY UNIQUE legacy long-option
-    prefix spelled in full. argparse accepts a prefix of a long option when exactly one option
-    begins with it; the selected-window flags (--report-policy, --window-start-ms, ...) make
-    some prefixes that were unique ambiguous (--r, --re and --rep for --repeats, --c for
-    --chart-tz, --w for --warmup), which would turn a working ordinary command line into an
-    argparse error. A token `--name[=value]` whose name is not itself an option of `all_long`
-    and is a prefix of exactly one option of `legacy_long` (the long options captured before
-    the new flags were added) becomes that option, `=value` kept exactly as written. A prefix
-    of several legacy options (ambiguous before, ambiguous still) and a prefix of none (an
-    abbreviation of a new flag, left to argparse) are not touched; neither is any token that
-    does not begin with `--`, any token after a bare `--`, or any value."""
-    tokens = list(sys.argv[1:] if argv is None else argv)
-    out = []
-    for index, token in enumerate(tokens):
-        if token == "--":
-            out.extend(tokens[index:])
-            break
-        if isinstance(token, str) and token.startswith("--"):
-            name, equals, value = token.partition("=")
-            if name not in all_long:
-                matches = [option for option in legacy_long if option.startswith(name)]
-                if len(matches) == 1:
-                    token = matches[0] + equals + value
-        out.append(token)
-    return out
-
-
-# Opt-in compatibility defaults; explicit values, including zero, always win.
-# The binder imports this table so both inventory readers use the same set.
-COMPAT_LIMITS = {"max_symbol_feeds": 256, "max_inventory_bytes": 8 * 1024 * 1024}
+def tv_compat_refusal(given):
+    """What to say to whoever still gives --tv-compat or PINEFORGE_TV_COMPAT, or None. It stood for
+    three limits at once, which have options of their own. The inventory binder says the same."""
+    name = "--tv-compat" if given else "PINEFORGE_TV_COMPAT"
+    if given or os.environ.get(name):
+        return (f"{name} is gone; give --max-symbol-feeds 256, --max-inventory-bytes 8388608 "
+                "and --limit-ta-lookback 15000 in its place")
+    return None
 
 
 def nonnegative_limit(value):
@@ -6187,13 +4829,13 @@ def nonnegative_limit(value):
 def _main(argv, binary_inputs) -> int:
     # Host startup only: freeze the profile before any library/handle/run.
     environment_profile = os.environ.get("PINEFORGE_RUN_JSON_PROFILE", "unjailed")
-    ap = _MetricsArgumentParser(description=__doc__,
+    ap = _ArgumentParser(description=__doc__, allow_abbrev=False,
                          formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--so",        type=Path, default=None, help="strategy.so path")
     ap.add_argument("--ohlcv", type=Path, default=None,
                     help="OHLCV CSV path: timestamp (unix ms),open,high,low,close,volume, or "
                          "TradingView's chart export (time in unix seconds or as a date with a "
-                         "time and an offset; volume shown)")
+                         "time and an offset); without a volume column, volume is na")
     ap.add_argument("--inputs",    default="",
                     help='JSON object overriding input.*() values, e.g. \'{"Fast Length": "8"}\'')
     ap.add_argument("--overrides", default="",
@@ -6214,8 +4856,8 @@ def _main(argv, binary_inputs) -> int:
                     help="Sample distribution: uniform, cosine, triangle, "
                          "endpoints (default), front_loaded, back_loaded.")
     ap.add_argument("--generated-cpp", type=Path, default=None,
-                    help="Path to the compiled generated.cpp; hashed and parsed "
-                         "for the report fingerprint (strategy()/input() provenance).")
+                    help="Path to the compiled generated.cpp; its digest goes into "
+                         "the report fingerprint.")
     ap.add_argument("--transpiled", default="",
                     help="'true' if generated.cpp came from a .pine transpile this "
                          "run, 'false' if a user-supplied .cpp. Recorded in the "
@@ -6252,15 +4894,11 @@ def _main(argv, binary_inputs) -> int:
                     help="Record the library's outputs (a library compiled to record "
                          "them) and write them as the report's \"outputs\" block; see "
                          "build_outputs_block. A failure on a library that records none.")
-    # The long options of the command line BEFORE the selected-window flags below; see
-    # _legacy_abbreviations (the option strings of the parser, captured here and not typed out).
-    legacy_long = tuple(s for s in ap._option_string_actions if s.startswith("--"))
     ap.add_argument("--max-symbol-feeds", type=nonnegative_limit, default=None, metavar="N",
                     help="Maximum symbols and total extra feeds; unset or 0 = unlimited.")
     ap.add_argument("--max-inventory-bytes", type=nonnegative_limit, default=None, metavar="N",
                     help="Maximum request-feed inventory bytes; unset or 0 = unlimited.")
-    ap.add_argument("--tv-compat", action="store_true",
-                    dest="compat_limits", help="Use compatibility limits as defaults; explicit limits win.")
+    ap.add_argument("--tv-compat", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--ohlcv-bin", type=Path, default=None,
                     help="pf_bar_t/v1 binary chart (or the symbol index chart); alternative to --ohlcv.")
     ap.add_argument("--verify-bin", choices=("full", "sidecar"), default="full",
@@ -6270,8 +4908,6 @@ def _main(argv, binary_inputs) -> int:
     ap.add_argument("--report-sink-fd", type=int, default=None, metavar="N",
                     help="Write pf-report-sink/v1 to inherited FIFO/AF_UNIX stream fd N; "
                          "emit summary JSON without report files and close N after capture.")
-    ap.add_argument("--report-sink-format", type=int, choices=(1, 2), default=1,
-                    help="Sink wire format (default 1); format 2 requires the external transcoder.")
     ap.add_argument("--report-replay", action="store_true",
                     help="Include authoritative settlement and equity replay operands.")
     ap.add_argument("--report-replay-sink", type=Path, default=None, metavar="PATH",
@@ -6288,11 +4924,11 @@ def _main(argv, binary_inputs) -> int:
                     help="selected-window/v1 opts into the selected-window report; absent = "
                          "the ordinary report, unchanged.")
     ap.add_argument("--window-start-ms", default=None,
-                    help="Selected window start T (unix ms, calendar-aligned).")
+                    help="Selected window start T (unix ms).")
     ap.add_argument("--window-end-ms", default=None,
-                    help="Selected window end E (unix ms, calendar-aligned), T < E.")
+                    help="Selected window end E (unix ms), T < E.")
     ap.add_argument("--preroll-bars", default=None,
-                    help="Requested pre-roll N in script bars (0..5000).")
+                    help="Requested pre-roll N in script bars, zero or more.")
     ap.add_argument("--fed-start-ms", default=None,
                     help="Frozen start F of the supplied primary feed (unix ms), F <= T.")
     ap.add_argument("--capabilities-json", action="store_true",
@@ -6305,8 +4941,8 @@ def _main(argv, binary_inputs) -> int:
                     help="N >= 3: an inherited AF_UNIX SOCK_STREAM descriptor that receives "
                          "the run's phase records (phase transport v1).")
     ap.add_argument("--request-feed-inventory", type=Path, default=None,
-                    help="The request-feed inventory bound to --so; read only by a "
-                         "selected-window request, for its admission.")
+                    help="Accepted and not read: a selected window works with every "
+                         "request.")
     ap.add_argument("--report-shape", default=None,
                     help="This build offers full/v1 only, for selected-window requests.")
     ap.add_argument("--curve-point-budget", default=None,
@@ -6314,28 +4950,17 @@ def _main(argv, binary_inputs) -> int:
                          "does not offer.")
     ap.add_argument("--results-digest", default=None,
                     help="Refused: this build offers no results digest.")
-    # Preserve selected-window prefixes too: --p formerly meant --preroll-bars.
-    pre_profile_long = tuple(s for s in ap._option_string_actions if s.startswith("--"))
     ap.add_argument("--profile", choices=("unjailed", "jailed"), default=environment_profile,
                     help="Host profile (default: PINEFORGE_RUN_JSON_PROFILE or unjailed). "
                          "jailed requires bounded scratch tables and the inherited arena; only an explicit "
                          "--report-sink-fd enables a sink, and --report-sink paths are refused.")
-    ap.add_argument("--report-mode", choices=("FULL", "SUMMARY_ONLY", "STREAMED"), default=None,
-                    help="FULL uses the legacy report route, identical to omitting this option. "
-                         "SUMMARY_ONLY and STREAMED require a pineforge-report/v1 provider "
-                         "bridge and are refused before execution by this host.")
-    pre_metrics_long = tuple(s for s in ap._option_string_actions if s.startswith("--"))
-    ap._legacy_usage = ap.format_usage()
-    ap.add_argument("--metrics-only", nargs="?", const="auto", choices=("auto", "legacy"),
+    ap.add_argument("--metrics-only", nargs="?", const="auto", choices=("auto",),
                     default=None, help="Omit trade/curve arrays and volatile counters; bare = auto.")
     ap.add_argument("--limit-live-order-ids", dest="live_order_ids_limit", type=_live_order_ids_count,
                     default=None, metavar="N",
                     help="Jailed profile: maximum simultaneously active order IDs. Zero removes "
                          "the separate live limit; omission uses the loaded library's default.")
-    all_long = tuple(s for s in ap._option_string_actions if s.startswith("--"))
-    argv = _legacy_abbreviations(argv, legacy_long, all_long)
-    argv = _legacy_abbreviations(argv, pre_profile_long, all_long)
-    argv = _legacy_abbreviations(argv, pre_metrics_long, all_long)
+    argv = list(sys.argv[1:] if argv is None else argv)
     if not argv:
         ap.error("the following arguments are required: --so, --ohlcv")
     args = _parse_output_series_limit(ap, argv)
@@ -6344,10 +4969,9 @@ def _main(argv, binary_inputs) -> int:
             raise _request_invalid(
                 "--aux-security-feed and --aux-security-input-tf must be set together",
                 "arguments", exit_status=2)
-    if args.compat_limits:
-        for name, limit in COMPAT_LIMITS.items():
-            if getattr(args, name) is None:
-                setattr(args, name, limit)
+    refusal = tv_compat_refusal(args.tv_compat)
+    if refusal:
+        raise _request_invalid("error: " + refusal, "arguments", exit_status=2)
     if args.profile not in ("unjailed", "jailed"):
         raise _request_invalid("PINEFORGE_RUN_JSON_PROFILE must be unjailed or jailed", "arguments")
     if args.live_order_ids_limit is not None and args.profile != "jailed":
@@ -6361,17 +4985,6 @@ def _main(argv, binary_inputs) -> int:
     if missing:
         ap.error("the following arguments are required: " + ", ".join(missing))
     _validate_metrics_only_options(args)
-    if args.report_mode in ("SUMMARY_ONLY", "STREAMED"):
-        # report_mode.h declares data, not a C provider bridge. This ctypes
-        # host has only the legacy run/report API; neither ABI 4 nor the v1
-        # sink is an envelope capability (o1-report-contract.md, transport).
-        # Refuse unsupported envelope modes before feeds, libraries, handles
-        # or callbacks. Explicit FULL falls through to the same legacy path
-        # as an omitted option.
-        raise RunFailure(f"unsupported report mode: {args.report_mode} "
-                         "(no pineforge-report/v1 provider bridge for this host)",
-                         "report_mode_unsupported",
-                         {"mode": args.report_mode, "contract": "pineforge-report/v1"})
     _refuse_jailed_path_sink(args)
     if args.capabilities_json:
         if args.report_sink_fd is not None:
@@ -6396,8 +5009,6 @@ def _main(argv, binary_inputs) -> int:
     if abort is not None:
         abort.check_before_start()
     selected = _selected_requested(args)
-    if selected and args.ohlcv_bin is not None:
-        raise _request_invalid("error: selected-window mode requires a CSV chart", "ohlcv_bin")
     if (selected or args.report_shape is not None or args.curve_point_budget is not None
             or args.results_digest is not None):
         import selected_window_report
@@ -6425,12 +5036,7 @@ def _main(argv, binary_inputs) -> int:
     # flush); the report and every other output are unchanged. None without the flag.
     phases = _open_phases(args.run_phase_fd, always=False)
     _advance(phases, "preflight")
-    if args.ohlcv_bin is not None:
-        chart = binary_inputs.enter_context(load_bars_bin(args.ohlcv_bin, verify_bin=args.verify_bin))
-        n, source_feed_sha256 = chart["n"], chart["source_values_sha256"]
-    else:
-        csv_bars, n, source_feed_sha256 = load_bars(args.ohlcv, args.so)
-        chart = {"bars": csv_bars}
+    chart, n, source_feed_sha256 = _load_chart(args, binary_inputs)
     if n == 0:
         raise _bars_unreadable(f"--ohlcv: {args.ohlcv}: no bars", "empty")
     first_ts, last_ts = chart["bars"][0].timestamp, chart["bars"][n - 1].timestamp
@@ -6642,6 +5248,7 @@ def _main(argv, binary_inputs) -> int:
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
+        _add_notes(out["diagnostics"], chart["bars"], n)
         if timing is not None:
             out["diagnostics"]["timing"] = timing
             out["diagnostics"]["throughput"] = _throughput_block(
@@ -6650,7 +5257,6 @@ def _main(argv, binary_inputs) -> int:
         if outputs_block is not None:
             out["outputs"] = outputs_block
         try:
-            # The release reader owns declarations; provenance takes the file digest.
             provenance = build_provenance(
                 engine_version(lib),
                 None,
@@ -6661,14 +5267,9 @@ def _main(argv, binary_inputs) -> int:
                 source_feed_sha256=source_feed_sha256,
             )
             provenance["codegen"]["generated_cpp_sha256"] = (
-                (metrics.cpp_digest if metrics is not None else _sha256_file(args.generated_cpp))
-                if args.generated_cpp else None)
-            cpp_text = metrics.cpp_source() if metrics is not None else ""
-            if args.generated_cpp and metrics is None:
-                with open(args.generated_cpp, encoding="utf-8", errors="replace") as source:
-                    cpp_text = source.read()
-            provenance = normalize_release_provenance(
-                provenance, cpp_text, settings_receipt, checked)
+                metrics.generated_cpp_sha256() if metrics is not None
+                else _generated_cpp_sha256(args.generated_cpp))
+            provenance = normalize_release_provenance(provenance, settings_receipt, checked)
             out["fingerprint"] = build_fingerprint(provenance)
         except Exception as error:
             out["fingerprint"] = _unless_memory(error, None)
@@ -6840,6 +5441,15 @@ def _add_run_warnings(lib, state, diagnostics, resources, args, sink):
         diagnostics["warnings"] = warnings
 
 
+def _add_notes(diagnostics, bars, count):
+    """What the reader of a report has to know about its chart, in plain words. A bar with a
+    volume ends the look, so a chart that has one costs nothing."""
+    if count and all(math.isnan(bars[i].volume) for i in range(count)):
+        diagnostics["notes"] = [
+            "the chart's file has no volume; volume is na on every bar. "
+            "TradingView writes it only when the volume is shown on the chart."]
+
+
 def _refuse_jailed_path_sink(args):
     if (_validate_report_fd_separation(args)
             or (getattr(args, "profile", "unjailed") == "jailed"
@@ -6894,10 +5504,6 @@ def _validate_sink_options(args):
                 and int(args.run_phase_fd) == fd):
             raise _request_invalid("error: --report-sink-fd and --run-phase-fd require "
                                    "different descriptors", "arguments", exit_status=2)
-    if args.report_sink_format == 2:
-        raise _request_invalid("error: --report-sink-format 2 uses the external transcoder; "
-                               "the jailed --report-sink-fd route writes format 1",
-                               "arguments", exit_status=2)
     # Reject C-string truncation and non-UTF-8 argv before loading a library.
     for name in ("report_sink", "run_id", "spill_dir"):
         value = getattr(args, name)
@@ -9644,7 +8250,7 @@ def _host_main(argv=None) -> int:
             # The private descriptor preserves the inherited-sink projection.
             argv = ["--report-sink-fd", native_sink_text, *tokens]
     else:
-        # Keep the OFF parser, help bytes and legacy abbreviations untouched.
+        # Keep the OFF parser and help bytes untouched.
         # Import the supervisor only when an exact new control is supplied.
         tokens = list(sys.argv[1:] if argv is None else argv)
         if argv is not None:
@@ -9653,7 +8259,7 @@ def _host_main(argv=None) -> int:
             "--report-channel", "--terminal-status-fd", "--report-max-bytes",
             "--diagnostic-max-bytes", "--channel-wall-ms", "--channel-stall-ms",
             "--post-exit-drain-ms", "--stop-grace-ms", "--planned-sink-bytes",
-            "--attempt-id", "--host-attestation-fd", "--test-only-host-attestation-fd",
+            "--attempt-id", "--host-attestation-fd",
         }
         channel_environment = {
             "PINEFORGE_REPORT_CHANNEL", "PINEFORGE_TERMINAL_STATUS_FD",
@@ -10093,39 +8699,6 @@ def write_report_sinks(*, primary_path, replay_path, run_id,
 _canonical_report_dict = build_report_dict
 
 
-class _MetricsArgumentParser(_ArgumentParser):
-    _metrics_requested = False
-
-    def parse_args(self, args=None, namespace=None):
-        tokens = list(sys.argv[1:] if args is None else args)
-        self._metrics_requested = False
-        for token in tokens:
-            if token == "--":
-                break
-            if not isinstance(token, str):
-                continue
-            name = token.partition("=")[0]
-            if name.startswith("--") and "--metrics-only".startswith(name):
-                matches = self._get_option_tuples(token)
-                if len(matches) == 1 and matches[0][1] == "--metrics-only":
-                    self._metrics_requested = True
-                    break
-        return super().parse_args(tokens, namespace)
-
-    def print_usage(self, file=None):
-        if not self._metrics_requested and hasattr(self, "_legacy_usage"):
-            self._print_message(self._legacy_usage, sys.stdout if file is None else file)
-        else:
-            super().print_usage(file)
-
-    def _get_option_tuples(self, option_string):
-        matches = super()._get_option_tuples(option_string)
-        # Formerly ambiguous prefixes (notably --m) retain their exact
-        # refusal text; formerly unique ones are expanded before parsing.
-        previous = [match for match in matches if match[1] not in ("--metrics-only", "--memory-limit", *_MEMORY_OPTIONS)]
-        return previous if len(previous) > 1 else matches
-
-
 class MetricsExtentV1(ctypes.Structure):
     _fields_ = [(name, ctypes.c_int64) for name in
                 ("count", "first_time_ms", "last_time_ms")] + [
@@ -10268,15 +8841,16 @@ def _metrics_streaming_complete(receipt, report, failure, initial_capital=None) 
 
 
 class _MetricsSyminfoSnapshot:
-    """Record only validated setter values, using apply_syminfo's parser."""
+    """Record the setter calls that apply_syminfo makes, for a second state."""
     def __init__(self, lib):
         self.lib, self.calls = lib, []
 
     def __getattr__(self, name):
         function = getattr(self.lib, name)  # preserve missing-setter refusals
 
-        def record(_state, *values):
+        def record(state, *values):
             self.calls.append((function, values))
+            return function(state, *values)  # apply_syminfo stops where the engine refuses
         return record
 
 
@@ -10292,27 +8866,25 @@ class _MetricsOnlyRun:
         self.annualization_endpoints = None
         self.annualization_capital = None
         self.syminfo = self.syminfo_applied = None
-        self.cpp_digest, self.cpp_text, self.cpp_error = None, "", None
-        if args.generated_cpp:
-            try:
-                raw = args.generated_cpp.read_bytes()
-                self.cpp_digest = hashlib.sha256(raw).hexdigest()
-                self.cpp_text = raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
-            except Exception as error:
-                self.cpp_error = error  # preserve best-effort fingerprint handling
+        self.cpp_digest = self.cpp_error = None
+        try:
+            self.cpp_digest = _generated_cpp_sha256(args.generated_cpp)
+        except Exception as error:
+            self.cpp_error = error  # preserve best-effort fingerprint handling
 
-    def cpp_source(self):
+    def generated_cpp_sha256(self):
         if self.cpp_error is not None:
             raise self.cpp_error
-        return self.cpp_text
+        return self.cpp_digest
 
     def apply_syminfo(self, state):
         if self.syminfo is None:
             snapshot = _MetricsSyminfoSnapshot(self.lib)
             self.syminfo_applied = apply_syminfo(snapshot, state, self.args.syminfo)
             self.syminfo = snapshot
-        for function, values in self.syminfo.calls:
-            function(state, *values)
+        else:
+            for function, values in self.syminfo.calls:
+                function(state, *values)
         return self.syminfo_applied
 
     def configure(self, state, *, legacy=False):
@@ -10320,8 +8892,7 @@ class _MetricsOnlyRun:
         setter = getattr(self.lib, "strategy_set_metrics_streaming_v1", None)
         if setter is None:
             return  # older modules retain the actual curve under their default mask
-        candidate = (not legacy and self.args.metrics_only == "auto"
-                     and _metrics_only_supported(self.lib)
+        candidate = (not legacy and _metrics_only_supported(self.lib)
                      and hasattr(self.lib, "strategy_metrics_extent_receipt_v1"))
         status = setter(state, 1 if candidate else 0, 0x37 if candidate else 0x7f)
         if status == 0:
@@ -10486,10 +9057,6 @@ def _ta_lookback_count(text):
     return _nonnegative_int64(text, "lookback")
 
 
-def compat_limits_from_environment() -> bool:
-    return os.environ.get("PINEFORGE_TV_COMPAT") in ("1", "true", "yes", "on")
-
-
 def _memory_bytes(text):
     if not text.isascii() or not text.isdecimal():
         raise argparse.ArgumentTypeError("expected a whole number of bytes")
@@ -10504,7 +9071,6 @@ def _parse_output_series_limit(parser, argv):
     # argparse converts string defaults with the option's type; explicit flags win.
     parser.set_defaults(
         max_inventory_bytes=os.environ.get("PINEFORGE_MAX_INVENTORY_BYTES"),
-        compat_limits=compat_limits_from_environment(),
     )
     parser.add_argument(
         "--limit-output-series", dest="max_output_series", type=_output_series_count,
@@ -10520,9 +9086,7 @@ def _parse_output_series_limit(parser, argv):
         "--limit-ta-lookback", dest="ta_lookback", type=_ta_lookback_count,
         default=os.environ.get("PINEFORGE_LIMIT_TA_LOOKBACK"), metavar="N",
         help="Maximum bars back for series-length TA windows; 0 means unlimited. "
-             "Defaults to PINEFORGE_LIMIT_TA_LOOKBACK, then 15000 with --tv-compat "
-             "or unlimited without it.")
-    previous = tuple(s for s in parser._option_string_actions if s.startswith("--"))
+             "Defaults to PINEFORGE_LIMIT_TA_LOOKBACK, then unlimited.")
     parser.add_argument(
         "--limit-array-elements", dest="max_array_elements", type=_array_elements_count,
         default=os.environ.get("PINEFORGE_LIMIT_ARRAY_ELEMENTS"), metavar="N",
@@ -10539,9 +9103,7 @@ def _parse_output_series_limit(parser, argv):
         "--memory-limit", type=_memory_bytes, metavar="BYTES",
         default=os.environ.get("PINEFORGE_MEMORY_LIMIT_BYTES"),
         help="Total run store bytes; overrides PINEFORGE_MEMORY_LIMIT_BYTES.")
-    # A prefix that is unique without these three keeps its meaning.
-    every = tuple(s for s in parser._option_string_actions if s.startswith("--"))
-    return _parse_process_memory(parser, _legacy_abbreviations(argv, previous, every))
+    return _parse_process_memory(parser, argv)
 
 
 def _list_limits(args, receipt):
@@ -10650,8 +9212,6 @@ def _create_strategy_with_ta_lookback(lib, checked, args):
                 {"reason": "symbol_missing"})
         # Older modules already use the original fixed series window limit.
         return create_strategy(lib, checked, *options)
-    if maximum is None and getattr(args, "compat_limits", False):
-        maximum = 15000
     setter.argtypes = [ctypes.POINTER(ctypes.c_int64), ctypes.c_char_p, ctypes.c_size_t]
     setter.restype = ctypes.c_int
     setting = None if maximum is None else ctypes.byref(ctypes.c_int64(maximum))
@@ -10896,8 +9456,6 @@ def _take_engine_rows(sink, lib, state, report):
 # for the limit that the system has set. The program and all files of the run share it, a report
 # that goes into a file among them, and what no run can do without comes first.
 
-_MEMORY_OPTIONS = ("--memory-plan", "--process-memory-limit", "--memory-record", "--chart-bars",
-                   "--aux-bars", "--work-file-limit", "--container-memory-limit")
 _CONTAINER_GROUP = "/sys/fs/cgroup"  # where the system shows the limits of this container
 _MEBIBYTE = 1024 * 1024
 _STACK_BYTES = 8 * _MEBIBYTE  # the usual soft limit, counted whole
@@ -11168,9 +9726,6 @@ class _ProcessMemory:
             self.report = self.windows + 3 * _MEBIBYTE
         if args.report_sink_fd is not None or args.profile != "jailed" and args.metrics_only is None:
             self.report += _REPORT_WRITER_BYTES
-        if args.generated_cpp is not None:
-            with suppress(OSError):  # the fingerprint has its own answer for a missing file
-                self.report += 3 * os.path.getsize(args.generated_cpp)
         for path in filter(None, (args.so, args.generated_cpp)):
             with suppress(OSError):
                 self.command_files += os.path.getsize(path)
@@ -11902,8 +10457,7 @@ def _memory_main(argv, binary_inputs):
 
 
 def _parse_process_memory(parser, argv):
-    """Parse with the program's own memory options; a prefix that worked before keeps its meaning."""
-    previous = tuple(s for s in parser._option_string_actions if s.startswith("--"))
+    """Parse with the program's own memory options."""
     parser.add_argument(
         "--memory-plan", action="store_true",
         help="Print the most memory this run can need, part by part, as one JSON line and run "
@@ -11939,7 +10493,6 @@ def _parse_process_memory(parser, argv):
              "has set. The program and all its files share it, so this stands in place of "
              "--process-memory-limit and --work-file-limit. Overrides "
              "PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES.")
-    argv = _legacy_abbreviations(argv, previous, previous + _MEMORY_OPTIONS)
     if _PROCESS_MEMORY is not None and _PROCESS_MEMORY.channel:
         argv = _without_options(argv, _PROCESS_MEMORY.channel)
     args = parser.parse_args(argv)

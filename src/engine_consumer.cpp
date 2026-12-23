@@ -378,7 +378,6 @@ auto NativeExecutionConsumer::with_run_scopes(BacktestEngine& engine,
         }
         const detail::ScriptRunScope script(std::move(store));
         const tz_util::ZoneRestoreScope zone_scope;
-        const internal::DayRollScope day_roll(engine.get_syminfo_metadata(internal::day_roll_key()));
         const WindowCacheScope cache_scope(numeric_window_capacity(pages, io));
         return dispatch();
     };
@@ -591,6 +590,19 @@ bool BacktestEngine::set_symbol_facts(const std::string&, const std::string&,
 bool BacktestEngine::set_recorded_series(const std::string&, const int64_t*, const double*,
                                          int) {
     guard_native_mutation("set_recorded_series");
+    return false;
+}
+// Rates by pairs of currencies are a source host's as well. A host with no
+// source layer states the one rate of its account in its run spec or curve.
+bool BacktestEngine::set_currency_rate_series(const std::string&, const std::string&,
+                                              const std::int64_t*, const double*,
+                                              std::int64_t) {
+    guard_native_mutation("set_currency_rate_series");
+    return false;
+}
+// The chart's own bars beside a finer input: the same shape.
+bool BacktestEngine::set_chart_bars(const Bar*, int) {
+    guard_native_mutation("set_chart_bars");
     return false;
 }
 

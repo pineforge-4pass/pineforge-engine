@@ -194,7 +194,7 @@ public:
             // booked, which a fill's recalculation can precede; na compares false.
             const int entry_bar = open_trade_entry_bar_index(0);
             if (!is_na(entry_bar) && k - entry_bar >= 12)
-                strategy_close("", "TIME", kNaN, kNaN, false);
+                strategy_close_all("TIME");
         }
     }
 

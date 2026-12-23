@@ -67,17 +67,17 @@ void BacktestEngine::register_security_eval(int sec_id, const std::string& reque
 void BacktestEngine::dispatch_security_eval(SecurityEvalState& state,
                                             const Bar& bar, bool publish,
                                             int64_t bar_index) {
+    if (bar_index != state.ta_bar_index) state.previous_close = state.latest_close;
+    state.latest_close = bar.close;
     state.ta_bar_index = bar_index;
     // The requested context starts at its own bar 0 (origin 0): its TA members
-    // warm up over the first `length` evaluated bars, exactly as before. On the
-    // pump's runtime block when it has one (the per-pump state cache).
+    // warm up there. On the pump's runtime block when it has one.
     AmbientBarContextScope bar_scope(NativeExecutionConsumer::bound(*this).pump_ambient(),
-                                     static_cast<long long>(bar_index), 0);
+                                     static_cast<long long>(bar_index), 0, state.previous_close);
     // The host answers for the clock of this bar while its expression runs.
     const RequestedBarScope requested(*this, state, bar_index, bar.timestamp);
     evaluate_security(state.sec_id, bar, publish);
 }
-
 
 bool BacktestEngine::native_fixed_security_clock(const SecurityEvalState& state) const {
     if (state.native_feed_index < 0 || !state.aggregator.supports_fixed_completion())
@@ -128,7 +128,7 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
             } else if (const auto chart = NativeExecutionConsumer::bound(*this)
                                               .script_calendar_interval(bar.timestamp)) {
                 open = chart->eligible_open_ms;
-                if (chart->open_ms <= std::numeric_limits<int64_t>::max() - width)
+                if (next && chart->open_ms <= std::numeric_limits<int64_t>::max() - width)
                     caller_close = chart->open_ms + width;
             } else {
                 open.reset();
@@ -161,13 +161,13 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
                 ? period_at(kept ? &kept->input : nullptr, *frames.input, bar.timestamp) : std::nullopt;
             if (child) {
                 // The caller may close beyond its final print. Do not spend
-                // that close while another input before it is still to come.
+                // that close while another input before it can still come.
                 auto horizon = caller_close ? std::max(child->close, *caller_close) : child->close;
                 if (day->second == period->close && child->close < day->second
                     && day->second - child->close < child->close - child->open
-                    && (!next || *next >= day->second)) {
-                    // This was the last whole slot. A print in the clipped
-                    // slot, when present, must be included before closing.
+                    && next && *next >= day->second) {
+                    // This was the last whole slot, and the next input shows that
+                    // the clipped one is empty. An unknown next can still be in it.
                     horizon = std::max(horizon, day->second);
                 }
                 if (next && *next > bar.timestamp) {

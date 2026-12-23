@@ -69,7 +69,7 @@ tail, not the chart's rightmost historical bar. This is **persistent
 configuration**, not one-shot: it stays in effect until a caller passes
 `on == 0`. When `on` is non-zero:
 
-1. In a chart callback `barstate.islast` is true exactly when `bar_index == last_bar_index`. A horizon beyond the supplied script bars therefore makes it false on the forming bar.
+1. In a chart callback `barstate.islast` is true exactly when `bar_index == last_bar_index`. A horizon beyond the supplied script bars therefore makes it false on the forming bar. In a stream it is false on every warmup bar, because another bar follows, and true on every new one.
 2. The session flags do not read this setting. `session.isfirstbar` is the first
    bar that came. `session.islastbar` goes by the timetable: it is the bar that
    reaches the end of the day, on a chart with early (pre-market) and late
@@ -94,10 +94,10 @@ configuration**, not one-shot: it stays in effect until a caller passes
    `extended`, or once the run has shown one of them; a print at the close is
    neither. A request goes by the `session` fact of its own symbol. Hours that run
    past midnight or around the clock have no early or late bars.
-3. The flag leaves `bar_index` alone. For `last_bar_index`, Pine adds `bar_index_offset` to `horizon_bars - 1` when the horizon is positive, or to the expected last script index otherwise.
-   With a positive horizon, `last_bar_time` is exact
-   when the horizon bar is in the script-bar array, one script-TF step per
-   missing bar past the array's last bar otherwise; under aggregation
+3. The flag leaves `bar_index` alone. For `last_bar_index`, Pine adds `bar_index_offset` to `horizon_bars - 1` when the horizon is positive, or to the expected last script index otherwise. Where the script asks for the chart's last bars alone, the bars before them come off either number.
+   With a positive horizon, `last_bar_time` is exact when the horizon bar is in the
+   script-bar array, one script-TF step per missing bar past the array's last bar
+   otherwise, leaving out closed hours and dates listed as off; under aggregation
    (`input_tf < script_tf`) it is extrapolated from the first bar instead.
 4. The range-end synthetic close row/trade is skipped (no `open_at_end`
    row). Each point shows equity right after that bar's last fill at its
@@ -105,9 +105,9 @@ configuration**, not one-shot: it stays in effect until a caller passes
    keep the prices and lot changes seen during execution.
 5. The tail flag leaves the kernel's session close facts for interior bars unchanged.
 
-The session flags are evaluated when the timeframe is known, including on
-the aggregated and magnified batch paths. With no dated override and a horizon beyond
-the six script bars, a tape from one regular session ending at its scheduled close gives:
+Every run evaluates the session flags, also on the aggregated and magnified batch paths. A single
+bar without a timeframe has no known end: neither last-bar flag is set on it. With no dated override and
+a horizon beyond the six script bars, a tape from one regular session ending at its scheduled close gives:
 
 | path | `session.ismarket` | `session.islastbar` | `barstate.islast` |
 |---|---|---|---|
@@ -169,10 +169,10 @@ wrong: a caller polling a forming bar wants the liquidation the broker has
 already decided, not a report that arrives one run late.
 
 Resting orders can fill on the forming bar; the post-run pending-order
-book shows which orders are still resting after fills and close checks.
-This is persistent configuration, like
-`strategy_set_realtime_tail`, and **independent of it** — the two flags are
-not coupled; set each explicitly.
+book shows which orders are still resting after fills and close checks. The
+report has the rows of a position that is still open, on every chart.
+This is persistent configuration, like `strategy_set_realtime_tail`, and
+**independent of it** — the two flags are not coupled; set each explicitly.
 
 Dispatch-path scope, measured on a ten-bar 1m tape (and a 17-bar one for
 the aggregation row), counting the host calls with the flag off and on:
@@ -194,8 +194,8 @@ for the fill); with it on, bar 9 is calculated once, and that one call has
 `barstate.islast` set — it is the fill recalculation.
 
 In the 1-minute to 5-minute example above, the trailing partial bucket is
-not calculated with either flag setting. A historical calendar chart can
-instead calculate its partial final period when both tail flags are off. On
+not calculated with either flag setting, as on every timeframe
+([The last chart bar](@ref lifecycle_historical_calendar_tail)). On
 17 1-minute bars aggregated to 5 minutes, the host sees the buckets opening
 at +0, +5 and +10 minutes with the flag off, and +0 and +5 with it on. The
 bucket opening at +15, which holds only two of its five inputs, appears on

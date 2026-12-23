@@ -14,8 +14,10 @@
 // The rule, for the six classes with a length:
 //
 // * A class keeps the samples its fixed-length class of <pineforge/ta.hpp>
-//   records, in call order. ta::WMA, ta::SMA and ta::StdDev record a source
-//   that is not na; ta::ALMA and ta::Linreg record every call, na included.
+//   records, in call order. ta::SMA and ta::StdDev record a source that is not
+//   na. ta::WMA, ta::ALMA and ta::Linreg go over the bars of the chart, so
+//   SeriesWma, SeriesAlma and SeriesLinreg keep each sample with its bar
+//   (SourceHistory, pine_ta_length.hpp), the last two an na source as well.
 // * A call with `length` builds the fixed-length class for that length, gives
 //   it the last `length` samples recorded before the bar, oldest first, and
 //   then makes the call on it. The following calls with the same length (and
@@ -25,13 +27,17 @@
 // * A call with another length builds a new object in the same way. Where
 //   the fixed-length class sums its window on every call (ta::WMA, ta::ALMA,
 //   ta::Linreg) the answer is bit for bit what that class answers for the new
-//   length after the whole history. Where it keeps running sums (ta::SMA and
-//   ta::StdDev: SeriesVwma, SeriesBb and SeriesBbw) the sums start again at
-//   the oldest sample given, so the answer can differ in the last place from
-//   an object of that length that has run since the first bar.
-// * While fewer than `length` samples have been recorded the answer is na
-//   (every band of ta.bb), as the fixed-length class answers before its
-//   window is full, and no object of that length is built.
+//   length after the whole history, but for the places of ta::Linreg that the
+//   last `length` + 1 calls didn't write (SeriesLinreg below). Where it keeps
+//   running sums (ta::SMA and ta::StdDev: SeriesVwma, SeriesBb and SeriesBbw)
+//   the sums start again at the oldest sample given, so the answer can differ
+//   in the last place from an object of that length that has run since the
+//   first bar.
+// * Until its window is full a class answers na (every band of ta.bb), as the
+//   fixed-length class does, and no object of that length is built. It is full
+//   with `length` samples, SeriesAlma's when the site's first call is
+//   `length` - 1 bars back, and SeriesLinreg's when the chart has `length`
+//   bars.
 // * recompute() replaces the call of the current bar: the bar is answered
 //   again from the samples recorded before it, whatever the two lengths are.
 //   A recompute() before the first compute() is that first compute().
@@ -43,7 +49,7 @@
 //   0.", and a length whose window reaches further back than the host's
 //   lookback limit with the max_bars_back text. A finite fraction truncates
 //   toward zero. Without a limit every recorded sample is kept; with one, the
-//   last limit + 1.
+//   last limit + 1 (the three that keep the bars: one more).
 //
 // The compute() and recompute() arguments are the Pine call's inputs in the
 // call's order, without the length, and then the length. An int or int64
@@ -182,7 +188,7 @@ public:
     using Fixed = typename Window::Fixed;
     using Arguments = typename Window::Arguments;
 
-    explicit Rewindowed(WindowCacheCapacity cache) : samples_(cache), cache_(cache) {}
+    explicit Rewindowed(WindowCacheCapacity cache) : samples_(cache) {}
     // Copy even from an rvalue: the counts still name the source's samples.
     Rewindowed(const Rewindowed&) = default;
     Rewindowed& operator=(const Rewindowed&) = default;
@@ -199,7 +205,7 @@ public:
     auto call(double sample, std::uint64_t length, const Arguments& arguments, bool again,
               Call&& on_fixed) -> decltype(on_fixed(std::declval<Fixed&>(), false)) {
         const bool replace = again && called_;
-        const bool records = Window::kRecordsNa || !is_na(sample);
+        const bool records = !is_na(sample);
         if (!replace && pending_recorded_) {
             // The previous bar is over: its sample joins the history.
             samples_.append(pending_, sample_limit(max_lookback_));
@@ -249,7 +255,7 @@ private:
         if (length > static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
             throw coded<std::length_error>(RunFailureCode::scratch_capacity_exceeded,
                 {{"resource", "layout"}}, "window length is not representable");
-        Window::build(fixed_, static_cast<int>(length), arguments, cache_);
+        Window::build(fixed_, static_cast<int>(length), arguments);
         fixed_length_ = length;
         fixed_arguments_ = arguments;
         std::size_t back = held < length ? held : static_cast<std::size_t>(length);
@@ -258,7 +264,6 @@ private:
     }
 
     RecordedSamples samples_;          // the samples recorded before the current bar
-    WindowCacheCapacity cache_;
     std::optional<Fixed> fixed_;       // has taken those samples and the current bar's call
     std::uint64_t fixed_length_ = 0;
     Arguments fixed_arguments_{};
@@ -272,62 +277,13 @@ struct NoArguments {
     friend bool operator==(const NoArguments&, const NoArguments&) { return true; }
 };
 
-struct WmaWindow {
-    using Fixed = ta::WMA;
-    using Arguments = NoArguments;
-    static constexpr bool kRecordsNa = false;
-    static void build(std::optional<Fixed>& out, int length, const Arguments&,
-                      WindowCacheCapacity cache) {
-        out.emplace(length, cache);
-    }
-    static void feed(Fixed& fixed, double sample) { fixed.compute(sample); }
-    static double missing() { return na<double>(); }
-};
-
 struct SmaWindow {
     using Fixed = ta::SMA;
     using Arguments = NoArguments;
-    static constexpr bool kRecordsNa = false;
-    static void build(std::optional<Fixed>& out, int length, const Arguments&,
-                      WindowCacheCapacity) {
+    static void build(std::optional<Fixed>& out, int length, const Arguments&) {
         out.emplace(length);
     }
     static void feed(Fixed& fixed, double sample) { fixed.compute(sample); }
-    static double missing() { return na<double>(); }
-};
-
-struct AlmaWindow {
-    using Fixed = ta::ALMA;
-    struct Arguments {
-        double offset = 0.0;
-        double sigma = 0.0;
-        bool floor = false;
-        friend bool operator==(const Arguments& a, const Arguments& b) {
-            return same_number(a.offset, b.offset) && same_number(a.sigma, b.sigma) &&
-                   a.floor == b.floor;
-        }
-    };
-    static constexpr bool kRecordsNa = true;
-    static void build(std::optional<Fixed>& out, int length, const Arguments& arguments,
-                      WindowCacheCapacity) {
-        out.emplace(length, arguments.offset, arguments.sigma, arguments.floor);
-    }
-    static void feed(Fixed& fixed, double sample) { fixed.compute(sample); }
-    static double missing() { return na<double>(); }
-};
-
-struct LinregWindow {
-    using Fixed = ta::Linreg;
-    using Arguments = NoArguments;
-    static constexpr bool kRecordsNa = true;
-    static void build(std::optional<Fixed>& out, int length, const Arguments&,
-                      WindowCacheCapacity cache) {
-        const WindowCacheScope scope(cache);
-        out.emplace(length);
-    }
-    // The offset only shifts the answer of its own call; an earlier sample's
-    // answer is not read.
-    static void feed(Fixed& fixed, double sample) { fixed.compute(sample, 0.0); }
     static double missing() { return na<double>(); }
 };
 
@@ -341,9 +297,7 @@ struct BandArguments {
 struct BbWindow {
     using Fixed = ta::BB;
     using Arguments = BandArguments;
-    static constexpr bool kRecordsNa = false;
-    static void build(std::optional<Fixed>& out, int length, const Arguments& arguments,
-                      WindowCacheCapacity) {
+    static void build(std::optional<Fixed>& out, int length, const Arguments& arguments) {
         out.emplace(length, arguments.mult);
     }
     static void feed(Fixed& fixed, double sample) { fixed.compute(sample); }
@@ -359,9 +313,7 @@ struct BbWindow {
 struct BbwWindow {
     using Fixed = ta::BBW;
     using Arguments = BandArguments;
-    static constexpr bool kRecordsNa = false;
-    static void build(std::optional<Fixed>& out, int length, const Arguments& arguments,
-                      WindowCacheCapacity) {
+    static void build(std::optional<Fixed>& out, int length, const Arguments& arguments) {
         out.emplace(length, arguments.mult);
     }
     static void feed(Fixed& fixed, double sample) { fixed.compute(sample); }
@@ -371,31 +323,31 @@ struct BbwWindow {
 }  // namespace series_ma_detail
 
 // ta.wma(source, length) with a series length: ta::WMA at the call's length.
-// An na source answers na and is in no window: the window is the last
-// `length` sources that were not na, weighted 1 (oldest) to `length`.
+// The weights, 1 (oldest) to `length`, go over the last `length` bars. A bar
+// that skipped the call or gave na shows the last number given, and a call
+// with an na source answers na.
 class SeriesWma {
 public:
     SeriesWma() : SeriesWma(WindowCacheScope::current()) {}
     explicit SeriesWma(WindowCacheCapacity cache) : window_(cache) {}
     double compute(double source, double current_length) {
-        return call(source, current_length, false);
+        return call(source, current_length, true);
     }
     double recompute(double source, double current_length) {
-        return call(source, current_length, true);
+        return call(source, current_length, false);
     }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         window_.observe_owned_storage(out);
     }
 
 private:
-    double call(double source, double current_length, bool again) {
-        const std::uint64_t length = window_.checked(current_length, "wma");
-        return window_.call(source, length, {}, again, [source](ta::WMA& fixed, bool replace) {
-            return replace ? fixed.recompute(source) : fixed.compute(source);
-        });
+    double call(double source, double current_length, bool advance) {
+        const std::uint64_t length =
+            series_ma_detail::checked_length(current_length, "wma", window_.max_lookback());
+        return window_.call(source, length, advance);
     }
 
-    series_ma_detail::Rewindowed<series_ma_detail::WmaWindow> window_;
+    ReplayedWindow<ta::WMA> window_;
 };
 
 // ta.vwma(source, length) with a series length, as the Pine reference manual
@@ -444,28 +396,28 @@ private:
 };
 
 // ta.alma(series, length, offset, sigma[, floor]) with a series length:
-// ta::ALMA at the call's length. Every call holds a place in the window, an
-// na source included, so the answer is na while an na source is among the
-// last `length` calls. offset, sigma and floor are constructor arguments of
-// ta::ALMA: a call that changes one of them builds a new object, as a call
-// that changes the length does.
+// ta::ALMA at the call's length. The weights go over what the source showed on
+// the last `length` bars: a bar that skipped the call shows the source given
+// last, and the answer is na while one of them shows an na source. offset,
+// sigma and floor are constructor arguments of ta::ALMA: a call that changes
+// one of them builds a new object, as a call that changes the length does.
 class SeriesAlma {
 public:
     SeriesAlma() : SeriesAlma(WindowCacheScope::current()) {}
     explicit SeriesAlma(WindowCacheCapacity cache) : window_(cache) {}
     double compute(double source, double offset, double sigma, double current_length) {
-        return call(source, offset, sigma, false, current_length, false);
+        return call(source, offset, sigma, false, current_length, true);
     }
     double compute(double source, double offset, double sigma, bool floor,
                    double current_length) {
-        return call(source, offset, sigma, floor, current_length, false);
+        return call(source, offset, sigma, floor, current_length, true);
     }
     double recompute(double source, double offset, double sigma, double current_length) {
-        return call(source, offset, sigma, false, current_length, true);
+        return call(source, offset, sigma, false, current_length, false);
     }
     double recompute(double source, double offset, double sigma, bool floor,
                      double current_length) {
-        return call(source, offset, sigma, floor, current_length, true);
+        return call(source, offset, sigma, floor, current_length, false);
     }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         window_.observe_owned_storage(out);
@@ -473,50 +425,60 @@ public:
 
 private:
     double call(double source, double offset, double sigma, bool floor, double current_length,
-                bool again) {
-        const std::uint64_t length = window_.checked(current_length, "alma");
-        series_ma_detail::AlmaWindow::Arguments arguments;
-        arguments.offset = offset;
-        arguments.sigma = sigma;
-        arguments.floor = floor;
-        return window_.call(source, length, arguments, again,
-                            [source](ta::ALMA& fixed, bool replace) {
-                                return replace ? fixed.recompute(source) : fixed.compute(source);
-                            });
+                bool advance) {
+        const std::uint64_t length =
+            series_ma_detail::checked_length(current_length, "alma", window_.max_lookback());
+        if (!series_ma_detail::same_number(offset, offset_) ||
+            !series_ma_detail::same_number(sigma, sigma_) || floor != floor_)
+            window_.renew();
+        offset_ = offset;
+        sigma_ = sigma;
+        floor_ = floor;
+        return window_.call(source, length, advance,
+                            [](ta::ALMA& fixed, double value) { return fixed.compute(value); },
+                            offset, sigma, floor);
     }
 
-    series_ma_detail::Rewindowed<series_ma_detail::AlmaWindow> window_;
+    ReplayedWindow<ta::ALMA, WindowReach::Bars> window_;
+    double offset_ = 0.0;   // the constructor arguments of the latest call
+    double sigma_ = 0.0;
+    bool floor_ = false;
 };
 
 // ta.linreg(source, length, offset) with a series length: ta::Linreg at the
-// call's length. Every call holds a place in the window, an na source
-// included, so the answer is na while an na source is among the last `length`
-// calls. The offset is the call's own and is read on every call.
+// call's length. The line goes through the newest `length` of `length` + 1
+// places that the chart's bars take in turn. A bar that skipped the call
+// writes nothing, so its place shows what an older round left there and 0
+// before the first, and the answer is na while one of them shows an na source.
+// After a change of length the places hold what the last `length` + 1 calls
+// wrote; what TradingView's hold then is not recorded, nor does it matter
+// where every bar makes the call. The offset is the call's own and is read on
+// every call.
 class SeriesLinreg {
 public:
     SeriesLinreg() : SeriesLinreg(WindowCacheScope::current()) {}
     explicit SeriesLinreg(WindowCacheCapacity cache) : window_(cache) {}
     double compute(double source, double offset, double current_length) {
-        return call(source, offset, current_length, false);
+        return call(source, offset, current_length, true);
     }
     double recompute(double source, double offset, double current_length) {
-        return call(source, offset, current_length, true);
+        return call(source, offset, current_length, false);
     }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         window_.observe_owned_storage(out);
     }
 
 private:
-    double call(double source, double offset, double current_length, bool again) {
-        const std::uint64_t length = window_.checked(current_length, "linreg");
-        return window_.call(source, length, {}, again,
-                            [source, offset](ta::Linreg& fixed, bool replace) {
-                                return replace ? fixed.recompute(source, offset)
-                                               : fixed.compute(source, offset);
-                            });
+    double call(double source, double offset, double current_length, bool advance) {
+        const std::uint64_t length =
+            series_ma_detail::checked_length(current_length, "linreg", window_.max_lookback());
+        // An earlier sample's answer is not read, so it may take this offset.
+        return window_.call(source, length, advance, [offset](ta::Linreg& fixed, double value) {
+            return fixed.compute(value, offset);
+        });
     }
 
-    series_ma_detail::Rewindowed<series_ma_detail::LinregWindow> window_;
+    ReplayedWindow<ta::Linreg, WindowReach::Ring> window_;
 };
 
 // ta.bb(series, length, mult) with a series length: ta::BB at the call's

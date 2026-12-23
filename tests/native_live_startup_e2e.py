@@ -319,13 +319,14 @@ with tempfile.TemporaryDirectory(prefix='pineforge-native-startup-') as raw:
     assert 'in-session gap' in p.stderr
     assert not ledger_bound(ledger)
 
-    # Monthly stream input never binds.
-    monthly = root / 'monthly.json'
+    # Months: January to March 1970. expectation corrected: refused -> started, because "a live run starts
+    # wherever a run over history starts" (runner/README.md, "Warmup and feeds").
+    monthly, months = root / 'monthly.json', root / 'months.csv'
     native_config(monthly, input_tf='M', script_tf='M')
+    warmup_csv(months, [0, 2678400000, 5097600000])
     ledger = root / 'monthly.sqlite3'
-    p = invoke(base_cmd(stub, warmup5, ledger, monthly), success=False)
-    assert 'monthly' in p.stderr
-    assert not ledger_bound(ledger)
+    invoke(base_cmd(stub, months, ledger, monthly))
+    assert ledger_bound(ledger)
 
     # Explicit CLI contradiction never binds.
     ledger = root / 'cli.sqlite3'
@@ -398,16 +399,14 @@ with tempfile.TemporaryDirectory(prefix='pineforge-native-startup-') as raw:
     assert 'identity' in p.stderr
     assert identity_of(ledger) == first_identity
 
-    # A query-absent library with the current ABI stays legacy (no native identity schema).
+    # A library without this version's engine and without a receipt can't say how far
+    # a price has to pass a limit order.
+    # expectation corrected: runs with 0 -> refused, because the script's own number was lost
     legacy_ledger = root / 'legacy.sqlite3'
-    legacy_proc = subprocess.run(base_cmd(absent, warmup1m, legacy_ledger),
-                                 capture_output=True, text=True)
-    assert legacy_proc.returncode == 0, (legacy_proc.returncode, legacy_proc.stdout, legacy_proc.stderr)
-    assert 'backtest_fill_limits_assumption' in legacy_proc.stderr and 'as 0' in legacy_proc.stderr, (
-        'receipt-absent library without reporting must emit named notice for N=0', legacy_proc.stderr)
-    assert ledger_bound(legacy_ledger)
-    ident = identity_of(legacy_ledger)
-    assert len(ident) == 64
+    p = invoke(base_cmd(absent, warmup1m, legacy_ledger), success=False)
+    assert 'compiled strategy cannot report backtest_fill_limits_assumption' in p.stderr, p.stderr
+    assert '--override backtest_fill_limits_assumption=N' in p.stderr, p.stderr
+    assert not ledger_bound(legacy_ledger)
 
     # Engine #1161: --override backtest_fill_limits_assumption screening.
     for bad_idx, bad_val in enumerate(('-1', '1.5', 'abc', '-0', '', '2147483648')):
@@ -417,24 +416,77 @@ with tempfile.TemporaryDirectory(prefix='pineforge-native-startup-') as raw:
                    success=False)
         assert 'backtest_fill_limits_assumption' in p.stderr, (bad_val, p.stderr)
         assert not ledger_bound(bad_ov_ledger)
-    ok_ov_ledger = root / 'ok-ov.sqlite3'
-    ok_ov_proc = subprocess.run(
-        base_cmd(absent, warmup1m, ok_ov_ledger,
-                 extra=['--override', 'backtest_fill_limits_assumption=2']),
-        capture_output=True, text=True)
-    assert ok_ov_proc.returncode == 0, (ok_ov_proc.returncode, ok_ov_proc.stdout, ok_ov_proc.stderr)
-    assert 'taking backtest_fill_limits_assumption as 0' not in ok_ov_proc.stderr, ok_ov_proc.stderr
-    assert ledger_bound(ok_ov_ledger)
-    # Changing a legacy input changes identity; wider native input is refused.
-    p = invoke(base_cmd(absent, warmup1m, legacy_ledger, extra=['--input', 'changed=1']),
+    # With the number it runs, and stays legacy (no native identity schema).
+    given = ['--override', 'backtest_fill_limits_assumption=2']
+    invoke(base_cmd(absent, warmup1m, legacy_ledger, extra=given))
+    assert ledger_bound(legacy_ledger)
+    assert len(identity_of(legacy_ledger)) == 64
+    # Changing a legacy input changes identity.
+    p = invoke(base_cmd(absent, warmup1m, legacy_ledger, extra=given + ['--input', 'changed=1']),
                success=False)
     assert 'identity' in p.stderr
+
+    # A module's bars are those of its input timeframe: one-minute bars are none
+    # of five minutes.
     wider_cfg = root / 'wider-native.json'
     native_config(wider_cfg, input_tf='5')
-    p = invoke(base_cmd(legacy_library, warmup1m, root / 'legacy-real-nativecfg.sqlite3', wider_cfg),
+    p = invoke(base_cmd(stub, warmup1m, root / 'wider-native.sqlite3', wider_cfg), success=False)
+    assert 'not aligned to the configured calendar' in p.stderr, p.stderr
+    assert not ledger_bound(root / 'wider-native.sqlite3')
+    wider_warmup = root / 'five-minutes.csv'
+    warmup_csv(wider_warmup, [0, 300000, 600000])
+    p = invoke(base_cmd(legacy_library, wider_warmup, root / 'legacy-real-nativecfg.sqlite3', wider_cfg),
                success=False)
-    assert 'input-tf currently must be 1 minute' in p.stderr, p.stderr
+    assert 'native-config requires NativeMarketV1' in p.stderr, p.stderr
     assert not ledger_bound(root / 'legacy-real-nativecfg.sqlite3')
+
+    # The market's hours give the end of a module's bar. On Monday 2025-01-06 the
+    # hour from 15:30 ends at 16:00.
+    hours_cfg = root / 'hours-native.json'
+    native_config(hours_cfg, input_tf='60', script_tf='60', timezone='America/New_York',
+                  session='0930-1600:23456')
+    opening = 1736173800000  # 09:30 in New York
+    hours_warmup = root / 'hours.csv'
+    warmup_csv(hours_warmup, [opening])
+
+    def hours_run(name, hours, success=True):
+        health = root / f'{name}.status.json'
+        cmd = base_cmd(stub, hours_warmup, root / f'{name}.sqlite3', hours_cfg,
+                       extra=['--status-file', str(health)])
+        hours_warmup.with_suffix('.jsonl').write_text(''.join(
+            json.dumps({'type': 'bar', 'bar': {'ts_open': opening + hour * 3600000,
+                                               'o': 100, 'h': 102, 'l': 99, 'c': 101, 'v': 4}}) + '\n'
+            for hour in hours))
+        return invoke(cmd, success), json.loads(health.read_text())
+
+    result, health = hours_run('hours', range(1, 7))
+    assert result['inputs_committed'] == 6
+    assert health['metrics']['source_timestamp_ms'] == opening + 6 * 3600000 + 1800000
+    p, health = hours_run('hours-gap', (1, 3), success=False)
+    assert 'the first missing bar opens at 2025-01-06 11:30' in p.stderr, p.stderr
+    assert not health['readiness']['no_unhealed_input_gap']
+
+    # The example of docs/pages/native-engine.md, "Runner JSON and command". The
+    # order of the warmup bar fills at the open of the next bar, 102, and the
+    # flatten of the fourth bar at the open of the fifth, 104.
+    guide_cfg = root / 'native-run.json'
+    native_config(guide_cfg, session_key='native-guide', input_tf='5', script_tf='5')
+    guide_warmup = root / 'history-5m.csv'
+    warmup_csv(guide_warmup, [0])
+    guide_feed = root / 'events.jsonl'
+    guide_feed.write_text(''.join(
+        json.dumps({'type': 'bar', 'bar': dict(zip(('ts_open', 'o', 'h', 'l', 'c', 'v'), row))}) + '\n'
+        for row in ((300000, 102, 103, 101, 102, 4), (600000, 103, 104, 102, 103.5, 4),
+                    (900000, 103.5, 104, 103, 103.5, 4), (1200000, 104, 105, 103.5, 104, 4))))
+    guide_ledger = root / 'orders.sqlite3'
+    guide = invoke([runner, 'run', '--strategy', native_example, '--native-config', str(guide_cfg),
+                    '--warmup', str(guide_warmup), '--feed', str(guide_feed), '--mode', 'bars',
+                    '--ledger', str(guide_ledger), '--name', 'native-market'])
+    assert guide['inputs_committed'] == 4, guide
+    with sqlite3.connect(guide_ledger) as db:
+        orders = [json.loads(row[0]) for row in db.execute('SELECT payload FROM events ORDER BY ordinal')]
+    assert [(row['timestamp'], row['order']['action'], row['order']['price']) for row in orders] == [
+        (300000, 'buy', 102), (1200000, 'sell', 104)], orders
 
     # Real native example: nonempty physical actions, durable delivery failure,
     # replay of committed state/action bytes, retry, then an idle replay.
@@ -601,6 +653,31 @@ with tempfile.TemporaryDirectory(prefix='pineforge-native-startup-') as raw:
         assert pen2_replay['inputs_processed'] == 0
         assert pen2_replay['prefix_skipped'] == len(feed_rows)
         assert ledger_rows(pen2_ledger) == pen2_rows
+
+        # The same strategy and chart from bars of five minutes, the input of the example in
+        # docs/pages/native-engine.md, "Runner JSON and command": two before the feed and
+        # eight in it, over the same 50 minutes. It trades at the opens of its chart's
+        # bars, so the orders are those that the bars of one minute gave above.
+        wider_warmup = root / 'wider-warmup.csv'
+        warmup_csv(wider_warmup, [0, 300000])
+        wider_feed = root / 'wider.jsonl'
+        wider_feed.write_text(''.join(json.dumps({'type': 'bar', 'bar': {
+            'ts_open': 600000 + i * 300000, 'o': 100, 'h': 102, 'l': 99, 'c': 101, 'v': 4,
+        }}) + '\n' for i in range(8)))
+        wider_ledger = root / 'wider.sqlite3'
+        wider_status = root / 'wider-status.json'
+        wider = invoke([runner, 'run', '--strategy', native_example, '--warmup', str(wider_warmup),
+                        '--mode', 'bars', '--ledger', str(wider_ledger),
+                        '--webhook-url', example_url, '--webhook-routes', str(example_routes),
+                        '--allow-insecure-http', '--feed', str(wider_feed),
+                        '--native-config', str(wider_cfg), '--name', 'native-example',
+                        '--status-file', str(wider_status)])
+        assert wider['inputs_committed'] == 8, wider
+        wider_actions = [json.loads(row[4]) for row in ledger_rows(wider_ledger)['events']]
+        assert [(a['timestamp'], a['order']) for a in wider_actions] == [
+            (a['timestamp'], a['order']) for a in actions], wider_actions
+        # The last bar opens at 600000 + 7 * 300000 = 2700000 and closes five minutes later.
+        assert json.loads(wider_status.read_text())['metrics']['source_timestamp_ms'] == 3000000
     finally:
         server.shutdown()
         server.server_close()

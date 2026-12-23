@@ -427,6 +427,25 @@ static bool matrix_stop(Call call, const char* args, const char* words = nullptr
     return false;
 }
 
+static void test_mult_needs_fitting_sizes() {
+    // Recorded on TradingView: sizes that do not fit stop the run, with these
+    // words. A second matrix of 1, 2 or 4 rows does not fit three columns.
+    const auto wide = PineMatrix::new_(2, 3, 2.0);
+    for (const int rows : {1, 2, 4}) {
+        const auto other = PineMatrix::new_(rows, 1, 5.0);
+        assert(matrix_stop([&] { (void)wide.mult(other); },
+                           R"({"function":"matrix.mult","reason":"columns_rows_mismatch"})",
+                           "matrix.mult: Number of columns in the matrix 'id1' must be equal to "
+                           "the number of rows in the matrix (or number of elements in the "
+                           "array) 'id2'."));
+    }
+    // Three rows fit: each cell is 2 * 5 + 2 * 5 + 2 * 5.
+    const auto product = wide.mult(PineMatrix::new_(3, 1, 5.0));
+    assert(product.rows() == 2 && product.columns() == 1);
+    assert(product.get(0, 0) == 30.0 && product.get(1, 0) == 30.0);
+    std::printf("  PASS test_mult_needs_fitting_sizes\n");
+}
+
 static void test_eigenvalues_missing_element_stops() {
     auto m = PineMatrix::new_(2, 2, 1.0);
     m.set(1, 1, 2.0);
@@ -1080,6 +1099,7 @@ int main() {
     test_pow_product_order();
     test_pow_overflow();
     test_inv_singular_stops();
+    test_mult_needs_fitting_sizes();
     test_eigenvalues_missing_element_stops();
     test_rank_more_rows_than_columns_stops();
     test_pinv_square();

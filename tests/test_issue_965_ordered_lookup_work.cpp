@@ -114,11 +114,22 @@ struct Probe final : source::PineStrategyHost {
 
 std::vector<Chart> measure(const char* tf, int slots, bool force_lookup, bool force_setter = false) {
     Bar bars[charts];
+    std::vector<Bar> rows;
     for (int i = 0; i < charts; ++i) {
         const double p = 100 + i;
         bars[i] = {p, p + 3, p - 2, p + 1, 480, origin + i * 240 * minute};
+        // The finer bars beside a chart bar step up to its close.
+        for (int slot = 1; slot <= slots; ++slot) {
+            const double close = p + static_cast<double>(slot) / slots;
+            rows.push_back({p, p + 3, p - 2, close, 2, bars[i].timestamp + (slot - 1) * (240 * minute / slots)});
+        }
     }
     Probe probe(tf, slots);
+    if (!probe.set_aux_security_feed(rows.data(), static_cast<int>(rows.size()), tf)) {
+        std::fprintf(stderr, "NOT COMPARED: TF %s, finer bars refused, error '%s'\n", tf,
+                     probe.last_error().c_str());
+        std::exit(EXIT_FAILURE);
+    }
     auto& force = source::detail::force_lower_tf_index_lookup_for_test;
     auto& setter = source::detail::force_static_delivery_setter_for_test;
     const auto sets_before = source::detail::static_delivery_sets_for_test;

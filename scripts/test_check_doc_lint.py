@@ -82,7 +82,7 @@ SELECTED_WINDOW_CLI = """def _main():
     ap.add_argument("--report-shape")
     ap.add_argument("--curve-point-budget")
     ap.add_argument("--results-digest")
-    pre_profile_long = tuple(s for s in ap._option_string_actions if s.startswith("--"))
+    ap.add_argument("--profile")
 """
 
 SELECTED_WINDOW_PAGE = """## Selected windows {#selected_windows_walk_forward}
@@ -203,8 +203,7 @@ class SelectedWindowContract(unittest.TestCase):
                             'cannot read or parse', 'selected_window.h')
 
     def test_selected_window_cli_delimiter_missing(self) -> None:
-        cli = SELECTED_WINDOW_CLI.replace(
-            'pre_profile_long = tuple', 'profile_long = tuple')
+        cli = SELECTED_WINDOW_CLI.replace('"--profile"', '"--host-profile"')
         self.assert_offends({SELECTED_CLI: cli},
                             'cannot read or parse', 'run_json.py')
 

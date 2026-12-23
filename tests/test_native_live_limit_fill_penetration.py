@@ -19,11 +19,15 @@ PLUGIN_CPP = r"""
 #include <string>
 #include <vector>
 
+#ifndef PLUGIN_DECLARED
+#define PLUGIN_DECLARED 0
+#endif
+
 namespace {
 struct LimitPluginState {
     double price_tick = 1.0;
     double limit_price = 100.0;
-    uint32_t penetration_ticks = 0;
+    uint32_t penetration_ticks = PLUGIN_DECLARED;  // the number of the script itself
     bool resting = false;
     bool filled = false;
     int32_t bar_index = 0;
@@ -56,6 +60,16 @@ int write_receipt_buf(const char* text, char* json, size_t capacity,
     if (error && error_capacity) error[0] = '\0';
     return PF_SETTINGS_OK;
 }
+
+// The library's own setter takes the number when the settings receipt lists it.
+bool own_setter_takes(const char* key) {
+#ifdef PLUGIN_SETTINGS_JSON
+    return key && std::strcmp(key, "backtest_fill_limits_assumption") == 0 && std::strstr(PLUGIN_SETTINGS_JSON, key);
+#else
+    (void)key;
+    return false;
+#endif
+}
 }  // namespace
 
 extern "C" {
@@ -82,6 +96,8 @@ PF_API void strategy_set_syminfo_metadata(pf_strategy_t s, const char* key, doub
     if (std::strcmp(key, "backtest_fill_limits_assumption") == 0) {
         auto* st = static_cast<LimitPluginState*>(s);
         st->penetration_ticks = value >= 0.0 ? static_cast<uint32_t>(std::llround(value)) : 0u;
+        // Nobody else may write a number that the library's own setter takes: this one never fills.
+        if (own_setter_takes(key)) st->penetration_ticks = 1000;
     }
 }
 #ifdef PLUGIN_NATIVE
@@ -212,8 +228,16 @@ PF_API int strategy_create_checked(const char* params_json, pf_strategy_t* out,
 PF_API int strategy_set_input_checked(pf_strategy_t, const char*, const char*, char*, size_t) {
     return PF_SETTINGS_OK;
 }
-PF_API int strategy_set_override_checked(pf_strategy_t, const char* key, const char*,
+PF_API int strategy_set_override_checked(pf_strategy_t s, const char* key, const char* value,
                                          char* error, size_t error_capacity) {
+    if (own_setter_takes(key)) {
+        if (s && value && value[0] >= '0' && value[0] <= '5' && !value[1]) {
+            static_cast<LimitPluginState*>(s)->penetration_ticks = static_cast<uint32_t>(value[0] - '0');
+            return PF_SETTINGS_OK;
+        }
+        std::snprintf(error, error_capacity, "expected a whole number from 0 to 5");
+        return PF_SETTINGS_INVALID_ARGUMENT;
+    }
     if (error && error_capacity)
         std::snprintf(error, error_capacity, "unsupported override: %s", key ? key : "");
     return PF_SETTINGS_INVALID_ARGUMENT;
@@ -246,11 +270,10 @@ def capabilities_json(assumption_literal):
     )
 
 
-def settings_json(effective_literal):
-    return (
-        '{"overrides":{"backtest_fill_limits_assumption":'
-        f'{{"effective":{effective_literal}}}}}}}'
-    )
+def settings_json(*names):
+    """The settings receipt of a library whose own setter takes these overrides (docs/checked-settings.md)."""
+    return json.dumps({'version': 1, 'inputs': [], 'overrides': [
+        {'name': name, 'type': 'int', 'default': '1', 'effective_value': '1'} for name in names]})
 
 
 def build_plugin(root, include_dirs, name, defines):
@@ -260,6 +283,8 @@ def build_plugin(root, include_dirs, name, defines):
     for key, val in defines.items():
         if val is None:
             header.append(f'#define {key} 1')
+        elif isinstance(val, int):
+            header.append(f'#define {key} {val}')
         else:
             header.append(f'#define {key} R"PF_JSON({val})PF_JSON"')
     src.write_text('\n'.join(header) + '\n' + PLUGIN_CPP)
@@ -391,9 +416,10 @@ def main():
         feed_3 = root / 'feed3.jsonl'
         write_feed(feed_3, [bar_touch, bar_pen1, bar_pen2])
 
-        # Row 1: Receipt Pine library with N=1 runs and applies the rule instead of refusing;
+        # Row 1: Receipt Pine library with N=1 runs with its own number, as over history;
         # non-nonnegative-integer declarations remain refused by name.
-        so_cap1 = build_plugin(root, include_dirs, 'cap_n1', {'PLUGIN_CAP_JSON': capabilities_json('1')})
+        so_cap1 = build_plugin(root, include_dirs, 'cap_n1',
+                               {'PLUGIN_CAP_JSON': capabilities_json('1'), 'PLUGIN_DECLARED': 1})
         ledger_r1 = root / 'row1.sqlite3'
         run_live(runner, so_cap1, warmup, feed_3, ledger_r1)
         assert action_fills(read_ledger(ledger_r1)) == [(1, 120000, 'buy', 100)], (
@@ -407,29 +433,27 @@ def main():
             assert 'backtest_fill_limits_assumption' in proc.stderr, (label, proc.stderr)
             assert not bad_ledger.exists()
 
-        # Row 2: Receipt-absent libraries:
-        # (2a) cannot report -> named notice taking N as 0, fills on touch.
+        # Row 2: Receipt-absent libraries without an engine that the runner knows:
+        # (2a) cannot report -> refused, and the user's number settles it.
+        # expectation corrected: runs with N taken as 0 -> refused, because a script that
+        # declares another number would fill its limits too early without a word.
         so_absent = build_plugin(root, include_dirs, 'receipt_absent', {})
         ledger_r2a = root / 'row2a.sqlite3'
-        proc_r2a = run_live(runner, so_absent, warmup, feed_3, ledger_r2a)
-        assert 'backtest_fill_limits_assumption' in proc_r2a.stderr and 'as 0' in proc_r2a.stderr, (
-            'Row 2a: receipt-absent library that cannot report must emit named N=0 notice', proc_r2a.stderr)
+        proc_r2a = run_live(runner, so_absent, warmup, feed_3, ledger_r2a, expect_ok=False)
+        assert 'compiled strategy cannot report backtest_fill_limits_assumption' in proc_r2a.stderr, proc_r2a.stderr
+        assert '--override backtest_fill_limits_assumption=N' in proc_r2a.stderr, proc_r2a.stderr
+        assert not ledger_r2a.exists()
+        run_live(runner, so_absent, warmup, feed_3, ledger_r2a,
+                 extra=['--override', 'backtest_fill_limits_assumption=0'])
         assert action_fills(read_ledger(ledger_r2a)) == [(0, 60000, 'buy', 100)]
 
-        # (2b) reports via effective_settings -> validated and carried into run.
+        # (2b) lists it among its settings -> runs with its own number.
+        listed = settings_json('backtest_fill_limits_assumption')
         so_set1 = build_plugin(root, include_dirs, 'receipt_absent_set1',
-                               {'PLUGIN_SETTINGS_JSON': settings_json('"1"')})
+                               {'PLUGIN_SETTINGS_JSON': listed, 'PLUGIN_DECLARED': 1})
         ledger_r2b = root / 'row2b.sqlite3'
-        proc_r2b = run_live(runner, so_set1, warmup, feed_3, ledger_r2b)
-        assert 'taking backtest_fill_limits_assumption as 0' not in proc_r2b.stderr, proc_r2b.stderr
+        run_live(runner, so_set1, warmup, feed_3, ledger_r2b)
         assert action_fills(read_ledger(ledger_r2b)) == [(1, 120000, 'buy', 100)]
-
-        so_set_bad = build_plugin(root, include_dirs, 'receipt_absent_set_bad',
-                                  {'PLUGIN_SETTINGS_JSON': settings_json('"-1"')})
-        ledger_r2_bad = root / 'row2_bad.sqlite3'
-        proc_r2_bad = run_live(runner, so_set_bad, warmup, feed_3, ledger_r2_bad, expect_ok=False)
-        assert 'backtest_fill_limits_assumption' in proc_r2_bad.stderr, proc_r2_bad.stderr
-        assert not ledger_r2_bad.exists()
 
         # Row 3: --native-config execution.limit_fill_penetration_ticks accepted, defaulted, and applied.
         so_native = build_plugin(root, include_dirs, 'native_limit', {'PLUGIN_NATIVE': None})
@@ -455,13 +479,29 @@ def main():
             assert 'backtest_fill_limits_assumption' in proc.stderr, (bad_val, proc.stderr)
             assert not bad_ov_ledger.exists()
 
-        ledger_r4_ok = root / 'row4_ok.sqlite3'
-        run_live(runner, so_cap1, warmup, feed_3, ledger_r4_ok,
-                 extra=['--override', 'backtest_fill_limits_assumption=2'])
-        assert action_fills(read_ledger(ledger_r4_ok)) == [(2, 180000, 'buy', 100)]
+        # A library that lists the number takes it by its own setter, one that doesn't leaves it to the engine.
+        so_unlisted = build_plugin(root, include_dirs, 'cap_n1_unlisted',
+                                   {'PLUGIN_CAP_JSON': capabilities_json('1'), 'PLUGIN_DECLARED': 1,
+                                    'PLUGIN_SETTINGS_JSON': settings_json('slippage')})
+        for label, strategy_so in (('ok', so_cap1), ('unlisted', so_unlisted), ('listed', so_set1)):
+            ledger_r4_ok = root / f'row4_{label}.sqlite3'
+            run_live(runner, strategy_so, warmup, feed_3, ledger_r4_ok,
+                     extra=['--override', 'backtest_fill_limits_assumption=2'])
+            assert action_fills(read_ledger(ledger_r4_ok)) == [(2, 180000, 'buy', 100)], label
+
+        # What the library's own setter refuses stops the run, also a number like 6 that the runner could read.
+        for bad_val in ('abc', '6'):
+            refused_ledger = root / f'row4_refused_{bad_val}.sqlite3'
+            proc = run_live(runner, so_set1, warmup, feed_3, refused_ledger,
+                            extra=['--override', f'backtest_fill_limits_assumption={bad_val}'],
+                            expect_ok=False)
+            assert ("override 'backtest_fill_limits_assumption' refused: expected a whole number from 0 to 5"
+                    in proc.stderr), (bad_val, proc.stderr)
+            assert not refused_ledger.exists()
 
         # Row 5: Live == Replay at N=2 (> 0) for both receipt Pine and --native-config.
-        so_cap2 = build_plugin(root, include_dirs, 'cap_n2', {'PLUGIN_CAP_JSON': capabilities_json('2')})
+        so_cap2 = build_plugin(root, include_dirs, 'cap_n2',
+                               {'PLUGIN_CAP_JSON': capabilities_json('2'), 'PLUGIN_DECLARED': 2})
         feed_1 = root / 'feed1.jsonl'
         feed_2 = root / 'feed2.jsonl'
         write_feed(feed_1, [bar_touch])

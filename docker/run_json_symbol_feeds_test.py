@@ -27,7 +27,8 @@ ETH = {"ticker": "ETHUSDT", "tickerid": "BINANCE:ETHUSDT", "type": "crypto",
        "mincontract": 0.0001, "session": "24x7", "timezone": "UTC", "country": None}
 ETH_FACTS = [(b"canonical", b"BINANCE:ETHUSDT"), (b"type", b"crypto"), (b"timezone", b"UTC"),
              (b"session", b"24x7"), (b"currency", b"USDT"), (b"mintick", b"0.01"),
-             (b"pointvalue", b"1.0")]
+             (b"pointvalue", b"1.0"), (b"ticker", b"ETHUSDT"), (b"basecurrency", b"ETH"),
+             (b"mincontract", b"0.0001")]
 
 
 class FakeLib:
@@ -98,8 +99,9 @@ def test_facts_then_feeds_keyed_by_the_exact_string_and_canonical_timeframe(tmp_
     facts = [c for c in lib.calls if c[0] == "strategy_set_symbol_facts"]
     assert facts == [("strategy_set_symbol_facts", ST, b"BINANCE:ETHUSDT", f, v)
                      for f, v in ETH_FACTS]
-    # expectation corrected: 6 -> 7, because the supplied point value is also installed.
-    assert [c[0] for c in lib.calls] == ["strategy_set_symbol_facts"] * 7 \
+    # expectation corrected: 7 -> 10, because every text and number of the record
+    # is installed: ticker, basecurrency and mincontract were left out.
+    assert [c[0] for c in lib.calls] == ["strategy_set_symbol_facts"] * 10 \
         + ["strategy_set_symbol_feed"] * 2
     (_, k1, tf1, rows1, close1, n1), (_, k2, tf2, rows2, close2, n2) = feed_calls(lib)
     assert (k1, tf1, n1, k2, tf2, n2) == (b"BINANCE:ETHUSDT", b"240", 3,
@@ -116,7 +118,8 @@ def test_record_names_what_was_installed(tmp_path):
     assert rec["canonicalization"] == "pf-symbol-feed-barc-close-le-v1"
     assert eth["facts"] == {"canonical": "BINANCE:ETHUSDT", "type": "crypto",
                             "timezone": "UTC", "session": "24x7", "currency": "USDT",
-                            "mintick": 0.01, "pointvalue": 1.0}
+                            "mintick": 0.01, "pointvalue": 1.0, "ticker": "ETHUSDT",
+                            "basecurrency": "ETH", "mincontract": 0.0001}
     assert sorted(eth["feeds"]) == ["1D", "240"]
     assert eth["feeds"]["240"]["bars"] == 3
     assert (eth["feeds"]["240"]["first_ts"], eth["feeds"]["240"]["last_ts"]) == (T0, T0 + 2 * H4)

@@ -180,8 +180,7 @@ public:
                     strategy_close(op.id, "", kNaN, kNaN, false, op.token);
                     break;
                 case Kind::CloseAll:
-                    // strategy.close_all() as generated code calls it.
-                    strategy_close("", "", kNaN, kNaN, false);
+                    strategy_close_all();
                     break;
                 case Kind::CancelAll:
                     strategy_cancel_all();

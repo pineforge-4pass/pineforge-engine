@@ -40,7 +40,6 @@ struct DayLookup {
     std::int64_t get(std::int64_t ms, const std::string& session, const std::string& zone) {
         return T::session_day_key(ms, session, zone);
     }
-    bool holds(std::int64_t) const { return false; }
 };
 template<class T>
 struct DayLookup<T, std::void_t<typename T::DayCursor>> {
@@ -48,7 +47,6 @@ struct DayLookup<T, std::void_t<typename T::DayCursor>> {
     std::int64_t get(std::int64_t ms, const std::string& session, const std::string& zone) {
         return T::session_day_key(ms, session, zone, &day);
     }
-    bool holds(std::int64_t ms) const { return day.from <= ms && ms < day.until; }
 };
 
 struct Host final : PineStrategyHost {
@@ -58,8 +56,8 @@ struct Host final : PineStrategyHost {
     }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        register_security_eval(0, "20", input_tf_, false, false);
-        register_security_eval(1, "40", input_tf_, false, false);
+        register_security_eval(first_id, "20", input_tf_, false, false);
+        register_security_eval(first_id + 1, "40", input_tf_, false, false);
     }
     void on_source_bar(const Bar& bar) override {
         if (bar.timestamp != price(seen).timestamp) throw std::runtime_error("chart order");
@@ -77,23 +75,24 @@ struct Host final : PineStrategyHost {
     }
     void evaluate_security(int id, const Bar& bar, bool complete) override {
         if (!complete) return;
+        id -= first_id;
         if (id < 0 || id > 1) throw std::runtime_error("unknown site");
         if (bar.close != price(++sent[id] * (id ? 40 : 20) - 1).close)
             throw std::runtime_error("wrong last price");
     }
-    int seen = 0, sent[2]{}, batch_length = 0;
+    int seen = 0, sent[2]{}, batch_length = 0, first_id = 0;
 };
 
 // The kernel steps these two requests itself and names no caller for their
-// deliveries. An explicit projection keeps them in the source host, where
-// every delivery gets its own id.
+// deliveries. It numbers its requests from 0, so a first id of 1 keeps them
+// in the source host, where every delivery gets its own id.
 void count_callers(bool source_host) {
     constexpr int bars = 4000;
     std::vector<Bar> prices;
     for (int i = 0; i < bars; ++i) prices.push_back(price(i));
     Host host;
     host.batch_length = bars;
-    if (source_host) host.set_syminfo_metadata("historical_security_lookahead_projection", 1.0);
+    if (source_host) host.first_id = 1;
     const auto before = detail::request_caller_insertions_for_test;
     const auto lookups = detail::request_caller_lookups_for_test;
     const auto attempts = detail::static_caller_appends_for_test;

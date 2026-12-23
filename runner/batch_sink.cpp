@@ -228,6 +228,7 @@ void SinkWriter::finish() {
         throw Failure("report sink fd close failed","report_sink_failed",object({{"reason","sink_io"}}));
 }
 Capture::~Capture() {
+#ifdef PINEFORGE_TEST_PROGRAM
     // The differential harness owns the diagnostic directory. Link before
     // normal cleanup so it can retain a zero-length file as evidence too.
     if (std::getenv("PF_BATCH_DIAGNOSTIC_FD")) {
@@ -237,6 +238,7 @@ Capture::~Capture() {
             if (own_companion) ::link(companion.c_str(), (string(scratch)+"/../replay.ndjson").c_str());
         }
     }
+#endif
     if (own_primary) ::unlink(primary.c_str());
     if (own_companion) ::unlink(companion.c_str());
 }
@@ -244,13 +246,15 @@ void Capture::configure(const Options& o, const Library& lib, pf_strategy_t stat
     auto version = PF_BATCH_OPTION(lib, pf_report_sink_version);
     auto set = PF_BATCH_OPTION(lib, strategy_set_report_sink_v1);
     auto get = PF_BATCH_OPTION(lib, strategy_report_sink_receipt_v1);
+#ifdef PINEFORGE_TEST_PROGRAM
     // Differential tests also exercise the resident ABI, like the Python
     // ArrayLibrary wrapper. Named sinks always require the real sink API.
-    if (o.sink.empty() && std::getenv("PF_BATCH_DIAGNOSTIC_FD") && env("PF_BATCH_TEST_ARRAY") == "1") {
+    if (o.sink.empty() && env("PF_BATCH_TEST_ARRAY") == "1") {
         version = nullptr;
         set = nullptr;
         get = nullptr;
     }
+#endif
     if (o.sink_fd >= 0) {
         auto send = PF_BATCH_OPTION(lib,strategy_set_report_sink_fd_v1);
         if (!version || !send || !get || !PF_BATCH_OPTION(lib,strategy_report_sink_summary_v1) ||

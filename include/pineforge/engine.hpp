@@ -757,6 +757,33 @@ struct SymInfo {
     }
 };
 
+namespace detail {
+// A text of the symbol's record by the name that callers use: its member and
+// the name of its setting. Both are null for a number, for a list and for a
+// name that the record doesn't have.
+inline std::pair<std::string SymInfo::*, const char*> symbol_text(std::string_view name) {
+    using Code = DiagnosticCode;
+    switch (input_code(name)) {
+    case Code::kind: return {&SymInfo::type, "instrument_type"};
+    case Code::symbol_name: return {&SymInfo::ticker, "ticker"};
+    case Code::symbol_id: return {&SymInfo::tickerid, "tickerid"};
+    case Code::denomination: return {&SymInfo::currency, "currency"};
+    case Code::base_denomination: return {&SymInfo::basecurrency, "basecurrency"};
+    case Code::summary: return {&SymInfo::description, "description"};
+    case Code::country: return {&SymInfo::country, "country"};
+    case Code::quantity_kind: return {&SymInfo::volumetype, "volumetype"};
+    case Code::session_kind: return {&SymInfo::session_kind, "session_kind"};
+    default: break;
+    }
+    // These names are no setting codes.
+    if (name == "timezone") return {&SymInfo::timezone, "instrument_timezone"};
+    if (name == "session") return {&SymInfo::session, "session"};
+    if (name == "regular_hours") return {&SymInfo::regular_hours, "regular_hours"};
+    if (name == "extended_hours") return {&SymInfo::extended_hours, "extended_hours"};
+    return {};
+}
+} // namespace detail
+
 // Value-owned runtime input transport shared by the public rich run overload
 // and the generic native pre-begin provider.  It contains no frontend policy.
 using InputsMap = std::unordered_map<std::string, std::string>;
@@ -1200,6 +1227,12 @@ protected:
         auto it = syminfo_metadata_.find(key);
         return it != syminfo_metadata_.end() ? it->second : na<double>();
     }
+    // The text declared for ``key``, or na<std::string>() where the symbol's
+    // record has none. A host that keeps further texts answers for them, too.
+    std::string get_syminfo_text(const std::string& key) const {
+        const auto text = detail::symbol_text(key).first;
+        return text ? syminfo_.*text : na<std::string>();
+    }
 
     order_machine::RunGrid symbol_grid(double tick, double step) const {
         return order_machine::fill_run_grid(tick, step, get_syminfo_metadata("pricescale"),
@@ -1210,15 +1243,6 @@ protected:
     Bar current_bar_;
     int bar_index_ = 0;
     uint64_t next_order_incarnation_ = 1;
-    // Transient companion for trail exits: the trail's best (peak) price at
-    // fill time, a pre-fill favorable excursion of the closing trade that
-    // first_touch_position cannot place on the bar path (the level is only
-    // active after the peak). The settlement hands it to
-    // build_close_trade_with_costs as the context's preceding_exit_trail_peak.
-    // NaN = not a trail fill -- and nothing in the tree assigns it anything
-    // else today (reset_run_state writes the NaN), so that fold never fires;
-    // it stays because it is hashed broker state (engine_state_hash.cpp).
-    double fold_exit_trail_peak_ = std::numeric_limits<double>::quiet_NaN();
     TradeLedger trades_;
     // Report-only rows for a position still open when the feed ends, produced
     // by NativeExecutionConsumer::record_open_position_report_rows when the
@@ -1838,7 +1862,7 @@ protected:
     std::string script_tf_;
     // Cached internal::tf_to_clock_seconds(script_tf_). Refresh immediately after
     // every assignment to script_tf_ (the one writer is the Pine host's
-    // scheduler_prepare_script_run). Avoids a string parse per read.
+    // scheduler_name_timeframes). Avoids a string parse per read.
     int script_tf_seconds_ = 0;
     TimeframeAggregator script_tf_agg_;
     int64_t prev_bar_timestamp_ = 0;
@@ -1885,11 +1909,11 @@ protected:
         int64_t feed_count = 0;
         int64_t eval_complete_count = 0;
         int64_t eval_partial_count = 0;
-        // Requested-context bar index of the latest dispatch_security_eval()
-        // (the ring address its TA members saw, see ta::bar_context()); -1
-        // before the first dispatch. A host that replays its latest
-        // evaluation re-dispatches the same bar under the same index.
+        // The requested bar of the latest dispatch_security_eval(), as its TA
+        // members saw it (ta::bar_context()); -1 before the first. A replay of
+        // the latest evaluation keeps the index.
         int64_t ta_bar_index = -1;
+        double latest_close = na<double>(), previous_close = na<double>();  // that bar's, and the bar's before
         // Native higher-timeframe feed routing, rebuilt per run by
         // prepare_native_security_feeds(): the index into
         // native_security_feeds_ serving this state's requested timeframe
@@ -2695,6 +2719,10 @@ public:
                                   const std::string& value);
     virtual bool set_recorded_series(const std::string& key, const int64_t* chart_open_ms,
                                      const double* values, int n);
+    // Copies the chart's own bars for a source host whose input is finer than
+    // the chart (strategy_set_chart_bars in pineforge.h). n == 0 clears them.
+    // The kernel base keeps none and answers false, as above.
+    virtual bool set_chart_bars(const Bar* bars, int n);
 
     // Execute confirmed historical bars, then keep this exact instance alive
     // for realtime trade updates. The warmup feed must contain at least one
@@ -2756,7 +2784,15 @@ public:
     // answers: an explicit scalar, or a curve point effective at or before
     // at_ms. False where only the 1.0 fallback would answer, which includes
     // every instant before a curve's first point when no scalar was supplied.
-    bool has_account_currency_fx_at(std::int64_t at_ms) const noexcept;
+    // A host that keeps rates by pairs of currencies answers for those as well.
+    virtual bool has_account_currency_fx_at(std::int64_t at_ms) const noexcept;
+    // The rates of one pair, `to` units for one unit of `from`, for a source
+    // host whose scripts convert between currencies (strategy_set_currency_rate_series
+    // in pineforge.h). The kernel knows the two currencies of its own rate only:
+    // its base keeps no pair and answers false, as it does for set_symbol_feed.
+    virtual bool set_currency_rate_series(const std::string& from, const std::string& to,
+                                          const std::int64_t* times, const double* rates,
+                                          std::int64_t count);
 
     void run(const Bar* input_bars, int n_input,
              const std::string& input_tf,
@@ -2953,42 +2989,21 @@ public:
         guard_native_mutation("set_syminfo_type");
         if (!t.empty()) assign_setting("instrument_type", syminfo_.type, t);
     }
-    // Unknown keys, empty values and invalid session settings leave the previous value in place. A key the kernel keeps no member for goes to the host (set_host_symbol_string).
+    // Empty values and invalid session kinds leave the previous value in place. A key the kernel keeps no member for goes to the host (set_host_symbol_string).
     bool set_syminfo_string(const std::string& key, const std::string& value) {
         guard_native_mutation("set_syminfo_string");
         if (value.empty()) return false;
-        using Code = DiagnosticCode;
-        switch (detail::input_code(key)) {
-        case Code::kind: assign_setting("instrument_type", syminfo_.type, value); return true;
-        case Code::symbol_name: assign_setting("ticker", syminfo_.ticker, value); return true;
-        case Code::symbol_id: assign_setting("tickerid", syminfo_.tickerid, value); return true;
-        case Code::denomination: assign_setting("currency", syminfo_.currency, value); return true;
-        case Code::base_denomination: assign_setting("basecurrency", syminfo_.basecurrency, value); return true;
-        case Code::summary: assign_setting("description", syminfo_.description, value); return true;
-        case Code::country: assign_setting("country", syminfo_.country, value); return true;
-        case Code::quantity_kind: assign_setting("volumetype", syminfo_.volumetype, value); return true;
-        case Code::session_kind:
-            if (value != "regular" && value != "extended") return false;
-            assign_setting("session_kind", syminfo_.session_kind, value);
-            return true;
-        case Code::session_mode: {  // Fallback when a break cannot be resolved.
-            const auto mode = detail::input_code(value);
-            if (mode != Code::per_range && mode != Code::per_date) return false;
-            set_syminfo_metadata(key, mode == Code::per_range ? 1.0 : 0.0);
+        if (key == "session_kind" && value != "regular" && value != "extended") return false;
+        const auto [text, setting] = detail::symbol_text(key);
+        if (text) {
+            assign_setting(setting, syminfo_.*text, value);
             return true;
         }
-        default:
-            // These two keys are longer than a setting code.
-            if (key == "regular_hours") {
-                assign_setting("regular_hours", syminfo_.regular_hours, value);
-                return true;
-            }
-            if (key == "extended_hours") {
-                assign_setting("extended_hours", syminfo_.extended_hours, value);
-                return true;
-            }
-            return set_host_symbol_string(key, value);
-        }
+        // A number or a list of the record has a setter of its own.
+        for (const char* other : {"mintick", "pointvalue", "qty_step", "session_corrections",
+                                  "session_holidays"})
+            if (key == other) return false;
+        return set_host_symbol_string(key, value);
     }
     bool add_session_correction(std::int32_t date, const char* session) {
         guard_native_mutation("add_session_correction");

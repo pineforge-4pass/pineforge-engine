@@ -263,7 +263,8 @@ enum class NativePathOrder : std::uint32_t {
 enum class NativeFeedTolerance : std::uint32_t {
     None = 0,
     /// Any finite price is valid in batch, warmup and live bars, in the smaller
-    /// bars, the finer feed and ticks. Only batch bars may use NaN volume.
+    /// bars, the finer feed and ticks. So is NaN as the volume of a bar or tick:
+    /// the feed has none for it.
     BatchStructuralBars = 1u << 0,
     /// On its own, admits non-negative warmup prices but still requires
     /// a positive final close.
@@ -662,6 +663,13 @@ struct NativeRunSpec {
     /// earlier crossings on that leg. Independent of calculation cadence.
     /// False keeps the ordinary path and contributes nothing to run identity.
     bool exact_waypoint_execution = false;
+    /// Where bars of several weeks or months are counted from. False counts
+    /// them once: weeks from Monday, 29 December 1969, months from January of
+    /// the year 0. True counts them in each year: weeks from its first Monday,
+    /// where the days before it belong to the last bar of the year before, and
+    /// months from its January. The last bar of a year can then be shorter.
+    /// Only true affects run identity.
+    bool restart_periods_each_year = false;
     /// The most unfilled orders the book may hold at once. An order counts
     /// as soon as it enters the book, even if its size is set at the fill.
     /// A child that waits for its parent does not count; a standing exit does.
@@ -959,7 +967,8 @@ std::uint64_t native_instrument_feeds_digest(
 /// folds into the continuation identity for the spec, and nothing else — no
 /// timezone resources, no session identity beyond the spec's own. Two specs
 /// with equal digests drive identical continuation identities on every machine
-/// with the same tz resources.
+/// with the same tz resources. It holds every listed day at once; a run folds
+/// such a day only when a bar of a later trading day has come.
 ///
 /// It is the consumer's own spec fold (`hash_spec`) over a freshly seeded
 /// accumulator: the same FNV-1a offset basis `continuation_hash()` starts from,

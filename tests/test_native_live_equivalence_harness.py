@@ -13,7 +13,9 @@ import tempfile
 import textwrap
 import time
 
-from live_request_equivalence import Market, differences, fills, handed_out, places, unlisted_days
+from live_request_equivalence import (
+    Market, differences, fills, handed_out, places, put_together, unlisted_days,
+)
 from native_live_equivalence_e2e import (
     Strategy, first_difference, live_action, ordered_delivery_effects,
     require_replay_after_restart, synthetic_prints,
@@ -341,6 +343,30 @@ class HarnessContract(unittest.TestCase):
         times.remove(*self.bars_after_an_opening(9, 1, 1))
         self.assertEqual(list(map(str, unlisted_days(times, self.market_by_day_and_evening()))),
                          ["2026-01-15"])
+
+    def test_finer_bars_are_put_together_by_the_trading_hours(self):
+        # Half hours round the clock from Friday, 2 January 2026, 08:30 UTC. Bar n opens at the price n,
+        # so Friday 10:00 is bar 3, Sunday 18:00 is 115 and Monday 10:00 is 147. The last is Monday 18:30.
+        start = 1767342600000
+        tape = [{"timestamp": str(start + n * 1800000), "open": str(n), "high": str(n + 0.5),
+                 "low": str(n - 0.5), "close": str(n + 0.25), "volume": "2"} for n in range(165)]
+
+        def bar(first, last):
+            return [first, first, last + 0.5, first - 0.5, last + 0.25, 2 * (last - first + 1)]
+
+        # Each session with its period. The break from 12:00 to 12:30 counts in the hour that opens at
+        # 12:00. The evening of 18:00 trades under the next date, so on Sunday and not on Friday.
+        for session, period, expected in (
+                ("1000-1200E1000-1205U1230-1500", "60",
+                 [bar(5, 6), bar(8, 8), bar(9, 10), bar(11, 12),
+                  bar(147, 148), bar(149, 150), bar(152, 152), bar(153, 154), bar(155, 156)]),
+                ("1800-1700", "D", [bar(115, 160), bar(163, 164)])):
+            with tempfile.TemporaryDirectory() as directory:
+                file = Path(directory) / "market.json"
+                file.write_text(json.dumps({"timezone": "UTC", "session": session}))
+                bars = put_together(tape, period, Market(file))
+            self.assertEqual([[(int(row["timestamp"]) - start) // 1800000, *(float(row[field]) for field in (
+                "open", "high", "low", "close", "volume"))] for row in bars], expected)
 
     def test_report_differences_come_in_the_order_of_their_bars(self):
         def report(plotted, exit_price):

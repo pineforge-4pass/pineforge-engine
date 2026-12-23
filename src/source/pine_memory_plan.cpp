@@ -348,21 +348,39 @@ void PineMemoryPlan::feeds(const PineStrategyHost& host, MemoryParts& parts) {
         for (const auto& correction : facts.session_corrections)
             feed = plus(feed, heap_bytes(correction.second));
         if (facts.trading_hours) feed = plus(feed, heap_bytes(*facts.trading_hours));
+        for (const auto& [name, text] : facts.others)
+            feed = plus(feed, node_bytes<decltype(facts.others)>, heap_bytes(name), heap_bytes(text));
         if (facts.calendar)
             feed = plus(feed, node_bytes<Facts>, times(facts.calendar->size(), day));
         feed = plus(feed, times(openings(facts, facts.trading_hours.value_or(facts.session)), day));
     }
+    for (const auto& [name, text] : host.chart_texts_)
+        feed = plus(feed, node_bytes<decltype(host.chart_texts_)>, heap_bytes(name), heap_bytes(text));
     const auto days = std::max<std::uint64_t>(host.symbol_calendar_.size(),
         static_cast<std::uint64_t>(std::max<long long>(0, host.symbol_calendar_days_)));
     feed = plus(feed, times(plus(days, openings(host.syminfo_, host.syminfo_.session)), day));
     for (const auto* field : {host.symbol_calendar_opens_.get(), host.symbol_calendar_closes_.get()})
         if (field) feed = plus(feed, sizeof(*field), field->resident_bytes());
 
+    // The pairs of currencies. One of them can be the account's rate: the run
+    // then holds five more copies, as many as of a series without names.
+    std::uint64_t rates = 0;
+    feed = plus(feed, heap_bytes(host.currency_pairs_));
+    for (const auto& pair : host.currency_pairs_) {
+        feed = plus(feed, heap_bytes(pair.from), heap_bytes(pair.to),
+                    heap_bytes(pair.rates.effective_from_ms),
+                    heap_bytes(pair.rates.account_per_quote));
+        rates = std::max<std::uint64_t>(rates, pair.rates.effective_from_ms.size());
+    }
+    feed = plus(feed, times(times(rates, 5), sizeof(std::int64_t) + sizeof(double)));
+
     // Recorded series lie on disk behind their windows.
     if (host.series_accounting_) feed = plus(feed, host.recorded_series_resident_bytes());
     const auto window = consumer.cache_policy_config().recorded_series_pages.capacity_bytes;
     for (const auto& series : host.recorded_series_)
         feed = plus(feed, series.second.cache_capacity_override.value_or(window));
+    // The chart's own bars are a copy in memory.
+    feed = plus(feed, heap_bytes(host.chart_bars_.copied()));
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // A finer feed is lent or copied. The first one has two columns behind windows
     // beside it: its first and last bar of each chart row.
@@ -377,11 +395,15 @@ void PineMemoryPlan::feeds(const PineStrategyHost& host, MemoryParts& parts) {
 
 void PineMemoryPlan::requests(const PineStrategyHost& host, const MemoryRun& run,
                               MemoryParts& parts) {
-    // Only a chart that calculates on its own input rows reads ahead.
+    // Only a chart with rows of its own reads ahead: the run's input, or, where a
+    // second feed stands beside a finer input, the chart's own bars.
     const auto input = internal::native_feed_period(run.input_tf);
     const auto script = internal::native_feed_period(run.script_tf);
-    if (!host.historical_security_lookahead_projection_ || !run.bars
-        || (input && script && input != script)) return;
+    if (input && script && input != script) {
+        if (!host.scheduler_uses_aux_security_feed()) return;
+        parts.chart_rows = host.chart_bars_.size();
+    }
+    if (!run.bars) return;
     const auto document = stated(host, "strategy_capabilities",
         PF_LINKED(detail::strategy_capabilities_api_version), PF_LINKED(detail::strategy_capabilities_receipt));
     const auto* sites = child(document ? &*document : nullptr, "requests");

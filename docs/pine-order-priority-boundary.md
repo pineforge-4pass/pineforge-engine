@@ -1,15 +1,11 @@
 # Explicit Pine execution attachment and order priority
 
 `PineStrategyHost::attach_pine_execution_adapter`
-(`src/source/pine_strategy_host.cpp:1566-1573`) attaches the adapter and
-enables the intraday cap. Calling `enable_pine_intraday_cap` alone only
-enables the cap.
+(`src/source/pine_strategy_host.cpp:1794-1796`) attaches the adapter.
 
-`OrderPriority` (`include/pineforge/compat/pine/order_priority.hpp:8-23`)
-stores attachment and the retained-parent setting separately. The setting
-defaults to true. Metadata named `flat_retained_child_fresh_parent_order`
-sets it to true only for a finite positive value. Metadata does not attach
-the adapter, and attachment preserves the supplied value.
+`OrderPriority` (`include/pineforge/compat/pine/order_priority.hpp:6-13`)
+stores that attachment and nothing else. No setting changes which of two
+waiting orders fills first.
 
 The old two-order predicate and its incarnation tie-break substitution were
 removed. For orders compared in the same round, `priority`
@@ -25,14 +21,12 @@ before `strategy_create` returns and host metadata arrives:
 ```cpp
 #if defined(PINEFORGE_HAS_EXPLICIT_PINE_EXECUTION_ADAPTER_V1)
     pineforge::source::PineStrategyHost::attach_pine_execution_adapter();
-#elif defined(PINEFORGE_HAS_EXPLICIT_PINE_CAP_V1)
-    pineforge::source::PineStrategyHost::enable_pine_intraday_cap();
 #endif
 ```
 
-The cap-only fallback is for older headers. Regenerate the source with the
-paired code generator and rebuild it with the matching headers and archive.
-Metadata alone cannot substitute for explicit attachment.
+Regenerate the source with the paired code generator and rebuild it with the
+matching headers and archive. Metadata cannot substitute for explicit
+attachment.
 
 Rebuild every C++ consumer with matching current headers and archive. This lane
 moved the class namespace to `engine_script_run_v4` (since advanced to <!-- verified HEAD -->

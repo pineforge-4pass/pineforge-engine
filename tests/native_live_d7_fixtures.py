@@ -1,13 +1,10 @@
 """Replay external D7 fixtures with the engine oracle, outside the self-contained CTest inventory."""
 import argparse
 import csv
-from datetime import datetime, timedelta
 import json
 from pathlib import Path
 import sqlite3
 import subprocess
-import shutil
-from zoneinfo import ZoneInfo
 
 from native_live_chart_input_e2e import config_args, oracle_command
 from native_live_report_e2e import action_key, equal, write_csv
@@ -73,51 +70,6 @@ def run_case(args, case):
     ledger = target / "bars.sqlite"
     command = [args.runner, "run", "--strategy", library, "--warmup", warmup,
                "--ledger", ledger, "--mode", "bars"] + config_args(config)
-    zone = ZoneInfo(config["timezone"])
-    warmup_start = datetime.fromtimestamp(rows(warmup)[0]["ts_open"] / 1000, zone)
-    daylight_calendar = any((warmup_start + timedelta(days=offset)).dst()
-                            for offset in range(1099))
-    daylight_chart = timeframe.endswith(("D", "W")) and daylight_calendar
-    count_one = daylight_chart and int(timeframe[:-1] or "1") == 1
-    # expectation corrected: count-1 confirmed D/W refusal -> normal proof, because
-    # calendar successors follow local sessions (New York: 71/73 h weekday weekends,
-    # 167/169 h weeks).
-    if daylight_chart:
-        for mode in (("ticks",) if count_one else ("bars", "ticks")):
-            refused = target / f"refused-{mode}.sqlite"
-            result = subprocess.run(list(map(str, [args.runner, "run", "--strategy", library,
-                "--warmup", warmup, "--ledger", refused, "--mode", mode] + config_args(config))),
-                text=True, capture_output=True)
-            assert result.returncode == 1 and "daily/weekly chart delivery on a daylight-saving calendar is not supported yet" in result.stderr
-            assert not refused.exists() and not Path(str(refused) + ".lock").exists()
-    if daylight_chart and not count_one:
-        verdict = dict(case=case.name, bars="REFUSED D/W daylight-saving calendar", ticks="REFUSED", timezone=config["timezone"])
-        (target / "verdict.json").write_text(json.dumps(verdict, indent=2))
-        print(json.dumps(verdict), flush=True)
-        if args.utc_d4:
-            variant = args.output / "utc-fixture" / (case.name + "-utc")
-            variant.mkdir(parents=True, exist_ok=True)
-            config["timezone"] = "UTC"
-            config["session"] = "2200-2100:23456"
-            (variant / "config.json").write_text(json.dumps(config))
-            raw = rows(case / "warmup-1m.csv") + rows(case / "bars-1m.csv")
-            raw_path, grouped_path = variant / "raw-1m.csv", variant / "full-chart.csv"
-            write_csv(raw_path, raw)
-            checked([args.oracle, library, raw_path, timeframe, variant / "unused-actions.jsonl", "--input-tf", "1",
-                     "--distribution", "3", "--config", variant / "config.json", "--aggregate", grouped_path],
-                    variant / "aggregation.json")
-            boundary = rows(case / "bars-1m.csv")[0]["ts_open"]
-            grouped = rows(grouped_path)
-            write_csv(variant / "warmup-chart.csv", [bar for bar in grouped if bar["ts_open"] < boundary])
-            write_csv(variant / "bars-chart.csv", [bar for bar in grouped if bar["ts_open"] >= boundary])
-            target_library = args.libraries / variant.name
-            target_library.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(library, target_library / "strategy.so")
-            variant_args = argparse.Namespace(**vars(args))
-            variant_args.before_runner = None
-            variant_args.bars_only = True
-            run_case(variant_args, variant)
-        return
     warm = rows(warmup)
     live = rows(case / "bars-chart.csv")
     full = target / "full-chart.csv"
@@ -153,9 +105,7 @@ def run_case(args, case):
         excluded = {"input_bars_processed", "input_tf_seconds", "needs_aggregation", "script_tf_ratio"}
         verdict["before_trading_drift"] = first_drift({key: value for key, value in batch.items() if key not in excluded},
                                                      {key: value for key, value in before_report.items() if key not in excluded})
-    if daylight_chart:
-        verdict["ticks"] = "REFUSED"
-    elif not args.bars_only:
+    if not args.bars_only:
         tape = case / "tape.jsonl"
         if not tape.exists():
             with tape.open("wb") as output:
@@ -192,7 +142,6 @@ def main():
     parser.add_argument("--before-runner", type=Path)
     parser.add_argument("--bars-only", action="store_true")
     parser.add_argument("--case")
-    parser.add_argument("--utc-d4", action="store_true")
     args = parser.parse_args()
     selected = [case for case in sorted(args.cases.iterdir())
                 if case.is_dir() and (case / "bars-chart.csv").exists() and (not args.case or args.case == case.name)]

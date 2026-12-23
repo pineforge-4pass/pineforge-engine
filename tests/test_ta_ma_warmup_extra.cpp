@@ -108,7 +108,7 @@ static void test_sma_at_256_observations() {
 }
 
 // --------------------------------------------------------------------
-// WMA::compute na-input guard (lines 145-146).
+// WMA with an na input: no value, no number, but the bar keeps its place.
 // --------------------------------------------------------------------
 static void test_wma_na_input_guard() {
     std::printf("test_wma_na_input_guard\n");
@@ -116,13 +116,14 @@ static void test_wma_na_input_guard() {
     ta::WMA wma(3);
     CHECK(is_na(wma.compute(10.0)));
     CHECK(is_na(wma.compute(20.0)));
-    // na input -> early na return (lines 145-146); buffer is NOT advanced.
     CHECK(is_na(wma.compute(na<double>())));
-    // Buffer still holds {10, 20} (na was not pushed), so this is only the
-    // 3rd real sample -> window {10,20,30}: weights oldest..newest = 1,2,3.
-    //   (10*1 + 20*2 + 30*3) / (1+2+3) = (10 + 40 + 90) / 6 = 140/6.
+    // The 3rd number gives the first value. The bar without a number shows the
+    // 20 before it: window {20,20,30}, weights oldest..newest = 1,2,3.
+    //   (20*1 + 20*2 + 30*3) / (1+2+3) = (20 + 40 + 90) / 6 = 150/6.
+    // expectation corrected: 140/6 -> 150/6, because the weights go over the
+    // bars (measured on TradingView with owned scripts, 2026-12-22).
     double v = wma.compute(30.0);
-    CHECK(near(v, 140.0 / 6.0));
+    CHECK(near(v, 150.0 / 6.0));
 }
 
 // --------------------------------------------------------------------

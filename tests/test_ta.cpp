@@ -490,20 +490,28 @@ static int test_rci_live_window_values() {
                              5.0, -2.0, 5.0, 9.0, 4.0, 4.0, 2.0, 8.0};
     for (int length : {2, 5, 9}) {
         ta::RCI indicator(length);
-        std::deque<double> window;
+        // expectation corrected: the last `length` numbers -> the newest `length` of length + 1
+        // places, one for each bar in turn, because the bar of a missing value writes nothing and
+        // shows what stood in its place, 0 at first (measured on TradingView with owned scripts,
+        // 2026-12-22).
+        std::vector<double> places(length + 1, 0.0);
+        int bar = 0;
         for (double value : values) {
-            window.push_back(value);
-            if (static_cast<int>(window.size()) > length) window.pop_front();
+            double& place = places[bar % (length + 1)];
             const auto expected = [&] {
-                return static_cast<int>(window.size()) < length
-                    ? na<double>() : rci_pairwise_reference(window);
+                std::deque<double> window;
+                for (int i = bar - length + 1; i <= bar && i >= 0; ++i)
+                    window.push_back(places[i % (length + 1)]);
+                return window.empty() ? na<double>() : rci_pairwise_reference(window);
             };
+            place = value;
             if (!near(indicator.compute(value), expected())) ++fails;
             for (int tick = 0; tick < 4; ++tick) {
-                window.back() = value + (tick - 1) * 0.25;
-                if (!near(indicator.recompute(window.back()), expected())) ++fails;
+                place = value + (tick - 1) * 0.25;
+                if (!near(indicator.recompute(place), expected())) ++fails;
             }
             if (!is_na(indicator.compute(na<double>()))) ++fails;
+            bar += 2;
         }
     }
     if (fails) std::printf("FAIL RCI live-window pairwise comparisons: %d\n", fails);

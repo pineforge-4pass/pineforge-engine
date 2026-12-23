@@ -17,21 +17,17 @@ PINEFORGE_REPORT_NATIVE_SINK_FD. U must close its last K writer before C.
 Both of its stdio writers refer to one private diagnostic pipe.
 
 This first integration has no deployed namespace/seccomp/reservation adapter.
-An ordinary invocation therefore refuses isolation before starting a producer,
+Every invocation therefore refuses isolation before starting a producer,
 including when an arbitrary file purports to attest production isolation.
---test-only-host-attestation-fd is expressly TEST infrastructure: a bounded
-pipe containing one pf-report-test-only-host-attestation/v1 object bound to
-attempt_id, test_only_unisolated_process_fixture=true, and optional grants.
-It runs controlled process fixtures without claiming the deployed OS boundary.
-It must never be supplied by a billed/production launcher. The cleanup receipt
-leaves domain_empty unavailable; a PID or a reaped child is no domain proof.
-A delivered test fixture therefore has complete=false, failure=null and
-exit_class=resource_refusal, with the runtime-refusal facade exit 1 (4 for the
-entrypoint). Only measured-true domain_empty can permit complete=true.
+The cleanup receipt leaves domain_empty unavailable; a PID or a reaped child is
+no domain proof. A delivered run without that measurement has complete=false,
+failure=null and exit_class=resource_refusal, with the runtime-refusal facade
+exit 1 (4 for the entrypoint). Only measured-true domain_empty can permit
+complete=true.
 
 the supervised report channel does not forward the host run-quota marker; it refuses to start when a PF_RUN_QUOTA_ variable is set.
-Empty values count as set. This policy refusal follows control-grammar parsing,
-including for the TEST adapter, and precedes host attestation and child launch.
+Empty values count as set. This policy refusal follows control-grammar parsing
+and precedes host attestation and child launch.
 
 Unset and zero R/D/W/P requests impose no limit. A positive host grant is an
 optional constraint: omitted/zero requests resolve to it, positive requests
@@ -61,8 +57,7 @@ S counts/hashes K and relays through one 64 KiB queue to the real finalizer V.
 V receives an explicit environment containing PINEFORGE_RUN_JSON_PROFILE.
 An exact producer --profile (either argument form) overrides the environment
 default, which is unjailed when absent. Conflicting repeated profiles, missing
-values, abbreviations and invalid effective profiles refuse before launch.
-Only the explicit TEST adapter additionally admits its observer environment.
+values and invalid effective profiles refuse before launch.
 Unjailed V uses FILE mode and a private target. Jailed V uses --out - with a
 positive --max-bytes B, stdin for the relay, stdout for provisional sink bytes,
 and a distinct receipt pipe on fd 2; diagnostics never share binary stdout.
@@ -149,7 +144,6 @@ CONTROLS = {
     "--terminal-status-fd": "PINEFORGE_TERMINAL_STATUS_FD",
     "--attempt-id": "PINEFORGE_REPORT_ATTEMPT_ID",
     "--host-attestation-fd": "PINEFORGE_REPORT_HOST_ATTESTATION_FD",
-    "--test-only-host-attestation-fd": None,
     "--planned-sink-bytes": "PINEFORGE_REPORT_PLANNED_SINK_BYTES",
 }
 NEW_OPTIONS = frozenset((*CEILINGS, *CONTROLS))
@@ -210,8 +204,8 @@ def descriptor(text):
 def direct_arguments(argv):
     """Extract exact new controls without adding options to the legacy parser.
 
-    Existing argument spelling/abbreviation handling stays in run_json. External
-    sink/phase options are copied for S's admission and removed from U's argv.
+    External sink/phase options are copied for S's admission and removed from
+    U's argv.
     """
     control, producer = [], []
     index = 0
@@ -246,7 +240,7 @@ class Parser(argparse.ArgumentParser):
 def parse(argv, environ):
     parser = Parser(add_help=False, allow_abbrev=False)
     for flag, environment in CONTROLS.items():
-        parser.add_argument(flag, default=environ.get(environment) if environment else None)
+        parser.add_argument(flag, default=environ.get(environment))
     for flag, (environment, _) in CEILINGS.items():
         parser.add_argument(flag, default=environ.get(environment))
     for flag in ("--report-sink", "--report-sink-fd", "--run-phase-fd"):
@@ -280,8 +274,6 @@ def effective_profile(command, environ):
         if token == "--":
             break
         name, equals, suffix = token.partition("=")
-        if name != "--profile" and name.startswith("--") and "--profile".startswith(name):
-            raise UsageError("ambiguous producer --profile abbreviation; use --profile")
         if name == "--profile":
             if not equals:
                 index += 1
@@ -835,7 +827,6 @@ class Supervisor:
         self.planned_sink_request = None
         self.sink_bound = None
         self.profile = None
-        self.test_adapter_admitted = False
         self.sink_buffer = None
         self.validator = None
         self.sink_directory = None
@@ -909,7 +900,7 @@ class Supervisor:
             for name, value in args.items()})
         if exit_class is None:
             exit_class = (
-                "input_refusal" if usage or code == "report_mode_unsupported" else
+                "input_refusal" if usage else
                 "resource_refusal" if code in ("report_budget_exceeded",
                                               "diagnostic_budget_exceeded") else
                 "producer_failure" if code == "run_producer_failed" else
@@ -962,67 +953,22 @@ class Supervisor:
             self.sink_fd is None and self.process is not None
             and self.process.poll() is not None)) else "run"
 
-    def attestation_read(self, fd, size):
-        # bounded_read has no cancel callback and can keep polling internally
-        # forever with unlimited W/P. Keep that pending interval in S instead.
-        pending_read = Deadline(None, self.stall_ms)
-        with selectors.DefaultSelector() as selector:
-            selector.register(fd, selectors.EVENT_READ)
-            while True:
-                self.check_cancelled()
-                if self.deadline.expired():
-                    raise DeadlineError("wall", "prepare", 0)
-                if pending_read.stall_remaining_ms() <= 0:
-                    raise DeadlineError("stall", "prepare", 0)
-                try:
-                    return self.read_ready(fd, size, "prepare")
-                except (BlockingIOError, InterruptedError):
-                    selector.select(min(0.05, self.deadline.remaining_wall_ms() / 1000,
-                                        pending_read.stall_remaining_ms() / 1000))
+    def attestation(self):
+        """What the host vouches for: its grants and its planned_sink_bytes.
+        No deployed host does so yet, so there is nothing to read."""
+        return None
 
-    def _attestation(self, text):
-        if text is None:
-            self.latch("run_isolation_unavailable", {"reason": "policy"})
-            return None
-        try:
-            fd = descriptor(text)
-            if endpoint_identity(fd) in {
-                    endpoint_identity(item) for item in (1, 2, self.status_fd)}:
-                raise UsageError("attestation aliases a public endpoint")
-            if not stat.S_ISFIFO(os.fstat(fd).st_mode):
-                raise UsageError("TEST attestation requires a private pipe")
-            if fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY:
-                raise UsageError("TEST attestation must be read-only")
-            os.set_blocking(fd, False)
-            data = bytearray()
-            while True:
-                chunk = self.attestation_read(
-                    fd, min(QUEUE_BYTES, TERMINAL_BYTES + 1 - len(data)))
-                if not chunk:
-                    break
-                data.extend(chunk)
-                if len(data) > TERMINAL_BYTES:
-                    raise UsageError("oversized attestation")
-            document = json.loads(data.decode("utf-8"))
-            if (document.get("schema") != "pf-report-test-only-host-attestation"
-                    or type(document.get("version")) is not int or document["version"] != 1
-                    or document.get("attempt_id") != self.attempt
-                    or document.get("test_only_unisolated_process_fixture") is not True):
-                raise UsageError("invalid TEST attestation")
-            grants = document.get("grants", {})
-            if not isinstance(grants, dict) or grants.keys() - set(DIMENSIONS) or any(
-                    type(value) is not int or not 0 <= value <= MAX_INTEGER
-                    for value in grants.values()):
-                raise UsageError("invalid host grant")
-            planned = document.get("planned_sink_bytes")
-            if planned is not None and (type(planned) is not int or not 0 <= planned <= MAX_INTEGER):
-                raise UsageError("invalid planned sink allowance")
-            self.planned_sink_bytes = planned or None
-            self.test_adapter_admitted = True
-            return grants
-        except (OSError, DeadlineError, ValueError, UnicodeError, KeyError, TypeError, UsageError):
-            self.latch("run_isolation_unavailable", {"reason": "policy"})
-            return None
+    def host_grants(self):
+        attested = self.attestation()
+        if attested is not None:
+            grants, planned = attested.get("grants", {}), attested.get("planned_sink_bytes", 0)
+            if not grants.keys() - set(DIMENSIONS) and all(
+                    type(value) is int and 0 <= value <= MAX_INTEGER
+                    for value in (*grants.values(), planned)):
+                self.planned_sink_bytes = planned or None
+                return grants
+        self.latch("run_isolation_unavailable", {"reason": "policy"})
+        return None
 
     def admit(self):
         try:
@@ -1056,9 +1002,6 @@ class Supervisor:
                 raise UsageError("aliased endpoints")
             if options.run_phase_fd is not None:
                 raise UsageError("external phase transport is excluded")
-            if (options.host_attestation_fd is not None
-                    and options.test_only_host_attestation_fd is not None):
-                raise UsageError("conflicting host attestation routes")
             for flag, (_, name) in CEILINGS.items():
                 text = getattr(options, flag[2:].replace("-", "_"))
                 self.limits[name]["requested"] = None if text is None else decimal(text)
@@ -1088,14 +1031,6 @@ class Supervisor:
                         + name + " is set (unsupported combination)"))
                 self.latch("run_isolation_unavailable", {"reason": "policy"})
                 return
-            for index, token in enumerate(tokens):
-                name, equals, suffix = token.partition("=")
-                if name == "--report-mode":
-                    mode = suffix if equals else (tokens[index + 1] if index + 1 < len(tokens) else "")
-                    if mode in ("SUMMARY_ONLY", "STREAMED"):
-                        self.latch("report_mode_unsupported",
-                                   {"mode": mode, "contract": "pineforge-report/v1"})
-                        return
             if "--capabilities-json" in names:
                 self.operation = "capabilities"
             elif "--validate-window-only" in names:
@@ -1104,7 +1039,7 @@ class Supervisor:
                 self.operation = "metrics"
             if options.report_sink_fd is not None:
                 self.operation = "fd_summary"
-            grants = self._attestation(options.test_only_host_attestation_fd)
+            grants = self.host_grants()
             if grants is None:
                 return
             above_grant = set()
@@ -1176,18 +1111,8 @@ class Supervisor:
             self.latch("run_request_invalid", {"option": "arguments"}, usage=True)
 
     def validator_environment(self):
-        environment = {"PINEFORGE_RUN_JSON_PROFILE": self.profile}
-        if self.test_adapter_admitted:
-            # Only the explicitly unisolated TEST adapter admits instrumentation.
-            # No production environment, path search or Python path is inherited.
-            for name in ("LD_PRELOAD", "PF_REPORT_TEST_TRACE", "PF_REPORT_TEST_PAUSE_PROBE",
-                         "PF_REPORT_TEST_STDOUT_AUDIT", "PF_REPORT_TEST_HOLD_RECEIPT",
-                         "PF_REPORT_TEST_FAIL_AFTER_RECEIPT", "PF_REPORT_TEST_CORRUPT_STDOUT",
-                         "PF_REPORT_TEST_EXCESS_STDOUT", "PF_REPORT_TEST_IGNORE_TERM",
-                         "PF_REPORT_TEST_HOLD_OVERFLOW", "PF_REPORT_TEST_OUTPUT_AFTER_TERM"):
-                if name in os.environ:
-                    environment[name] = os.environ[name]
-        return environment
+        # No production environment, path search or Python path is inherited.
+        return {"PINEFORGE_RUN_JSON_PROFILE": self.profile}
 
     def drain_expired(self, channel):
         self.diagnostics.append(diagnostic_text(

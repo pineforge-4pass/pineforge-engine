@@ -437,10 +437,9 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
         const auto& row = csv.next();
         if (row.empty()) continue;
         auto cell = [&](std::size_t k) -> string_view {
-            if (!aux && index[k] == string::npos)
-                throw Failure(label + path + ": no column " + names[k] +
-                                  (by_time && k == 4 ? "; show the volume on the chart and export again" : ""),
-                              "chart_bars_unreadable", object({{"reason","columns"}}));
+            if (!aux && k != 4 && index[k] == string::npos)
+                throw Failure(label + path + ": no column " + names[k], "chart_bars_unreadable",
+                              object({{"reason","columns"}}));
             return index[k] < row.size() ? row[index[k]] : string_view{};
         };
         auto open_time = [&] {
@@ -458,8 +457,8 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
             b.high = number<double>(cell(1));
             b.low = number<double>(cell(2));
             b.close = number<double>(cell(3));
-            b.volume = aux && trim(cell(4)).empty() ? std::numeric_limits<double>::quiet_NaN()
-                                                    : number<double>(cell(4));
+            b.volume = trim(cell(4)).empty() ? std::numeric_limits<double>::quiet_NaN()
+                                             : number<double>(cell(4));
             if (security && cell(5).find('_') != string_view::npos)
                 throw std::invalid_argument("expected a decimal timestamp");
             if (!aux) b.timestamp = open_time();
@@ -578,23 +577,13 @@ Bars load_bars(const string& path, bool binary, bool verify, std::size_t expecte
                   : csv_bars(path, expected, frame, raw_hash ? CsvMode::Snapshot : CsvMode::Values);
 }
 
-Bars load_aux_security_bars(const string& path, std::size_t expected, std::optional<int64_t> before_ms) {
+Bars load_aux_security_bars(const string& path, std::size_t expected) {
     // Same-symbol requests take chart-shaped rows, without a close-time column.
-    // Both digests describe the whole snapshot, even when only a subset is fed.
     Bars bars;
     try {
         bars = csv_bars(path, expected, {}, CsvMode::AuxSecurity);
     } catch (const std::runtime_error& error) {
         throw Failure(error.what(), "security_feed_refused", object({{"reason","aux_feed_shape"}}));
-    }
-    if (before_ms) {
-        const auto first = bars.data();
-        const auto last = std::remove_if(first, first + bars.count, [&](const pf_bar_t& row) {
-            return row.timestamp >= *before_ms;
-        });
-        const int kept = static_cast<int>(last - first);
-        bars.dropped = bars.count - kept;
-        bars.count = kept;
     }
     if (!bars.count)
         throw Failure("--aux-security-feed: " + path + ": no bars", "security_feed_refused",
@@ -607,6 +596,7 @@ string bar_digest(const Bars& bars, bool auxiliary) {
     hash_rows(hash, bars.data(), auxiliary ? bars.ends() : nullptr, bars.count);
     return hash.hex_digest();
 }
+#ifdef PINEFORGE_TEST_PROGRAM
 void handoff(const Bars& bars, bool auxiliary) {
     if (!std::getenv("PF_BATCH_DIAGNOSTIC_FD")) return;
     // The proof covers the actual ABI span. The domain-prefixed provenance
@@ -632,6 +622,7 @@ void handoff(const Bars& bars, bool auxiliary) {
     }
     diagnostic(lines + kind + " total " + std::to_string(bars.count) + " " + raw.hex_digest());
 }
+#endif
 
 namespace {
 struct Descriptor {

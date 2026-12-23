@@ -604,12 +604,9 @@ def full_oracle():
                     runner.engine_version(lib), None, runner.parse_bool(args.transpiled),
                     inputs, overrides, runtime, source_feed_sha256=source_sha)
                 provenance["codegen"]["generated_cpp_sha256"] = (
-                    runner._sha256_file(args.generated_cpp) if args.generated_cpp else None)
-                cpp_text = ""
-                if args.generated_cpp:
-                    cpp_text = args.generated_cpp.read_text(encoding="utf-8", errors="replace")
+                    runner._generated_cpp_sha256(args.generated_cpp))
                 provenance = runner.normalize_release_provenance(
-                    provenance, cpp_text, settings_receipt, checked)
+                    provenance, settings_receipt, checked)
                 document["fingerprint"] = runner.build_fingerprint(provenance)
             except Exception:
                 document["fingerprint"] = None

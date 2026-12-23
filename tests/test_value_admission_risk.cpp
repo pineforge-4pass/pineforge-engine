@@ -153,12 +153,7 @@ void check_same_risk(const source::PineReplayRiskConfig& actual,
     CHECK(same_number(actual.max_intraday_loss, expected.max_intraday_loss));
     CHECK(actual.max_intraday_loss_percent == expected.max_intraday_loss_percent);
     CHECK(same_number(actual.max_position_size, expected.max_position_size));
-    CHECK(actual.cap_attachment == expected.cap_attachment);
     CHECK(actual.cap_configuration.limit == expected.cap_configuration.limit);
-    CHECK(actual.cap_configuration.skip_noop_market == expected.cap_configuration.skip_noop_market);
-    CHECK(actual.cap_configuration.defer_pooc_close == expected.cap_configuration.defer_pooc_close);
-    CHECK(actual.cap_configuration.count_pooc_full_close == expected.cap_configuration.count_pooc_full_close);
-    CHECK(actual.cap_declared == expected.cap_declared);
 }
 
 void set_six_valid(Fixture& host) {
@@ -178,11 +173,6 @@ void check_six_valid(const source::PineReplayRiskConfig& risk) {
     CHECK(risk.max_intraday_loss == 10.0);
     CHECK(risk.max_intraday_loss_percent);
     CHECK(risk.cap_configuration.limit == 4);
-    CHECK(risk.cap_attachment == compat::pine::CapAttachment::LegacySource);
-    CHECK(risk.cap_declared == 0);
-    CHECK(risk.cap_configuration.skip_noop_market);
-    CHECK(risk.cap_configuration.defer_pooc_close);
-    CHECK(risk.cap_configuration.count_pooc_full_close);
     CHECK(risk.max_position_size == 7.0);
 }
 

@@ -226,7 +226,7 @@ public:
             strategy_entry("reused", false, kNaN, kNaN, 2.0);
         }
         if (i == 30)
-            strategy_close("", "", kNaN, kNaN, false);
+            strategy_close_all();
         observe_slots();
     }
 
@@ -253,7 +253,7 @@ public:
         if (i == 20)
             strategy_entry("reused", false, kNaN, kNaN, 2.0);
         if (i == 30)
-            strategy_close("", "", kNaN, kNaN, false);
+            strategy_close_all();
         observe_slots();
     }
 };
@@ -276,7 +276,7 @@ public:
             strategy_entry("B", false, kNaN, kNaN, 2.0);
         }
         if (i == 30)
-            strategy_close("", "", kNaN, kNaN, false);
+            strategy_close_all();
         observe_slots();
     }
 };

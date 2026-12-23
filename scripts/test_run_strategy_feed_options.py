@@ -7,14 +7,6 @@ from pathlib import Path
 import run_strategy as runner
 
 
-class FeedTests(unittest.TestCase):
-    def test_sampler_prefix_suppresses_implicit_minutes(self):
-        feed = runner._corpus_parity_magnifier_feed(
-            runner.DERIVED_15M, {"magnifier_note": "annotation"},
-            {"PINEFORGE_CORPUS_PARITY": "1"})
-        self.assertEqual(feed, "")
-
-
 class ParityDefaultsTests(unittest.TestCase):
     """A proposed catalog in the environment must not change the run."""
 
@@ -52,19 +44,14 @@ class ParityDefaultsTests(unittest.TestCase):
     def test_unknown_qualified_symbol_has_no_implicit_minimum(self):
         self.assertIsNone(self.minimum(self.chart, tickerid="EX:OTHER"))
 
-    def test_arbitrary_chart_cannot_inherit_catalog_minutes(self):
-        source = runner._corpus_parity_magnifier_feed(self.chart, {}, self.environment())
-        self.assertEqual(source, "")
-
-    def test_unlisted_full_chart_keeps_the_committed_minutes(self):
-        source = runner._corpus_parity_magnifier_feed(runner.DERIVED_15M, {}, self.environment())
-        self.assertEqual(source, str(runner._derive_corpus_feeds.SOURCE_1M))
-
-    def test_window_keeps_the_committed_minute_source(self):
-        window = runner.DERIVED_15M_WINDOW.resolve()
-        self.catalog["feeds"][str(window)] = {"minutes": "window-minutes.csv"}
-        source = runner._corpus_parity_magnifier_feed(window, {}, self.environment())
-        self.assertEqual(source, str(runner._derive_corpus_feeds.SOURCE_1M))
+    def test_no_chart_file_brings_finer_bars_by_itself(self):
+        for chart in (self.chart, runner.DERIVED_15M, runner.DERIVED_15M_WINDOW):
+            with self.subTest(chart=chart.name):
+                plan = runner._declared_magnifier_plan(
+                    {"script_tf": "15"}, chart, {}, self.environment())
+                self.assertEqual((plan.status, plan.detail),
+                                 ("declared-not-run",
+                                  f"no magnifier feed ({runner.MAGNIFIER_FEED_ENV} unset)"))
 
     def test_default_chart_uses_only_a_declared_minimum(self):
         self.catalog = {}

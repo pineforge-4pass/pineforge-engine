@@ -8,9 +8,8 @@
 // source continues from the last valid EMA. A missing bar is no sample: the
 // warm-up needs `length` bars that have a source. MissingSourceStrategy is the
 // generated shape of test_chart_ema_generated_cache_seed with that source.
-// The rows run with nothing declared (the default: na, then the simple
-// average), with a declared origin, and with chart_ema_na_warmup = 0 (the
-// first-close seed).
+// The rows run with nothing declared and with a declared origin: na, then the
+// simple average.
 //
 // Wrong answers the rows tell apart: the missing bar's close taken as the
 // source, the previous EMA repeated on the missing bar, and a recursion that
@@ -88,10 +87,9 @@ void expect_series(const std::vector<double>& observed, const std::vector<double
 }
 
 // Definition only, over a source that may be missing. A missing source gives
-// na and changes nothing. sma_seed: na until `length` sources have been seen,
-// then their simple average, then the recursion. Otherwise the first source
-// seeds the recursion.
-std::vector<double> oracle_ema(const std::vector<double>& sources, int length, bool sma_seed) {
+// na and changes nothing. The value is na until `length` sources have been
+// seen, then their simple average, then the recursion.
+std::vector<double> oracle_ema(const std::vector<double>& sources, int length) {
     std::vector<double> values(sources.size(), na<double>());
     const double alpha = 2.0 / (static_cast<double>(length) + 1.0);
     double previous = na<double>();
@@ -100,13 +98,11 @@ std::vector<double> oracle_ema(const std::vector<double>& sources, int length, b
     for (std::size_t i = 0; i < sources.size(); ++i) {
         const double source = sources[i];
         if (std::isnan(source)) continue;
-        if (sma_seed && samples < length) {
+        if (samples < length) {
             sum += source;
             ++samples;
             if (samples < length) continue;
             previous = sum / static_cast<double>(length);
-        } else if (!sma_seed && std::isnan(previous)) {
-            previous = source;
         } else {
             previous = previous + alpha * (source - previous);
         }
@@ -191,9 +187,8 @@ struct Observed {
 };
 
 enum class Declared {
-    Nothing,     // the default: the SMA seed
-    Origin,      // series_origin_ms: the SMA seed
-    FirstClose,  // chart_ema_na_warmup = 0: the first-close seed, on purpose
+    Nothing,
+    Origin,  // series_origin_ms
 };
 
 // timeframe == nullptr is the batch run that allows precalculation; a named
@@ -205,7 +200,6 @@ Observed run_script(Declared declared, const std::vector<Bar>& bars, const char*
     host.set_syminfo_session("24x7");
     if (declared == Declared::Origin)
         host.set_syminfo_metadata("series_origin_ms", static_cast<double>(bars.front().timestamp));
-    if (declared == Declared::FirstClose) host.set_syminfo_metadata("chart_ema_na_warmup", 0.0);
     if (timeframe == nullptr) {
         host.run(bars.data(), static_cast<int>(bars.size()));
     } else {
@@ -262,12 +256,11 @@ void series_row(const char* name, const std::vector<double>& sources, double mis
     row = name;
     const int before = failures;
     const std::vector<Bar> bars = bars_for(sources, missing_close);
-    const bool sma_seed = declared != Declared::FirstClose;
-    const std::vector<double> expected = oracle_ema(sources, 3, sma_seed);
+    const std::vector<double> expected = oracle_ema(sources, 3);
     // The same definition if the missing bars' closes were taken as sources.
     std::vector<double> closes;
     for (const Bar& bar : bars) closes.push_back(bar.close);
-    const std::vector<double> close_taken = oracle_ema(closes, 3, sma_seed);
+    const std::vector<double> close_taken = oracle_ema(closes, 3);
     const Observed cached = run_script(declared, bars, nullptr);
     const Observed per_bar = run_script(declared, bars, "1");
     for (std::size_t i = 0; i < bars.size(); ++i)
@@ -321,17 +314,10 @@ int main() {
     series_row("nothing declared, a missing bar inside the warm-up: 10 na 20 30 40 50",
                {10.0, none, 20.0, 30.0, 40.0, 50.0}, 35.0, Declared::Nothing,
                {none, none, none, 20.0, 30.0, 40.0});
-    // A declared origin asks for what the default gives.
+    // A declared origin changes nothing.
     series_row("declared origin, sources 10 20 30 na 40 50",
                {10.0, 20.0, 30.0, none, 40.0, 50.0}, 35.0, Declared::Origin,
                {none, none, 20.0, none, 30.0, 40.0});
-    // chart_ema_na_warmup = 0: the first-close recursion skips the missing bar too.
-    series_row("chart_ema_na_warmup=0, sources 10 20 30 na 40 50",
-               {10.0, 20.0, 30.0, none, 40.0, 50.0}, 35.0, Declared::FirstClose,
-               {10.0, 15.0, 22.5, none, 31.25, 40.625});
-    series_row("chart_ema_na_warmup=0, changed sources 12 18 33 na 21 9",
-               {12.0, 18.0, 33.0, none, 21.0, 9.0}, 60.0, Declared::FirstClose,
-               {12.0, 15.0, 24.0, none, 22.5, 15.75});
 
     std::printf("chart EMA batch interior na: %d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

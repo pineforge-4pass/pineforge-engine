@@ -1,8 +1,9 @@
 // The price rule of a run's feeds. A finer feed, declared in the spec or at
-// begin or appended live, takes a price of zero or below only where the run sets
-// BatchStructuralBars, as the chart does. A series' own bars take every finite
-// price in every run, because nothing trades on them. A bar of the chart or of
-// the smaller bars that is refused for its price is named by its row and price.
+// begin or appended live, takes a price of zero or below, or a bar without a
+// volume, only where the run sets BatchStructuralBars, as the chart does. A
+// series' own bars take both in every run, because nothing trades on them. A
+// bar of the chart or of the smaller bars that is refused for its price is named
+// by its row and price.
 
 #include "native_auxiliary_feed_fixture.hpp"
 
@@ -10,7 +11,7 @@
 
 namespace {
 
-// A bar among others at 100. `price` is the one a refusal names.
+// A bar among others at 100. `price` is the one a refusal names, if a price is wrong.
 struct Hole {
     const char* name;
     Bar bar;
@@ -21,6 +22,7 @@ const Hole holes[] = {
     {"all at zero", {0, 0, 0, 0, 1, 0}, "open"},
     {"low below zero", {100, 101, -5, 100, 1, 0}, "low"},
     {"all below zero", {-5, -5, -5, -5, 1, 0}, "open"},
+    {"no volume", {100, 101, 99, 100, std::numeric_limits<double>::quiet_NaN(), 0}, nullptr},
 };
 
 struct Switch {
@@ -128,14 +130,15 @@ void test_own_bars(const Hole& hole, const char* tf, int minutes) {
     if (!host.deliveries.empty()) check_bucket(host.deliveries.front().bar, own.front(), "own bar");
 }
 
-// Only the sign is free: a finer feed under BatchStructuralBars and own bars of
-// twenty minutes still refuse what is no bar at all.
+// Only the sign is free, and a missing volume: a finer feed under
+// BatchStructuralBars and own bars of twenty minutes still refuse what is no bar.
 void test_malformed_bars() {
     const double none = std::numeric_limits<double>::quiet_NaN();
     const struct { const char* name; Bar bar; } rows[] = {
         {"close is no number", {1, 2, 0, none, 1, origin_ms()}},
         {"high below the close", {1, 2, 0, 3, 1, origin_ms()}},
         {"low above the open", {1, 3, 2, 2, 1, origin_ms()}},
+        {"volume below zero", {1, 2, 0, 1, -1, origin_ms()}},
     };
     for (const auto& row : rows) {
         scenario = row.name;
@@ -182,7 +185,7 @@ int main() {
         }
         test_own_bars(hole, "20", 20);
         test_own_bars(hole, "30", 30);
-        test_refusal_text(hole);
+        if (hole.price) test_refusal_text(hole);
     }
     test_malformed_bars();
     std::printf("test_native_feed_price_rule: %d checks, %d failures\n", checks, failures);

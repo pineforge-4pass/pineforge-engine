@@ -245,6 +245,8 @@ else
         elif [[ -f "corpus/${PROBES[0]}/strategy.dll" ]]; then
             SO_NAME=strategy.dll
         fi
+        # The finer bars of every chart, for a script that declares the bar magnifier.
+        MINUTE_BARS="${PINEFORGE_PARITY_CORPUS_ROOT:-$ROOT_DIR/corpus}/data/ohlcv_ETH-USDT-USDT_1m.csv"
         run_subset_probes() {
             local run_rc=0 started elapsed
             rm -rf "$RUN_LOGS" || return 2
@@ -257,15 +259,18 @@ else
             # One probe per child, passed as $1 -- NOT through xargs -I, whose
             # replacement string is capped at 255 bytes on BSD xargs ("command
             # line cannot be assembled, too long").
+            # A case whose notes set the magnifier's samples gets no finer bars.
             # SC2016: the child's body is deliberately unexpanded here — PF_PY,
-            # PF_SO and PF_LOGS are read from its own environment, exported above.
+            # PF_SO, PF_LOGS and PF_FINER are read from its own environment, exported above.
             # shellcheck disable=SC2016
             printf '%s\n' "${PROBES[@]}" \
-                | PF_PY="$PY" PF_SO="$SO_NAME" PF_LOGS="$RUN_LOGS" \
+                | PF_PY="$PY" PF_SO="$SO_NAME" PF_LOGS="$RUN_LOGS" PF_FINER="$MINUTE_BARS" \
                   xargs -P "$JOBS" -n 1 sh -c '
                       probe="$1"
                       log="$PF_LOGS/$(printf %s "$probe" | tr / _).log"
-                      if ! PINEFORGE_CORPUS_PARITY=1 "$PF_PY" scripts/run_strategy.py "corpus/$probe" \
+                      if grep -qs "\"magnifier_" "corpus/$probe/inputs.json"; then PF_FINER=""; fi
+                      if ! PINEFORGE_CORPUS_PARITY=1 PINEFORGE_RUN_MAGNIFIER_FEED="$PF_FINER" \
+                              "$PF_PY" scripts/run_strategy.py "corpus/$probe" \
                               --so-name "$PF_SO" > "$log" 2>&1; then
                           printf "FAILED %s\n" "$probe" >&2
                           cat "$log" >&2

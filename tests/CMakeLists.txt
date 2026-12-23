@@ -1764,9 +1764,9 @@ list(APPEND TEST_SOURCES test_pooc_reversing_stop_tapes)
 # through the Pine adapter. Source-bound.
 list(APPEND TEST_SOURCES test_pooc_stop_reentry_bracket_tapes)
 # R5 K-RUNERR: a plain request.security finer than the finest feed the host
-# supplied ("5S" beside a 1m auxiliary slice) reads na on every chart bar
-# instead of stopping the run; a chart fed without intrabar bars still
-# refuses. Source-bound.
+# supplied ("5S" beside a 1m auxiliary slice, or on a chart fed alone) reads na
+# on every chart bar instead of stopping the run, and its array is empty.
+# Source-bound.
 list(APPEND TEST_SOURCES test_security_finer_than_feed)
 # The intrabars TradingView's bar magnifier walks --
 # its table's timeframe, the session's grid, each owned by the chart bar of
@@ -8319,8 +8319,8 @@ if(PINEFORGE_BUILD_LIVE_RUNNER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND 
         add_test(NAME test_pine_chart_grid_cli_ticks COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/native_chart_grid_e2e.py --route pine-ticks
             --runner $<TARGET_FILE:pineforge-live> --pine $<TARGET_FILE:pine_chart_grid_observer>)
-        add_test(NAME test_pine_chart_grid_cli_bars_refusal COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/native_chart_grid_e2e.py --route pine-bars-refusal
+        add_test(NAME test_pine_chart_grid_cli_bars COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/native_chart_grid_e2e.py --route pine-bars
             --runner $<TARGET_FILE:pineforge-live> --pine $<TARGET_FILE:pine_chart_grid_observer>)
     endif()
 endif()
@@ -9471,6 +9471,14 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
     target_link_libraries(test_str_match_stack PRIVATE Threads::Threads)
 endif()
 # --- lane memory-plan end ---
+# --- lane currency-rates-by-pair begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS
+   AND NOT PINEFORGE_ENABLE_COVERAGE AND NOT PINEFORGE_LIVE_TSAN)
+    add_library(currency_rates_strategy MODULE native_live_declared_strategy.cpp)
+    target_link_libraries(currency_rates_strategy PRIVATE pineforge)
+    target_compile_options(currency_rates_strategy PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
+endif()
+# --- lane currency-rates-by-pair end ---
 # --- lane tick-list-report begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
    AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release"
@@ -9493,6 +9501,21 @@ endif()
 # --- lane live-memory begin ---
 target_link_libraries(test_live_memory PRIVATE Threads::Threads)
 # --- lane live-memory end ---
+# --- lane range-every-timeframe begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER AND UNIX
+   AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
+    # It holds the whole engine, as a released module does.
+    add_library(range_closes_strategy MODULE range_closes_strategy.cpp)
+    target_link_libraries(range_closes_strategy PRIVATE pineforge)
+    if(APPLE)
+        target_link_options(range_closes_strategy PRIVATE "-Wl,-force_load,$<TARGET_FILE:pineforge>")
+    else()
+        target_link_options(range_closes_strategy PRIVATE
+            "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
+    endif()
+    set_target_properties(range_closes_strategy PROPERTIES PREFIX "" SUFFIX ".so")
+endif()
+# --- lane range-every-timeframe end ---
 # Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))

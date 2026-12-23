@@ -98,7 +98,7 @@ public:
             strategy_entry("S", false, kNaN, kNaN, i == 20 ? 2.0 : 3.0);
         }
         if (i == 30)
-            strategy_close("", "", kNaN, kNaN, false);
+            strategy_close_all();
         observe();
     }
 
@@ -266,7 +266,7 @@ public:
                                kNaN, 2.0);
             }
             if (i == 30)
-                strategy_close("", "", kNaN, kNaN, false);
+                strategy_close_all();
         } else if (!submitted_second && i == (on_close_ ? 20 : 21)
                    && signed_position_size() == -2.0) {
             // Derived, not measured: both opening fills are reported
@@ -400,7 +400,7 @@ public:
             strategy_entry("replacement", false, kNaN, kNaN, admitted_qty_);
         }
         if (i == 30)
-            strategy_close("", "", kNaN, kNaN, false);
+            strategy_close_all();
         observe_slots();
     }
 
@@ -485,7 +485,7 @@ public:
                                first_is_stop_ ? kNaN : first_price_,
                                first_is_stop_ ? first_price_ : kNaN, 1.0);
             if (i == 30)
-                strategy_close("", "", kNaN, kNaN, false);
+                strategy_close_all();
         } else if (i == 11) {
             if (!requested_pair && signed_position_size() == 1.0) {
                 requested_pair = true;

@@ -1,8 +1,7 @@
 // test_chart_ema_generated_cache_seed -- a chart ta.ema is na until `length`
 // closes exist and then starts from their simple average, with nothing
 // declared, whether a generated strategy reads it from the static TA cache it
-// fills in its run preparation or computes it per bar; chart_ema_na_warmup = 0
-// asks for the first-close seed on both paths.
+// fills in its run preparation or computes it per bar.
 //
 // For `x = ta.ema(close, 3)` the code generator emits a member built with the
 // literal, a `_precalc__ta_ema_1` vector, a `_use_precalc` flag, a
@@ -94,22 +93,19 @@ int first_finite(const std::vector<double>& values) {
     return -1;
 }
 
-// Definition only. sma_seed: na for length - 1 bars, then the simple average of
-// the first `length` closes, then the recursion. Otherwise the first close
-// seeds the recursion.
-std::vector<double> oracle_ema(const std::vector<Bar>& bars, int length, bool sma_seed) {
+// Definition only: na for length - 1 bars, then the simple average of the first
+// `length` closes, then the recursion.
+std::vector<double> oracle_ema(const std::vector<Bar>& bars, int length) {
     std::vector<double> values(bars.size(), na<double>());
     const double alpha = 2.0 / (static_cast<double>(length) + 1.0);
     double previous = na<double>();
     double sum = 0.0;
     for (std::size_t i = 0; i < bars.size(); ++i) {
         const double close = bars[i].close;
-        if (sma_seed && i < static_cast<std::size_t>(length)) {
+        if (i < static_cast<std::size_t>(length)) {
             sum += close;
             if (i + 1 == static_cast<std::size_t>(length))
                 previous = sum / static_cast<double>(length);
-        } else if (!sma_seed && i == 0) {
-            previous = close;
         } else {
             previous = previous + alpha * (close - previous);
         }
@@ -366,15 +362,14 @@ Metadata applied_to(const Metadata& declared, const std::vector<Bar>& bars) {
 }
 
 // One literal-length strategy on the cache and one on the per-bar path, under
-// the same metadata. An empty list declares nothing: the default, which is the
-// SMA seed; chart_ema_na_warmup = 0 asks for the first-close seed.
+// the same metadata. An empty list declares nothing.
 void literal_row(const char* name, const std::vector<double>& closes, const Metadata& declared,
-                 bool sma_seed, const std::vector<double>& written) {
+                 const std::vector<double>& written) {
     row = name;
     const int before = failures;
     const std::vector<Bar> bars = minute_bars(closes);
     const Metadata metadata = applied_to(declared, bars);
-    const std::vector<double> expected = oracle_ema(bars, 3, sma_seed);
+    const std::vector<double> expected = oracle_ema(bars, 3);
     LiteralLengthStrategy cached_host;
     configure(cached_host, metadata);
     const Observed cached = run_once(cached_host, bars, nullptr);
@@ -385,7 +380,7 @@ void literal_row(const char* name, const std::vector<double>& closes, const Meta
     print_observed("per-bar", per_bar);
     check_path("cached", cached, bars, Path::CacheRead, 1);
     check_path("per-bar", per_bar, bars, Path::PerBar, 1);
-    expect(cached.seeding_in_preparation == sma_seed,
+    expect(cached.seeding_in_preparation,
            "cached: the seeding default inside the batch preparation is the chart's");
     expect(!per_bar.seeding_in_preparation,
            "per-bar: the preparation of a run with timeframes is outside the chart scope");
@@ -395,32 +390,29 @@ void literal_row(const char* name, const std::vector<double>& closes, const Meta
     expect_series(cached.seen, expected, false, "cached chart EMA against the definition");
     expect_series(cached.seen, written, true, "cached chart EMA against the written values");
     expect_series(cached.seen, per_bar.seen, true, "cached chart EMA against the per-bar series");
-    expect_int(first_finite(cached.seen), sma_seed ? 2 : 0, "cached chart EMA: first finite bar");
+    expect_int(first_finite(cached.seen), 2, "cached chart EMA: first finite bar");
     finish_row(before);
 }
 
 // The literal-length strategy against its input-length twin in the same batch
-// run: one reads the cache, the other computes per bar.
-void twin_row(const char* name, const std::vector<double>& closes, int length_input,
-              const Metadata& declared, bool sma_seed) {
+// run: one reads the cache, the other computes per bar. Nothing declared.
+void twin_row(const char* name, const std::vector<double>& closes, int length_input) {
     row = name;
     const int before = failures;
     const std::vector<Bar> bars = minute_bars(closes);
-    const Metadata metadata = applied_to(declared, bars);
     const int length = length_input > 0 ? length_input : 3;
-    const std::vector<double> expected = oracle_ema(bars, length, sma_seed);
+    const std::vector<double> expected = oracle_ema(bars, length);
     InputLengthStrategy twin_host;
-    configure(twin_host, metadata);
+    configure(twin_host, {});
     if (length_input > 0) twin_host.set_input("Length", std::to_string(length_input));
     const Observed twin = run_once(twin_host, bars, nullptr);
     print_observed("input-length twin", twin);
     check_path("input-length twin", twin, bars, Path::CacheUnread, 1);
     expect_series(twin.seen, expected, false, "input-length twin against the definition");
-    expect_int(first_finite(twin.seen), sma_seed ? length - 1 : 0,
-               "input-length twin: first finite bar");
+    expect_int(first_finite(twin.seen), length - 1, "input-length twin: first finite bar");
     if (length == 3) {
         LiteralLengthStrategy literal_host;
-        configure(literal_host, metadata);
+        configure(literal_host, {});
         const Observed literal = run_once(literal_host, bars, nullptr);
         print_observed("literal", literal);
         check_path("literal", literal, bars, Path::CacheRead, 1);
@@ -435,7 +427,7 @@ void reuse_row() {
     row = "one host reused, nothing declared: batch, then with timeframes, then batch";
     const int before = failures;
     const std::vector<Bar> bars = minute_bars({10.0, 20.0, 30.0, 18.0, 42.0, 30.0});
-    const std::vector<double> expected = oracle_ema(bars, 3, /*sma_seed=*/true);
+    const std::vector<double> expected = oracle_ema(bars, 3);
     LiteralLengthStrategy host;
     configure(host, {});
     const Observed first = run_once(host, bars, nullptr);
@@ -459,36 +451,27 @@ void reuse_row() {
     finish_row(before);
 }
 
-// One host, three batch runs: nothing declared, the chart seeding switched off
-// on purpose, an origin declared after that. Each run's cache is its own.
+// One host, two batch runs: nothing declared, then an origin declared. Each
+// run's cache is its own.
 void redeclared_row() {
-    row = "one host, three batch runs: nothing declared, switched off, origin declared";
+    row = "one host, two batch runs: nothing declared, origin declared";
     const int before = failures;
     const std::vector<Bar> bars = minute_bars({10.0, 20.0, 30.0, 18.0, 42.0, 30.0});
-    const std::vector<double> first_close = oracle_ema(bars, 3, /*sma_seed=*/false);
-    const std::vector<double> sma = oracle_ema(bars, 3, /*sma_seed=*/true);
+    const std::vector<double> sma = oracle_ema(bars, 3);
     LiteralLengthStrategy host;
     configure(host, {});
     const Observed undeclared = run_once(host, bars, nullptr);
-    host.set_syminfo_metadata("chart_ema_na_warmup", 0.0);
-    const Observed switched_off = run_once(host, bars, nullptr);
     host.set_syminfo_metadata("series_origin_ms", static_cast<double>(bars.front().timestamp));
     const Observed declared = run_once(host, bars, nullptr);
     print_observed("nothing declared", undeclared);
-    print_observed("switched off", switched_off);
     print_observed("origin declared", declared);
     check_path("nothing declared", undeclared, bars, Path::CacheRead, 1);
-    check_path("switched off", switched_off, bars, Path::CacheRead, 2);
-    check_path("origin declared", declared, bars, Path::CacheRead, 3);
+    check_path("origin declared", declared, bars, Path::CacheRead, 2);
     expect(undeclared.seeding_in_preparation,
            "nothing declared: chart seeding inside the preparation");
-    expect(!switched_off.seeding_in_preparation,
-           "switched off: no chart seeding inside the preparation");
     expect(declared.seeding_in_preparation,
            "origin declared: chart seeding inside the preparation");
     expect_series(undeclared.seen, sma, false, "nothing declared against the SMA-seed definition");
-    expect_series(switched_off.seen, first_close, false,
-                  "switched off against the first-close definition");
     expect_series(declared.seen, sma, false, "origin declared against the SMA-seed definition");
     expect_series(declared.seen, undeclared.seen, true, "origin declared against nothing declared");
     finish_row(before);
@@ -502,32 +485,16 @@ int main() {
     const std::vector<double> changed{12.0, 18.0, 33.0, 21.0, 9.0, 27.0};
     const std::vector<double> sma_closes{none, none, 20.0, 19.0, 30.5, 30.25};
     const std::vector<double> sma_changed{none, none, 21.0, 21.0, 15.0, 21.0};
-    const std::vector<double> first_closes{10.0, 15.0, 22.5, 20.25, 31.125, 30.5625};
-    const std::vector<double> first_changed{12.0, 15.0, 24.0, 22.5, 15.75, 21.375};
-    // Nothing declared: the default is the SMA seed, on the cache and per bar.
+    // Nothing declared: the SMA seed, on the cache and per bar.
     literal_row("literal EMA 3 over closes 10 20 30 18 42 30, nothing declared", closes, {},
-                /*sma_seed=*/true, sma_closes);
+                sma_closes);
     literal_row("literal EMA 3 over changed closes 12 18 33 21 9 27, nothing declared", changed,
-                {}, /*sma_seed=*/true, sma_changed);
-    // A declared origin and the raw chart key ask for what the default gives.
+                {}, sma_changed);
+    // A declared origin changes nothing.
     literal_row("literal EMA 3 over closes 10 20 30 18 42 30, declared origin", closes,
-                {{"series_origin_ms", 0.0}}, /*sma_seed=*/true, sma_closes);
-    literal_row("literal EMA 3 over closes 10 20 30 18 42 30, chart_ema_na_warmup=1", closes,
-                {{"chart_ema_na_warmup", 1.0}}, /*sma_seed=*/true, sma_closes);
-    // chart_ema_na_warmup = 0 is the first-close seed, on purpose.
-    literal_row("literal EMA 3 over closes 10 20 30 18 42 30, chart_ema_na_warmup=0", closes,
-                {{"chart_ema_na_warmup", 0.0}}, /*sma_seed=*/false, first_closes);
-    literal_row("literal EMA 3 over changed closes 12 18 33 21 9 27, chart_ema_na_warmup=0",
-                changed, {{"chart_ema_na_warmup", 0.0}}, /*sma_seed=*/false, first_changed);
-    literal_row("literal EMA 3, declared origin, then chart_ema_na_warmup=0", closes,
-                {{"series_origin_ms", 0.0}, {"chart_ema_na_warmup", 0.0}}, /*sma_seed=*/false,
-                first_closes);
-    twin_row("literal EMA 3 against its input-length twin, nothing declared", closes, 0, {},
-             /*sma_seed=*/true);
-    twin_row("input-length twin with the length input changed to 2, nothing declared", closes, 2,
-             {}, /*sma_seed=*/true);
-    twin_row("literal EMA 3 against its input-length twin, chart_ema_na_warmup=0", closes, 0,
-             {{"chart_ema_na_warmup", 0.0}}, /*sma_seed=*/false);
+                {{"series_origin_ms", 0.0}}, sma_closes);
+    twin_row("literal EMA 3 against its input-length twin, nothing declared", closes, 0);
+    twin_row("input-length twin with the length input changed to 2, nothing declared", closes, 2);
     reuse_row();
     redeclared_row();
 

@@ -581,8 +581,8 @@ void BacktestEngine::prepare_chart_day_partition(const Bar* input_bars,
                                    report_scratch_directory(), daily_stamp_calendar_);
         return;
     }
-    // No "D" feed: on a two-leg session the chart's own bars date its trading
-    // days (a night leg before a weekend or a holiday belongs to the next one);
+    // No "D" feed: with a night apart from its day parts the chart's own bars date
+    // its trading days (a night before a weekend or a holiday belongs to the next);
     // every other session keeps the nominal calendar. The last stamp ends the
     // last day and opens none: a live run goes on there by its hours and lists.
     const auto stamps = internal::two_leg_trading_day_stamps(

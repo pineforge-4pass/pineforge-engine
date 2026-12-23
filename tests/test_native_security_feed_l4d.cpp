@@ -479,6 +479,7 @@ public:
     std::string requested = "75";
     bool ahead = false;
     bool gaps = false;
+    bool projects = false;  // the registration's seventh argument
     Read latest;
     std::vector<Read> reads;
     std::vector<Bar> charts;
@@ -493,7 +494,7 @@ public:
         deliveries.clear(); evaluated_bars.clear();
         evaluated = 0; clears = 0; clears_at_chart.clear();
         security_eval_states_.clear();
-        register_security_eval(0, requested, input_tf_, ahead, gaps);
+        register_security_eval(0, requested, input_tf_, ahead, gaps, false, projects);
     }
     void evaluate_security(int, const Bar& bar, bool) override {
         ++evaluated;
@@ -703,6 +704,10 @@ void test_native_fixed_period_tick_admission_and_reset() {
 
 void test_native_fixed_period_unbacked_and_divisible_controls() {
     const auto bars = native_fixed_period_fixture::input(60, 360);
+    // Without official bars the requested bars are put together from the chart's, each
+    // from those that open in it: 00:00 and 01:00 lie in the first one, 02:00 to 05:00
+    // each in one of its own. A close is 100.25 + 0.125 for each minute since 00:00.
+    const double cut[] = {107.75, 115.25, 122.75, 130.25, 137.75};
     for (bool ahead : {false, true}) {
         FixedPeriodProbe unbacked;
         unbacked.ahead = ahead;
@@ -711,9 +716,14 @@ void test_native_fixed_period_unbacked_and_divisible_controls() {
         FIXED_CHECK(unbacked.last_error().empty());
         FIXED_CHECK(unbacked.reads.size() == bars.size());
         for (std::size_t i = 0; i < unbacked.reads.size() && i < bars.size(); ++i) {
-            // Established unbacked fractional-ratio passthrough, not TV data.
-            FIXED_CHECK(unbacked.reads[i].present);
-            FIXED_CHECK(unbacked.reads[i].bar.close == bars[i].close);
+            // expectation corrected: the chart bar's own close -> the close of the
+            // requested bar, because a request reads bars of its own timeframe. Which one
+            // a chart bar reads is recorded (kChart60LookaheadOn and kChart60LookaheadOff).
+            const int row = ahead ? tv_fixed_period_75_fact::kChart60LookaheadOn[i]
+                                  : tv_fixed_period_75_fact::kChart60LookaheadOff[i];
+            FIXED_CHECK(unbacked.reads[i].present == (row >= 0));
+            if (unbacked.reads[i].present && row >= 0)
+                FIXED_CHECK(unbacked.reads[i].bar.close == cut[row]);
         }
         FIXED_CHECK(unbacked.native_security_substitutions() == 0);
     }
@@ -1226,8 +1236,9 @@ void test_native_divisible_period_early_close_is_kept() {
 //      every session-day has no row: it is the aggregate of the inputs
 //      observed into it, or it is never evaluated at all;
 //   1  "D" with no feed of its own: built from the inputs alone;
-//   2  a finer lookahead_on request: evaluated on every input and published
-//      once per chart bar, before that chart bar's body.
+//   2  a finer lookahead_on request: evaluated on every input. Its first
+//      period in a chart bar comes before that chart bar's body, the others
+//      behind it.
 class LaterInputProbe final : public pineforge::source::PineStrategyHost {
 public:
     struct Read {
@@ -1237,7 +1248,6 @@ public:
     struct FineEvaluation {
         double close = 0.0;
         bool publication = false;
-        bool replay = false;
     };
     std::string requested = "75";
     std::string fine = "15";
@@ -1268,8 +1278,7 @@ public:
             day_evaluated.push_back(bar);
             latest_day = {bar, true};
         } else if (sec_id == 2) {
-            fine_evaluated.push_back(
-                {bar.close, publication, current_request_delivery(2).replay});
+            fine_evaluated.push_back({bar.close, publication});
         }
     }
     void clear_security(int sec_id) override {
@@ -1395,24 +1404,27 @@ void check_later_input_tape(const LaterInputForm& form, bool gaps) {
     }
 
     // Site 2, every evaluation in order. One per supplied bar, carrying that
-    // bar's close. A chart bar its supplied bars complete publishes on the
-    // last of them. A chart bar they do not complete is calculated when a
-    // later supplied bar is accepted: its last value is published again, once,
-    // ahead of its body and ahead of that later bar. With no later supplied
-    // bar the run's last chart bar is never calculated.
+    // bar's close, and each requested period is published on its last bar. The
+    // chart bar's body reads the first of its periods, so the bars of the
+    // others follow the body. A chart bar its supplied bars do not complete is
+    // calculated when a later supplied bar is accepted. With none the run's
+    // last chart bar is never calculated, and nothing asks for those bars.
+    // expectation corrected: one publication per chart bar on its last supplied
+    // bar -> one per requested period, because test_ltf_lookahead_first_bucket.cpp
+    // records that the body reads the first period, and TradingView doesn't
+    // know how the bars came in.
+    constexpr std::size_t kPeriodBars = kFine / kStep;
     std::vector<LaterInputProbe::FineEvaluation> fine;
     std::vector<std::size_t> fine_before_chart;
     std::size_t calculated = 0;
     for (std::size_t c = 0; c < charts.size(); ++c) {
         const ChartBar& chart = charts[c];
-        const bool completes = chart.accepted_ms >= chart.close_ms;
-        for (std::size_t i = chart.first; i <= chart.last; ++i)
-            fine.push_back({bars[i].close, completes && i == chart.last, false});
-        if (!completes) {
-            if (c + 1 == charts.size()) break;
-            fine.push_back({bars[chart.last].close, true, true});
-        }
-        fine_before_chart.push_back(fine.size());
+        const bool runs = chart.accepted_ms >= chart.close_ms || c + 1 < charts.size();
+        const std::size_t end = runs ? chart.last + 1 : chart.first + kPeriodBars;
+        for (std::size_t i = chart.first; i < end; ++i)
+            fine.push_back({bars[i].close, (i - chart.first) % kPeriodBars == kPeriodBars - 1});
+        if (!runs) break;
+        fine_before_chart.push_back(chart.first + kPeriodBars);
         ++calculated;
     }
 
@@ -1502,8 +1514,8 @@ void check_later_input_tape(const LaterInputForm& form, bool gaps) {
             LATER_INPUT_CHECK(day_got.bar.volume == whole.bar.volume);
         }
 
-        // Site 2: exactly this chart bar's own inputs, and its one
-        // publication, have been evaluated when its body runs.
+        // Site 2: every earlier input, and this chart bar's own up to the end
+        // of its first period, have been evaluated when its body runs.
         LATER_INPUT_CHECK(host.fine_before_chart[i] == fine_before_chart[i]);
     }
 
@@ -1536,15 +1548,14 @@ void check_later_input_tape(const LaterInputForm& form, bool gaps) {
         LATER_INPUT_CHECK(seen.volume == day_bars[i].bar.volume);
     }
 
-    // Site 2: every supplied bar exactly once and in order, each chart bar's
-    // one publication in its place.
+    // Site 2: every supplied bar exactly once and in order, each period's
+    // publication in its place.
     at = -1;
     LATER_INPUT_CHECK(host.fine_evaluated.size() == fine.size());
     for (std::size_t i = 0; i < fine.size() && i < host.fine_evaluated.size(); ++i) {
         at = static_cast<int>(i);
         LATER_INPUT_CHECK(host.fine_evaluated[i].close == fine[i].close);
         LATER_INPUT_CHECK(host.fine_evaluated[i].publication == fine[i].publication);
-        LATER_INPUT_CHECK(host.fine_evaluated[i].replay == fine[i].replay);
     }
 }
 #undef LATER_INPUT_CHECK
@@ -1592,9 +1603,10 @@ void test_inputs_after_a_chart_bar_calculated_ahead_reach_every_site() {
 //
 // The same chart twice. With the retained 75-minute bars supplied, every
 // booked entry carries the quantity of the retained requested close. With
-// the 60-minute feed alone -- the report's own condition -- the request reads
-// the 60-minute close, so every booked entry carries that close's quantity:
-// the reported fault, which the retained expectation tells apart on each one.
+// the 60-minute feed alone -- the report's own condition -- the requested bars
+// are put together from whole 60-minute bars, by their openings, so every
+// booked entry carries the quantity of the last 60-minute close in the
+// requested bar, which the retained expectation tells apart on each one.
 #define REPORTED_QUANTITY_CHECK(condition) do { if (!(condition)) { \
     ++fixed_failures; std::fprintf(stderr, \
         "reported-quantity line %d: %s [%s entry %d bar %d]\n", __LINE__, #condition, \
@@ -1645,9 +1657,15 @@ void test_native_fixed_period_reported_entry_quantities() {
             const double retained = fact::kBars[entry.row].value;
             const int want = 1 + static_cast<int>(retained) % 5;
             // What the script reads on its decision bar, and so orders: the
-            // retained requested close, or the chart bar's own close when
-            // only the 60-minute feed exists.
-            const double read = supplied ? retained : chart[slot].close;
+            // retained requested close, or, when only the 60-minute feed
+            // exists, the close of the last chart bar that opens before that
+            // requested bar ends. No chart bar opens in the day's last one,
+            // 23:45 to 24:00, so there this is the bar before it.
+            // expectation corrected: the decision bar's own close -> that close,
+            // because the script reads the requested bar of the recorded mapping.
+            const auto last = static_cast<std::size_t>(
+                (fact::kBars[entry.row].close_minute - 1) / 60);
+            const double read = supplied ? retained : chart[last].close;
             const int ordered = 1 + static_cast<int>(read) % 5;
             REPORTED_QUANTITY_CHECK(host.reads[slot].present);
             REPORTED_QUANTITY_CHECK(host.reads[slot].bar.close == read);
@@ -1938,14 +1956,17 @@ void test_native_fixed_lookahead_missing_row() {
         }
     }
 
-    // In projection mode the chart itself is the source of the fallback.
-    // There is one chart child in this period, and no finer input opens there.
+    // The registration's seventh argument changes nothing. No finer input opens in this
+    // period, so there is no requested bar, and the chart bar reads the one before.
+    // expectation corrected: chart[2] -> native.front(), because "the arguments of the
+    // script's call alone say how a request is read" (register_security_eval in
+    // pine_strategy_host.hpp), and the same call above reads native.front().
     FixedPeriodProbe projected;
-    projected.set_syminfo_metadata("historical_security_lookahead_projection", 1.0);
+    projected.projects = true;
     run(projected, sparse, false);
     if (projected.reads.size() == chart.size()) {
         FIXED_CHECK(projected.reads[2].present
-                    && matches(projected.reads[2].bar, chart[2]));
+                    && matches(projected.reads[2].bar, native.front()));
         FIXED_CHECK(projected.reads.back().present
                     && matches(projected.reads.back().bar, native.back()));
     }

@@ -2744,8 +2744,6 @@ Trade OpenReportRowSource::build_row(
     context.effective_time_ms = mark_time_ms_;
     context.interval_index = interval_index_;
     context.account_fx = account_fx_;
-    if (!std::isnan(engine.fold_exit_trail_peak_))
-        context.preceding_exit_trail_peak = engine.fold_exit_trail_peak_;
     OwnedExcursions::Mark retained{};
     if (excursions_) {
         retained = excursions_->values[index];

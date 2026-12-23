@@ -839,7 +839,7 @@ When an entry and a margin sale trade at the same open, the first calculation af
 The margin sale and a new market order then trade there.
 The next calculation sees both fills.
 
-**24. Calculation on every history tick.** With `calc_on_every_history_tick`, calculate at every open, extreme and close whether anything traded or not.
+**24. Calculation on every history tick.** With `calc_on_every_history_tick`, calculate at every open, extreme and close whether anything traded or not. In a live run only the bars given at the start have history ticks.
 Calculation after fills adds nothing to this schedule. The chart shows the open, the extremes so far and this price as the close.
 In both historical schedules `barstate.isconfirmed` and `barstate.isnew` are true.
 

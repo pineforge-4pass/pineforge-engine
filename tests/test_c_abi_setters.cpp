@@ -143,6 +143,8 @@ int main() {
     CHECK(strategy_set_account_currency_fx_series(
               nullptr, nullptr, nullptr, 0) == -1);
     CHECK(strategy_set_account_currency_fx_scalar(nullptr, 1.25) == -1);
+    CHECK(strategy_set_currency_rate_series(
+              nullptr, "EUR", "JPY", nullptr, nullptr, 0) == -1);
     CHECK(strategy_stream_begin(nullptr, nullptr, 0, "1", "1") == -1);
     CHECK(strategy_stream_push_tick(nullptr, nullptr) == -1);
     CHECK(strategy_stream_push_ticks(nullptr, nullptr, 0) == -1);
@@ -238,6 +240,20 @@ int main() {
                           "price tick", "{\"field\":\"price_tick\"}");
     check_rejected_number(strategy_set_syminfo_mintick, -1.0, 0.25,
                           "price tick", "{\"field\":\"price_tick\"}");
+
+    // A price table that cannot be read gets the refusal the header names, and the
+    // table already held stays.
+    {
+        ProbeEngine banded;
+        pf_strategy_t handle = static_cast<pf_strategy_t>(&banded);
+        const double thresholds[] = {100.0}, ticks[] = {0.5, 1.0}, unreadable[] = {0.5, 0.0};
+        CHECK(strategy_set_syminfo_tick_table(handle, thresholds, ticks, 1) == 0);
+        CHECK(strategy_set_syminfo_tick_table(handle, thresholds, unreadable, 1) == -1);
+        CHECK(std::strcmp(strategy_get_last_error_code(handle), "symbol_metadata_rejected") == 0);
+        CHECK(std::strcmp(strategy_get_last_error_args(handle),
+                          "{\"field\":\"price_tick_table\"}") == 0);
+        CHECK(banded.price_tick_table().tick_at(100.0) == 1.0);
+    }
 
     // pointvalue: positive accepted; zero records the symbol metadata refusal.
     CHECK(eng.sym_pv() == 1.0);                        // constructor default

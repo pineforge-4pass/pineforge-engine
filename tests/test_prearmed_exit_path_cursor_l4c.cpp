@@ -102,9 +102,8 @@ enum class BookVariant {
 
 class FreshParentProbe final : public pineforge::source::PineStrategyHost {
 public:
-    FreshParentProbe(Cell cell, int parent_first_factor,
-                     BookVariant variant = BookVariant::ExactPair,
-                     bool pine_attachment = true)
+    explicit FreshParentProbe(Cell cell, BookVariant variant = BookVariant::ExactPair,
+                              bool pine_attachment = true)
         : cell_(cell), variant_(variant) {
         if (pine_attachment) attach_pine_execution_adapter();
         initial_capital_ = 1'000'000.0;
@@ -115,11 +114,6 @@ public:
         pyramiding_ = 1;
         process_orders_on_close_ = true;
         calc_on_order_fills_ = false;
-        if (parent_first_factor >= 0) {
-            set_syminfo_metadata(
-                "flat_retained_child_fresh_parent_order",
-                parent_first_factor ? 1.0 : 0.0);
-        }
     }
 
     void on_source_bar(const Bar&) override {
@@ -299,9 +293,8 @@ static void check_cell(Cell cell, bool is_long, bool pre_entry_touch) {
 
 static void check_fresh_parent_cell(Cell cell, bool is_long,
                                     bool pre_entry_touch,
-                                    int parent_first_factor,
                                     BookVariant variant = BookVariant::ExactPair) {
-    FreshParentProbe probe(cell, parent_first_factor, variant);
+    FreshParentProbe probe(cell, variant);
     Bar bars[4] = {
         bar(100.0, 101.0, 99.0, 100.0, 900'000),
         bar(100.0, 105.0, 95.0, 100.0, 1'800'000),
@@ -363,44 +356,30 @@ static void check_cancel_scope() {
     CHECK(probe.trade_count() == 0);
 }
 
-// Metadata is still part of the host's state. It cannot change which
-// prices the exit sees after its parent has filled.
+// The attachment is part of the host's state. It cannot change which prices
+// the exit sees after its parent has filled.
 static void check_explicit_attachment_boundary() {
     const Bar bars[] = {
         bar(100,101,99,100,900000), bar(100,105,95,100,1800000),
         bar(100,115,80,105,2700000), bar(105,108,85,95,3600000),
     };
-    const char* key = "flat_retained_child_fresh_parent_order";
-    const double values[] = {0.0, -0.0, -1.0, kNaN,
-        std::numeric_limits<double>::infinity(),
-        -std::numeric_limits<double>::infinity(), 0.5, 1.0};
-    for (double value : values) {
-        for (bool attached : {false, true}) {
-            FreshParentProbe probe(Cell::LongPost, -1, BookVariant::ExactPair, attached);
-            // Exercise the actual base/C transport, not a derived shadow setter.
-            strategy_set_syminfo_metadata(static_cast<BacktestEngine*>(&probe), key, value);
-            if (!attached) probe.enable_pine_intraday_cap(); // cap-only is not execution attachment
-            probe.run(bars, 4);
-            CHECK(probe.last_error().empty());
-            CHECK(probe.position_seen_on_trigger_bar == 0.0);
-            CHECK(probe.trade_count() == 1);
-            CHECK(probe.entry_then_exit());
-            if (probe.trade_count() == 1) {
-                CHECK(near(probe.get_trade(0).entry_price, 110));
-                CHECK(near(probe.get_trade(0).exit_price, 90));
-                CHECK(probe.get_trade(0).exit_bar_index == 2);
-            }
+    for (bool attached : {false, true}) {
+        FreshParentProbe probe(Cell::LongPost, BookVariant::ExactPair, attached);
+        probe.run(bars, 4);
+        CHECK(probe.last_error().empty());
+        CHECK(probe.position_seen_on_trigger_bar == 0.0);
+        CHECK(probe.trade_count() == 1);
+        CHECK(probe.entry_then_exit());
+        if (probe.trade_count() == 1) {
+            CHECK(near(probe.get_trade(0).entry_price, 110));
+            CHECK(near(probe.get_trade(0).exit_price, 90));
+            CHECK(probe.get_trade(0).exit_bar_index == 2);
         }
     }
-    FreshParentProbe bare(Cell::LongPost, -1, BookVariant::ExactPair, false);
-    bare.run(bars, 4);
-    CHECK(bare.last_error().empty());
-    CHECK(bare.position_seen_on_trigger_bar == 0.0);
-    CHECK(bare.trade_count() == 1 && bare.entry_then_exit());
 
     for (BookVariant variant : {BookVariant::InterleavedFourth,
              BookVariant::IncarnationGap, BookVariant::ChildOca, BookVariant::SharedOca}) {
-        FreshParentProbe probe(Cell::LongPost, -1, variant);
+        FreshParentProbe probe(Cell::LongPost, variant);
         probe.run(bars, 4);
         CHECK(probe.last_error().empty());
         // A TradingView reading for groups sharing a name (rules 8 and 14). After cancelling E, the
@@ -419,40 +398,25 @@ static void check_explicit_attachment_boundary() {
         }
     }
 
-    FreshParentProbe source(Cell::LongPost, -1, BookVariant::ExactPair, false);
+    FreshParentProbe source(Cell::LongPost, BookVariant::ExactPair, false);
     const auto native_hash = source.broker_state_hash();
-    source.enable_pine_intraday_cap();
-    const auto cap_hash = source.broker_state_hash();
     source.attach_pine_execution_adapter();
-    CHECK(native_hash != cap_hash);
-    CHECK(cap_hash != source.broker_state_hash()); // priority attachment has its own hash
     const auto attached_hash = source.broker_state_hash();
-    source.set_syminfo_metadata(key, 0.0);
-    CHECK(attached_hash != source.broker_state_hash());
-    const auto before_reattach = source.broker_state_hash();
-    source.attach_pine_execution_adapter(); // idempotent, must preserve off
-    CHECK(source.broker_state_hash() == before_reattach);
+    CHECK(native_hash != attached_hash);
+    source.attach_pine_execution_adapter(); // idempotent
+    CHECK(source.broker_state_hash() == attached_hash);
     source.run(bars, 4);
-    FreshParentProbe copy(Cell::LongPost, -1, BookVariant::ExactPair, false);
-    copy.enable_pine_intraday_cap();
+    FreshParentProbe copy(Cell::LongPost, BookVariant::ExactPair, false);
     copy.attach_pine_execution_adapter();
-    copy.set_syminfo_metadata(key, 0.0);
     copy.run(bars, 4);
     CHECK(copy.broker_state_hash() == source.broker_state_hash());
     copy.run(nullptr, 0);
     const auto source_hash = source.broker_state_hash();
-    copy.set_syminfo_metadata(key, 1.0);
-    CHECK(source.broker_state_hash() == source_hash);
     copy.run(bars, 4);
+    CHECK(source.broker_state_hash() == source_hash);
     CHECK(copy.last_error().empty() && source.last_error().empty());
     CHECK(copy.position_seen_on_trigger_bar == 0.0);
     CHECK(source.position_seen_on_trigger_bar == 0.0);
-
-    FreshParentProbe delayed(Cell::LongPost, 0, BookVariant::ExactPair, false);
-    delayed.attach_pine_execution_adapter();
-    delayed.run(bars, 4);
-    CHECK(delayed.last_error().empty());
-    CHECK(delayed.position_seen_on_trigger_bar == 0.0);
 }
 
 int main() {
@@ -463,34 +427,28 @@ int main() {
     check_cell(Cell::ShortPost, false, false);
 
     std::printf("retained child / fresh parent broker order\n");
-    for (bool factor : {false, true}) {
-        check_fresh_parent_cell(Cell::LongPre, true, true, factor);
-        check_fresh_parent_cell(Cell::LongPost, true, false, factor);
-        check_fresh_parent_cell(Cell::ShortPre, false, true, factor);
-        check_fresh_parent_cell(Cell::ShortPost, false, false, factor);
-    }
-    check_fresh_parent_cell(Cell::LongPost, true, false,
-                            /*production default=*/-1);
-    check_fresh_parent_cell(Cell::ShortPost, false, false,
-                            /*production default=*/-1);
+    check_fresh_parent_cell(Cell::LongPre, true, true);
+    check_fresh_parent_cell(Cell::LongPost, true, false);
+    check_fresh_parent_cell(Cell::ShortPre, false, true);
+    check_fresh_parent_cell(Cell::ShortPost, false, false);
 
     // Recorded on TradingView 2026-12-13, on both sides: with an exit waiting for the entry,
     // cancelling that entry twice in one calculation gives what one cancel gives, also when
     // the entry is sent again in between. The bar reaches the entry's stop and then the exit's
     // stop. Both fill there, and the calculation at the bar's close finds no position.
     std::printf("a second cancel changes nothing\n");
-    check_fresh_parent_cell(Cell::LongPost, true, false, -1, BookVariant::RepeatedCancel);
-    check_fresh_parent_cell(Cell::ShortPost, false, false, -1, BookVariant::RepeatedCancel);
-    check_fresh_parent_cell(Cell::LongPost, true, false, -1, BookVariant::CancelledReissue);
-    check_fresh_parent_cell(Cell::ShortPost, false, false, -1, BookVariant::CancelledReissue);
+    check_fresh_parent_cell(Cell::LongPost, true, false, BookVariant::RepeatedCancel);
+    check_fresh_parent_cell(Cell::ShortPost, false, false, BookVariant::RepeatedCancel);
+    check_fresh_parent_cell(Cell::LongPost, true, false, BookVariant::CancelledReissue);
+    check_fresh_parent_cell(Cell::ShortPost, false, false, BookVariant::CancelledReissue);
 
     std::printf("other orders and exits called before the new entry\n");
     for (bool is_long : {true, false}) {
         const auto cell = is_long ? Cell::LongPost : Cell::ShortPost;
-        check_fresh_parent_cell(cell, is_long, false, true, BookVariant::InterleavedThird);
-        check_fresh_parent_cell(cell, is_long, false, true, BookVariant::MultipleChildren);
-        check_fresh_parent_cell(cell, is_long, false, true, BookVariant::FreshChild);
-        check_fresh_parent_cell(cell, is_long, false, true, BookVariant::PostCancelDoubleReissue);
+        check_fresh_parent_cell(cell, is_long, false, BookVariant::InterleavedThird);
+        check_fresh_parent_cell(cell, is_long, false, BookVariant::MultipleChildren);
+        check_fresh_parent_cell(cell, is_long, false, BookVariant::FreshChild);
+        check_fresh_parent_cell(cell, is_long, false, BookVariant::PostCancelDoubleReissue);
     }
 
     std::printf("cancel scope and attachment\n");

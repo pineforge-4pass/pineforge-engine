@@ -37,18 +37,15 @@
 //    Monday's day opening on Friday evening): the bar after a leg's last bar
 //    is the next leg's open, never a slot in the break, and a leg's slots are
 //    on its own grid.
-// 8. The same bars with the legs as separate sessions (the "session_legs"
-//    metadata): a leg's last bar is a last bar with and without the calendar,
-//    and the bar reaching an early close is one with the calendar.
-//    No TradingView side: checks the host's flags with separate leg metadata.
-// 9. The same bars with the session's flags per day: the calendar keeps the
-//    last bar the session gives before the weekend.
-//    No TradingView side: control for the host's per-day flags.
-// 10. A session of one window with a calendar: the last bar the input prints
-//     on a day well before the calendar day's close is no last bar (the
-//     calendar day goes on), while the bar reaching a full day's close is one.
-//     No TradingView side: this partial input and supplied calendar are an
-//     invented boundary for the host's last-bar flag.
+// 8. The same bars: a leg's last bar is a last bar with and without the
+//    calendar, the one before the weekend too, and the bar reaching an early
+//    close is one with the calendar.
+//    No TradingView side: checks the host's flags on a session of two legs.
+// 9. A session of one window with a calendar: the last bar the input prints
+//    on a day well before the calendar day's close is no last bar (the
+//    calendar day goes on), while the bar reaching a full day's close is one.
+//    No TradingView side: this partial input and supplied calendar are an
+//    invented boundary for the host's last-bar flag.
 //
 // Source-bound (includes pineforge/source): release profile only.
 
@@ -177,14 +174,11 @@ public:
 
 // Runs a chart of `timeframe` (five minutes unless named) holding one bar at
 // each of `opens`, on a symbol whose session is `symbol_session` (0900-1000
-// unless named); `calendar`, when given, is installed as the symbol calendar;
-// `separate_legs` names the session's comma-separated ranges separate sessions
-// (the "session_legs" metadata).
+// unless named); `calendar`, when given, is installed as the symbol calendar.
 std::map<std::int64_t, Reading> read(const std::vector<std::int64_t>& opens,
                                      const Sessions* calendar = nullptr,
                                      const char* timeframe = "5",
-                                     const char* symbol_session = kSession,
-                                     bool separate_legs = false) {
+                                     const char* symbol_session = kSession) {
     std::vector<Bar> bars;
     double close = 4.0;
     for (const std::int64_t ts : opens) {
@@ -196,7 +190,6 @@ std::map<std::int64_t, Reading> read(const std::vector<std::int64_t>& opens,
         close += 1.0;
     }
     SlotHost host(symbol_session);
-    if (separate_legs) host.set_syminfo_metadata("session_legs", 1.0);
     if (calendar != nullptr) CHECK(host.set_symbol_calendar(*calendar));
     host.run(bars.data(), static_cast<int>(bars.size()), timeframe, timeframe);
     CHECK(host.last_error().empty());
@@ -458,33 +451,22 @@ void check_last_bars(const std::map<std::int64_t, Reading>& seen,
 
 void test_two_legs_last_bars() {
     // The rows both runs share: a bar inside the first leg, both legs' last
-    // bars of Wednesday's day, and the first leg's last bar before the weekend.
+    // bars of Wednesday's day, and the first leg's last bar before the weekend
+    // (the calendar's day goes on to Monday's second leg; it does not clear it).
     const std::vector<LastBarRow> rows = {
         {at(1, 0, 30), false},
         {at(1, 0, 45), true},
         {at(1, 6, 55), true},
         {at(4, 0, 45), true},
     };
-    scenario = "two legs as separate sessions, no calendar";
-    check_last_bars(read(two_leg_bars(), nullptr, "15", kTwoLegs, true), rows);
-    scenario = "two legs as separate sessions, the calendar's days";
+    scenario = "the legs' last bars, no calendar";
+    check_last_bars(read(two_leg_bars(), nullptr, "15", kTwoLegs), rows);
+    scenario = "the legs' last bars, the calendar's days";
     const Sessions calendar = two_leg_calendar();
-    const auto seen = read(two_leg_bars(), &calendar, "15", kTwoLegs, true);
+    const auto seen = read(two_leg_bars(), &calendar, "15", kTwoLegs);
     check_last_bars(seen, rows);
     // The bar reaching Friday's early close ends its day.
     check_last_bars(seen, {{at(3, 4, 55), true}});
-}
-
-void test_calendar_keeps_last_bar() {
-    // Flags per session day: the first leg's last bar early on Saturday is the
-    // last bar the session gives (the next bar is on Monday's session day).
-    // The calendar's day goes on to Monday's second leg; it does not clear it.
-    const std::vector<LastBarRow> rows = {{at(4, 0, 45), true}};
-    scenario = "flags per day, no calendar";
-    check_last_bars(read(two_leg_bars(), nullptr, "15", kTwoLegs), rows);
-    scenario = "flags per day, the calendar's days";
-    const Sessions calendar = two_leg_calendar();
-    check_last_bars(read(two_leg_bars(), &calendar, "15", kTwoLegs), rows);
 }
 
 void test_one_window_feed_stops_early() {
@@ -555,7 +537,6 @@ int main() {
     test_overnight_break_stands();
     test_two_legs_next_bar();
     test_two_legs_last_bars();
-    test_calendar_keeps_last_bar();
     test_one_window_feed_stops_early();
     test_projected_predecessor();
     test_requested_day_bounds();

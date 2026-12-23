@@ -206,6 +206,13 @@ Always set, with documented defaults in the header:
   `EveryModeledPoint`; `max_recalculations_per_point`: `8` (default, any
   value including 0 is legal); `open_bar_view`: `Complete` (default) or
   `OpenOnly`. See *Calculation timing* below.
+- `restart_periods_each_year`: `false` (default) counts bars of several weeks once,
+  from Monday, 29 December 1969, and bars of several months from January of the
+  year 0. `true` counts them in each year: weeks from its first Monday, where the
+  days before it belong to the last bar of the year before, and months from its
+  January. The last bar of a year can then be shorter. Only `true` affects the
+  spec digest. A Pine run sets it when its input or its chart has such bars and
+  the two counts differ.
 - `max_unfilled_orders`: `100000` (default, `order_machine::kDefaultMaxUnfilledOrders`;
   C: the `max_unfilled_orders` tail of `pf_native_run_spec_ext_v1` under
   `PF_NATIVE_SPEC_EXT_MAX_UNFILLED_ORDERS`). Native and script orders count
@@ -265,7 +272,8 @@ identity.
   labels because a host may want the tolerant price admission and canonical
   labels. `BatchStructuralBars` accepts any finite price in backtests,
   throughout warmup (including the final close), in live bars, in the smaller
-  bars, in the finer feed and on ticks. Only batch bars may use NaN volume.
+  bars, in the finer feed and on ticks. It also accepts bars and ticks with NaN
+  volume, for a feed that has none.
   `WarmupNonNegativeOHLC` alone admits zero during warmup but still requires
   a positive final close. `native_feed_tolerance_enabled` tests one bit.
   `NativeLegacyTolerance` is the deprecated spelling of the type.
@@ -2063,7 +2071,11 @@ The optional calculation schedule likewise assigns no bar keys to those interval
   taken once per spec and run generation, and the calculation-timing, margin
   and risk state a spec opts into; the live request table and the cohort
   rosters; and the order core's two counters, its last committed ordinal and
-  incarnation. What the core carries forward
+  incarnation. The spec's digest leaves out the days of `session_holidays` and
+  `session_corrections`: each of them folds once a bar of a later trading day,
+  by the usual hours, has come. So a live run that learns of a day off or of a
+  short day when its bars stay away can go on with that day on its list.
+  What the core carries forward
   beyond its live tables folds as three running digests, each record folded
   once when it commits: the group-effect receipts, the cohort receipts, and a
   compact record of every committed event — its kind and reason — which keeps
@@ -2118,11 +2130,11 @@ recorded broker hashes cost linear time; and the closed-row finality rule.
 ## Calendar, session, timeframes, warmup
 
 Timestamps are **Unix milliseconds**. Prices must be finite and, by default,
-positive; the refusal names the bar and the price (`bar[3].low must be
-positive`). With `BatchStructuralBars`, zero and negative prices are valid
-throughout warmup, on confirmed bars, in the smaller bars, in a declared finer
-feed and on ticks. Live bars still require
-high ≥ max(open, close), low ≤ min(open, close), finite nonnegative volume,
+positive, volume finite and nonnegative; the refusal names the bar and the price
+(`bar[3].low must be positive`). `BatchStructuralBars` also takes zero and
+negative prices and NaN volume (warmup, confirmed bars, the smaller bars, a
+declared finer feed, ticks).
+Live bars still require high ≥ max(open, close), low ≤ min(open, close),
 strictly increasing non-overlapping input slots, and a canonical slot label
 (`interval.open_ms` or the scheduled clipped `eligible_open_ms`). With explicit
 units, rounding or slippage can also produce a fill price of zero or less.
@@ -2130,20 +2142,20 @@ units, rounding or slippage can also produce a fill price of zero or less.
 Timeframe literals (spec is the authority; duration is never inferred from
 the first two bars):
 
-- seconds `nS` (`"15S"`)
+- seconds `"S"` / `"nS"`
 - minutes `"1"`, `"5"`, `"60"`, `"240"` (no `H` suffix; `"1H"` is not a minute)
 - days `"D"` / `"nD"`, weeks `"W"` / `"nW"`, months `"M"` / `"nM"`
 
-Count ≥ 1, no leading zeros, no whitespace. `"D"` is not rewritten to `"1D"`.
-See `native_calendar.hpp` for parse/pairing enumerators.
+Count ≥ 1, no leading zeros, no whitespace. `"D"` is not rewritten to `"1D"`;
+both name one timeframe. See `native_calendar.hpp` for parse/pairing enumerators.
 
-Supported pairings: equal-literal passthrough; same unit with script count a
+Supported pairings: passthrough for the same timeframe; same unit with script count a
 multiple of input; fixed second/minute durations where script ms is a
 multiple of input ms; fixed → D/W/M; D/nD → W/M and W/nW → M. Script finer
 than input, or indivisible fixed (`"5"` → `"7"`), is refused at setup.
-**Batch** admits monthly input (`M` / `nM`) on those pairings. **Stream**
-refuses monthly **input** before begin (and the runner refuses it before
-binding a ledger). Stream D/W uses civil/session next-open stepping.
+**Batch** and **Stream** admit monthly input (`M` / `nM`) on those pairings, and
+so does the runner, for a `--native-config` program too. Stream D/W/M uses
+civil/session next-open stepping.
 
 Each confirmed input is attributed **wholly** to the script period that
 contains its input open (OHLC/volume are not split across a calendar
@@ -2325,9 +2337,9 @@ ordering. Pinned by the lazy-seal section of
 **Authoritative bars.** `authoritative_bars` are the exchange's own bars of
 that timeframe. A completed bucket takes its OHLCV from the bar keyed to the
 same period; the aggregator still decides *when* the bucket completes. Any finite
-price will do, also zero or below, because nothing trades on these bars.
-`native_security_substitutions()` and `native_security_misses()` report how
-many completed buckets took one and how many found none.
+price will do, also zero or below, and NaN as the volume, because nothing trades
+on these bars. `native_security_substitutions()` and `native_security_misses()`
+report how many completed buckets took one and how many found none.
 
 **Inherited TradingView calibration.** The feed store these bars go into is
 TradingView-calibrated, and a host that supplies them inherits its rules:
@@ -2473,10 +2485,10 @@ condition of the predicate is pinned, with what it changes where it can be
 tripped alone, by `tests/test_adapter_security_route_conditions.cpp`: on the
 feeds measured the magnifier and an aggregated chart change no delivered
 value (conservative exclusions, not calling-bar deferrals the kernel lacks),
-while the data window, the projection's incomplete tail and `lookahead_on`
-can change the result. A registry whose `sec_id`s are not dense from 0 and a
-pairing the kernel refuses at `declare_timeframe_subscriptions` keep the
-evaluator too.
+while the data window, the projection's incomplete tail, `lookahead_on` and a
+request longer than one chart bar and shorter than two can change the result. A
+registry whose `sec_id`s are not dense from 0 and a pairing the kernel refuses at
+`declare_timeframe_subscriptions` keep the evaluator too.
 
 **Streams.** `stream_begin` accepts a non-empty `subscriptions`, so a
 forward-execution host reads the same series a backtest of the same bars
@@ -2589,7 +2601,7 @@ with the feed as its fourth argument, know no run and judge as for one without
 | `InvalidAuxiliaryFeedTimeframe` | unparseable literal, or a pairing under `input_tf` an input would not accept under a `script_tf` (`"10"` under `"15"`) |
 | `AuxiliaryFeedNotFinerThanInput` | the input's own period, or coarser |
 | `UnorderedAuxiliaryFeedBars` | bars not strictly increasing in time |
-| `InvalidAuxiliaryFeedBar` | a bar `native_live_bar_structurally_valid` refuses (non-finite price, a price of zero or below unless the run sets `BatchStructuralBars`, `low`/`high` not bracketing `open`/`close`, negative volume) |
+| `InvalidAuxiliaryFeedBar` | a bar `native_live_bar_structurally_valid` refuses (non-finite price, `low`/`high` not bracketing `open`/`close`, negative volume; unless the run sets `BatchStructuralBars`, also a price of zero or below and NaN as the volume) |
 | `AuxiliaryFeedWithoutTimeframe` | declared together with `timeframe_undetected` |
 
 **Declaring at begin.** `declare_auxiliary_feed(std::optional<
@@ -2708,10 +2720,10 @@ publish it. That step has no publication modes — `lookahead` and `gaps` above
 are the consumer's delivery rules, applied around it.
 
 TradingView's `request.security` semantics are **not** in the kernel. The
-`barmerge.lookahead_on` merge latch, `barmerge.gaps_on` and the
-calling-bar publication gates, `ticker.heikinashi` substitution, the requested
-data window, the historical lookahead projection,
-`request.security_lower_tf` emulation, the deferred auxiliary chart slice and
+`barmerge.lookahead_on` merge latch and the finer bars it holds back until the
+chart body has run, `barmerge.gaps_on`, `ticker.heikinashi` substitution, the
+requested data window, the historical lookahead projection,
+`request.security_lower_tf` arrays and
 the `validate_security_timeframes` diagnostics are state and code of the Pine
 source host (`source::PineStrategyHost`, `src/source/pine_security_eval.cpp`):
 a per-`sec_id` table, `source::PineSecurityEvalState`, kept beside the generic
@@ -2816,9 +2828,9 @@ ignore_invalid_symbol)` (`PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1`), and reads
 the bars its host was handed through `strategy_set_symbol_feed`,
 `strategy_set_symbol_feed_column` and `strategy_set_symbol_facts`
 (`pineforge.h`). The source host projects those feeds as the run's
-`instrument_feeds` and declares one InstrumentFeed series per site at the
-begin-time hook, after its same-symbol sites, which keep their own route. The
-kernel merges; the adapter runs the site's payload on every bar handed over, in
+`instrument_feeds` and declares no series for them: it merges their bars itself,
+per chart bar, since a chart can be cut from finer input. When a chart bar opens it
+runs the site's payload on every bar that this chart bar is the first to show, in
 the requested context: history offsets and TA state over the context's own
 bars, `bar_index` the context's, `time_close` the bar's own close, `syminfo.*`
 the symbol's facts (`syminfo.tickerid` is the string the script passed).
@@ -2827,22 +2839,22 @@ The `session` fact gives `syminfo.session` its kind. The optional
 `1700-1600` or `24x7`. Without it the clock uses `session` as before;
 when that holds only `regular` or `extended`, the day starts at local midnight.
 
-On a D, W or M chart the adapter judges TradingView's merge against the chart bar's
-own period: after the input's deliveries it runs the bars closed by the chart
+TradingView's merge goes by the chart bar's own period: it shows the bars closed
+by the end of the chart bar's calendar interval (lookahead off) or opened by its
+start (lookahead on). On a D, W or M chart it also shows those closed by the chart
 bar's `time_close` (lookahead off), or opened by its `time` (lookahead on, an
-intraday requested timeframe), that the kernel has not handed over yet, and a
-bar the kernel hands over later is not run again. The two agree wherever the
+intraday requested timeframe). The two agree wherever the
 chart bar's stamp opens its own session; where a feed stamps its daily bars
-inside its session's break, the kernel reads such a
+inside its session's break, the calendar reads such a
 label as the session that closes at it (`tests/test_foreign_break_stamp_tapes.cpp`).
 `barmerge.gaps_on` reads na on a chart bar that received no new bar (through
 the generated `clear_security()`, which also clears the payload's own history
 series, as for a same-symbol site). A symbol whose facts say it is invalid
 reads na under `ignore_invalid_symbol` and fails the run closed without it; a
 registered symbol with no installed feed fails the run closed, naming the
-symbol and the timeframe, while a feed installed with no bars reads na; a chart
-aggregated from finer input is refused, since the merge is judged per chart
-bar. Recorded request series -- TradingView's own per-chart-bar values of
+symbol and the timeframe, while a feed installed with no bars reads na.
+
+Recorded request series -- TradingView's own per-chart-bar values of
 `request.earnings`, `dividends`, `splits` and `financial`, installed by
 `strategy_set_recorded_series` -- are the adapter's alone:
 `recorded_series_value(key)` reads the value recorded for the chart bar's open
@@ -2854,7 +2866,10 @@ each of the four setters answers -1 while a run is in progress. `scripts/run_str
 from the probe's pinned requests manifest when `PINEFORGE_REQUESTS_ROOT` is set
 (`<root>/<probe>/requests.json`, schema `pineforge-probe-requests/v1`, each
 file it names under `<root>/<probe>/files/<sha256>`), and records
-each feed's key, sha256 and bar count in the run provenance.
+each feed's key, sha256 and bar count in the run provenance. The chart's own
+bars, which `strategy_set_chart_bars` installs for a run on finer input, meet
+the same two refusals; a stream's reads "the chart's own bars support historical
+runs only".
 
 ### Aggregating a coarser bar without declaring a series
 
@@ -2955,13 +2970,13 @@ Birth compares to that immutable floor, not to a later lowered clock.
 
 These are existing refusals, not implied future features:
 
-- Monthly **input** (`M` / `nM`) on `stream_begin` / runner native warmup
 - Mixed confirmed bars and ticks
 - In-session gaps on a realtime stream that no `stream_advance_time` covers,
-  and in a `Canonical` stream warmup
-- Source `calc_on_every_tick` / `calc_on_order_fills` enabled (the runner
-  rejects an explicit true override, and the Pine host refuses a stream begin
-  with `calc_on_order_fills`, `pine_strategy_host.cpp:500-504`). This is a
+  and in the warmup of a stream with
+  `Canonical` labels
+- Source `calc_on_order_fills` enabled (the runner refuses it, declared or as an
+  override, and the Pine host refuses a stream begin with it,
+  `pine_strategy_host.cpp:499-503`). This is a
   **source-route** refusal, not a limit on the native hooks: `on_native_tick`
   and `on_native_applied` are delivered on a stream, and a native host's own
   `NativeRunSpec::calculation` is accepted there, where `EveryModeledPoint`
@@ -2999,7 +3014,7 @@ check refuses older modules first.
 | --- | --- | --- |
 | Invalid spec at configure | `Failed` (`InvalidSpecification`) | `native_state().failure`, `last_error()` |
 | Configure while `Ready` / `Running`; session-key change; run number ≤ high-water | `Failed` (`Contract`) | same |
-| Timeframe args ≠ spec; unaligned/invalid bars; in-session stream gap; monthly stream input | **Not** `Failed` if still `Ready`/`Running` | `last_error()`; `run` leaves `Ready`; `stream_*` returns `false` |
+| Timeframe args ≠ spec; unaligned/invalid bars; in-session stream gap | **Not** `Failed` if still `Ready`/`Running` | `last_error()`; `run` leaves `Ready`; `stream_*` returns `false` |
 | Source command/setter during a run (before a run, a setter is staged) | `Failed` (`UnsupportedSource`) | discard host |
 | Exception from `on_native_bar` / `on_native_run_begin` | `Failed` (`CallbackException`) | discard host |
 | Unexpected settlement/allocation/counter exhaustion after begin | `Failed` | discard host; no rollback promise |
@@ -4284,9 +4299,9 @@ These are contract, not pending work.
   only through a feed the host installs (`NativeRunSpec::instrument_feeds`,
   historical runs only); there is no chart-slice mapping.
 - **TradingView's `request.security` rules are not reachable from a bare
-  host.** The lookahead merge latch, the calling-bar publication gates,
+  host.** The lookahead merge latch, the completion at the calling bar's end,
   Heikin-Ashi substitution, the range-start cut and `request.security_lower_tf`
-  emulation are source-layer code, and none of them can change a
+  arrays are source-layer code, and none of them can change a
   subscription's buckets.
 - **The adapter leaves ten capabilities outside its declaration surface** — nine
   are native-only or adapter-policy (`price_grid` / `grid_rounding`, `risk`,
@@ -4302,10 +4317,10 @@ These are contract, not pending work.
 
 The standalone native host has no Pine decision path at runtime, and the
 constructor/member cut has since landed: `engine.hpp` has **zero** references to
-`CapAttachment`, `OrderPriority` or `IntradayCap`. `NativeStrategyHost` is
-zero-argument (`native_host.hpp:797`); the `CapAttachment` constructor belongs
-to `source::PineStrategyHost` (`pine_strategy_host.hpp:453-454`), and the cap
-type itself lives in the adapter (`IntradayCap` `intraday_cap.hpp:68`).
+`OrderPriority` or `IntradayCap`. `NativeStrategyHost` (`native_host.hpp:797`)
+and the adapter's `source::PineStrategyHost` (`pine_strategy_host.hpp:443-446`)
+are both built without an argument, and the cap type itself lives in the
+adapter (`IntradayCap` `intraday_cap.hpp:54`).
 
 Nor is there a build-level one. The two source sets are disjoint:
 `PINEFORGE_SOURCE_LAYER_SOURCES` (`CMakeLists.txt:93`) lists the
@@ -4604,8 +4619,8 @@ build-live/bin/pineforge-live run \
 positive `seq`, `price`, `qty`. Confirmed-bar JSONL uses
 `bar.ts_open` (Unix ms) plus `o,h,l,c,v`. `{"type":"time","ts":…}` says in both
 modes that nothing more traded before `ts`: the next bar may then begin behind
-a pause. Mixing modes is refused. Monthly `input_tf` is refused on this
-path before the process continues into the run.
+a pause. Mixing modes is refused. `input_tf` can be any timeframe that a run
+over history takes, months included.
 
 Other CMake options (unchanged defaults): `PINEFORGE_BUILD_TESTS` ON,
 `PINEFORGE_BUILD_TUTORIAL` ON, `PINEFORGE_BUILD_EXAMPLES` OFF (ON in the

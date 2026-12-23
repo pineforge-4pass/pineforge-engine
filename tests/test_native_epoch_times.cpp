@@ -111,12 +111,16 @@ bool dated_close() {
     if (!host.aggregate_request_input(daily, bar(-120000), "1", "D", 60000, 0,
                                        true, {{-86400000, 0}}, "UTC", "24x7").is_complete)
         return false;
-    // A half-minute tail stays open only when there is a print in it.
-    TimeframeAggregator empty("D", "1"), traded("D", "1");
+    // A half-minute tail stays open only when there can be a print in it.
+    // expectation corrected: without a next bar closed -> open, because "a bar with no known
+    // successor keeps the template's rule" (docs/pages/native-engine.md) and doesn't reach the close.
+    TimeframeAggregator empty("D", "1"), traded("D", "1"), unknown("D", "1");
     const SessionDates dates{{-120000, 30000}};
-    return host.aggregate_request_input(empty, bar(-60000), "1", "D", {}, {},
+    return host.aggregate_request_input(empty, bar(-60000), "1", "D", 30000, {},
                                         true, dates, "UTC", "24x7").is_complete
         && !host.aggregate_request_input(traded, bar(-60000), "1", "D", 0, {},
+                                         true, dates, "UTC", "24x7").is_complete
+        && !host.aggregate_request_input(unknown, bar(-60000), "1", "D", {}, {},
                                          true, dates, "UTC", "24x7").is_complete;
 }
 }

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch_memory.hpp"
-#include <regex>
 
 namespace pineforge::batch {
 namespace {
@@ -127,121 +126,22 @@ void settings(Value& strategy, Value& applied, const Value& receipt) {
     }
 }
 
-// Older modules have no checked setter group. Only literal declarations in
-// generated source can supply a default without the settings receipt.
-Value legacy_inputs(const Options& o, const string& cpp, Value& applied) {
+// A library without the settings interface tells none of its settings. What the
+// run gave it stays under `applied`, as it was given.
+Value untold_inputs(const Value& applied) {
     auto declared = object();
-    static const std::regex getter(
-        R"rx(\bget_input_(int64|int|double|bool|string|source)\s*\(\s*("(?:[^"\\]|\\.)*")\s*,\s*((?:std::string\("[^"]*"\))|[^();]+)\s*\))rx");
-    for (std::sregex_iterator it(cpp.begin(), cpp.end(), getter), end; it != end; ++it) {
-        const auto name = parse((*it)[2].str()).value;
-        const auto type = (*it)[1].str();
-        const auto raw = trim((*it)[3].str());
-        Value initial, actual;
-        string reason;
-        try {
-            auto token = raw;
-            if (token.compare(0,12,"std::string(") == 0) token = trim(token.substr(12,token.size()-13));
-            if (type == "string" || type == "source") token = parse(token).value;
-            initial = actual = scalar(token, type);
-            if (applied.has(name)) {
-                try { actual = scalar(applied.at(name).value, type); }
-                catch (const std::runtime_error&) { actual = initial; }
-            }
-        } catch (const std::runtime_error&) { reason = "unsupported_default"; }
-        if (declared.has(name)) {
-            if (declared.at(name).at("default").dump() == initial.dump() &&
-                declared.at(name).at("type").value == type) continue;
-            reason = "ambiguous_binding";
-        }
-        if (!o.transpiled) reason = "foreign_unverified_source";
-        if (!reason.empty()) {
-            declared[name] = object({{"type",type},{"default",{}},{"value",{}},
-                                      {"resolution",unresolved(reason,raw)}});
-        } else declared[name] = object({{"type",type},{"default",initial},{"value",actual}});
-    }
-    for (const auto& key : applied.keys) {
-        const string name(key.c_str());
-        if (declared.has(name)) {
-            if (!declared.at(name).has("resolution")) applied[key] = declared.at(name).at("value");
-        } else if (!o.transpiled) {
-            declared[key] = object({{"type","unknown"},{"default",{}},{"value",{}},
-                                    {"resolution",unresolved("foreign_unverified_source")}});
-        } else declared[key] = object({{"type","unknown"},{"default",{}},{"value",applied.at(key)}});
-    }
+    for (const auto& name : applied.keys)
+        declared[name] = object({{"type","unknown"},{"default",{}},{"value",{}},
+                                 {"resolution",unresolved("receipt_unavailable")}});
     return declared;
 }
-
-Value legacy_strategy(const Options& o, const string& cpp, Value& strategy, Value& overrides) {
-    auto raw = object(), unresolved_fields = object();
-    auto defaults = seed();
-    defaults["calc_on_order_fills"] = false;
-    const auto begin = cpp.find("pineforge::source::PineStrategyConfig");
-    const auto end = cpp.find("configure_pine_strategy(", begin);
-    const bool bound = cpp.find("GeneratedStrategy()") != string::npos && end != string::npos;
-    if (bound) {
-        auto body = cpp.substr(begin,end-begin);
-        static const std::regex write(R"(\b\w+\.(\w+)\s*=\s*([^;]+);)");
-        for (std::sregex_iterator it(body.begin(),body.end(),write), last; it != last; ++it) {
-            auto key = (*it)[1].str();
-            if (key == "close_entries_rule_any") key = "close_entries_rule";
-            raw[key] = trim((*it)[2].str());
-        }
+Value untold_settings(Value& strategy) {
+    auto resolution = object();
+    for (const auto& setting : types) {
+        strategy[setting.first] = Value{};
+        resolution[setting.first] = unresolved("receipt_unavailable");
     }
-    for (const auto& [name, type] : types) {
-        const string key(name);
-        auto value = defaults.at(key);
-        auto alternatives = members(key);
-        const auto& literal = raw.get(key);
-        string reason = bound ? "" : "unsupported_binding";
-        if (!literal.null()) {
-            auto token = literal.value;
-            try {
-                if (key == "close_entries_rule") value = scalar(token, "bool").yes() ? "ANY" : "FIFO";
-                else if (!alternatives.empty()) {
-                    auto at = token.rfind("::");
-                    if (at != token.npos) {
-                        token = lowercase(token.substr(at+2));
-                        if (!token.empty() && token.back() == ')') token.pop_back();
-                    }
-                    if (token == "0" || token == "1" || token == "2") token = alternatives[token[0]-'0'];
-                    check(std::find(alternatives.begin(),alternatives.end(),token) != alternatives.end(),
-                          "unresolved enum");
-                    value = token;
-                } else value = scalar(token,type);
-            } catch (const std::runtime_error&) { reason = "unsupported_default"; }
-        }
-        if (overrides.has(key)) {
-            const auto token = overrides.at(key).value;
-            if (key == "close_entries_rule") {
-                value = token == "1" || lowercase(token) == "any" ? "ANY" : "FIFO";
-                reason.clear();
-            } else if (!alternatives.empty()) {
-                for (std::size_t i = 0; i < alternatives.size(); ++i)
-                    if (token == alternatives[i] || token == std::to_string(i) ||
-                        token == (key == "commission_type" ? "strategy.commission." : "strategy.") + alternatives[i]) {
-                        value = alternatives[i];
-                        reason.clear();
-                    }
-            } else {
-                auto candidate = string_view(type) == "bool" ? Value(token == "1" || token == "true")
-                                                             : scalar(token,type);
-                if (string_view(type) != "int" || candidate.integer() >= 0) {
-                    value = candidate;
-                    reason.clear();
-                }
-            }
-        }
-        if (!o.transpiled) reason = "foreign_unverified_source";
-        if (!reason.empty()) {
-            unresolved_fields[key] = unresolved(reason,literal);
-            strategy[key] = Value{};
-        } else {
-            strategy[key] = value;
-            if (overrides.has(key)) overrides[key] = value;
-        }
-    }
-    return unresolved_fields;
+    return resolution;
 }
 } // namespace
 
@@ -250,21 +150,15 @@ Value fingerprint(const Options& o, const Inputs& in, const Run& run, const Valu
         auto strategy = seed();
         Value inputs = o.inputs, overrides = o.overrides;
         for (const auto& key : overrides.keys) strategy[key] = overrides.at(key);
-        // The source itself is only read for a library without a settings receipt.
-        const bool receipt = PF_BATCH_OPTION(run.lib, strategy_settings_api_version) != nullptr;
-        string cpp;
         Value digest;
-        if (!o.cpp.empty()) {
-            if (!receipt) cpp = read_file(o.cpp);
-            digest = receipt ? file_sha(o.cpp) : sha(cpp);
-        }
+        if (!o.cpp.empty()) digest = file_sha(o.cpp);
         Value declared, resolution;
-        if (receipt) {
+        if (PF_BATCH_OPTION(run.lib, strategy_settings_api_version)) {
             declared = declarations(o, run.settings, inputs);
             settings(strategy, overrides, run.settings);
         } else {
-            declared = legacy_inputs(o, cpp, inputs);
-            resolution = legacy_strategy(o, cpp, strategy, overrides);
+            declared = untold_inputs(inputs);
+            resolution = untold_settings(strategy);
         }
         auto feed = object({{"canonicalization","pf-ohlcv-barc-le-v1"},{"source_values_sha256",in.chart.digest}});
         auto codegen = object({{"version",env("PINEFORGE_CODEGEN_VERSION","unknown")},

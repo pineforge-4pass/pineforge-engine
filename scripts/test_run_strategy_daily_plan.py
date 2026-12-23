@@ -8,7 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from run_strategy import MAGNIFIER_FEED_ENV, BarC, _declared_magnifier_plan, _with_tail_bar
+from run_strategy import (MAGNIFIER_FEED_ENV, BarC, Strategy, _declared_magnifier_plan,
+                          _with_tail_bar)
 
 MIN = 60 * 1000
 DAY = 24 * 60 * MIN
@@ -86,6 +87,68 @@ class DailyPlanTests(unittest.TestCase):
         self.assertIn(f"the chart's daily bars are its daily feed (sha256 {_sha(self.chart)})",
                       plan.detail)
         self.assertNotIn("native_security_feeds", self.kwargs)
+
+    def test_the_charts_own_bars_reach_the_engine_in_one_call(self) -> None:
+        calls = []
+
+        class Library:
+            def strategy_set_chart_bars(self, _state, bars, count):
+                calls.append([tuple(getattr(bars[i], name) for name, _ in BarC._fields_)
+                              for i in range(count)])
+                return 0
+
+        strategy = Strategy.__new__(Strategy)
+        strategy.lib = Library()
+        strategy._install_magnifier_chart(7, self.plan().run_kwargs["magnifier_chart"])
+        self.assertEqual(calls, [[(*prices, stamp) for stamp, *prices in self.daily]])
+
+    def test_a_request_feed_comes_with_the_charts_own_bars(self) -> None:
+        hours = [row for row in self.minutes if (row[0] - FIRST_DAY) % (60 * MIN) == 0]
+        for timeframe, chart in (("60", hours), ("1D", self.daily)):
+            with self.subTest(timeframe=timeframe):
+                _write_bars(self.chart, chart)
+                plan = _declared_magnifier_plan(
+                    {"script_tf": timeframe}, self.chart,
+                    {**self.kwargs, "input_tf": timeframe, "script_tf": timeframe,
+                     "aux_security_ohlcv_csv": self.finer, "aux_security_input_tf": "1"},
+                    {MAGNIFIER_FEED_ENV: str(self.finer)})
+                # The orders are filled on the minutes, as without that feed.
+                self.assertEqual(plan.status, "declared")
+                self.assertEqual(plan.ohlcv_path, self.finer.resolve())
+                self.assertEqual(plan.run_kwargs["aux_security_ohlcv_csv"], self.finer)
+                # The engine cuts that feed by these bars, and reads the
+                # requests of the chart's timeframe from them.
+                self.assertEqual(plan.run_kwargs["magnifier_chart"], {
+                    "path": str(self.chart.resolve()), "source_file_sha256": _sha(self.chart),
+                    "first_ms": chart[0][0], "last_ms": chart[-1][0]})
+                self.assertFalse(plan.run_kwargs.get("native_security_feeds"))
+
+    def test_a_chart_of_longer_bars_runs_on_the_1m_feed(self) -> None:
+        # Such bars differ in length. Where the run's bound cuts the file, its next
+        # bar tells the end; behind the file's last bar the shortest length does.
+        opens = [FIRST_DAY, FIRST_DAY + 3 * DAY, FIRST_DAY + 40 * DAY]
+        _write_bars(self.chart, [(stamp, *self.daily[0][1:]) for stamp in opens])
+        for timeframe, days in (("2D", 2), ("1W", 7), ("2W", 14), ("M", 28), ("3M", 84)):
+            for bars, end in ((2, opens[2]), (3, opens[2] + days * DAY)):
+                with self.subTest(timeframe=timeframe, bars=bars):
+                    plan = _declared_magnifier_plan(
+                        {"script_tf": timeframe}, self.chart,
+                        {**self.kwargs, "input_tf": timeframe, "script_tf": timeframe,
+                         "ohlcv_end_ms": opens[bars - 1]},
+                        {MAGNIFIER_FEED_ENV: str(self.finer)})
+                    self.assertEqual((plan.status, plan.ohlcv_path),
+                                     ("declared", self.finer.resolve()))
+                    kw = plan.run_kwargs
+                    self.assertEqual((kw["input_tf"], kw["script_tf"], kw["bar_magnifier"]),
+                                     ("1", timeframe, True))
+                    self.assertEqual((kw["ohlcv_start_ms"], kw["ohlcv_end_ms"]),
+                                     (opens[0], end - 1))
+                    self.assertIn(f"; 2 of {bars} {timeframe} bars have finer prices", plan.detail)
+                    # Its own bars date the chart and serve the requests of its timeframe.
+                    held = kw["magnifier_chart"]
+                    self.assertEqual((held["first_ms"], held["last_ms"]),
+                                     (opens[0], opens[bars - 1]))
+                    self.assertEqual(list(kw["native_security_feeds"]), [timeframe])
 
     def test_a_daily_feed_the_run_installs_is_kept(self) -> None:
         other = {"D": {"path": self.finer, "source_file_sha256": "f" * 64}}

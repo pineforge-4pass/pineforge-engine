@@ -34,7 +34,13 @@
 //      setter, reads the chart's own series for a request of its bare ticker,
 //      not the installed pro_name listing's;
 //  13. asked while a request's payload runs, the chart's answer still comes
-//      from the chart's tickerid and pro_name, not the requested symbol's.
+//      from the chart's tickerid and pro_name, not the requested symbol's;
+//  14. the ticker of a requested symbol stands behind the first ':' of the
+//      symbol, which data settings can stand around. Red first: it was what
+//      stood behind the last ':' of the whole key;
+//  15. a listing of two ':' is named neither by the text behind its last one,
+//      which is no listing's ticker, nor by its ticker, which holds a prefix of
+//      its own. Red first: the text behind the last ':' named it.
 //
 // Synthetic values only.
 
@@ -403,6 +409,25 @@ void only_its_own_pro_name_is_reached() {
 #endif
 }
 
+// pine_ticker_id.hpp: the symbol inside the data settings first, then the first ':'.
+void ticker_behind_the_first_colon() {
+    constexpr const char* two = "SYN:TWO:PARTS";
+    constexpr const char* extended = R"(={"session":"extended","symbol":"SYN:LISTING"})";
+    reads_listing("a symbol with two colons", two, two, "TWO:PARTS");
+    reads_listing("an id with data settings", extended, extended, "LISTING");
+    scenario = "the ticker of a listing with two colons";
+#ifdef PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1
+    const auto feed = daily_feed(daily_chart(2));
+    SpellingReader host(two);
+    install_listing(handle(host), two, feed, "index", two);
+    CHECK(host.resolve("PARTS") == "PARTS");
+    CHECK(host.resolve("TWO:PARTS") == "TWO:PARTS");
+#else
+    const bool resolver_probe_defined = false;
+    CHECK(resolver_probe_defined);
+#endif
+}
+
 void two_pro_name_listings_refuse_the_request() {
     scenario = "two pro_name listings of one ticker";
     const auto chart = daily_chart(6);
@@ -564,6 +589,7 @@ int main() {
     bare_key_installed_exactly_comes_first();
     chart_tickerid_is_its_pro_name();
     asked_inside_a_request_payload();
+    ticker_behind_the_first_colon();
     std::printf("test_symbol_spelling_resolve: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

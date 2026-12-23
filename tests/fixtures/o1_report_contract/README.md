@@ -3,7 +3,7 @@
 The eight CSV bars drive three entries: long, reverse to short, reverse to
 long. The real Pine host must report two reversal closes plus the final
 open-at-end row, eight processed input/script bars and eight equity points.
-`summary_only.json` pins those populations and the unsupported-mode response.
+`summary_only.json` pins those populations and the refusal of `--report-mode`.
 The fixture does not supply expected metrics computed by a replacement fold.
 
 `test_o1_report_contract` checks that populated legacy behavior and compiles
@@ -20,9 +20,10 @@ These mock providers are consumer checks, not a storage/memory proof.
 strategy as a module. Its exact `legacy.exports` allowlist hides all newer
 entry points, keeping it a genuine legacy provider when runtime support lands.
 The transport test first checks the full report and the eight actual callback
-timestamps, then requests SUMMARY_ONLY. A typed refusal must occur before
-any callback. Missing providers, generic option errors and a full/empty
-success report all fail the test; there is no skipped/xfail route.
+timestamps, then gives `--report-mode` with each of the three modes. The
+program has no such option, so each request is refused as an unknown option
+before any callback. A missing provider or a full/empty success report fails
+the test; there is no skipped/xfail route.
 
 Run nothing here on the executor Mac. On the Linux lab:
 
@@ -41,12 +42,11 @@ Run nothing here on the executor Mac. On the Linux lab:
    Record the actual first diagnostic and compiler exit status remotely.
    Do not replace this compile with a header-presence assertion or count an
    unrelated missing dependency as the intended failure.
-3. Build the legacy provider against the frozen base and execute the transport
-   test against the unchanged `583c2217d2` runner. Its populated control must
-   succeed first. The expected RED is the mismatch between the runner's
-   `run_request_invalid` unknown-option response and the fixture's
-   `report_mode_unsupported`. Record the actual stdout/stderr, exit status and
-   first failing assertion. This expectation has not been measured.
+3. Build the legacy provider and execute the transport test against a runner
+   that still has `--report-mode`. Its populated control must succeed first.
+   The expected RED is the request for `FULL`: it runs instead of being
+   refused. Record the actual stdout/stderr, exit status and first failing
+   assertion. This expectation has not been measured.
 4. Run preflight, complete all-target release/debug verification and the named
    CTest rows on the integrated tree. The two CTest names are
    `test_o1_report_contract` and `test_o1_report_mode_unsupported`. The latter
@@ -54,10 +54,9 @@ Run nothing here on the executor Mac. On the Linux lab:
    load the ordinary Python-process module. Run the campaign/corpus only
    through the supervisor, respecting the derived-feed/build concurrency rule.
 
-The transport owner implements the negotiated refusal without changing this
-fixture to accept generic `run_request_invalid` or FULL fallback. Successful
-SUMMARY_ONLY metric/replay/memory tests remain the implementation lanes'
-obligation; a correct rejection is not evidence that summary execution works.
+Successful SUMMARY_ONLY metric/replay/memory tests remain the implementation
+lanes' obligation; a correct rejection is not evidence that summary execution
+works.
 
 No compiler, script, CTest row or corpus was run by the contract lane. No
 fail-before or green receipt is claimed.

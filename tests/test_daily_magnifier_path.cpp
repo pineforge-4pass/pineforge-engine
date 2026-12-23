@@ -57,18 +57,7 @@ struct Daily final : source::PineStrategyHost {
     }
 
     void play(const std::vector<Bar>& days, const std::vector<Bar>& minutes) {
-        std::vector<std::int64_t> stamps;
-        for (const auto& bar : days) stamps.push_back(bar.timestamp);
-        const auto column = [&](const char* name, double Bar::*field) {
-            std::vector<double> values;
-            for (const auto& bar : days) values.push_back(bar.*field);
-            CHECK(set_recorded_series(name, stamps.data(), values.data(), static_cast<int>(days.size())));
-        };
-        column("chart.open", &Bar::open);
-        column("chart.high", &Bar::high);
-        column("chart.low", &Bar::low);
-        column("chart.close", &Bar::close);
-        column("chart.volume", &Bar::volume);
+        CHECK(set_chart_bars(days.data(), static_cast<int>(days.size())));
         run(minutes.data(), static_cast<int>(minutes.size()), "1", "1D", true);
         CHECK(last_run_status() == 0 && last_error().empty());
         CHECK(chart.size() == days.size());
@@ -346,8 +335,11 @@ void rebuilt_days_match_minutes_alone() {
     Daily split(short_at_daily_low);
     split.play({signal_day, {107, 111, 98, 107, 2, 2 * day}, {107, 108, 84, 90, 2, 3 * day}},
                minutes);
+    // Without daily bars a minute of day 4 ends day 3. It meets no order.
+    auto alone = minutes;
+    alone.push_back({90, 90, 90, 90, 1, 4 * day});
     Daily plain(short_at_daily_low);
-    plain.run(minutes.data(), static_cast<int>(minutes.size()), "1", "1D", true);
+    plain.run(alone.data(), static_cast<int>(alone.size()), "1", "1D", true);
     if (!closed_book(split, 2, "rebuilt days") || !closed_book(plain, 2, "minutes alone")) return;
     CHECK(short_fill(split.get_trade(0), 2, 100, 2, 110));
     CHECK(short_fill(split.get_trade(1), 3, 98, 3, 85));

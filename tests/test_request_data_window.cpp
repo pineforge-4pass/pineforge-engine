@@ -285,7 +285,7 @@ void holiday_open() {
         Time entry = -1;
     } h;
     h.set_syminfo_session("0900-1000:23456");
-    h.set_syminfo_metadata("security_range_start_na_warmup", april + 9 * hour);
+    h.set_syminfo_metadata("security_range_start_ms", april + 9 * hour);
     Bars chart, feed;
     for (int d = 0; d <= 14; ++d) {
         if ((d + 1) % 7 >= 5) continue;
@@ -660,21 +660,20 @@ void prior_official_hours() {
     }
 }
 
-// The chart origin keeps its exact hour. Both older request setters
-// supply a UTC date, with the last write winning.
-void legacy_start_order(bool origin_last) {
-    const std::string row = origin_last ? "series origin last" : "range origin last";
+// The chart origin keeps its exact hour. For requests it supplies a
+// UTC date unless security_range_start_ms gives one.
+void stated_start(bool stated) {
+    const std::string row = stated ? "series origin and request start" : "series origin alone";
     Periods h("60");
-    if (!origin_last) h.set_syminfo_metadata("series_origin_ms", april - 3 * hour);
-    h.set_syminfo_metadata("security_range_start_na_warmup", april + 18 * hour);
-    if (origin_last) h.set_syminfo_metadata("series_origin_ms", april - 3 * hour);
+    h.set_syminfo_metadata("series_origin_ms", april - 3 * hour);
+    if (stated) h.set_syminfo_metadata("security_range_start_ms", april + 18 * hour);
     Bars chart;
     for (int i = -12; i < 4; ++i)
         chart.push_back(candle(april + i * 15 * minute, 30 + i));
     if (!h.read(row, chart, "15")) return;
     for (const auto& series : h.points.back()) {
-        expect(row, "first hour", series.first, origin_last ? april - 3 * hour : april);
-        expect(row, "requested hours", series.count, origin_last ? 4 : 1);
+        expect(row, "first hour", series.first, stated ? april : april - 3 * hour);
+        expect(row, "requested hours", series.count, stated ? 1 : 4);
         expect(row, "last hour", series.close[0], 34);
     }
 }
@@ -726,8 +725,8 @@ int main() {
     }
     grouped_intrabar_history();
     prior_official_hours();
-    legacy_start_order(false);
-    legacy_start_order(true);
+    stated_start(false);
+    stated_start(true);
     installed_feeds(false);
     installed_feeds(true);
     per_bar_timeframe(false);

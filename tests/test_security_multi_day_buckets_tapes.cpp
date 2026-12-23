@@ -19,7 +19,7 @@
  * "2D", "3D", "5D", "8D" and "13D" bars the chart bar reads with
  * lookahead_on, and the "8D" context's bar_index. The chart bars are the
  * tape's own. The run starts the requested contexts at the export's first
- * bar (security_range_start_na_warmup), as TradingView does: a bucket opened
+ * bar (security_range_start_ms), as TradingView does: a bucket opened
  * before it reads na.
  *
  * A stock chart holds its sessions from its first bar on: a year it starts
@@ -212,7 +212,7 @@ int replay(const Lane& lane) {
     strategy_set_syminfo_timezone(handle, lane.timezone);
     strategy_set_syminfo_session(handle, lane.session);
     strategy_set_syminfo_type(handle, lane.type);
-    strategy_set_syminfo_metadata(handle, "security_range_start_na_warmup",
+    strategy_set_syminfo_metadata(handle, "security_range_start_ms",
                                   static_cast<double>(lane.range_start_ms));
     probe.run(chart.data(), static_cast<int>(chart.size()), "1D", "1D", false, 4,
               MagnifierDistribution::ENDPOINTS);

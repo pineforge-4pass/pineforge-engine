@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch.hpp"
+#include "currency_rates.hpp"
 #include "json.hpp"
 #include <cerrno>
 #include <filesystem>
@@ -7,6 +8,8 @@
 
 namespace pineforge::batch {
 namespace fs = std::filesystem;
+using runner::CurrencyPair;
+using runner::currency_pairs;
 
 string timeframe(string frame) {
     const bool suffix = !frame.empty() && string_view("DWMS").find(frame.back()) != string_view::npos;
@@ -108,15 +111,33 @@ void sessions(const Value& info, Emit emit) {
     }
 }
 
+// Every other text and number of a symbol's record, in the record's own order: the engine
+// knows which of them it works with, and a script reads all of them by name. An empty text
+// and a number that no double holds set nothing.
+template<class Emit>
+void other_fields(const Value& record, const vector<string>& checked, Emit emit) {
+    for (std::size_t i = 0; i < record.keys.size(); ++i) {
+        const auto& key = record.keys[i];
+        const auto& v = record.items[i];
+        const bool text = v.kind == Value::Kind::String;
+        if (!text && v.kind != Value::Kind::Number) continue;
+        if (key.empty() || v.value.empty() || (key + v.value).find('\0') != string::npos ||
+            std::find(checked.begin(), checked.end(), key) != checked.end()) continue;
+        if (text) emit(key, v);
+        else if (std::isfinite(std::strtod(v.value.c_str(), nullptr))) emit(key, Value(v.numeric()));
+    }
+}
+
 // Catalog field spelling for the canonical instrument identity.
 constexpr char canonical_key[] = "tick" "erid";
 Value facts(const Value& doc) {
     auto out = object();
     if (doc.null()) return out;
     const auto& info = unwrap(doc);
-    for (const string key : {canonical_key, "type", "timezone", "country", "session", "currency",
-                             "trading_hours", "regular_hours", "extended_hours", "pro_name",
-                             "mintick", "pointvalue"}) {
+    const vector<string> checked{canonical_key, "type", "timezone", "country", "session", "currency",
+                                 "trading_hours", "regular_hours", "extended_hours", "pro_name",
+                                 "mintick", "pointvalue"};
+    for (const auto& key : checked) {
         const auto& v = info.get(key);
         if (v.null() || (v.kind == Value::Kind::String && v.value.empty())) continue;
         if (key == "mintick" || key == "pointvalue") {
@@ -133,6 +154,9 @@ Value facts(const Value& doc) {
         if (!out.has(key)) out[key] = array();
         out[key].items.emplace_back(std::to_string(date) + (session ? "=" + string(session) : ""));
     });
+    const auto add = [&](const string& key, const Value& v) { out[key] = v; };
+    other_fields(info, checked, add);
+    other_fields(info.get("syminfo_metadata"), checked, add);
     return out;
 }
 } // namespace
@@ -318,6 +342,18 @@ struct TickTable {
         }
     }
 };
+// The record names the numbers of a pair by their hash, like the bars of a feed.
+Value rates_record(const CurrencyPair& pair) {
+    constexpr char prefix[] = "pineforge:account-currency-fx:i64-f64-le:v1";
+    Sha256 hash;
+    hash.update({prefix, sizeof prefix});
+    for (std::size_t i = 0; i < pair.times.size(); ++i) {
+        hash.update({reinterpret_cast<const char*>(&pair.times[i]), sizeof(int64_t)});
+        hash.update({reinterpret_cast<const char*>(&pair.rates[i]), sizeof(double)});
+    }
+    return object({{"from",pair.from},{"to",pair.to},{"points",pair.times.size()},
+                   {"effective_values_sha256",hash.hex_digest()}});
+}
 
 struct OptionalSetters {
     vector<string> names, exports;
@@ -418,6 +454,18 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
         queue_string(key,v.value);
         applied[key] = v;
     }
+    other_fields(si, {"qty_step", "mincontract", "series_origin_ms", "variable_tick_size", "country",
+                      "session_kind", "regular_hours", "extended_hours", canonical_key, "pro_name",
+                      "mintick", "pointvalue", "timezone", "session"},
+                 [&](const string& key, const Value& v) {
+        const bool text = v.kind == Value::Kind::String;
+        if (text ? !strings : !meta) {
+            optional.note(key, text ? "strategy_set_syminfo_string" : "strategy_set_syminfo_metadata");
+        } else if (text) {
+            queue_string(key,v.value);
+            applied[key] = v;
+        } else put(key,v);
+    });
     const auto& runner = si.get("_pineforge_runner_syminfo");
     if (runner.kind == Value::Kind::Object) {
         write_all(2,"pineforge: runner syminfo protocol=1\n");
@@ -425,6 +473,7 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
             if (auto fn = PF_BATCH_OPTION(lib,strategy_set_syminfo_type)) {
                 auto type = as_text(runner.at("type"));
                 calls.emplace_back([=]{ fn(state,type.c_str()); });
+                applied["type"] = type;
             } else optional.note("type","strategy_set_syminfo_type");
         }
         const auto& extra = runner.get("strings");
@@ -436,8 +485,7 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
             if (!strings) optional.note(key,"strategy_set_syminfo_string");
             else {
                 queue_string(key,value);
-                if (key == "country" || key == "session_kind" || session_word_hours(key))
-                    applied[key] = value;
+                applied[key] = value;
             }
         }
     }
@@ -453,6 +501,18 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
         submitted.items.push_back(array({key, echo}));
     }
     if (!submitted.items.empty()) applied["syminfo_metadata"] = std::move(submitted);
+    vector<CurrencyPair> pairs;
+    if (const auto& rates = si.get("currency_rates"); !rates.null()) {
+        try { pairs = currency_pairs(rates); }
+        catch (const std::runtime_error& e) { bad_info("syminfo." + string(e.what())); }
+    }
+    const auto set_rates = PF_BATCH_OPTION(lib,strategy_set_currency_rate_series);
+    if (!pairs.empty()) {
+        if (!set_rates) missing("strategy_set_currency_rate_series","currency_rates");
+        auto records = array();
+        for (const auto& pair : pairs) records.items.push_back(rates_record(pair));
+        applied["currency_rates"] = std::move(records);
+    }
     for (const string key : {"mintick", "pointvalue"}) {
         if (!si.has(key)) continue;
         double d;
@@ -482,6 +542,11 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
     optional.validate();
     for (auto& call : calls) call();
     for (auto& call : dates) call();
+    for (const auto& pair : pairs)
+        if (set_rates(state,pair.from.c_str(),pair.to.c_str(),pair.times.data(),pair.rates.data(),
+                      static_cast<int64_t>(pair.times.size())))
+            bad_info("the engine refused syminfo.currency_rates from " + pair.from + " to " + pair.to +
+                     ": a pair has two different currency codes, rising times and positive rates");
     if (!table.ticks.empty()) {
         if (set_ticks(state,table.limits.data(),table.ticks.data(),static_cast<int>(table.limits.size())))
             throw Failure("the engine refused syminfo.variable_tick_size " + table.shown,
@@ -503,7 +568,8 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
 // module has the export asked for here.
 void note_price_step(const Library& lib, Inputs& in) {
     if (lib.optional<std::int32_t (*)()>("strategy_metrics_only_capability_v1")) return;
-    if (in.info.has("mintick") || !in.info.get("variable_tick_size").null()) return;
+    if (in.info.has("mintick") || !in.info.get("variable_tick_size").null() ||
+        (in.info.has("pricescale") && in.info.has("minmove"))) return;
     const auto* bars = in.chart.data();
     for (int i = 0; i < std::min(in.chart.count, 1000); ++i) {
         for (const double price : {bars[i].open, bars[i].high, bars[i].low, bars[i].close}) {

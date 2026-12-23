@@ -116,8 +116,11 @@ void compare(bool long_side, bool stream, bool magnifier = true,
                       before.broker_state_hash_len * sizeof(std::uint64_t)) == 0);
     double change = 0.0;
     int marks = 0;
-    // Kept at the earlier value: no TradingView reading yet.
-    const bool presented = !stream && magnifier && (quote_offset == -900000 || quote_offset == 0);
+    // Every finished run may give the quote, at its last mark or one chart bar
+    // later (docs/report-terminal-quote.md). No TradingView reading yet.
+    // expectation corrected: ignored -> presented in a finished stream and in a run
+    // without finer bars, because the chart's last price belongs to no kind of run.
+    const bool presented = quote_offset == -900000 || quote_offset == 0;
     CHECK(quoted.report_terminal_quote_applied(after) == presented);
     CHECK(!baseline.report_terminal_quote_applied(before));
     for (int index = 0; index < before.trades_len; ++index) {
@@ -185,9 +188,75 @@ void compare(bool long_side, bool stream, bool magnifier = true,
     BacktestEngine::free_report(&again);
 }
 
+// Buys one unit at 100 and holds it.
+class HeldUnit final : public pineforge::source::PineStrategyHost {
+public:
+    HeldUnit() {
+        pineforge::source::PineStrategyConfig config;
+        config.initial_capital = 10000.0;
+        configure_pine_strategy(config);
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (bar_index_ == 0) strategy_entry("open", true);
+    }
+};
+
+struct Quote {
+    std::int64_t after_mark;
+    double close;
+    bool fits;
+};
+
+// The last bar closes at 104, so the unit has gained 4 there. A quote that fits
+// prices the open trade: 106 - 100 = 6. The chart's own 104 changes nothing.
+void any_chart(const char* timeframe, const std::int64_t (&opens)[3],
+               const std::vector<Quote>& quotes) {
+    scenario = timeframe;
+    const std::vector<Bar> bars{{100.0, 100.0, 100.0, 100.0, 1.0, opens[0]},
+                                {100.0, 100.0, 100.0, 100.0, 1.0, opens[1]},
+                                {100.0, 104.0, 100.0, 104.0, 1.0, opens[2]}};
+    for (const auto& quote : quotes) {
+        HeldUnit host;
+        CHECK(host.set_report_terminal_quote(opens[2] + quote.after_mark, quote.close));
+        host.run(bars.data(), static_cast<int>(bars.size()), timeframe, timeframe);
+        CHECK(host.last_error().empty());
+        ReportC report{};
+        host.fill_report(&report);
+        CHECK(host.report_terminal_quote_applied(report) == quote.fits);
+        const std::int64_t end = opens[2] + (quote.fits ? quote.after_mark : 0);
+        const double price = quote.fits ? quote.close : 104.0;
+        CHECK(report.trades_len == 1);
+        if (report.trades_len == 1) {
+            const auto& row = report.trades[0];
+            CHECK(row.open_at_end && row.entry_price == 100.0);
+            CHECK(row.exit_time == end);
+            CHECK(row.exit_price == price);
+            CHECK(row.pnl == price - 100.0);
+        }
+        // The quote dates the last point. The account keeps the run's own close.
+        CHECK(report.equity_curve_len == 3);
+        if (report.equity_curve_len == 3) {
+            const auto& last = report.equity_curve[2];
+            CHECK(last.time_ms == end);
+            CHECK(last.open_profit == 4.0 && last.equity == 10004.0);
+        }
+        BacktestEngine::free_report(&report);
+    }
+}
+
 }
 
 int main() {
+    constexpr std::int64_t minute = 60000, day = 86400000;
+    for (const auto& [timeframe, step] : {std::pair{"1", minute}, std::pair{"1D", day}})
+        any_chart(timeframe, {T, T + step, T + 2 * step},
+                  {{0, 106.0, true}, {step, 106.0, true}, {0, 104.0, true},
+                   {step - 1, 106.0, false}, {2 * step, 106.0, false}});
+    // January, February and March 2025. A month has no fixed length, so only the
+    // last mark's own time fits.
+    any_chart("1M", {1735689600000, 1738368000000, 1740787200000},
+              {{0, 106.0, true}, {-1000, 106.0, false}, {31 * day, 106.0, false}});
     for (bool long_side : {false, true}) {
         compare(long_side, false);
         compare(long_side, true);

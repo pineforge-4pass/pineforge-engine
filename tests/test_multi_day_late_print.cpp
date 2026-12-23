@@ -271,10 +271,7 @@ bool compare_history(const char* period, bool ahead, Stamp start) {
         chart->ahead = ahead;
         chart->set_syminfo_timezone("UTC");
         chart->set_syminfo_session("0800-1100:1234567");
-        if (ahead) {
-            chart->set_syminfo_type("sample");
-            chart->set_syminfo_metadata("historical_security_lookahead_projection", 1);
-        }
+        if (ahead) chart->set_syminfo_type("sample");
     }
     std::vector<Bar> bars, with_extra;
     std::vector<std::size_t> owner;

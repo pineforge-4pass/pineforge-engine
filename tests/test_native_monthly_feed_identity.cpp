@@ -7,6 +7,7 @@
 #include <initializer_list>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace {
@@ -68,6 +69,18 @@ public:
         Bar got = chart;
         const bool selected = substitute_native_security_bar(state, got);
         return selected == (expected != nullptr) && same_bar(got, expected ? *expected : chart);
+    }
+
+    // A text that is no timeframe is refused with these words (docs/coverage.md), before any
+    // feed is read.
+    bool refuses(const std::string& tf) {
+        try {
+            register_one(tf.c_str(), "D");
+        } catch (const std::invalid_argument& error) {
+            if (error.what() == "Cannot parse resolution '" + tf + "'. - Invalid format") return true;
+            throw;
+        }
+        return false;
     }
 
     bool fractional_clock() {
@@ -215,12 +228,16 @@ void check_unrelated_feeds() {
     const bool m = setup("read installed M", [&] {
         return monthly.install("M", month) && monthly.reads("M", &month);
     });
-    check("badM cannot select the monthly feed", m, [&] { return monthly.reads("badM", nullptr); });
+    check("badM cannot select the monthly feed", m, [&] {
+        return monthly.refuses("badM") && monthly.stores({month}) && monthly.reads("M", &month);
+    });
 
     const bool d = setup("read weekly fallback from 1D", [&] {
         return daily.install("1D", quarter) && daily.reads("W", &quarter);
     });
-    check("badM cannot aggregate the daily feed", d, [&] { return daily.reads("badM", nullptr); });
+    check("badM cannot aggregate the daily feed", d, [&] {
+        return daily.refuses("badM") && daily.stores({quarter}) && daily.reads("W", &quarter);
+    });
 
     const bool f = setup("read fixed 1440 through its seconds alias", [&] {
         return fixed.install("1440", year) && fixed.reads("86400S", &year, "60");

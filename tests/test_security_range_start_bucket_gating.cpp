@@ -191,7 +191,7 @@ static void test_forex_flag_on_first_whole_bucket() {
     h.set_syminfo_session(FX);
     // Lab pad epoch for a TV range starting 2025-04-01: 2025-03-31 00:00 UTC
     // = Sun 2025-03-30 20:00 EDT, inside the Sunday session / week / March.
-    h.set_syminfo_metadata("security_range_start_na_warmup",
+    h.set_syminfo_metadata("security_range_start_ms",
                            static_cast<double>(utc_ms(2025, 3, 31)));
     auto bars = make_forex_15m_feed();
     h.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
@@ -256,7 +256,7 @@ static void test_utc_grid_aligned_range_start_is_timestamp_cut() {
     int before = failures;
     BucketGateHarness h("60", "240", "D", "W");
     // Mon 2025-03-31 00:00 UTC sits on every grid (4h, D, Monday).
-    h.set_syminfo_metadata("security_range_start_na_warmup",
+    h.set_syminfo_metadata("security_range_start_ms",
                            static_cast<double>(utc_ms(2025, 3, 31)));
     auto bars = make_utc_hourly_feed();
     h.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
@@ -277,7 +277,7 @@ static void test_utc_straddling_buckets_are_dropped() {
     BucketGateHarness h("60", "240", "W", "M");
     // Wed 2025-03-26 02:00 UTC: inside the 00:00-04:00 4h bucket, inside the
     // week that opened Mon Mar 24, inside March.
-    h.set_syminfo_metadata("security_range_start_na_warmup",
+    h.set_syminfo_metadata("security_range_start_ms",
                            static_cast<double>(utc_ms(2025, 3, 26, 2, 0)));
     auto bars = make_utc_hourly_feed();
     h.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
@@ -317,7 +317,7 @@ static void test_intraday_start_includes_midnight() {
                                + static_cast<int64_t>(q) * 900'000});
         }
     }
-    h.set_syminfo_metadata("security_range_start_na_warmup", 3'600'000.0 + 900'000.0);
+    h.set_syminfo_metadata("security_range_start_ms", 3'600'000.0 + 900'000.0);
     h.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
     CHECK(h.last_error().empty(), "mid-bucket run succeeds");
     // Derived, not measured. expectation corrected: 6 -> 8, 20 -> 999,
@@ -592,7 +592,7 @@ static void test_flag_epoch_1d_chart_weekly_from_chart_dailies() {
         }
         const auto aux = session_bars(utc_ms(2025, 3, 30), utc_ms(2025, 5, 10), 60'000, 0, always);
         SplitGateHarness h("W", "D", "M");
-        h.set_syminfo_metadata("security_range_start_na_warmup",
+        h.set_syminfo_metadata("security_range_start_ms",
                                static_cast<double>(utc_ms(2025, 4, 1)));
         run_split(h, chart, aux, "1D", "UTC", "24x7", "crypto");
         CHECK(!h.completed[0].empty(), "flag 1D: W completed");
@@ -620,7 +620,7 @@ static void test_flag_epoch_1d_chart_weekly_from_chart_dailies() {
         }
         const auto aux = session_bars(utc_ms(2025, 4, 1, 3, 45), utc_ms(2025, 5, 10), 60'000, 5, nse_open);
         SplitGateHarness h("W", "D", "M");
-        h.set_syminfo_metadata("security_range_start_na_warmup",
+        h.set_syminfo_metadata("security_range_start_ms",
                                static_cast<double>(utc_ms(2025, 4, 1)));
         run_split(h, chart, aux, "1D", "Asia/Kolkata", "0915-1530", "index");
         CHECK(!h.completed[0].empty(), "flag 1D NSE: W completed");
@@ -707,7 +707,6 @@ public:
     int64_t first_projected_child=0;
     explicit OtcDailyAtrHarness(bool lookahead) {
         register_security_eval(0,"D","15",lookahead,false);
-        set_syminfo_metadata("historical_security_lookahead_projection",1);
     }
     void evaluate_security(int,const Bar& bar,bool) override {
         if (security_series_slot_is_new(0)) {

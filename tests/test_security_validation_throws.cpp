@@ -108,9 +108,9 @@ void test_ltf_script_tf_unknown_rejected() {
 //    req(180s) >= input(120s) -> input-passthrough block.
 //    req < script (180 < 360) ok; script % req == 0 (360 % 180 == 0) ok;
 //    BUT req % input == 180 % 120 == 60 != 0 -> "is not an integer
-//    multiple of input". supports_lower_tf_emulation("2","3") is false
-//    (req not finer than input) so the LTF-emulation early-accept is
-//    skipped, and run()'s tf_ratio("2","6")==3 so no early throw.
+//    multiple of input". The input is finer than the request, so it is
+//    not empty for want of bars, and run()'s tf_ratio("2","6")==3 so no
+//    early throw.
 void test_ltf_req_not_integer_multiple_of_input_rejected() {
     ThrowHarness strat;
     strat.add_security_lower_tf("3");

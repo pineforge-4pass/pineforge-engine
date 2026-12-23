@@ -500,7 +500,6 @@ def _run_main(strategy_dir: Path, feed: Path, env: dict, *extra: str) -> tuple[i
             mock.patch.object(rs, "find_strategy_lib",
                               lambda d, so_name="strategy.so": d / so_name), \
             mock.patch.object(rs, "Strategy", _FakeStrategy), \
-            mock.patch.object(rs, "REFERENCE_OHLCV", feed), \
             mock.patch.object(sys, "argv", argv), \
             mock.patch.dict(rs.os.environ, env, clear=False), \
             contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):

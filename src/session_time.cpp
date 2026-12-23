@@ -990,6 +990,37 @@ ArgDayBar arg_day_bar(ArgCache& cache, int64_t day, bool daily_chart) {
     return bar;
 }
 
+// From this minute on a window of a symbol's hours is the night in front of the
+// first day part. It opens ahead of its trading date, also where it ends before
+// midnight. In an argument each window counts from its own date, in any order.
+int night_from(const native_calendar::SessionCalendar& hours) {
+    return native_calendar::first_day_part(hours) ? hours.origin_minutes() : 24 * 60;
+}
+
+// The day a window opens on, counted from its trading date.
+int opening_day(int day_offset, int start, int night) {
+    return start < night ? day_offset : std::min(day_offset, -1);
+}
+
+// Session day `day` of a symbol's own hours.
+ArgDayBar symbol_day_bar(ArgCache& cache, int64_t day, int night) {
+    const auto& windows = cache.parsed.windows;
+    ArgDayBar bar = arg_day_bar(cache, day, false);
+    if (!bar.traded || std::all_of(windows.begin(), windows.end(), [&](const ArgWindow& w) {
+            return opening_day(w.day_offset, w.start, night) == w.day_offset;
+        })) return bar;
+    int64_t first = std::numeric_limits<int64_t>::max();
+    int64_t last = std::numeric_limits<int64_t>::min();
+    for (const ArgWindow& w : windows) {
+        const int64_t start = (day + opening_day(w.day_offset, w.start, night)) * 24 * 60 + w.start;
+        first = std::min(first, start);
+        last = std::max(last, start + w.length);
+    }
+    bar.open_ms = wall_minute_ms(first, cache.tz);
+    bar.close_ms = wall_minute_ms(last, cache.tz);
+    return bar;
+}
+
 // The key of the D / W / M period a session day's date falls in: the day, its
 // Monday-start week (1969-12-29 is day -3), or year * 12 + month - 1.
 int64_t arg_period_key(int64_t day, CalendarPeriod period) {
@@ -1093,12 +1124,12 @@ const DayWindows& arg_day_windows(
 // as before; a deviating occurrence opens at D'@start - post offset (D' the
 // start's date), and a bar it owns before that reads the window instance on
 // the post-transition offset that holds it.
-// What the tapes pin, and so all the rule covers: a script's own session
-// argument to time() / time_close() (a 24x7 UTC symbol, New York and London
-// switches). Other zones follow the same form untaped. The chart's own bar
-// close, which the Pine host reads through the SYMBOL's session
-// (symbol_session_time_close), keeps the plain wall-clock windows until a
-// tape pins a symbol session with an endpoint at its zone's switch hour.
+// What the tapes pin: a script's own session argument to time() /
+// time_close() (a 24x7 UTC symbol, New York and London switches). Other zones
+// follow the same form untaped, and so does a symbol with such hours of its
+// own, because one text of hours means the same hours, whoever gives it: the
+// Pine host reads the chart's own bar close here (symbol_session_time_close).
+// No tape has a symbol session with an endpoint at its zone's switch hour.
 // ---------------------------------------------------------------------------
 
 namespace detail_clock {
@@ -1406,8 +1437,8 @@ bool clock_intraday_bar(int64_t bar_ms, ArgCache& cache, int64_t tf_ms, int64_t&
 // The session argument's intraday bar of `tf_ms` that holds `bar_ms`: the
 // latest window instance that holds it, cut into tf bars from its open, the
 // last one closing at the window's close. False (na) when no window holds it.
-// Outside UTC, a session argument follows the offset change. The symbol's
-// own session keeps the plain wall-clock windows.
+// Outside UTC it follows the offset change, for a session argument and for
+// the symbol's own hours alike.
 bool session_argument_intraday_bar(int64_t bar_ms, const std::string& session,
                                    const std::string& tz, int64_t tf_ms, int64_t& open_ms,
                                    int64_t& close_ms, IntradaySession use, Steady& steady) {
@@ -1418,7 +1449,7 @@ bool session_argument_intraday_bar(int64_t bar_ms, const std::string& session,
     ArgCache& cache = arg_cache_of(session, tz, calendar);
     if (tf_ms <= 0 || !cache.ok)
         return false;
-    if (!entry && use == IntradaySession::Argument && !arg_cache_utc(cache)
+    if (!entry && !arg_cache_utc(cache)
         && (!calendar || !calendar->has_grid_marks()))
         return clock_intraday_bar(bar_ms, cache, tf_ms, open_ms, close_ms, steady);
     bool found = false;
@@ -2089,6 +2120,7 @@ bool internal::writes_own_hours(const std::string& session, const std::string& t
 // else "1".
 static const std::string& call_timeframe(const std::string& tf_in, const std::string& chart_tf) {
     static const std::string kOneMinute = "1";
+    internal::require_timeframe(tf_in);
     return !tf_in.empty() ? tf_in : !chart_tf.empty() ? chart_tf : kOneMinute;
 }
 
@@ -2552,10 +2584,8 @@ static int64_t joined_close_ms(int64_t bar_ms, const std::string& tz, const std:
     if (!daily_chart)
         return ended ? first_session_open_ms(*listed->next_open, unit, tz, session)
                      : opening_from(next, tz, session, unit);
-    if (ended) {
-        const auto changed = internal::TradingPeriod::dated_close(*listed->last_close - 1, tz, session, unit);
-        return changed.value_or(*listed->last_close);
-    }
+    if (ended)
+        return internal::TradingPeriod::dated_close(at, tz, session, unit, count).value_or(*listed->last_close);
     // Holidays can close whole weeks or months: the last one that trades ends the period.
     const auto before = [&](int64_t date) { return internal::joined_period(date - 1, unit, 1).first; };
     for (int64_t first = before(next); first > own; first = before(first)) {
@@ -2952,7 +2982,8 @@ ArgDayBar recurring_day(int64_t date, const std::string& tz, const std::string& 
     if (!calendar) return ArgDayBar{};
     const auto& day = calendar->on_day(date);
     if (!day.valid()) return ArgDayBar{};
-    return arg_day_bar(arg_cache(day.literal(), tz, 0), date, false);
+    const int night = night_from(day);
+    return symbol_day_bar(arg_cache(day.literal(), tz, 0), date, night);
 }
 
 // Whether a window of `date` holds `ms`.
@@ -2969,10 +3000,12 @@ std::optional<int64_t> session_start(const native_calendar::SessionCalendar& hou
                                      int64_t ms, const std::string& tz) {
     std::optional<int64_t> opened, first;
     const auto& windows = hours.windows();
+    const int night = night_from(hours);
     for (std::size_t i = 0; i < windows.size(); ++i) {
         const auto& w = windows[i];
         if (i && w.separator_before() != ',') continue;
-        const auto open = wall_minute_ms((date + w.start_day_offset()) * 24 * 60 + w.start_minutes(), tz);
+        const auto day = date + opening_day(w.start_day_offset(), w.start_minutes(), night);
+        const auto open = wall_minute_ms(day * 24 * 60 + w.start_minutes(), tz);
         first = std::min(open, first.value_or(open));
         if (open <= ms) opened = std::max(open, opened.value_or(open));
     }
@@ -3214,8 +3247,7 @@ internal::CalendarMark internal::TradingCalendarScope::mark(const TradingSession
              symbol ? symbol->session_holidays.size() : 0, openings ? openings->holidays.size() : 0,
              openings ? openings->weekends.size() : 0, served ? served->stamps.size() : 0,
              chart ? chart->stamps.size() : 0,
-             chart ? chart->late_opens.size() : 0},
-            tl_day_roll};
+             chart ? chart->late_opens.size() : 0}};
 }
 
 int64_t internal::TradingCalendarScope::settled_until(
@@ -3308,9 +3340,10 @@ internal::TradingCalendarScope::corrected_day(
                 bounds = SessionPeriod{wall_minute_ms(listed->opens, tz), wall_minute_ms(listed->closes, tz)};
         }
         if (!bounds) {
+            const int night = night_from(active);
             auto& hours = arg_cache(active.literal(), tz, ms);
             if (!hours.ok) continue;
-            const auto bar = arg_day_bar(hours, d, false);
+            const auto bar = symbol_day_bar(hours, d, night);
             if (!bar.traded) continue;
             bounds = SessionPeriod{bar.open_ms, bar.close_ms};
             if (replacement && hours.parsed.days_back > 1) held = date_holds(hours, d, ms);
@@ -3319,7 +3352,8 @@ internal::TradingCalendarScope::corrected_day(
         if (carried && replacement)
             if (const auto usual = recurring_day(d, tz, session); usual.traded)
                 filed_at = std::max(filed_at, usual.open_ms);
-        return CorrectedDay{carried ? symbol->session : text, *bounds, d, carried, filed_at, held, session_open};
+        const auto& holding = carried && !held.value_or(false) ? symbol->session : text;
+        return CorrectedDay{holding, *bounds, d, carried, filed_at, held, session_open};
     }
     // No session in this date's search. The next date gets a longer reach,
     // so keep just this one, with no stretch of time. A minute walk can
@@ -3350,6 +3384,24 @@ std::optional<SessionPeriod> internal::TradingCalendarScope::listed_bar(
 
 bool internal::TradingCalendarScope::CorrectedDay::trades_at(int64_t ms, const std::string& tz) const {
     return held ? *held : passes_session_filter(hours, tz, ms);
+}
+
+std::optional<int64_t> internal::TradingCalendarScope::CorrectedDay::stops_before(
+        int64_t until, int64_t ms, const std::string& tz) const {
+    const bool usual = carried && !held.value_or(false);
+    const auto* own = usual ? nullptr : native_calendar::kept_calendar(hours, tz);
+    if (!own) return std::nullopt;
+    const auto& active = own->on_day(date);
+    std::optional<int64_t> stop;
+    const int night = night_from(active);
+    for (const ArgWindow& w : arg_cache(active.literal(), tz, 0).parsed.windows) {
+        const int64_t start = (date + opening_day(w.day_offset, w.start, night)) * 24 * 60 + w.start;
+        const WallWindow window{wall_minute_ms(start, tz), wall_minute_ms(start + w.length, tz)};
+        if (window.first >= window.second) continue;
+        const auto open = session_start(active, date, window.first, tz);
+        if (ms < window.second && open && *open < until) stop = std::max(window.second, stop.value_or(window.second));
+    }
+    return stop && *stop < until ? stop : std::nullopt;
 }
 
 std::optional<int64_t> internal::TradingCalendarScope::early_open(
@@ -3405,6 +3457,18 @@ int64_t internal::TradingCalendarScope::early_period_open(
     if (!openings) return open;
     const auto first = first_early_opening(openings->holidays, first_date);
     return first == openings->holidays.end() ? open : std::min(open, first->second);
+}
+
+int64_t internal::TradingCalendarScope::first_traded_open(
+        int64_t open, int64_t until, const std::string& tz, const std::string& session) {
+    const auto day = corrected_day(open, tz, session);
+    // Without another date that trades in the period its usual opening stays.
+    if (!day || day->filed_at >= until) return open;
+    const auto first = day->bounds.open;
+    if (!day->carried) return first;
+    // Trading on a day off can also lie in the period before.
+    const auto traded = early_open(first, tz, session, corrected_day(first, tz, session));
+    return std::max(open, traded.value_or(first));
 }
 
 int64_t internal::TradingCalendarScope::evening_open(

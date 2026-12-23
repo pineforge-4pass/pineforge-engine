@@ -1018,7 +1018,8 @@ class ReplaySinkReader:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Verify a pf-report-sink/v1 file in bounded memory")
+    parser = argparse.ArgumentParser(description="Verify a pf-report-sink/v1 file in bounded memory",
+                                     allow_abbrev=False)
     parser.add_argument("path", type=Path)
     args = parser.parse_args()
     try:

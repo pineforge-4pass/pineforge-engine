@@ -8,7 +8,7 @@
 // Black box through the public call only: rows in, plan out. The planner reads
 // timestamps only, so the prices are inert. Clocks are UTC 24x7 except where a
 // row says otherwise, so the expected groups are plain hour/minute arithmetic
-// from kBase. Two rows need the host's tzdata (America/New_York) and say so.
+// from kBase. The rows that need the host's tzdata say so.
 //
 // Group arithmetic used throughout (1m input unless stated): a group is a run
 // of rows under one script interval; an input at the interval's last minute
@@ -547,13 +547,13 @@ void fixture_closing_seal_clipped_session() {
     expect_ok(plan_of(rows, request), y);
 }
 
-void fixture_all_eight_primary_tokens() {
-    // Input 1m over 00:00..15:59, T = 08:00, E = 16:00, N = 2: every token's
+void fixture_minute_charts() {
+    // Input 1m over 00:00..15:59, T = 08:00, E = 16:00, N = 2: every chart's
     // grid divides 480 minutes, so each hour/minute count is exact.
     static const struct {
         const char* token;
         std::int64_t minutes;
-    } kTokens[] = {{"1", 1}, {"3", 3},   {"5", 5},     {"15", 15},
+    } kTokens[] = {{"1", 1}, {"2", 2}, {"3", 3},   {"5", 5},     {"10", 10}, {"15", 15},
                    {"30", 30}, {"60", 60}, {"120", 120}, {"240", 240}};
     const std::vector<Bar> rows = span(kBase, kBase + 16 * kHour, kMin);  // 960 rows
     for (const bool tolerant : {true, false}) {
@@ -590,6 +590,38 @@ void fixture_all_eight_primary_tokens() {
     }
 }
 
+void fixture_crossing_input() {
+    // Rows of 2 minutes over one hour, chart bars of 15, T = 00:30, N = 1. A row
+    // goes to the bar in which it last trades. The row of 00:14 trades until
+    // 00:16 and that of 00:44 until 00:46, so the bars hold 7, 8, 7 and 8 rows.
+    scenario = "2m to 15m, rows that cross a chart bar's end";
+    const SelectedPrimaryPlan p = plan_of(
+        span(kBase, kBase + kHour, 2 * kMin),
+        make_request(kBase + 30 * kMin, kBase + kHour, kBase, 1, "2", "15"));
+    Expect x;
+    x.supplied_input = 30;
+    x.supplied_script = 4;
+    x.available = 2;
+    x.used = 1;
+    x.trimmed = 1;
+    x.trim_index = 7;  // the row of 00:14, the first of the bar of 00:15
+    x.fed_input = 23;
+    x.fed_script = 3;
+    x.preroll_input = 8;
+    x.window_input = 15;
+    x.window_script = 2;
+    x.trim_start = kBase + 15 * kMin;
+    x.preroll_first = kBase + 15 * kMin;
+    x.preroll_last = kBase + 15 * kMin;
+    x.supplied_first = kBase;
+    x.supplied_last = kBase + 58 * kMin;
+    x.fed_first = kBase + 14 * kMin;
+    x.fed_last = kBase + 58 * kMin;
+    x.window_first = kBase + 30 * kMin;
+    x.window_last = kBase + 58 * kMin;
+    expect_ok(p, x);
+}
+
 void fixture_utc_aliases() {
     scenario = "UTC aliases admit pairwise";
     const char* const names[] = {"", "UTC", "GMT", "Etc/UTC", "Etc/GMT"};
@@ -614,26 +646,31 @@ void fixture_same_non_utc_zone() {
     expect_ok(plan_of(full_six_hours(), request), expect_full_six_hours_n2());
 }
 
-void fixture_clock_refusals() {
-    scenario = "distinct clock identities refuse";
+void fixture_two_zones() {
+    // Needs the host's tzdata for America/New_York and Asia/Tokyo. Both are whole
+    // hours from UTC in January, so the counts are the UTC fixture's.
+    // expectation corrected: CalendarUnsupported -> Ok, because "engine_timezone, the
+    // market's zone, dates the bars" and chart_timezone "decides nothing here"
+    // (include/pineforge/selected_window_plan.hpp).
+    scenario = "the chart's zone decides nothing (needs tzdata)";
     struct Pair {
         const char* chart;
         const char* engine;
     };
-    // Refused at the identity comparison, before any tzdata is read.
-    static const Pair kMismatches[] = {
+    static const Pair kPairs[] = {
         {"UTC", "America/New_York"}, {"America/New_York", "UTC"},
         {"US/Eastern", "America/New_York"}, {"Etc/UTC", "Asia/Tokyo"},
         {" UTC", "UTC"}, {"utc", "UTC"}, {"UTC+0", "UTC"}, {"Etc/GMT+0", "UTC"}};
-    for (const Pair& pair : kMismatches) {
+    for (const Pair& pair : kPairs) {
         SelectedPlanRequest request = full_six_hours_request(2);
         request.chart_timezone = pair.chart;
         request.engine_timezone = pair.engine;
-        expect_refused(plan_of(full_six_hours(), request), SelectedPlanStatus::CalendarUnsupported,
-                       "timezone");
+        expect_ok(plan_of(full_six_hours(), request), expect_full_six_hours_n2());
     }
+}
 
-    scenario = "equal clock tokens do not excuse invalid grammar";
+void fixture_clock_refusals() {
+    scenario = "an unknown zone and an invalid session refuse";
     SelectedPlanRequest zone = full_six_hours_request(2);
     zone.chart_timezone = "Not/AZone";
     zone.engine_timezone = "Not/AZone";
@@ -651,8 +688,9 @@ void fixture_clock_refusals() {
 
 void fixture_request_refusals() {
     scenario = "primary token and input timeframe";
-    const char* const bad_scripts[] = {"",   "D",  "1D", "W", "M",   "2",   "7",
-                                       "45", "1H", "5S", " 5", "05", "360", "15S"};
+    // expectation corrected: 14 -> 4 refused texts, because a range "works on every chart
+    // timeframe" (docs/pages/public-contract.md). These four are no timeframes.
+    const char* const bad_scripts[] = {"", "1H", " 5", "05"};
     for (const char* token : bad_scripts) {
         SelectedPlanRequest request = full_six_hours_request(2);
         request.script_tf = token;
@@ -666,11 +704,17 @@ void fixture_request_refusals() {
         expect_refused(plan_of(full_six_hours(), request), SelectedPlanStatus::RequestInvalid,
                        "input_tf");
     }
-    // Valid grammar, a pairing the consumer does not group.
-    const char* const bad_pairs[] = {"D", "7", "120"};
-    for (const char* token : bad_pairs) {
+    // Valid grammar, an input longer than the chart's bar.
+    // expectation corrected: "7" into "60" is planned as in fixture_crossing_input, because a run
+    // that walks sub-bars takes such a pair.
+    static const struct {
+        const char* input;
+        const char* script;
+    } bad_pairs[] = {{"D", "60"}, {"120", "60"}, {"1", "15S"}};
+    for (const auto& pair : bad_pairs) {
         SelectedPlanRequest request = full_six_hours_request(2);
-        request.input_tf = token;
+        request.input_tf = pair.input;
+        request.script_tf = pair.script;
         expect_refused(plan_of(full_six_hours(), request), SelectedPlanStatus::CalendarUnsupported,
                        "timeframes");
     }
@@ -703,8 +747,14 @@ void fixture_request_refusals() {
     expect_refused(plan_of(full_six_hours(), request), SelectedPlanStatus::RequestInvalid,
                    "fed_start_ms", 2, request.fed_start_ms, 0, request.start_ms);
 
-    expect_refused(plan_of(full_six_hours(), full_six_hours_request(5001)),
-                   SelectedPlanStatus::RequestInvalid, "preroll_bars", -1, 5001);
+    // expectation corrected: RequestInvalid -> Ok, because "preroll_bars is any number"
+    // (include/pineforge/selected_window_plan.hpp). Three hours lie before T.
+    for (const std::uint32_t asked : {5001u, 0xFFFFFFFFu}) {
+        const SelectedPrimaryPlan plan = plan_of(full_six_hours(), full_six_hours_request(asked));
+        CHECK(plan.status == SelectedPlanStatus::Ok);
+        CHECK(plan.available_script_bars == 3 && plan.used_script_bars == 3);
+        CHECK(plan.trim_index == 0 && plan.shortfall);
+    }
     const SelectedPrimaryPlan cap = pineforge::plan_selected_primary(
         nullptr, 0, full_six_hours_request(5000));
     CHECK(cap.status == SelectedPlanStatus::Ok);
@@ -716,7 +766,7 @@ void fixture_request_refusals() {
 
 void fixture_bounded_hourly_start() {
     scenario = "a cut first hour leaves no pre-roll in the bounded feed";
-    // expectation corrected: BoundaryUnaligned -> Ok, because only F and E must be chart opens.
+    // expectation corrected: BoundaryUnaligned -> Ok, because no bound has to be a chart open.
     // The hour beginning at minute 60 contains T = 61 and is omitted.
     const auto rows = span(kHour, 5 * kHour, kHour);
     const auto request = make_request(kHour + kMin, 5 * kHour, kHour, 1, "60", "60");
@@ -730,8 +780,8 @@ void fixture_bounded_hourly_start() {
     CHECK(plan.fed_first_data_ms == 2 * kHour && plan.window_first_data_ms == 2 * kHour);
 }
 
-void fixture_boundary_refusals() {
-    scenario = "T may cut a period; E and F delimit the feed";
+void fixture_bounds_inside_a_period() {
+    scenario = "T, E and F can lie inside a period";
     const std::vector<Bar> rows = full_six_hours();
     SelectedPlanRequest request = full_six_hours_request(2);
     request.start_ms = kBase + 3 * kHour + kMin;
@@ -750,23 +800,51 @@ void fixture_boundary_refusals() {
     CHECK(hourly.window_first_data_ms == kBase + 4 * kHour);
     CHECK(!hourly.shortfall && !hourly.complete_pending_preroll_at_horizon);
 
+    // expectation corrected in the cases with such an E or F: BoundaryUnaligned -> Ok, because "a
+    // chart bar belongs to the range in which it opens" (docs/pages/public-contract.md).
+    // With E = 06:05 and with E = 05:30 the hour of 05:00 is the last one, and it is whole.
     request = full_six_hours_request(2);
     request.end_ms = kBase + 6 * kHour + 5 * kMin;
-    expect_refused(plan_of(rows, request), SelectedPlanStatus::BoundaryUnaligned, "end_ms", 1,
-                   kBase + 6 * kHour + 5 * kMin, kBase + 6 * kHour, kBase + 7 * kHour);
+    expect_ok(plan_of(rows, request), expect_full_six_hours_n2());
+    const std::int64_t half_past = kBase + 5 * kHour + 30 * kMin;
+    request.end_ms = half_past;
+    expect_ok(plan_of(rows, request), expect_full_six_hours_n2());
 
+    // A row at 06:00 opens a later hour.
+    std::vector<Bar> later = rows;
+    later.push_back(row_at(kBase + 6 * kHour));
+    expect_refused(plan_of(later, request), SelectedPlanStatus::FeedRangeInvalid, "rows", 1,
+                   kBase + 6 * kHour, kBase, half_past);
+
+    // Rows that stop at 05:29 leave the last hour unfinished: 30 rows in the window and no bar.
+    const std::vector<Bar> stopped = span(kBase, half_past, kMin);
+    Expect unfinished = expect_full_six_hours_n2();
+    unfinished.supplied_input = 330;
+    unfinished.supplied_script = 5;
+    unfinished.fed_input = 270;
+    unfinished.fed_script = 4;
+    unfinished.window_input = 150;
+    unfinished.window_script = 2;
+    unfinished.supplied_last = unfinished.fed_last = unfinished.window_last = half_past - kMin;
+    expect_ok(plan_of(stopped, request), unfinished);
+
+    // T = 03:01 leaves out the hour of 03:00: the 60 rows of 04:00 and the 30 of 05:00 remain.
+    request.start_ms = kBase + 3 * kHour + kMin;
+    const auto both = plan_of(stopped, request);
+    CHECK(both.status == SelectedPlanStatus::Ok);
+    CHECK(both.preroll_input_bars == 120 && both.window_input_bars == 90);
+    CHECK(both.fed_script_bars == 3 && both.window_script_bars == 1);
+    CHECK(both.window_first_data_ms == kBase + 4 * kHour);
+
+    // F = 01:01: the hour of 01:00 has the 59 rows that are there. With 02:00 it is the pre-roll.
     request = full_six_hours_request(2);
     request.fed_start_ms = kBase + kHour + kMin;
-    expect_refused(plan_of(rows, request), SelectedPlanStatus::BoundaryUnaligned, "fed_start_ms", 2,
-                   kBase + kHour + kMin, kBase + kHour, kBase + 2 * kHour);
-
-    // An unaligned T does not mask a bad feed end.
-    request = full_six_hours_request(2);
-    request.start_ms = kBase + 3 * kHour + kMin;
-    request.end_ms = kBase + 6 * kHour + 5 * kMin;
-    // derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
-    expect_refused(plan_of(rows, request), SelectedPlanStatus::BoundaryUnaligned, "end_ms", 1,
-                   request.end_ms, kBase + 6 * kHour, kBase + 7 * kHour);
+    const auto late_feed = plan_of(span(request.fed_start_ms, kBase + 6 * kHour, kMin), request);
+    CHECK(late_feed.status == SelectedPlanStatus::Ok);
+    CHECK(late_feed.available_script_bars == 2 && late_feed.used_script_bars == 2);
+    CHECK(late_feed.trim_index == 0 && late_feed.preroll_input_bars == 119);
+    CHECK(late_feed.preroll_first_bar_ms == kBase + kHour);
+    CHECK(late_feed.window_script_bars == 3 && !late_feed.shortfall);
 
     // 240m: 03:00 is on the hour grid but not on the 4-hour grid.
     request = make_request(kBase + 3 * kHour, kBase + 8 * kHour, kBase, 1, "1", "240");
@@ -782,7 +860,7 @@ void fixture_boundary_refusals() {
 }
 
 void fixture_row_refusals() {
-    scenario = "rows must strictly increase and lie in F <= timestamp < E";
+    scenario = "rows must strictly increase from F on, and none may open a bar at or after E";
     const SelectedPlanRequest request = full_six_hours_request(2);
 
     expect_refused(plan_of(rows_at({kBase + 3 * kHour, kBase + 3 * kHour + 2 * kMin,
@@ -821,13 +899,15 @@ int main() {
     fixture_no_window_pending_preroll();
     fixture_unsealed_window_tail();
     fixture_closing_seal_clipped_session();
-    fixture_all_eight_primary_tokens();
+    fixture_minute_charts();
+    fixture_crossing_input();
     fixture_utc_aliases();
     fixture_same_non_utc_zone();
+    fixture_two_zones();
     fixture_clock_refusals();
     fixture_request_refusals();
     fixture_bounded_hourly_start();
-    fixture_boundary_refusals();
+    fixture_bounds_inside_a_period();
     fixture_row_refusals();
     if (failures != 0) {
         std::fprintf(stderr, "test_selected_primary_plan: %d check(s) failed\n", failures);

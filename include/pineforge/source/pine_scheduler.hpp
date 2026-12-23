@@ -34,7 +34,6 @@ struct PeriodsInHand : std::vector<Period> {
     std::int64_t first_child_ms = 0;  // when the run's first period starts
     const NativeDayPartition* active_days = nullptr;
     const NativeDayPartition* daily_feed = nullptr;
-    bool by_default = false;          // neither the run nor the site asked for projection
     bool holds_tail = false;          // the forming input belongs to a trading day
     bool reads_tail = false;          // and the request reads it
 };
@@ -77,6 +76,11 @@ public:
     void trade(double price, const NativeDecisionContext&, PineStrategyHost&);
     void bar_open(const Bar&, const NativeDecisionContext&, PineStrategyHost&);
     void history_tick(const NativeDecisionContext&, PineStrategyHost&);
+    // The next bar's requests are read before its first calculation, and they ask for a new bar.
+    void end_history_ticks() noexcept {
+        history_mode_ = false;
+        language_.is_first_tick_ = true;
+    }
     void bar(const Bar&, const NativeDecisionContext&, PineStrategyHost&,
              NativeCalculationReason reason = NativeCalculationReason::BarClose);
     void play_chart_bar(const Bar&, const NativeDecisionContext&, bool suppress_close,
@@ -111,10 +115,14 @@ public:
     }
     // The first input the run retains -- a batch's, or a stream's warmup --
     // after input `input_index` that opens at or after `at_or_after`, or
-    // nullopt when the retained input ends first.
+    // nullopt when the retained input ends first. A chart bar without input has
+    // the index -1 and looks on by time alone.
     std::optional<Bar> retained_input_from(int input_index, std::int64_t at_or_after) const {
-        if (input_index < 0) return std::nullopt;
-        for (std::size_t i = static_cast<std::size_t>(input_index) + 1; i < retained_.bars.size(); ++i) {
+        auto i = static_cast<std::size_t>(input_index) + 1;
+        if (input_index < 0)
+            i = static_cast<std::size_t>(std::lower_bound(retained_.bars.begin(), retained_.bars.end(), at_or_after,
+                [](const Bar& bar, std::int64_t at) { return bar.timestamp < at; }) - retained_.bars.begin());
+        for (; i < retained_.bars.size(); ++i) {
             if (retained_.bars[i].timestamp >= at_or_after) return retained_.bars[i];
         }
         return std::nullopt;
@@ -199,6 +207,8 @@ public:
         return expected_source_bars_ > 0 && source_bar_count_ >= expected_source_bars_;
     }
     int chart_prefix_bars() const noexcept { return chart_prefix_bars_; }
+    // The script runs on the chart's last bars alone, and they are still ahead.
+    bool before_last_bars() const noexcept { return chart_prefix_bars_ < chart_first_bar_; }
     int source_bar_index_for(const NativeDecisionContext& context) const noexcept;
     const Bar* current_script_bar() const noexcept {
         return current_script_bar_valid_ ? &current_script_bar_ : nullptr;
@@ -264,8 +274,11 @@ private:
 
     void publish_series(const Bar&, PineStrategyHost&);
     void update_source_series(const Bar&);
+    bool before_chart_origin(std::int64_t open_ms) const noexcept {
+        return chart_origin_ms_ != 0 && open_ms < chart_origin_ms_;
+    }
     bool evaluates_chart_at(std::int64_t open_ms) const noexcept {
-        return chart_origin_ms_ == 0 || open_ms >= chart_origin_ms_;
+        return !before_last_bars() && !before_chart_origin(open_ms);
     }
     void reset_language();
     // Restarts the consumed-prefix digests below (the retained input changed).
@@ -288,7 +301,6 @@ private:
         std::int64_t next_input_ms = 0;
         std::int64_t prior_script_open_ms = 0;
         bool calling_bar_complete = false;
-        bool all_security_states = false;
         bool active = false;
         std::uint64_t input_caller = 0;
         std::uint64_t release_after_body = 0;
@@ -321,6 +333,7 @@ private:
     int open_point_fills_ = 0;
     // The native cursor and request feeds still count the entire input.
     std::int64_t chart_origin_ms_ = 0;
+    int chart_first_bar_ = 0;  // Counts the bars before the last ones that the script asks for.
     int chart_prefix_bars_ = 0;
     int source_bar_count_ = 0;
     int expected_source_bars_ = 0;

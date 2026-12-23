@@ -17,10 +17,7 @@ COLUMNS = "symbol\tdeclared_in\timplemented_in_c_abi_cpp"
 NATIVE_SECTION = (
     "# native C API: independent; implementations in src/native_c_host.cpp"
 )
-REPORT_MODES = (
-    "# report modes: FULL only through the C ABI/CLI; SUMMARY_ONLY and STREAMED "
-    "refuse typed (report_mode_unsupported)"
-)
+REPORT_MODES = "# report modes: FULL only through the C ABI/CLI"
 
 
 def _load_checker() -> ModuleType:

@@ -181,7 +181,7 @@ public:
         if (t == at(25, 21, 45)) strategy_cancel("A");
         if (t == at(29, 17, 0)) strategy_cancel("C");
         if (t == at(29, 23, 0)) strategy_cancel("B");
-        if (signed_position_size() != 0.0) strategy_close("", "x", kNaN, kNaN, false);
+        if (signed_position_size() != 0.0) strategy_close_all("x");
     }
 };
 

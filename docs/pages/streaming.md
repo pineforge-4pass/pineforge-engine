@@ -62,14 +62,18 @@ Batch also tolerates gappy historical exports, but a stream refuses a missing
 confirmed bar: the feed adapter must recover it from REST or stop, never invent
 a candle. Where nothing traded there is no bar to recover: the adapter calls
 #strategy_stream_advance_time before it pushes the next bar. Pine streams refuse
-`calc_on_order_fills` because a fill cannot trigger a script calculation.
+`calc_on_order_fills` because a fill cannot trigger a script calculation. With `calc_on_every_history_tick` the warmup has
+history ticks, as in batch, and the live bars have none.
 
-A current source-layer limitation remains for requested periods whose last
-expected child is absent for calendar reasons: batch can seal that period when
-the next tradable input opens, but a confirmed stream does not yet forward that
-deferred calendar boundary. Requested values can therefore publish late or
-remain pending. This is follow-up work, not a deliberate look-ahead difference;
-it does not relax the refusal of a missing in-session confirmed bar.
+A requested period ends on its last bar by the hours of the market and by the
+run's list of days off and short days, in batch and in a confirmed stream alike.
+Only a requested bar that opens in a break and ends at the extended close before
+it (@ref mtf) comes earlier in batch. A stream shows it after the break, when it has
+traded, and `pineforge-live` refuses such a period.
+When the market is closed for a day or for part of it and the list doesn't say so,
+batch knows from the next bar that the period is over. A stream has no such bar
+yet, and refuses it when it comes, because bars could have been lost before it. So
+give the list (`session_holidays`, `session_corrections`) before the stream begins.
 
 This is the runtime model used by a continuously running strategy:
 
@@ -161,30 +165,20 @@ applied if a later tick fails.
 
 For `pineforge-live`, Pine warmup and confirmed-bar feeds use the script
 timeframe in both modes; omitted input defaults to that chart clock.
-Explicit one-minute input with a coarser script is refused before ledger
-creation, and old ledgers for that deployment must be replaced by a new
-chart-input deployment. Feeds must contain actual chart bars labelled at
-session-aware opening times. In bars mode, a chart period must fit each
-trading day and session-break reopen. Startup checks the whole warmup and at least
-three years after its last bar, including future clock changes, before creating
-a ledger. For 24x7 UTC, 240 minutes works but 7 minutes does not; for New York
-24x7, 17:00-cutoff and regular-hours calendars, 60 minutes works across daylight
-saving but 45, 120 and 240 minutes do not. On `0930-1130,1300-1500`,
-60-minute bars are refused while 30-minute bars cross the lunch reopen.
-Some split-session charts are refused conservatively until calendar-aware chart labels ship.
-Other calendars use their actual session openings, not a timezone-name allowlist. Unsupported bars refuse by name
-and explain which chart clock to use. Passing intraday ticks-mode paths remain
-admitted. These restrictions lift when the engine supports the corresponding
-session-aware chart-bar delivery. Confirmed count-1 daily and weekly bars are
-supported on daylight-saving calendars; openings follow the session calendar.
-Other counts and tick/clock delivery on those calendars are refused with
-"daily/weekly chart delivery on a daylight-saving calendar is not supported yet;
-only confirmed count-1 daily/weekly bars are supported." A day off that the run
-lists has no daily bar, a short day has one. Standard-offset changes can also
-make a chart unsupported. UTC daily and weekly charts are supported. Unsupported
-daily/weekly calendars are refused by name. This runner policy does not
+Closed bars can also be of a [finer timeframe](../../runner/README.md#finer-bars),
+and the runner cuts the chart bars out of them. A ledger that a runner before 1.4.0
+made of one-minute input with a coarser script must be replaced by a new
+deployment. Feeds must contain actual bars of the input timeframe, labelled at
+session-aware opening times. The market's calendar, its session and timezone, says
+where each bar of the chart, and of a finer input, begins and ends: for every period
+of seconds, minutes, days or weeks, on bars and on ticks, across a change of the
+clock, a break at noon, a weekend and a new year. A live run asks it for the bar that
+comes next and checks the bar that came. Nothing is checked ahead of time, so a live
+run starts wherever a run over history starts. On `0930-1130,1300-1500`, for example,
+60-minute bars open at 09:30, 10:30, 13:00 and 14:00. Other examples stand under
+[Warmup and feeds](../../runner/README.md#warmup-and-feeds). A day off that the run
+lists has no daily bar, a short day has one. This runner policy does not
 change the direct engine API's independently configured input clock.
-Keep the configured session/timezone when choosing a supported chart.
 See [Upgrading from 1-minute input](../../runner/README.md#upgrading-from-1-minute-input)
 for old-ledger delivery and external-position reconciliation. One minute
 follows the same rule as every other chart: bars of the closed market are refused.
@@ -196,17 +190,22 @@ follows the same rule as every other chart: bars of the closed market are refuse
   sequence values must increase strictly; use zero if the source has no stable
   ordering key.
 - Prices must be finite. Scripts and native hosts with `BatchStructuralBars`
-  accept zero and negative prices in warmup, confirmed bars and ticks.
-  Other hosts require positive ticks. Quantity must be finite and non-negative;
-  quantities accumulate into the forming bar's volume.
+  accept zero and negative prices in warmup, confirmed bars and ticks, and
+  NaN volume, as in a backtest. Other hosts require positive ticks. A tick's
+  quantity is non-negative and adds to its bar's volume; one NaN makes it NaN.
 - By default a Pine strategy calculates only at the close. Resting orders
   can trade at each state of the running chart.
+- From trades, `request.security()` without lookahead and
+  `request.security_lower_tf()` take an input bar once, when it is over, with
+  all its trades. With lookahead the requested bar follows each trade, and it
+  completes when the last input bar in it is over.
 - A market order created at the preceding close fills at the first subsequent
   trade. Stops and limits follow the path between chart states described below.
 - #strategy_stream_advance_time closes a bar whose time is over. A bar of a day, a week or a month stays
   open after the day's close until the next one opens or the run ends. Quiet time makes no bar, inside
   the session or outside it: only a trade opens one. A confirmed bar is missing only where the session
   and the run's lists of days off and short days have one, and the refusal names the first missing bar.
+  A bar of days, weeks or months carries the opening of its first day with trading by session and lists.
 - In a run by confirmed bars the same call says that nothing traded up to its time. No bar before that
   time is missing then, for example in a daily pause that the session doesn't name. The call makes no
   bar, calculates nothing and moves no order; a bar that opens before the time said is refused.
@@ -242,7 +241,8 @@ Each matching marker settles orders, even if the last trade is unchanged.
 A script declaring `calc_on_every_tick` then reads the running chart.
 Other scripts calculate only at the close. For those scripts, until the
 first valid marker, each trade stands in for a chart state. A trade alone
-never requests a script read.
+never requests a script read. `pineforge-live --mode ticks` sends a marker after
+each trade when the script declares `calc_on_every_tick`.
 
 The first trade still opens the bar. At each state the book visits newly
 extended extremes, farther from the previous state's price first, then

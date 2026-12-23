@@ -100,10 +100,16 @@ void interleaved_catalog_work() {
     host.set_syminfo_timezone("UTC");
     host.set_syminfo_session("24x7");
     host.set_syminfo_type("crypto");
-    std::vector<Bar> bars;
-    for (int i = 0; i < host.charts; ++i) {
-        const double flat = 37.5 + i;
-        bars.push_back({flat, flat, flat, flat, 84., (1440LL + 36 * i) * minute_ms});
+    std::vector<Bar> bars, rows;
+    for (int i = 0; i < host.charts * host.slots; ++i) {
+        const double flat = 37.5 + i / host.slots;
+        const std::int64_t open = (1440LL + 3 * i) * minute_ms;
+        if (i % host.slots == 0) bars.push_back({flat, flat, flat, flat, 84., open});
+        rows.push_back({flat, flat, flat, flat, 7., open});
+    }
+    if (!host.set_aux_security_feed(rows.data(), static_cast<int>(rows.size()), "3")) {
+        std::fprintf(stderr, "NOT COMPARED: finer bars refused, error '%s'\n", host.last_error().c_str());
+        std::abort();
     }
 #ifdef PF_COUNT_DELIVERY_SCOPES
     completed_scopes = 0;
@@ -133,19 +139,28 @@ void interleaved_catalog_work() {
     assert(ok);
 }
 
+std::vector<Bar> bars_every(int minutes, int count) {
+    std::vector<Bar> bars(static_cast<std::size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        const double price = 100.0 + i;
+        bars[static_cast<std::size_t>(i)] = {
+            price, price + 2, price - 1, price + 1, 240.0, origin + i * minutes * minute_ms};
+    }
+    return bars;
+}
+
 // One run of `charts` chart bars of 240 minutes, fed as input bars of
-// `input_minutes`, with one array request on `requested_tf`.
+// `input_minutes`, with one array request on `requested_tf`. The chart's own
+// bars hold no finer one, so those come in beside them.
 Work measure(const char* requested_tf, int sub_bars, int charts = chart_bars,
              const char* input_tf = "240", int input_minutes = 240) {
     const int inputs = charts * (240 / input_minutes);
-    std::vector<Bar> bars(static_cast<std::size_t>(inputs));
-    for (int i = 0; i < inputs; ++i) {
-        const double price = 100.0 + i;
-        bars[static_cast<std::size_t>(i)] = {
-            price, price + 2, price - 1, price + 1, 240.0,
-            origin + i * input_minutes * minute_ms};
-    }
+    const auto bars = bars_every(input_minutes, inputs);
+    const auto beside = bars_every(240 / sub_bars, inputs == charts ? charts * sub_bars : 0);
     Probe strategy(requested_tf);
+    const bool installed = beside.empty() || strategy.set_aux_security_feed(
+        beside.data(), static_cast<int>(beside.size()), requested_tf);
+    assert(installed);
     source::detail::request_caller_lookups_for_test = 0;
     source::detail::request_caller_insertions_for_test = 0;
     strategy.run(bars.data(), inputs, input_tf, "240");
@@ -167,7 +182,7 @@ void print_work(const char* what, const Work& coarse, const Work& fine) {
 // The controls live in this namespace so that its names are found before any
 // name of the engine's namespaces.
 void lower_tf_caller_work_controls() {
-    // Synthesized sub-bars: the work must not grow with their number.
+    // Finer bars beside the chart's own: the work must not grow with their number.
     const Work coarse = measure("15", 16);
     const Work fine = measure("1", 240);
     if (fine.lookups != coarse.lookups || fine.insertions != coarse.insertions)

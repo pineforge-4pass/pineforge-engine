@@ -180,9 +180,9 @@ public:
 
 // Session labels are metadata only; the daily and minute prices are invented.
 void run_xau_daily(FinerRsiProbe& probe, const Bar* daily, int n_daily,
-                   const Bar* aux, int n_aux) {
+                   const Bar* aux, int n_aux, const char* hours = "1700-1700") {
     probe.set_syminfo_timezone("America/New_York");
-    probe.set_syminfo_session("1700-1700");
+    probe.set_syminfo_session(hours);
     probe.set_syminfo_type("cfd");
     CHECK(probe.set_aux_security_feed(aux, n_aux, "1"),
           "the 1m auxiliary feed installs");
@@ -270,10 +270,10 @@ void test_singleton_tail_reads_at_the_daily_close() {
 // Predecessor up-slot RSI=1400/27=51.851851851852. Tail falls 102->96:
 // U=182/189, D=250/189, RSI=18200/432=42.129629629630.
 // Reading the predecessor instead of the partial tail fails both RSI checks.
-void test_two_minute_tail_reads_at_the_daily_close() {
+void test_two_minute_tail_reads_at_the_daily_close(const char* hours) {
     FinerRsiProbe probe;
     run_xau_daily(probe, kSummer.daily.data(), count(kSummer.daily), kSummer.minutes.data(),
-                  count(kSummer.minutes));
+                  count(kSummer.minutes), hours);
     CHECK(probe.reads.size() == 1, "one daily bar dispatched");
     const auto& day = probe.reads[0];
     CHECK(day.chart_ts == utc(2000, 7, 10, 21, 0), "the bar is summer day 17:00 EDT");
@@ -370,7 +370,9 @@ void test_complete_pending_partial_finalizes_once() {
 int main() {
     test_complete_pending_partial_finalizes_once();
     test_singleton_tail_reads_at_the_daily_close();
-    test_two_minute_tail_reads_at_the_daily_close();
+    test_two_minute_tail_reads_at_the_daily_close("1700-1700");
+    // These hours open an hour after the daily bar's own time, which lies in their break.
+    test_two_minute_tail_reads_at_the_daily_close("1800-1700");
     test_without_an_auxiliary_slice_the_read_is_unchanged();
     std::printf("test_split_feed_partial_bucket: OK\n");
     return 0;

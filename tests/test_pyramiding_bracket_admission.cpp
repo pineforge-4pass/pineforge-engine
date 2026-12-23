@@ -225,9 +225,7 @@ std::vector<Bar> hourly_bars() {
 
 class ReportHost final : public Host {
 public:
-    explicit ReportHost(int cap) : Host(cap, false, 0.0001, 10000.0) {
-        set_syminfo_metadata("chart_ema_na_warmup", 1.0);
-    }
+    explicit ReportHost(int cap) : Host(cap, false, 0.0001, 10000.0) {}
 
     void on_source_bar(const Bar& bar) override {
         const double fast = fast_.compute(bar.close);

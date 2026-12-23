@@ -77,7 +77,7 @@ int main() {
     }
     const char* const refused[] = {
         "0M", "01M", "2147483648M", "-1S", "+1W", " 1W", "1xD", "15xS", "1H",
-        "S", "35791395"  // Bare S and a minute duration past int already refuse.
+        "35791395"  // A minute duration past int already refuses.
     };
     for (const char* literal : refused)
         if (!check_refusal(literal, month, false)) ok = false;
@@ -85,7 +85,9 @@ int main() {
     const Period valid[] = {
         month, {"1M", -1}, {"3M", -1}, {"12M", -1},
         {"W", 7 * 86400}, long_week, {"24856D", 24856LL * 86400},
-        {"1S", 1}, {"15S", 15}, {"2147483647S", 2147483647},
+        // expectation corrected: "S" refused -> one second, because a letter without a number
+        // means one of its unit (Pine's manual, "Timeframe string specifications").
+        {"S", 1}, {"1S", 1}, {"15S", 15}, {"2147483647S", 2147483647},
         {"35791394", 35791394LL * 60}
     };
     for (Period period : valid)

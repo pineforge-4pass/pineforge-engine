@@ -15,7 +15,6 @@ namespace pineforge::session_grid_policy {
 // One declared window in minutes after local midnight; a close before its open runs over midnight.
 struct WindowMinutes {
     int open = -1, close = -1;
-    bool wraps() const { return close < open; }
     bool runs_overnight() const { return close > 0 && close <= open; }
 };
 
@@ -203,12 +202,13 @@ inline bool has_restart(const native_calendar::SessionCalendar& cal) {
     return false;
 }
 
-// Day grouping also needs the order of the declared legs.
+// Whether a night stands apart from the day part behind it. Joined by U, both
+// are one trading day.
 inline bool night_leg_first(std::string_view session, std::string_view timezone, std::int64_t ms) {
     const auto* calendar = native_calendar::kept_calendar(session, timezone);
     if (!calendar) return false;
-    const auto& active = native_calendar::schedule_at(*calendar, ms);
-    return first_window(active).wraps() && has_restart(active);
+    const auto* day = native_calendar::first_day_part(native_calendar::schedule_at(*calendar, ms));
+    return day && !day->joins_previous();
 }
 
 }  // namespace pineforge::session_grid_policy

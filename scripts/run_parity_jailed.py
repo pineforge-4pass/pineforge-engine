@@ -256,20 +256,44 @@ def _text(value, name, limit):
     return value
 
 
-def _detected_timeframe(stamps):
-    # src/timeframe.cpp:20-70, as reached by absent Strategy.run timeframes.
-    # Fewer than two bars preserve an undetected batch state, not a default.
-    if len(stamps) < 2:
-        _unsupported("input_tf")
-    deltas = sorted(b - a for a, b in zip(stamps[:100], stamps[1:101])
-                    if b > a)
+def _detected_timeframe(stamps, chart_tf=""):
+    # timeframe_of_rows of src/source/pine_host_reads.hpp, as reached by an absent
+    # Strategy.run input_tf. Where the bars tell none, that run asks for it, too.
+    deltas = [b - a for a, b in zip(stamps[:100], stamps[1:101]) if b > a]
     if not deltas:
-        return "1"  # detect_timeframe's explicit empty-positive-gap outcome.
-    seconds = deltas[len(deltas) // 2] // 1000
-    standards = ((60, "1"), (180, "3"), (300, "5"), (900, "15"),
-                 (1800, "30"), (3600, "60"), (7200, "120"),
-                 (14400, "240"), (86400, "D"), (604800, "W"))
-    return min(standards, key=lambda item: abs(seconds - item[0]))[1]
+        _unsupported("input_tf")
+    minute, day = 60_000, 86_400_000
+    # The chart's own bars: more distances are as long as its bars than shorter.
+    length = _strategy._tf_seconds(chart_tf) * 1000
+    if length < 0:  # months
+        length = int(chart_tf[:-1] or 1) * 28 * day
+    calendar = chart_tf[-1:] in ("D", "W", "M")
+    shortest, longest = (length - 60 * minute, 2 * length - 1) if calendar else (length, length)
+    if sum(1 if delta >= shortest else -1 for delta in deltas if delta <= longest) > 0:
+        return chart_tf
+    # Else detect_timeframe of src/timeframe.cpp.
+    most = max(map(deltas.count, deltas))
+    usual = min(delta for delta in deltas if deltas.count(delta) == most)
+    days, rest = usual // day, deltas.count(day - usual)
+    steady = most >= 6 and most * 10 >= 9 * len(deltas)
+    name = None
+    if usual < minute:
+        if usual % 1000 == 0:
+            name = f"{usual // 1000}S"
+    elif usual <= day // 2:
+        turns = usual < day // 2 and rest > 0 and rest + 1 >= most
+        if usual % minute == 0 and not turns:
+            name = str(usual // minute)
+    elif usual % day == 0:
+        if days == 1:
+            name = "D"
+        elif days % 7 == 0 and (days < 28 or steady):
+            name = "W" if days == 7 else f"{days // 7}W"
+        elif steady:
+            name = f"{days}D"
+        elif 28 < days <= 31:
+            name = "M"
+    return name or _unsupported("input_tf")
 
 
 def _case_metadata(directory):
@@ -358,10 +382,13 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
             if _strategy._tv_start_unknown(chart, trade_start, first, display):
                 tv_first_entry = span[0]
 
+    # As run_strategy.main(): the last chart bar is whole. A range has its own end.
+    whole = (kwargs if selected is not None
+             else _strategy._with_whole_last_bar(kwargs, chart))
     # This helper is the same pre-trimmer used by the release runner. It
     # operates in trusted preparation, before the child has RLIMIT_FSIZE=0.
     trimmed = _strategy._trim_ohlcv_csv(
-        chart, kwargs.get("ohlcv_start_ms"), kwargs.get("ohlcv_end_ms"))
+        chart, whole.get("ohlcv_start_ms"), whole.get("ohlcv_end_ms"))
     if trimmed is not None:
         staged_chart = directory / "ohlcv.csv"
         try:
@@ -379,7 +406,8 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
     timezone = _text(kwargs["chart_timezone"] or "UTC", "chart_timezone", 128)
     # Resolve the values the engine would otherwise infer from this feed.
     if selected is None:
-        input_tf = kwargs.get("input_tf") or _detected_timeframe(stamps)
+        input_tf = kwargs.get("input_tf") or _detected_timeframe(
+            stamps, kwargs.get("script_tf") or "")
         script_tf = kwargs.get("script_tf") or input_tf
         # The source adapter retains an explicit equal-duration script
         # spelling when input_tf was detected (D versus 1D, for example).
@@ -408,7 +436,7 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
     argv = [
         sys.executable, str(harness_paths.run_json), "--so", str(library),
         "--ohlcv", str(chart_for_run), "--generated-cpp", str(source),
-        "--profile", "jailed", "--report-sink-format", "1",
+        "--profile", "jailed",
         "--run-id", case.case_id, "--chart-tz", timezone,
         "--input-tf", input_tf, "--script-tf", script_tf,
         "--inputs", _json_bytes(inputs).decode("ascii"),
@@ -447,6 +475,9 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
         if key != "mincontract":
             _unsupported("runtime_overrides.syminfo_metadata." + key)
         syminfo[key] = value
+    if whole is not kwargs:
+        end = _strategy.SERIES_END_KEY
+        syminfo["syminfo_metadata"] = {end: whole["syminfo_metadata"][end]}
     if syminfo:
         syminfo_path = directory / "syminfo.json"
         syminfo_path.write_bytes(_json_bytes(syminfo))

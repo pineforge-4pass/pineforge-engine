@@ -70,6 +70,9 @@
  *                    flat window of a varying source (0/17). The two surviving
  *                    hypotheses demand OPPOSITE fixes, so na would be wrong
  *                    under both.
+ *                    Settled since by two owned scripts: the last value stays.
+ *                    source::PineCci, the Pine call's type, does that; this
+ *                    class keeps its 0.0.
  *   ta.mfi   = 100.0 Confirmed for flat and zero-flow windows.
  *   ta.wpr   -> na   already na; no pending change.
  *
@@ -301,10 +304,9 @@ static void test_cci_rci_na() {
 // paths and for why the *other* three arms are deliberately not touched.
 //
 // Each arm is asserted on compute() AND on recompute(). CMO::recompute and
-// TSI::recompute restore their saved state and delegate to compute(), so the
-// recompute assertion pins the delegation; COG::recompute carries its own
-// independent copy of the guard, so its assertion pins a genuinely separate
-// code path.
+// TSI::recompute restore their saved state and delegate to compute(), and
+// COG::recompute reads its windows as compute() does, so the recompute
+// assertion pins the delegation.
 // ----------------------------------------------------------------------------
 static void test_cmo_degenerate_is_na() {
     std::printf("test_cmo_degenerate_is_na\n");
@@ -366,7 +368,7 @@ static void test_cog_degenerate_is_na() {
     CHECK(is_na(cog.compute(-1.0)));
     CHECK(is_na(cog.compute(2.0)));
     CHECK(is_na(cog.compute(-2.0)));   // window full -> den == 0
-    // COG::recompute carries its own copy of the guard (separate code path).
+    // COG::recompute replaces the last value and meets the same guard.
     CHECK(is_na(cog.recompute(-2.0)));
 
     // All-zero window (the oracle's literal construction) also degenerates.

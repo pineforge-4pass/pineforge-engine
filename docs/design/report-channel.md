@@ -24,13 +24,12 @@ The entrypoint advertises JSON on stdout and logs on stderr, but accepts caller 
 
 | Request | Harness fd 1 | Other report representation | Source |
 | --- | --- | --- | --- |
-| Unjailed, omitted mode or explicit FULL, current sink API, no explicit sink | Full JSON reconstructed from a temporary native sink | Temporary path containing sink-v1 NDJSON | `docker/run_json.py` |
+| Unjailed, current sink API, no explicit sink | Full JSON reconstructed from a temporary native sink | Temporary path containing sink-v1 NDJSON | `docker/run_json.py` |
 | Unjailed with an older module lacking the sink API | Legacy full JSON from native report arrays | No native sink | `docker/run_json.py` |
 | Unjailed, `--report-sink PATH` | Summary projection with a sink reference | Caller-named, persistent sink-v1 path | `docker/run_json.py` |
 | Either profile, `--report-sink-fd N` | Summary JSON without trades, equity array or child-local sink path | Sink-v1 on inherited N; the Python owner closes N after capture | `docker/run_json.py` |
 | Jailed, no explicit fd sink | Full array report; no automatic native path sink | Proven once without keeping the text, then written in pieces of at most 1 MiB | `docker/run_json.py` |
 | Jailed with a path sink or spill directory | Failure JSON | Request refused | `docker/run_json.py` |
-| Either profile, explicit SUMMARY_ONLY or STREAMED | `report_mode_unsupported` failure with mode and `pineforge-report/v1` args | Refused before library load/execution; this ctypes host has no provider bridge | `docker/run_json.py` |
 | Selected-window execution | The corresponding full/path-summary/fd-summary projection above | Same sink selection; separate observed-phase handling | `docker/run_json.py` |
 | Capabilities | One capabilities JSON; the library is loaded, no strategy constructed | No execution sink | `docker/run_json.py` |
 
@@ -74,7 +73,7 @@ The new direct-run flag is `--report-channel supervised/v1`; the entrypoint equi
 
 The hosted/billed 1.8.0 policy is ON and fail closed: the hosting layer supplies the contract and status endpoint for every covered run. An installation using the unchanged legacy route has not closed gap 5 in the resource-control audit of the engine at 95f4fd1f. Keeping the bare CLI default OFF avoids silently changing fd inheritance, platform support, limits and failure publication for existing callers. It is a migration compatibility choice, not an allowed hosted fallback.
 
-Successful JSON bytes, key order, projections, LF and existing failure-object shapes remain unchanged for the same logical request and fixed nondeterministic inputs. The report transport version is independent of `pineforge-report/v1`, selected-window versions and sink version 1. SUMMARY_ONLY/STREAMED requests retain the current typed refusal until their provider is implemented; supervision does not advertise that provider.
+Successful JSON bytes, key order, projections, LF and existing failure-object shapes remain unchanged for the same logical request and fixed nondeterministic inputs. The report transport version is independent of `pineforge-report/v1`, selected-window versions and sink version 1. The programs have no option for SUMMARY_ONLY or STREAMED, and supervision does not advertise a provider of them.
 
 ### R02 — Authority outside the strategy
 
@@ -442,7 +441,7 @@ Unless overridden, use valid small input and a zero-trade fixture, a fresh attem
 
 **T35 — Frozen bytes and independent completion (R04, R05, R08, R10, R13–R15).** Setup: fixtures cover all sink tags E/T/O/V/K/X/H, Unicode escaping and line-boundary sizes, with reference sink-v1 bytes. Action: run unchanged and with altered trailer digest/counts, extra trailing bytes, premature EOF, and canonical E-null refusal. Expected: valid sink bytes/digest framing identical; strict refusals retain finalizer component 3/4/6 or its existing typed `report_result_invalid`. Verify full-wire hashes separately from the pre-trailer sink hash. A complete sink followed by JSON/status failure is never accepted.
 
-**T36 — Unsupported modes and protocol exclusions (R01, R20).** Setup: real direct/shell invocations. Action: request SUMMARY_ONLY/STREAMED with supervision; request `--help`, `csv2bin`, transpile-only or an external phase fd under supervision; then run these protocols with negotiation absent. Expected: S's pre-load validation retains `report_mode_unsupported` with unchanged args/exit facade for modes; excluded protocols get pre-execution `run_request_invalid{option:arguments}` 2/4 instead of false backtest success. Internal selected-window phase tracking still works in T1. Unsupervised utilities/phase transport retain their existing protocol and successful old callers still work.
+**T36 — Protocol exclusions (R01, R20).** Setup: real direct/shell invocations. Action: request `--help`, `csv2bin`, transpile-only or an external phase fd under supervision; then run these protocols with negotiation absent. Expected: excluded protocols get pre-execution `run_request_invalid{option:arguments}` 2/4 instead of false backtest success. Internal selected-window phase tracking still works in T1. Unsupervised utilities/phase transport retain their existing protocol and successful old callers still work.
 
 ### R21 — Host conformance checklist
 

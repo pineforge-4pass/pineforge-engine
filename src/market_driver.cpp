@@ -30,10 +30,10 @@ bool valid_volume(const Bar& bar) noexcept {
 bool preflight_bar_structurally_valid(const NativeRunSpec& spec, const Bar& bar,
                                       NativeInputPolicy policy) noexcept {
     if (native_feed_accepts_signed_prices(spec.legacy_tolerance)) {
-        return finite_bar_prices_and_shape(bar)
-            && (valid_volume(bar) || (policy == NativeInputPolicy::Batch && std::isnan(bar.volume)));
+        // Any finite price, and a volume that can be missing.
+        return native_signed_bar_structurally_valid(bar);
     }
-    if (policy == NativeInputPolicy::StreamWarmup
+    if (policy != NativeInputPolicy::Batch
         && native_feed_tolerance_enabled(
             spec.legacy_tolerance, NativeFeedTolerance::WarmupNonNegativeOHLC)) {
         return finite_bar_prices_and_shape(bar) && bar.low >= 0.0 && valid_volume(bar);
@@ -54,16 +54,15 @@ bool timestamp_delta_overflows(std::int64_t previous, std::int64_t current) noex
 
 bool native_bar_structurally_valid(const Bar& bar) noexcept {
     // Once the shape is valid, the low bounds all four prices.
-    return native_signed_bar_structurally_valid(bar) && bar.low > 0.0;
+    return finite_bar_prices_and_shape(bar) && valid_volume(bar) && bar.low > 0.0;
 }
 
 bool native_signed_bar_structurally_valid(const Bar& bar) noexcept {
-    return finite_bar_prices_and_shape(bar) && valid_volume(bar);
+    return finite_bar_prices_and_shape(bar) && (valid_volume(bar) || std::isnan(bar.volume));
 }
 
 bool native_live_bar_structurally_valid(const NativeRunSpec& spec, const Bar& bar) noexcept {
-    return native_signed_bar_structurally_valid(bar)
-        && (native_feed_accepts_signed_prices(spec.legacy_tolerance) || bar.low > 0.0);
+    return preflight_bar_structurally_valid(spec, bar, NativeInputPolicy::Batch);
 }
 
 NativeInputPreflightResult preflight_native_inputs(
@@ -80,7 +79,7 @@ NativeInputPreflightResult preflight_native_inputs(
         out.error = NativeInputPreflightError::NullArray;
         return out;
     }
-    auto parsed_session = native_calendar::parse_session(spec.session, spec.timezone);
+    auto parsed_session = run_calendar(spec);
     if (!parsed_session) {
         out.error = NativeInputPreflightError::CalendarFailure;
         return out;
@@ -110,7 +109,7 @@ NativeInputPreflightResult preflight_native_inputs(
         std::int64_t next_open = 0, length = 0, through = none;
         // The gap check reads the hours and the dates that the run lists.
         SymInfo symbol;
-        if (policy == NativeInputPolicy::StreamWarmup) {
+        if (policy != NativeInputPolicy::Batch) {
             symbol.timezone = parsed_session->timezone();
             symbol.session = parsed_session->literal();
             symbol.session_corrections = spec.session_corrections;
@@ -143,7 +142,9 @@ NativeInputPreflightResult preflight_native_inputs(
                 return out;
             }
             const auto& interval = stretch->interval;
-            if (!native_confirmed_bar_label_admitted(interval, bar.timestamp)) {
+            if (!native_confirmed_bar_label_admitted(interval, bar.timestamp)
+                && (policy != NativeInputPolicy::FeedWarmup || parsed_tf->is_fixed()
+                    || !native_calendar::opens_a_day(*parsed_session, symbol, bar.timestamp, memo))) {
                 out.error = NativeInputPreflightError::OffGridLabel;
                 out.index = i;
                 return out;
@@ -161,7 +162,7 @@ NativeInputPreflightResult preflight_native_inputs(
                     return out;
                 }
                 // The slot's first traded instant, whichever of its two labels the bar has.
-                if (policy == NativeInputPolicy::StreamWarmup
+                if (policy != NativeInputPolicy::Batch
                     && !native_calendar::follows_without_gap(*parsed_session, symbol, *parsed_tf, previous_open,
                                                              interval.eligible_open_ms, memo)) {
                     out.error = NativeInputPreflightError::InSessionGap;
@@ -202,6 +203,12 @@ NativeInputPreflightResult preflight_native_inputs(
         }
     }
     return out;
+}
+
+std::optional<native_calendar::SessionCalendar> run_calendar(const NativeRunSpec& spec) {
+    auto calendar = native_calendar::parse_session(spec.session, spec.timezone);
+    if (calendar && spec.restart_periods_each_year) calendar = calendar->restarting_periods_each_year();
+    return calendar;
 }
 
 }  // inline namespace native_driver_v5

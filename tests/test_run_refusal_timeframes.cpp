@@ -207,6 +207,12 @@ const Refusal refusals[] = {
         "Pine adapter produced invalid native run spec field intrabar_distribution",
         R"({"option":"intrabar_distribution"})",
         4, static_cast<MagnifierDistribution>(99), false
+    },
+    {
+        "chart_text_names_no_timeframe", "4H", "4H", false, 14400000,
+        "Pine adapter produced invalid native run spec field input_timeframe",
+        R"({"option":"input_timeframe"})",
+        4, MagnifierDistribution::ENDPOINTS, false
     }
 };
 

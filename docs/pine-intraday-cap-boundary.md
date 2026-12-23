@@ -4,7 +4,10 @@
 > cap inside `BacktestEngine`. R4-C (#253) removed `max_intraday_filled_orders_`
 > and moved the cap into the Pine adapter (`PineExecutionAdapter::cap`,
 > `include/pineforge/source/pine_adapter.hpp`); generated risk statements now call
-> `PineStrategyHost::set_pine_risk_max_intraday_filled_orders`.
+> `PineStrategyHost::set_pine_risk_max_intraday_filled_orders`. The three settings
+> A, B and C, `CapAttachment` and `enable_pine_intraday_cap()` are gone since: the
+> limit is all that is set. Every fill counts and nothing else does, and a run that
+> gives one of the three settings is refused (`setting_rejected`, `removed`).
 
 `compat::pine::IntradayCap` owns the active cap configuration, clock choice,
 quota/latch, close/reversal beneficiary, and close timing/price decisions.

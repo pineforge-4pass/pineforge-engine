@@ -4,7 +4,8 @@
 // from January, so its last period can hold fewer. A period opens with its first
 // trading day. On an intraday chart it closes where the next one opens, on a daily or
 // weekly chart with its last session. A weekly bar belongs to the month in which it
-// opens. Prices and closed days are made up.
+// opens. On a chart of the period itself every bar closes with it. Prices and closed
+// days are made up.
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/pineforge.h>
 #include <pineforge/session_time.hpp>
@@ -48,6 +49,7 @@ struct Case {
 struct Hours {
     const char* session;
     Stamp opens, closes;  // From midnight of the trading date.
+    bool friday = false;  // Monday opens on Friday's evening.
 };
 
 struct Reader final : source::PineStrategyHost {
@@ -59,6 +61,7 @@ struct Reader final : source::PineStrategyHost {
     std::string timeframe, argument;
     bool steps = false;
     std::vector<Row> rows;
+    std::vector<Stamp> own_closes;  // Of the chart's bars.
 
     void on_source_bar(const Bar& bar) override {
         const auto at = bar.timestamp;
@@ -72,6 +75,7 @@ struct Reader final : source::PineStrategyHost {
         rows.push_back({at, pine_time(at, timeframe, argument, "", session_timeframe(), tz, hours),
                         pine_time_close(at, timeframe, argument, "", session_timeframe(), tz, hours),
                         change, step(1), step(-1)});
+        own_closes.push_back(time_close());
     }
 };
 
@@ -87,7 +91,10 @@ bool check(const Case& c, const Hours& hours, const std::string& chart, bool lis
     // One week past the end.
     const auto dates = weekdays(c.firsts.front(), c.firsts.back() + 7, c.closed);
     const auto from = [&](Stamp date) { return std::lower_bound(dates.begin(), dates.end(), date); };
-    const auto opening = [&](Stamp date) { return instant(c, date * day + hours.opens); };
+    const auto opening = [&](Stamp date) {
+        const Stamp weekend = hours.friday && (date + 3) % 7 == 0 ? 2 : 0;
+        return instant(c, (date - weekend) * day + hours.opens);
+    };
     const auto ending = [&](Stamp date) { return instant(c, date * day + hours.closes); };
 
     Reader reader;
@@ -117,7 +124,7 @@ bool check(const Case& c, const Hours& hours, const std::string& chart, bool lis
         }
     }
 
-    const bool intraday = chart == "60";
+    const bool intraday = chart == "60", same = chart == c.timeframe;
     std::vector<Bar> bars;
     std::vector<Reader::Row> want;
     std::size_t period = 0;
@@ -129,6 +136,7 @@ bool check(const Case& c, const Hours& hours, const std::string& chart, bool lis
         week = monday;
         const std::size_t before = period;
         while (*d >= c.firsts[period + 1]) ++period;
+        if (same && !want.empty() && period == before) continue;  // One bar a period.
         const auto next = from(c.firsts[period + 1]);
         const Stamp open = opening(*from(c.firsts[period]));
         // The intraday close is derived from the recorded week, which ends where the next one opens.
@@ -156,12 +164,14 @@ bool check(const Case& c, const Hours& hours, const std::string& chart, bool lis
             std::cerr << name << " NOT COMPARED: expected bar " << want[i].at << ", got " << got.at << '\n';
             return false;
         }
+        // The chart's bar closes by its hours. It reads no closed days.
+        const Stamp own_close = same && c.closed.empty() ? reader.own_closes[i] : want[i].close;
         if (got.open == want[i].open && got.close == want[i].close && got.change == want[i].change
-            && got.before == want[i].before && got.after == want[i].after) continue;
+            && got.before == want[i].before && got.after == want[i].after && own_close == want[i].close) continue;
         std::cerr << name << " FAIL at " << got.at << ": expected open/close/change/before/after " << want[i].open
                   << '/' << want[i].close << '/' << want[i].change << '/' << want[i].before << '/' << want[i].after
                   << ", got " << got.open << '/' << got.close << '/' << got.change << '/' << got.before << '/'
-                  << got.after << '\n';
+                  << got.after << ", the bar's own close " << own_close << '\n';
         return false;
     }
     return true;
@@ -277,7 +287,7 @@ int main() {
     bool ok = true;
     for (const auto& c : cases) {
         for (const auto& hours : sessions) {
-            for (const char* chart : {"60", "D", "W"}) {
+            for (const char* chart : {"60", "D", "W", c.timeframe}) {
                 for (const bool listed : {false, true}) {
                     ok &= check(c, hours, chart, listed, false);
                     // A session argument has its own days and knows no closed ones.
@@ -286,6 +296,13 @@ int main() {
             }
         }
     }
+
+    // A night counts for the day part after it: Monday's opens on Friday. The whole second
+    // week is closed, so the last session is Friday, 11 January.
+    const Hours night{"1700-0300,0930-1600:23456", -7 * hour, 16 * hour, true};
+    const Case second{"closed second week", "2W", {on(2030, 1, 7), on(2030, 1, 21), on(2030, 2, 4)},
+                      weekdays(on(2030, 1, 14), on(2030, 1, 19)), false};
+    for (const char* chart : {"D", "W"}) ok &= check(second, night, chart, false, false);
 
     const auto morning = [](Stamp date) { return date * day + 9 * hour + hour / 2; };
     const auto mornings = [&](Stamp first, Stamp end) {

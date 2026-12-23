@@ -23,6 +23,7 @@ void write_all(int fd, string_view bytes) {
         bytes.remove_prefix(static_cast<std::size_t>(written));
     }
 }
+#ifdef PINEFORGE_TEST_PROGRAM
 void diagnostic(const string& message) {
     if (const auto fd = std::getenv("PF_BATCH_DIAGNOSTIC_FD"))
         write_all(std::stoi(fd), message + "\n");
@@ -46,16 +47,23 @@ string Clock::next(const char* tag) {
     return reading.second;
 }
 void Clock::finish() const { check(cursor_ == readings_.size(), "unused clock readings"); }
+#endif
 double Clock::wall() {
+#ifdef PINEFORGE_TEST_PROGRAM
     if (!readings_.empty()) return std::stod(next("wall"));
+#endif
     return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 double Clock::monotonic() {
+#ifdef PINEFORGE_TEST_PROGRAM
     if (!readings_.empty()) return std::stod(next("phase"));
+#endif
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 int64_t Clock::counter() {
+#ifdef PINEFORGE_TEST_PROGRAM
     if (!readings_.empty()) return std::stoll(next("counter"));
+#endif
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -101,6 +109,11 @@ string scratch() {
 
 [[noreturn]] void invalid_request(const string& message, int status = 1) {
     throw Failure(message,"run_request_invalid",object({{"option","arguments"}}),status);
+}
+// It stood for three limits at once, which have options of their own.
+[[noreturn]] void tv_compat_gone(const string& name) {
+    invalid_request("error: " + name + " is gone; give --max-symbol-feeds 256, --max-inventory-bytes 8388608 "
+                    "and --limit-ta-lookback 15000 in its place", 2);
 }
 int64_t integer(const string& option, string_view s, bool nonnegative = true) {
     // from_chars accepts a minus sign but needs us to handle a single leading plus.
@@ -182,7 +195,7 @@ int private_fd(const char* name) {
 const std::set<string_view> controls = {
     "--report-channel","--terminal-status-fd","--report-max-bytes","--diagnostic-max-bytes",
     "--channel-wall-ms","--channel-stall-ms","--post-exit-drain-ms","--stop-grace-ms",
-    "--planned-sink-bytes","--attempt-id","--host-attestation-fd","--test-only-host-attestation-fd"};
+    "--planned-sink-bytes","--attempt-id","--host-attestation-fd"};
 // Whether one of these options is on the command line.
 bool has_option(int argc, char** argv, const std::set<string_view>& options) {
     for (int i = 1; i < argc; ++i) {
@@ -210,6 +223,10 @@ int dispatch_channel(int argc, char** argv) {
     auto self = fs::read_symlink("/proc/self/exe",ec);
     if (ec) self = fs::absolute(argv[0]);
     vector<string> command{"python3","-B",(self.parent_path()/"pineforge_report_supervise.py").string()};
+#ifdef PINEFORGE_TEST_PROGRAM
+    // A test starts the supervisor through a script of its own.
+    if (const auto start = std::getenv("PF_BATCH_TEST_SUPERVISOR")) command.insert(command.begin()+2,start);
+#endif
     vector<string> producer{"--",self.string()};
     for (int i = 1; i < argc; ++i) {
         const string_view arg(argv[i]);
@@ -232,10 +249,14 @@ int dispatch_channel(int argc, char** argv) {
     std::perror("pineforge-run: cannot start report supervisor");
     return 1;
 }
-// The memory that the system gives this container. A test brings a file of its own.
+// The memory that the system gives this container.
 std::optional<std::uint64_t> system_limit() {
-    const bool test = std::getenv("PF_BATCH_DIAGNOSTIC_FD");
-    return container_limit(test ? env("PF_BATCH_TEST_GROUP", "/sys/fs/cgroup") : "/sys/fs/cgroup");
+#ifdef PINEFORGE_TEST_PROGRAM
+    // A test brings a file of its own.
+    return container_limit(env("PF_BATCH_TEST_GROUP", "/sys/fs/cgroup"));
+#else
+    return container_limit("/sys/fs/cgroup");
+#endif
 }
 // Where the files of a run are memory, a limit for the program alone can't keep the whole inside,
 // so it is refused. A run without a limit gets one line there when the system has set one for its
@@ -269,12 +290,8 @@ Options options(int argc, char** argv, int output, bool supervised,
         o.private_writer = sink;
         o.sink_fd = sink->fd;
     }
-    bool format_two = false;
     string chart, binary, inputs, overrides;
-    std::optional<int64_t> feed_limit;
     constexpr auto aux_pair = "error: --aux-security-feed and --aux-security-input-tf must be set together";
-    const string compat = env("PINEFORGE_TV_COMPAT");
-    o.compat = compat == "1" || compat == "true" || compat == "yes" || compat == "on";
     for (int i = 1; i < argc; ++i) {
         string token = argv[i];
         const auto equals = token.find('=');
@@ -327,8 +344,8 @@ Options options(int argc, char** argv, int output, bool supervised,
             o.dist = static_cast<int>(dist);
         }
         else if (key == "--magnifier-volume-weighted") o.weighted = true;
-        else if (key == "--tv-compat") o.compat = true;
-        else if (key == "--max-symbol-feeds") feed_limit = integer(key, arg());
+        else if (key == "--tv-compat") tv_compat_gone(key);
+        else if (key == "--max-symbol-feeds") o.feed_limit = integer(key, arg());
         else if (key == "--max-inventory-bytes") o.inventory_limit = integer(key, arg());
         else if (key == "--request-feed-inventory") o.inventory = arg();
         else if (key == "--run-phase-fd") {
@@ -387,7 +404,7 @@ Options options(int argc, char** argv, int output, bool supervised,
         else if (key == "--capabilities-json") o.capabilities = true;
         else if (key == "--metrics-only") {
             o.metrics = equals != token.npos || (i+1 < argc && argv[i+1][0] != '-') ? arg() : "auto";
-            if (o.metrics != "auto" && o.metrics != "legacy") throw Unsupported(key);
+            if (o.metrics != "auto") throw Unsupported(key + " " + o.metrics);
         }
         else if (key == "--warmup") o.warmup = count(0);
         else if (key == "--repeats") o.repeats = count(1);
@@ -396,15 +413,6 @@ Options options(int argc, char** argv, int output, bool supervised,
         else if (key == "--report-replay-sink") { o.replay = true; o.replay_path = arg(); }
         else if (key == "--spill-dir") o.directory = std::filesystem::absolute(arg()).string();
         else if (key == "--run-id") o.identity = arg();
-        else if (key == "--report-mode") {
-            auto mode = arg();
-            if (mode != "FULL") throw Unsupported(mode);
-        }
-        else if (key == "--report-sink-format") {
-            auto format = arg();
-            if (format != "1" && format != "2") throw Unsupported(key);
-            format_two = format == "2";
-        }
         else if (!supervised && controls.count(key)) arg();
         else throw Unsupported(key);
     }
@@ -458,9 +466,6 @@ Options options(int argc, char** argv, int output, bool supervised,
         if (o.phase_fd == o.sink_fd)
             invalid_request("error: --report-sink-fd and --run-phase-fd require different descriptors",2);
     }
-    if (format_two)
-        invalid_request("error: --report-sink-format 2 uses the external transcoder; "
-                        "the jailed --report-sink-fd route writes format 1",2);
     if (!o.metrics.empty() && (o.selected || o.bench || o.outputs || o.capabilities || o.sink_fd >= 0 ||
         !o.index.empty() || !o.sink.empty() ||
         !o.inventory.empty() || o.phase_fd >= 0 || !o.window.keys.empty()))
@@ -516,13 +521,12 @@ Options options(int argc, char** argv, int output, bool supervised,
             invalid_request(string("error: ") + container_option + " auto: the system has set no memory limit "
                             "for this container; write its memory in bytes in place of auto", 2);
     }
-    o.feed_limit = feed_limit.value_or(o.compat ? 256 : 0);
+    if (!env("PINEFORGE_TV_COMPAT").empty()) tv_compat_gone("PINEFORGE_TV_COMPAT");
     if (!o.lookback) o.lookback = env_limit("PINEFORGE_LIMIT_TA_LOOKBACK");
     if (!o.array_limit) o.array_limit = env_limit("PINEFORGE_LIMIT_ARRAY_ELEMENTS");
     if (!o.matrix_limit) o.matrix_limit = env_limit("PINEFORGE_LIMIT_MATRIX_ELEMENTS");
     if (!o.map_limit) o.map_limit = env_limit("PINEFORGE_LIMIT_MAP_PAIRS");
     if (!o.inventory_limit) o.inventory_limit = env_limit("PINEFORGE_MAX_INVENTORY_BYTES");
-    if (!o.inventory_limit && o.compat) o.inventory_limit = 8 * 1024 * 1024;
     constexpr auto memory_name = "PINEFORGE_MEMORY_LIMIT_BYTES";
     // The flag wins: beside it the variable is not even checked.
     if (const auto value = std::getenv(memory_name); value && !o.memory_limit)

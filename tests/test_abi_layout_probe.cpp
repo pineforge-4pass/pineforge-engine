@@ -92,8 +92,9 @@ using Scratch = std::remove_reference_t<
 // expectation corrected: 32 -> 33, because SymInfo and NativeRunSpec keep a symbol's regular and
 // extended hours, and the consumer the bounds on a program's lists behind one pointer
 // (tests/stream_engine_layout_pins.inc).
-// expectation corrected: 33 -> 34, because a series of up to 1,024 values lies in one block and the consumer
-// stores how far a run has come on its calendar (tests/stream_engine_layout_pins.inc).
+// expectation corrected: 33 -> 34, because a series of up to 1,024 values lies in one block, the
+// consumer stores how far a run has come on its calendar, and the trail price that no run set left
+// BacktestEngine (tests/stream_engine_layout_pins.inc).
 static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 34u,
               "the 2.0.0 engine and consumer layouts require layout stamp 34");
 static_assert(!HasRosterRoots<Scratch>::value,
@@ -232,8 +233,10 @@ int main() {
     // and the adapter starts at byte 7560 on the same build.
     // expectation corrected: 7560 -> 7624, because SymInfo gains the texts regular_hours and
     // extended_hours, two strings of 32 B: the engine is 7584 B.
+    // expectation corrected: 7624 -> 7616, because the trail price that no run set left the
+    // engine, one double: the engine is 7576 B.
     pins_hold &= pin("PineStrategyHost::adapter_",
-                     member_offset(host, access(HostAdapter{})), 7624);
+                     member_offset(host, access(HostAdapter{})), 7616);
     return pins_hold ? 0 : 1;
 #else
     std::printf("abi pins skipped: not linux x86_64 libstdc++\n");

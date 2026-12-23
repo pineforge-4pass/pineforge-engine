@@ -122,7 +122,12 @@ an intrabar finer than the input (a 1- or 5-minute
 chart on 1-minute bars), or a session it cannot resolve. A daily chart of an
 exchange-listed stock is built from the minutes, but TradingView prices that
 chart bar's open and close from its daily feed (the official open and close),
-which a 1-minute feed does not carry.
+which a 1-minute feed does not carry. Hand the chart's own bars over with
+`strategy_set_chart_bars`: each chart bar then has its own prices and volume,
+and the minutes give only the path inside it. That holds for a chart of any
+length. A bar handed over that has no minutes is a chart bar too and walks its
+own four prices. The last bar handed over is complete even if the minutes end
+inside it.
 
 ## Distribution modes
 

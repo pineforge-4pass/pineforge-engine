@@ -123,6 +123,7 @@ pineforge::SelectedPlanRequest planner_request_of(const pf_selected_plan_request
     planner.engine_timezone = request.engine_timezone;
     planner.session = request.session;
     planner.feed_tolerant = request.feed_tolerant != 0u;
+    planner.restart_periods_each_year = true;  /* as a compiled strategy's run counts */
     return planner;
 }
 

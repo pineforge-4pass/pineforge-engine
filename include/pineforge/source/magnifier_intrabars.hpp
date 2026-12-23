@@ -134,6 +134,7 @@ public:
     const_iterator end() const noexcept { return {this, count_}; }
 
     void push_back(const HistoryTickCoverage& row);
+    void pop_back();
     /// One row to change in place. Opening another one stores it.
     HistoryTickCoverage& open(std::size_t index);
     /// Gives up the stored rows and keeps their number.

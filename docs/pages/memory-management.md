@@ -1081,7 +1081,6 @@ stdout with code `run_request_invalid` and exit status 2 (`_validate_sink_option
 | together with `--report-sink PATH` | the file sink and the descriptor sink are exclusive |
 | together with `--bench` or `--validate-window-only` | the descriptor carries one run's stream |
 | N equal to `--run-phase-fd` | two streams on one descriptor (the release entrypoint never forwards `--run-phase-fd`) |
-| `--report-sink-format 2` | the descriptor route writes format 1 only |
 
 Through the release entrypoint a set value is forwarded as it stands, an empty string included, and
 `run_json.py` applies the rules above. Whether the descriptor survives the entrypoint and dispatch `exec`
@@ -1187,7 +1186,7 @@ to EOF got exit status 0 and a complete verified trailer.
 | `PF_SCRATCH_WINDOW_BYTES` | environment | 32 MiB | Total cap on the arena bytes mapped at one time, rounded down to whole pages. Mapped pages count toward the resident size while mapped |
 | `pf_scratch_tables_v1` through `strategy_set_scratch_tables_v1` | descriptor of eleven maxima | disk tables; with `bounded_memory`, the policy values of [Scratch tables](@ref scratch_tables) | Sizes the fixed slab of the historical tables: `K_e`, `B_e`, `K_c`, `B_c`, `U`, `B_U`, `V`, `B_V`, `R` and the unused q pair. Exceeding a maximum fails the run with `scratch_capacity_exceeded` |
 | `strategy_set_scratch_live_order_ids_limit_v1` | active IDs, `uint64_t` | 0 (no separate limit) | Optional maximum on live cohort IDs in bounded scratch. The jailed runner accepts `--limit-live-order-ids` (`docker/run_json.py:6188`). The limit does not resize the historical slab |
-| `--limit-ta-lookback N` or `PINEFORGE_LIMIT_TA_LOOKBACK` | maximum bars back for series-length TA; captured at strategy creation (`pf_ta_lookback_limit_set_checked`, `include/pineforge/pineforge.h:2535`) | unlimited; `--tv-compat` selects 15,000 if neither is supplied | History grows with observations. A positive N allows a window of N + 1; a longer request fails with `pine_runtime_limit`. The flag overrides the environment, including when set to zero for unlimited history (`add_argument` at `docker/run_json.py:10519-10524`). This bounds the lookback, not process memory |
+| `--limit-ta-lookback N` or `PINEFORGE_LIMIT_TA_LOOKBACK` | maximum bars back for series-length TA; captured at strategy creation (`pf_ta_lookback_limit_set_checked`, `include/pineforge/pineforge.h:2535`) | unlimited | History grows with observations. A positive N allows a window of N + 1; a longer request fails with `pine_runtime_limit`. The flag overrides the environment, including when set to zero for unlimited history (`add_argument` at `docker/run_json.py:10519-10524`). This bounds the lookback, not process memory |
 | `--limit-array-elements N`, `--limit-matrix-elements N`, `--limit-map-pairs N`, or their variables | flags of `pineforge-run`, `run_json.py` and `pineforge-live`, or environment (not for `pineforge-live`) | the ends that TradingView has | Where [each array, matrix and map of the script ends](#memory_script_ends) |
 | A report sink (`strategy_set_report_sink_v1`, `strategy_set_report_sink_fd_v1`) | setter | none | Streams the trades and the equity curve to the sink instead of keeping them in the report. See [Report schema](@ref report_schema) |
 | `--spill-dir DIR` | `docker/run_json.py` flag (`docker/run_json.py:6138`), available only when `run_json.py` is invoked directly: the release entrypoint forwards no command-line flags | the system temporary directory, then `/var/tmp` if disk backing is required | The writable directory for engine scratch and unlinked report temporaries when no arena is attached. The jailed profile refuses it |
@@ -1691,15 +1690,19 @@ directly. Rebuild C++ callers and set an explicit allowance before
 construction if a larger window should stay resident.
 
 The allowance applies per window. Call extrema split it between values and
-bar indices. Median, Mode, VWMA, ALMA, RCI, correlation and percentiles
+bar indices. Median, Mode, VWMA, ALMA, RCI, mean deviation, CCI, center of
+gravity, correlation, standard deviation and percentiles
 divide it between their arrays in declaration order, with earlier arrays
 taking any remainder. For correlation the first coordinate comes first;
-for percentiles the call history comes before the ordered ranks. Pivots,
-moving sums, simple-average EMA seeds, WMA, sample standard deviation,
-variance, mean deviation, change, momentum, rate of change,
-CCI, the flow rings, center of gravity, linear regression, percent rank and
+for standard deviation the numbers come before their squares;
+for percentiles the call history comes before the ordered ranks; for mean
+deviation, CCI and center of gravity the last numbers come before the last
+bars, a window that is only there while the two differ. Pivots, moving sums,
+simple-average EMA seeds, WMA, variance, change, momentum, rate of change,
+the flow rings, linear regression, percent rank and
 positional lags use the same policy. Count each replay history separately
-from the fixed window rebuilt when the requested length changes.
+from the fixed window rebuilt when the requested length changes, and the
+bars of such a history once more after a bar skipped the call.
 Growing a ring can select scratch early to fit the old and new data together.
 Count each live checkpoint separately: a copy can share immutable backing
 but has its own read allowance. Fixed owner state and a transfer buffer of

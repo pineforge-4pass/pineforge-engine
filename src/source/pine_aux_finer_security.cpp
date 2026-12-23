@@ -58,13 +58,10 @@ std::uint64_t source::PineStrategyHost::aux_security_finer_feed_digest() const n
 // run's evaluator input (validate_security_timeframes). True, and the site is
 // marked, when the second feed serves it: the first auxiliary feed is the
 // evaluator input, and the requested timeframe is a whole multiple of the
-// second feed's. A lookahead_on site is left as it was: TradingView merges
-// the calling bar's FIRST requested bar there, which needs the first-bucket
-// deferral of feed_aux_security_for_chart_bar. So is a Heikin-Ashi site.
+// second feed's.
 bool source::PineStrategyHost::route_site_to_aux_security_finer_feed(
         PineSecurityEvalState& pine, int requested_seconds) const {
     if (!aux_security_finer_feed_enabled() || !aux_security_feed_enabled()) return false;
-    if (pine.lookahead_on || pine.heikinashi) return false;
     const int finer_seconds = aux_security_finer_feed_->seconds();
     if (requested_seconds <= 0 || finer_seconds <= 0
         || requested_seconds % finer_seconds != 0) {
@@ -118,9 +115,8 @@ void source::PineStrategyHost::feed_aux_security_feeds_for_chart_bar(int chart_i
 }
 
 // The sites the second feed serves take the calling chart bar's slice of it,
-// bar by bar, as a finer-than-chart lookahead_off site takes the first feed's
-// slice: each completed requested bar is published, and the last bar of the
-// slice closes the calling bar (calling_close_completes_partial).
+// bar by bar, as a finer-than-chart site takes the first feed's slice
+// (feed_request_row).
 void source::PineStrategyHost::feed_aux_security_finer_for_chart_bar(int chart_index) {
     if (!aux_security_finer_feed_enabled() || chart_index < 0) return;
     std::size_t begin = 0;
@@ -145,10 +141,15 @@ void source::PineStrategyHost::feed_aux_security_finer_for_chart_bar(int chart_i
     }
     const auto close = aux_security_calling_close_ms();
     for (auto& state : security_eval_states_) {
-        const auto site = pine_security_states_.find(state.sec_id);
+        auto& site = pine_security_state(state.sec_id);
         auto& request = request_inputs(state);
-        request.served = site != pine_security_states_.end() && site->second.finer_feed_served;
+        request.site = &site;
+        request.served = site.finer_feed_served;
         request.stepped = false;
+        if (!request.served) continue;
+        release_held_request_rows(state);
+        begin_request_slice(state, state.aggregator.bucket_open_ms(bars[begin].timestamp),
+                            scheduler_.current_script_bar()->timestamp);
     }
     for (std::size_t i = begin; i < end; ++i) {
         const auto& bar = bars[i];
@@ -158,7 +159,7 @@ void source::PineStrategyHost::feed_aux_security_finer_for_chart_bar(int chart_i
             auto& request = request_inputs(state);
             if (!request.served) continue;
             if (request.stepped && merge_request_input(state, request, bar, i + 1 == end, next)) continue;
-            pine_feed_security_eval_state(state, bar, i + 1 == end, next, close);
+            feed_request_row(state, bar, i + 1 == end, next, close);
             request.stepped = request.periods.mark.generation != 0;
         }
     }
