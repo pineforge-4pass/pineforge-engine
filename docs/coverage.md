@@ -1257,14 +1257,17 @@ end. Without either end the run reaches the last loaded bar. An earlier
 `ohlcv_end_ms` limits the run in either case. Both runners use the same
 inclusive `ohlcv_start_ms` and `ohlcv_end_ms` bounds.
 
-On a chart that joins its bars from a finer price file, the end only
-names the last bar: the one that opens last at or before it. This bar is
-whole, as on TradingView, so its rows count after the end too. The runner
-hands in the whole file and gives the engine the end as
-[`series_end_ms`](pages/lifecycle.md). A declared magnifier on a daily
-or longer chart comes with the chart's own bars, and there the rows stop
-where the last of these bars ends. With `--runner docker`,
-`--realtime-tail` or `--probe-suppress-tail` they stop at the end.
+The runner gives the engine the end of a run as
+[`series_end_ms`](pages/lifecycle.md). The last chart bar is the one that
+opens last at or before it. A script that asks for the last bars alone,
+with `calc_bars_count`, gets the last ones that open before it. On a
+chart that joins its bars from a finer price file, the last bar is whole,
+as on TradingView, so its rows count after the end too, and the runner
+hands in the whole file. A declared magnifier on a daily or longer chart
+comes with the chart's own bars, and there the rows stop where the last
+of these bars ends. With `--runner docker`, `--realtime-tail` or
+`--probe-suppress-tail` they stop at the end, and the engine is not told
+where that is.
 
 Both runners trade once, from the first loaded bar at or after the
 returned start. If none was given, they start on the UTC day of the

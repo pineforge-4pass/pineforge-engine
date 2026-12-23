@@ -5272,34 +5272,33 @@ def _tf_seconds(tf: str) -> int:
     return n * 60
 
 
-def _with_whole_last_bar(run_kwargs: dict, ohlcv_path: Path) -> dict:
-    """The kwargs of a run whose last chart bar is whole, as TradingView's is,
-    also where the range ends inside that bar.
+def _with_whole_last_bar(run_kwargs: dict, ohlcv_path: Path, range_end_ms: int | None = None) -> dict:
+    """The kwargs of a run that names its end to the engine, ``series_end_ms``.
+    The last chart bar is the one that opens last at or before that time, and
+    it is whole, as TradingView's is.
 
     ``ohlcv_end_ms`` cuts the rows. A chart on its own rows ends with a whole
-    bar that way. A chart that joins its bars from shorter rows would lose the
-    rest of its last one, and only the engine knows where that bar ends. So
-    such a run gets all rows, and the engine the end as ``series_end_ms``: its
-    last bar is the one that opens last at or before that time. Beside a
-    declared magnifier that is the last bar of the chart's file.
-
-    The kwargs come back as they are for a run without an end, for a chart on
-    its own rows, for one whose own bars are handed in, which show already
-    that the last one is over, and for a case that sets the key itself."""
+    bar that way, and so does one whose own bars are handed in. One that joins
+    its bars from shorter rows gets all rows: only the engine knows where its
+    last bar ends. A declared magnifier has set ``ohlcv_end_ms`` to the end of
+    the chart's file. ``range_end_ms`` is the end before that, and the earlier
+    of the two counts. The kwargs come back as they are for a run without an
+    end, and for a case that sets the key itself."""
     end_ms = run_kwargs.get("ohlcv_end_ms")
     metadata = run_kwargs.get("syminfo_metadata") or {}
+    if end_ms is None or SERIES_END_KEY in metadata:
+        return run_kwargs
+    last_ms = end_ms if range_end_ms is None else min(end_ms, range_end_ms)
+    named = {**run_kwargs, "syminfo_metadata": {**metadata, SERIES_END_KEY: int(last_ms)}}
     chart_tf, rows_tf = (str(run_kwargs.get(key) or "").strip()
                          for key in ("script_tf", "input_tf"))
-    if (end_ms is None or not chart_tf or rows_tf == chart_tf
-            or run_kwargs.get("magnifier_chart") is not None or SERIES_END_KEY in metadata):
-        return run_kwargs
+    if not chart_tf or rows_tf == chart_tf or run_kwargs.get("magnifier_chart") is not None:
+        return named
     seconds = _tf_seconds(rows_tf) if rows_tf else _infer_bar_interval_ms(ohlcv_path) // 1000
     if seconds == _tf_seconds(chart_tf) and (
             seconds > 0 or (rows_tf[:-1] or "1") == (chart_tf[:-1] or "1")):  # months are -1
-        return run_kwargs
-    opens = run_kwargs.get("chart_opens")
-    return {**run_kwargs, "ohlcv_end_ms": None, "syminfo_metadata": {
-        **metadata, SERIES_END_KEY: int(opens[-1] if opens else end_ms)}}
+        return named
+    return {**named, "ohlcv_end_ms": None}
 
 
 def _magnifier_coverage(feed: Path, chart_ts: list[int], end_ms: int) -> int | None:
@@ -5967,6 +5966,7 @@ def _main_run(args, resources) -> int:
             trade_start_ms = emit_window[0]
 
     run_ohlcv = ohlcv_path   # the feed the engine reads (a declared magnifier's 1m feed)
+    range_end_ms = run_kwargs.get("ohlcv_end_ms")   # a declared magnifier puts its feed's end there
     loop_timing = {}
     if args.runner == "docker":
         if args.trace_json is not None:
@@ -6126,8 +6126,8 @@ def _main_run(args, resources) -> int:
     # A last bar that the run holds as still forming ends with the cut rows.
     engine_kwargs = run_kwargs
     if args.realtime_tail is None and not args.probe_suppress_tail:
-        engine_kwargs = _with_whole_last_bar(run_kwargs, run_ohlcv)
-    if engine_kwargs is not run_kwargs:
+        engine_kwargs = _with_whole_last_bar(run_kwargs, run_ohlcv, range_end_ms)
+    if engine_kwargs.get("ohlcv_end_ms") != run_kwargs.get("ohlcv_end_ms"):  # it gets all rows
         if args.runner == "docker":
             print("note: --runner docker cuts the rows at the end of the run, also inside the "
                   "last chart bar; use --runner ctypes", file=sys.stderr)

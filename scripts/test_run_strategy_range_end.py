@@ -1831,8 +1831,9 @@ class RangeEndConventionTests(unittest.TestCase):
 class LastChartBarTests(unittest.TestCase):
     """The last chart bar is whole. Recorded on TradingView: a range that ends inside a
     bar of two, three or five days closes that bar at the price of its last day. A chart
-    that joins its bars from shorter rows gets all rows, and ``series_end_ms`` names the
-    end. A chart on its own rows is cut at the end."""
+    that joins its bars from shorter rows gets all rows. A chart on its own rows is cut at
+    the end. ``series_end_ms`` names the end to both: a script that asks for the last bars
+    alone gets the ones before it."""
 
     TO = 3 * DAY
     JOINED = {"input_tf": "360", "script_tf": "1D"}
@@ -1874,12 +1875,19 @@ class LastChartBarTests(unittest.TestCase):
                               f"{run_strategy._fmt_utc_ms(end)}\n", printed)
 
     def test_a_chart_on_its_own_rows_is_cut_at_the_end(self) -> None:
-        for inputs in ({}, {"script_tf": "360"}, {"input_tf": "1D", "script_tf": "D"},
-                       {"input_tf": "M", "script_tf": "1M"}):
-            with self.subTest(inputs=inputs):
-                library, stamps, printed = self._run(inputs)
-                self.assertEqual(library.chart, [ts for ts in stamps if ts <= self.TO])
-                self.assertEqual(library.metadata, {})
+        for inputs, exclusive, end in (
+                ({}, False, self.TO),
+                ({}, True, self.TO - 1),
+                ({"script_tf": "360"}, False, self.TO),
+                ({"input_tf": "1D", "script_tf": "D"}, False, self.TO),
+                ({"input_tf": "M", "script_tf": "1M"}, False, self.TO)):
+            with self.subTest(inputs=inputs, exclusive=exclusive):
+                library, stamps, printed = self._run(inputs, exclusive=exclusive)
+                self.assertEqual(library.chart, [ts for ts in stamps if ts <= end])
+                # expectation corrected: {} -> the end of the range, because two TradingView
+                # recordings show that the last bars a script asks for are the ones before
+                # that end (docs/pages/lifecycle.md), and the cut rows do not say where it is.
+                self.assertEqual(library.metadata, {"series_end_ms": end})
                 self.assertNotIn("last-bar:", printed)
 
     def test_a_case_that_names_its_own_last_bar_keeps_it(self) -> None:
@@ -1917,40 +1925,54 @@ class LastChartBarTests(unittest.TestCase):
         self.assertIn("--runner docker cuts the rows at the end of the run", errors.getvalue())
 
     def test_beside_a_magnifier_the_end_is_the_last_bar_of_the_chart(self) -> None:
-        # The rows are minutes, and the chart's file says which bar is the last.
+        # The rows are minutes, and they end with the last bar of the chart's file. The range
+        # ends where this bar opens, or later on a market that is closed by then.
+        rows_end = self.TO + 2 * FIFTEEN_MIN - 1
         kwargs = {"input_tf": "1", "script_tf": "15", "ohlcv_start_ms": self.TO,
-                  "ohlcv_end_ms": self.TO + 2 * FIFTEEN_MIN - 1,
+                  "ohlcv_end_ms": rows_end,
                   "chart_opens": [self.TO, self.TO + FIFTEEN_MIN],
                   "syminfo_metadata": {"mincontract": 0.25}}
-        self.assertEqual(run_strategy._with_whole_last_bar(kwargs, Path("unread.csv")), {
-            **kwargs, "ohlcv_end_ms": None,
-            "syminfo_metadata": {"mincontract": 0.25, "series_end_ms": self.TO + FIFTEEN_MIN}})
-        # The chart's own bars show by themselves that the last one is over.
+        # The chart's own bars show by themselves that the last one is over, so the rows of
+        # this run stay cut. expectation corrected: the settings unchanged -> the end named
+        # too, because its script can ask for the last bars alone as well.
         own = {**kwargs, "magnifier_chart": {"path": "chart.csv"}}
-        self.assertIs(run_strategy._with_whole_last_bar(own, Path("unread.csv")), own)
+        # expectation corrected: TO + FIFTEEN_MIN -> rows_end without a range, because the
+        # last bars that a script asks for would lose the minutes of the last chart bar.
+        for range_end, end in ((self.TO + FIFTEEN_MIN, self.TO + FIFTEEN_MIN),
+                               (self.TO + DAY, rows_end), (None, rows_end)):
+            for given, rows in ((kwargs, None), (own, rows_end)):
+                with self.subTest(range_end=range_end, own=given is own):
+                    self.assertEqual(
+                        run_strategy._with_whole_last_bar(given, Path("unread.csv"), range_end),
+                        {**given, "ohlcv_end_ms": rows,
+                         "syminfo_metadata": {"mincontract": 0.25, "series_end_ms": end}})
 
     def test_the_jailed_command_gets_all_rows_and_the_end(self) -> None:
         import run_parity_jailed
 
         # The rows came without a timeframe, and their distance says that they are of six hours.
-        with tempfile.TemporaryDirectory() as tmp:
-            d = Path(tmp)
-            _, stamps = self._probe(d, {"script_tf": "1D", "ohlcv_csv": "feed.csv"})
-            (d / "generated.cpp").touch()
-            (d / "strategy.so").touch()
-            work = d / "run"
-            work.mkdir()
-            case = run_parity_jailed._case_metadata(d)
-            try:
-                request = run_parity_jailed._prepare(
-                    case, work, SimpleNamespace(run_json=d / "run_json.py"))
-                symbol = Path(request.argv[request.argv.index("--syminfo") + 1])
-                self.assertEqual(json.loads(symbol.read_text(encoding="utf-8")),
-                                 {"syminfo_metadata": {"series_end_ms": self.TO}})
-                self.assertEqual(request.stamps, stamps)
-                self.assertEqual(request.argv[request.argv.index("--input-tf") + 1], "360")
-            finally:
-                work.chmod(0o755)
+        # A chart on these rows themselves is cut, and its command names the end too.
+        for inputs, joined in (({"script_tf": "1D"}, True), ({}, False)):
+            with self.subTest(inputs=inputs), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                _, stamps = self._probe(d, {**inputs, "ohlcv_csv": "feed.csv"})
+                (d / "generated.cpp").touch()
+                (d / "strategy.so").touch()
+                work = d / "run"
+                work.mkdir()
+                case = run_parity_jailed._case_metadata(d)
+                try:
+                    request = run_parity_jailed._prepare(
+                        case, work, SimpleNamespace(run_json=d / "run_json.py"))
+                    self.assertIn("--syminfo", request.argv)
+                    symbol = Path(request.argv[request.argv.index("--syminfo") + 1])
+                    self.assertEqual(json.loads(symbol.read_text(encoding="utf-8")),
+                                     {"syminfo_metadata": {"series_end_ms": self.TO}})
+                    self.assertEqual(request.stamps,
+                                     [ts for ts in stamps if joined or ts <= self.TO])
+                    self.assertEqual(request.argv[request.argv.index("--input-tf") + 1], "360")
+                finally:
+                    work.chmod(0o755)
 
     def test_the_jailed_command_takes_a_charts_own_bars_as_the_engine_does(self) -> None:
         # The charts of tests/test_last_chart_bar.cpp. The distance between these bars
