@@ -2478,8 +2478,10 @@ static int64_t first_traded_day_stamp_ms(int64_t stamp, const std::string& tz,
         return stamp;
     // Every bar of a month asks for the same few stamps (its open, and the
     // next month's for time_close): the last answers are kept. The days a
-    // symbol lists, and the trading on them, belong to one run: ask again.
-    const bool kept = !internal::TradingCalendarScope::corrects_days(tz, session);
+    // symbol lists, the trading on them and its days on file belong to one run: ask again.
+    const auto* filed = active_native_day_partition();
+    const bool kept = !internal::TradingCalendarScope::corrects_days(tz, session)
+        && !(filed && !filed->empty() && filed->tz == tz && filed->session == session);
     struct Memo {
         bool used = false;
         int64_t stamp = 0;
@@ -2733,7 +2735,11 @@ int64_t timeframe_time(int64_t bar_ms,
             return joined_open_ms(bar_ms, sym_tz, sym_session, cp, count);
         const auto period = internal::TradingPeriod::around(bar_ms, sym_tz, sym_session, cp, 1);
         int64_t open = period ? period->open : session_period_open_ms(bar_ms, sym_tz, sym_session, cp);
-        if (cp == CalendarPeriod::MONTH && !period) {
+        // The symbol's daily bars can begin inside the month. Its opening then follows from
+        // the hours, as without them.
+        const bool by_hours = !period || (!internal::TradingPeriod::charted_days(sym_tz, sym_session)
+            && !internal::TradingPeriod::on_file(open, sym_tz, sym_session));
+        if (cp == CalendarPeriod::MONTH && by_hours) {
             // A bar on a day the list's reading steps over proves the day
             // trades: the month opened by then.
             const int64_t traded = first_traded_day_stamp_ms(open, sym_tz, sym_session);
