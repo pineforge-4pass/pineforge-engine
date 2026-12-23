@@ -42211,6 +42211,17 @@
    "symbol": "kDay",
    "scope": [
     "namespace pineforge #1",
+    "static LabelledSession labelled_session ( int64_t label , const std :: string & tz , const std :: string & session ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "kDay",
+   "scope": [
+    "namespace pineforge #1",
     "static int64_t chart_period_close_ms ( int64_t bar_ms , const std :: string & tz , const std :: string & session , CalendarPeriod period ) #1"
    ],
    "cls": "decl",
