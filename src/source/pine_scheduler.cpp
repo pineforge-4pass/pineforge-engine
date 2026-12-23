@@ -472,8 +472,8 @@ bool PineStrategyHost::feed_historical_request(PineRuntimeSecurityCursor& cursor
     }
     if (!longer_timeframe(cursor.timeframe, script_tf_)) return false;
     const bool reads_periods = reads_request_periods(cursor.timeframe, cursor.lookahead_on);
-    if (!reads_periods && !cursor.lookahead_on && (cursor.gaps_on || cursor.heikinashi
-        || scheduler_.retains_stream() || historical_tail_enabled() || native_aggregates_input_bars())) return false;
+    if (!reads_periods && !cursor.lookahead_on && (cursor.gaps_on || cursor.heikinashi || scheduler_.retains_stream()
+        || historical_tail_enabled() || NativeExecutionConsumer::bound(*this).joins_input())) return false;
     const auto chart_rows = request_chart();
     const auto& bars = chart_rows.rows;
 

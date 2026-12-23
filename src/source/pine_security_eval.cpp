@@ -1263,7 +1263,8 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     if (pine.no_loaded_bars || pine.uses_native_intrabar_feed()) return;
     auto& request = request_inputs(state);
     request.site = &pine;
-    const bool chart_input = !scheduler_uses_aux_security_feed() && !native_aggregates_input_bars();
+    const bool chart_input = !scheduler_uses_aux_security_feed()
+        && !NativeExecutionConsumer::bound(*this).joins_input();
     // The previous contributor must see the next held chart opening,
     // including when an intervening row has no day.
     if (state.aggregator.calendar_period() == CalendarPeriod::DAY

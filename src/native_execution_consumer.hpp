@@ -459,6 +459,12 @@ public:
     bool aggregates_input() const noexcept {
         return native_calendar::pairing_aggregates(pairing_);
     }
+    // Whether the run makes its script bars from the input at all. Rows that
+    // cross the bounds of those bars count here too.
+    bool joins_input() const noexcept {
+        return aggregates_input()
+            || pairing_.pairing == native_calendar::TimeframePairing::IndivisibleFixed;
+    }
     NativeLifecycleKind state_kind() const {
         return running_spec_ ? NativeLifecycleKind::Running : view().kind;
     }

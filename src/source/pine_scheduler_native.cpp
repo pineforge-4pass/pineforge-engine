@@ -277,7 +277,7 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
     host.scheduler_name_timeframes();
     // Use the pairing that drives the chart. A day can hold several bars in
     // minutes even when the ratio of their nominal lengths is one.
-    const bool needs_aggregation = host.native_aggregates_input_bars();
+    const bool needs_aggregation = detail::run_consumer(host).joins_input();
     std::shared_ptr<TimeframeAggregator::PeriodSource> chart_periods;
     const auto chart_tf = state.spec
         ? native_calendar::parse_timeframe(state.spec->script_tf) : std::nullopt;
