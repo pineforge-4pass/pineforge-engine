@@ -119,6 +119,18 @@ void market_at_daily_close() {
         CHECK(host.get_report_trade(0).entry_price == 94);
 }
 
+void buy_and_hold_ends_at_daily_close() {
+    // pineforge.h: "held to the last close. Without a fill use the first open". The
+    // chart opens at 100 and closes at 125. The minute that ends it closes at 110.
+    Daily host([](Daily&, int) {});
+    host.play({send, {100, 125, 99, 125, 10, 2 * day}},
+              {send, {100, 110, 99, 110, 1, 3 * day - minute}});
+    ReportC report{};
+    host.fill_report(&report);
+    CHECK(report.metrics.equity.buy_hold_return_pct == 25);
+    BacktestEngine::free_report(&report);
+}
+
 void hourly_entry_then_stop() {
     // derived from the stated rule: the low occurs in the first minute, but the hour
     // visits 106 before 90. The rise buys at 105 and the fall sells at 95.
@@ -360,6 +372,7 @@ int main() {
     daily_low_is_not_a_halt();
     stop_and_limit_at_daily_close();
     market_at_daily_close();
+    buy_and_hold_ends_at_daily_close();
     hourly_entry_then_stop();
     margin_before_waiting_stop();
     margin_survives_recovery();

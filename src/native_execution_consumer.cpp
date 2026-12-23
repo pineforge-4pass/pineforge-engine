@@ -10375,7 +10375,8 @@ void NativeExecutionConsumer::invoke_callback(NativeStrategyHost& engine, const 
         return;
     }
     ++engine.diag_script_bars_processed_;
-    count_selected_script(published_label);
+    // The host leaves the bar that it calculated here.
+    count_selected_script(engine.current_bar_, published_label);
     // The closing pass shares the calculation's print. Finish the
     // synchronous fills and the waiting call before taking the look.
     draining_notifications_ = true;
@@ -11517,28 +11518,26 @@ void NativeExecutionConsumer::count_selected_input(const Bar& bar) noexcept {
         ++counts.preroll_input_bars;
     } else {
         ++counts.window_input_bars;
+        // With no fill, use the first window open, never a pre-roll price.
+        if (!selected_has_window_input_) {
+            selected_has_window_input_ = true;
+            selected_first_open_ = bar.open;
+        }
+        selected_last_close_ = bar.close;
     }
-    note_selected_prices(bar);
 }
 
-void NativeExecutionConsumer::note_selected_prices(const Bar& bar) noexcept {
-    if (!selected_epoch_.admitted_selected || selected_preroll(bar.timestamp)) return;
-    // With no fill, use the first window open, never a pre-roll price.
-    if (!selected_has_window_input_) {
-        selected_has_window_input_ = true;
-        selected_first_open_ = bar.open;
-    }
-    selected_last_close_ = bar.close;
-}
-
-void NativeExecutionConsumer::count_selected_script(std::int64_t label) noexcept {
+void NativeExecutionConsumer::count_selected_script(const Bar& bar, std::int64_t label) noexcept {
     if (!selected_epoch_.admitted_selected) return;
     pf_selected_window_counts_v1& counts = selected_epoch_.counts;
     ++counts.fed_script_bars;
     if (selected_preroll(label)) {
         ++counts.preroll_script_bars;
     } else {
-        ++counts.window_script_bars;
+        // A chart bar can have other prices than its inputs, or no input at all.
+        if (counts.window_script_bars++ == 0) selected_first_open_ = bar.open;
+        selected_has_window_input_ = true;
+        selected_last_close_ = bar.close;
     }
 }
 
@@ -11624,17 +11623,22 @@ bool NativeExecutionConsumer::contribute_input(
     const bool exhausted = kind == InputContribution::ConfirmedBar && accepted_input_
         ? accepted_input_->context.completes_script_interval
         : interval.next_period_open_ms >= script_.interval.next_period_open_ms;
+    const int before = next_script_index_;
     if (exhausted) {
         seal_script(engine, NativeCompletionKind::Confirmed);
         if (failed()) return false;
         script_ = ScriptBucket{};
     }
+    // A chart bar can close at another price than its last input. Once it is
+    // calculated, its own close is the last one, and the report reads it here.
+    const double close = next_script_index_ == before ? bar.close : engine.current_bar_.close;
     engine.current_bar_ = bar;
+    engine.current_bar_.close = close;
     engine.bar_index_ = latest_script_index();
     next_interval_index_ = index + 1;
     if (!failed()) {
         ++engine.diag_input_bars_processed_;
-        count_selected_input(bar);
+        count_selected_input(engine.current_bar_);
     }
     return !failed();
 }
@@ -13067,7 +13071,6 @@ void NativeExecutionConsumer::pump_batch(NativeStrategyHost& engine, const Bar* 
                 deliver_confirmed_script(engine, bar, base);
                 if (failed()) return;
                 ++next_script_index_;
-                note_selected_prices(bar);
                 continue;
             }
             if (native_calendar::in_partial_start_period(start_period, start, bars[i].timestamp)) {

@@ -1728,8 +1728,7 @@ private:
     }
     void select_equity_window(NativeStrategyHost& engine, std::int64_t label) const noexcept;
     void count_selected_input(const Bar& bar) noexcept;
-    void note_selected_prices(const Bar& bar) noexcept;
-    void count_selected_script(std::int64_t label) noexcept;
+    void count_selected_script(const Bar& bar, std::int64_t label) noexcept;
     // The accepted pre-roll horizon of a selected batch: seals the last pending
     // script bucket whose label precedes T once, from the real aggregate its own
     // inputs left (LazyComplete, the native lazy seal), and resets it. A window
@@ -2899,11 +2898,11 @@ private:
     // same way: M for a selected capture, the length itself for every other.
     // Published and zeroed with the capture.
     int64_t presentation_metric_observations_ = 0;
-    // A selected generation's buy-and-hold facts (note_selected_prices), reset
-    // at admission: the open of the first primary input at or after T and the
-    // close of the latest one. A chart bar that came without input counts with
-    // its own prices. NaN until the window has one, so an empty selected
-    // coverage never borrows a pre-roll price.
+    // A selected generation's buy-and-hold facts, reset at admission: the open of
+    // the first chart bar at or after T, and the close of the latest one or of an
+    // input behind it. A chart bar has its own prices, which can be others than
+    // its inputs'. NaN until the window has one, so an empty selected coverage
+    // never borrows a pre-roll price.
     bool selected_has_window_input_ = false;
     double selected_first_open_ = std::numeric_limits<double>::quiet_NaN();
     double selected_last_close_ = std::numeric_limits<double>::quiet_NaN();

@@ -12,8 +12,8 @@
 // Each case runs the engine over all of its rows, with one calculation a bar and
 // with one at every tick of the history. The planner's counts have to be the
 // engine's, and the last bar that runs has to know that it is the last. Two cases
-// read the money of a range that has bars without rows, and one the times that a
-// script can ask for.
+// read the money of a range that has bars without rows, one the money of a bar with
+// other prices than its rows, and one the times that a script can ask for.
 #include <pineforge/engine.hpp>
 #include <pineforge/pineforge.h>
 #include <pineforge/selected_window.h>
@@ -199,28 +199,19 @@ private:
     bool buys_;
 };
 
-// The money of a range from 00:30 to 02:30 on a chart of 30 minutes. Only the bars
-// of 00:00 and 01:30 have rows, all of them at 100. The others are chart bars too
-// and walk their own four prices (docs/pages/magnifier.md), so they count in the
-// largest drop and rise. pineforge.h on buy-and-hold: "bought at the first fill and
-// held to the last close. Without a fill use the first open".
-void money_of_bars_without_rows(const char* name, bool buys, double first_open, double drop, double rise,
-                                double held) {
-    std::vector<Bar> rows;
-    for (const int from : {0, 90})
-        for (const auto stamp : monday_rows(1, from, from + 30)) rows.push_back({100, 100, 100, 100, 1, stamp});
-    const Bar chart[] = {{100, 100, 100, 100, 1, monday},
-                         {first_open, 100, first_open, 100, 1, monday + 30 * minute},
-                         {100, 100, 90, 100, 1, monday + 60 * minute},
-                         {100, 100, 100, 100, 1, monday + 90 * minute},
-                         {100, 105, 100, 104, 1, monday + 120 * minute}};
+// The money of a range from 00:30 to the end of the last bar, on a chart of 30 minutes
+// with bars of its own. pineforge.h on buy-and-hold: "bought at the first fill and held
+// to the last close. Without a fill use the first open".
+void money_of_own_bars(const char* name, bool buys, const std::vector<Bar>& rows, const std::vector<Bar>& chart,
+                       double drop, double rise, double held) {
     Buyer host(buys);
     auto handle = static_cast<pf_strategy_t>(&host);
     strategy_set_syminfo_timezone(handle, "UTC");
     strategy_set_syminfo_session(handle, "24x7");
     strategy_set_syminfo_metadata(handle, "qty_step", 1.0);
-    same(name, "chart's own bars", host.set_chart_bars(chart, 5), true);
-    const pf_selected_window_config_v1 window{sizeof window, 1, monday + 30 * minute, monday + 150 * minute};
+    same(name, "chart's own bars", host.set_chart_bars(chart.data(), static_cast<int>(chart.size())), true);
+    const pf_selected_window_config_v1 window{sizeof window, 1, monday + 30 * minute,
+                                              chart.back().timestamp + 30 * minute};
     same(name, "range", strategy_set_selected_window_v1(handle, &window), 0);
     host.run(rows.data(), static_cast<int>(rows.size()), "1", "30", true, 4, MagnifierDistribution::ENDPOINTS);
     if (!host.last_error().empty()) std::printf("%s: %s\n", name, host.last_error().c_str());
@@ -237,6 +228,22 @@ void money_of_bars_without_rows(const char* name, bool buys, double first_open, 
     money("largest drop", equity.max_equity_drawdown, drop);
     money("largest rise", equity.max_equity_runup, rise);
     money("buy-and-hold", equity.buy_hold_return, held);
+}
+
+// Only the bars of 00:00 and 01:30 have rows, all of them at 100. The others are chart
+// bars too and walk their own four prices (docs/pages/magnifier.md), so they count in
+// the largest drop and rise.
+void money_of_bars_without_rows(const char* name, bool buys, double first_open, double drop, double rise,
+                                double held) {
+    std::vector<Bar> rows;
+    for (const int from : {0, 90})
+        for (const auto stamp : monday_rows(1, from, from + 30)) rows.push_back({100, 100, 100, 100, 1, stamp});
+    money_of_own_bars(name, buys, rows,
+                      {{100, 100, 100, 100, 1, monday},
+                       {first_open, 100, first_open, 100, 1, monday + 30 * minute},
+                       {100, 100, 90, 100, 1, monday + 60 * minute},
+                       {100, 100, 100, 100, 1, monday + 90 * minute},
+                       {100, 105, 100, 104, 1, monday + 120 * minute}}, drop, rise, held);
 }
 
 // The other times that a script reads: time("") of the bar ahead, the one of a request
@@ -355,6 +362,11 @@ int main() {
     // ten at 100 and holds them to 104. Without a purchase it goes from 80 to 104.
     money_of_bars_without_rows("a purchase among bars without rows", true, 100, 10, 5, 40);
     money_of_bars_without_rows("no purchase among bars without rows", false, 80, 0, 0, 300);
+
+    // A range of one bar. Its rows stay at 10, and the chart's own bar goes from 8 to
+    // 10.4: three tenths of 1000.
+    money_of_own_bars("a bar with other prices than its rows", false, bars_at(monday_rows(1, 0, 60)),
+                      {{10, 10, 10, 10, 1, monday}, {8, 11, 8, 10.4, 1, monday + 30 * minute}}, 0, 0, 300);
 
     // An end at 00:40. The bar of 00:30 is the last one and takes its rows up to
     // 00:44. Where they stop at 00:39 it is not finished, so it does not run. At
