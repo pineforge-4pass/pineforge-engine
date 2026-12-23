@@ -93,9 +93,12 @@ or `{"mincontract":1}` for whole units. An explicit `qty_step` takes precedence.
 
 `bars_outside_named_hours` appears once if an intraday chart bar opens
 outside the session on a trading day. `args.session` gives the hours the
-run used. To start the day with the first early bar, set `session` in
-the `--syminfo` JSON file to the hours the chart covers, for example
-`{"session":"0400-2000"}`. Setting `extended_hours` alone does not do this.
+run used. A chart with bars before the open or after the close gives
+`session` in the `--syminfo` JSON file the hours the chart covers and sets
+`session_kind` to `extended`, for example
+`{"session":"0400-2000","session_kind":"extended"}`: a day then begins with
+the first early bar, and early and late bars count in a requested daily
+value. Setting `extended_hours` alone does not do this.
 
 The marker records the checked host profile and successful native admission.
 It is not independent OS jail proof or a fresh backend query at report time;

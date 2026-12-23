@@ -233,13 +233,17 @@ on the day itself and does not count. A live run goes on counting, so a later re
 can give a higher number.
 
 `bars_outside_named_hours` appears once per historical or live run,
-on the first intraday chart bar that opens outside every window of
-`syminfo.session` on a trading day. Its only argument, `session`, is the
+on the first intraday chart bar that opens outside every window of the
+run's `session` on a trading day. Its only argument, `session`, is the
 string the run used. Daily and longer charts and sessions that cover the
 whole day do not raise it. `time("D")` and `timeframe.change("D")` begin
-the day with the first bar inside the session. To include early and late
-bars, give the hours the chart covers as `syminfo.session`. Setting
-`extended_hours` alone does not change the session.
+the day with the first bar inside the session. A chart with bars before
+the open or after the close gives the run's `session` the hours the chart
+covers and sets `session_kind` to `extended`: a day then begins with the
+first early bar, and early and late bars count in a requested daily
+value. (In a script `syminfo.session` is the kind, `regular` or
+`extended`, not the hours.) Setting `extended_hours` alone does not change
+the session.
 
 The accessor returns
 `[]` before a run and after a later
