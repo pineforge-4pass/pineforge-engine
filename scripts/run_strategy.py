@@ -5781,7 +5781,7 @@ def _take_corpus_minimum(strategy_dir: Path, ohlcv_path: Path, run_kwargs: dict)
     it lies. On other prices, or without the file, the strategy has to name the
     number itself; the run says so and leaves syminfo.mincontract na.
     """
-    metadata = run_kwargs["syminfo_metadata"] or {}
+    metadata = run_kwargs.get("syminfo_metadata") or {}
     root = corpus_of(strategy_dir)
     if (root is None or metadata.get("qty_step") is not None
             or metadata.get("mincontract") is not None):
