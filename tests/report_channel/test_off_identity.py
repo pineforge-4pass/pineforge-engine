@@ -371,6 +371,15 @@ class OffIdentity(unittest.TestCase):
             else:
                 require(not inputs_path.exists(), f"unexpected corpus inputs: {inputs_path}")
                 params = {}
+            # run_json.py takes no table of account-currency rates, neither BASE's nor
+            # this tree's. A case that names one runs on both sides without the table and
+            # without the symbol currency that goes with it: this test compares the two
+            # runners with each other, not a run with the recorded list of trades.
+            unrated = dict(params.get("runtime_overrides") or {})
+            if unrated.pop("account_currency_fx_series_json", None):
+                unrated.pop("currency", None)
+                params = {**params, "runtime_overrides": unrated}
+                print(f"off_request_without_rates: {probe}", flush=True)
             feed, knobs = corpus_requests.inputs_run_kwargs(
                 params, probe_dir, Path(default_feed), env={})
             require(not any(knobs.get(key) for key in (
