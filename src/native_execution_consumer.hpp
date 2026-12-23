@@ -301,6 +301,11 @@ public:
             std::int64_t stamp) const {
         return input_interval_at(stamp);
     }
+    // `slot` is that of the row at `stamp`: the same, ended where the row itself ends.
+    native_calendar::NativeInterval ended_with_row(const native_calendar::NativeInterval& slot,
+                                                   std::int64_t stamp) const {
+        return native_calendar::ended_with_row(slot, stamp, input_tf_, calendar_, listed_symbol());
+    }
     // Day edges a clipped opening bar shares with the bar after it.
     native_calendar::ClippedDayEdges script_clipped_day_edges(std::int64_t stamp) const {
         return native_calendar::clipped_day_edges(calendar_, script_tf_, stamp, calendar_memo_);
@@ -1717,8 +1722,10 @@ private:
                              const native_calendar::NativeInterval& input,
                              std::optional<std::int64_t> print) const;
     // The same for the bar that is still open and its last input. Without
-    // `listed_days` the hours alone decide.
-    bool final_script_session_closed(bool listed_days = true) const noexcept;
+    // `listed_days` the hours alone decide. `stamp`: of the last row, which can
+    // reach behind its slot (ended_with_row).
+    bool final_script_session_closed(bool listed_days = true,
+                                     std::optional<std::int64_t> stamp = std::nullopt) const noexcept;
     // Whether the chart bar that holds a run's last input is calculated.
     bool last_script_runs(const native_calendar::NativeInterval& script,
                           const native_calendar::NativeInterval& input, std::int64_t stamp) const;

@@ -468,7 +468,7 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
                         || own_chart.lower_bound_time(consumer.chart_open_for(bar->open_ms)) < own_chart.size()
                         || native_calendar::ends_by_listed_days(
                             host.symbol_calendar(), host.syminfo_.timezone, host.syminfo_.session,
-                            state.spec->script_tf, *bar, *input))
+                            state.spec->script_tf, *bar, consumer.ended_with_row(*input, last_input)))
                 && consumer.include_batch_script_tail(last_input);
         }
         // A bar that does not calculate has no row among the history's calculations.

@@ -324,9 +324,12 @@ public:
     // pump_batch's closing rule (final_script_session_closed): the final input,
     // the row at `at`, reaches the pending group's last traded close, or it is
     // the print at the close, or the market's own days leave no trading behind
-    // it. Any other pending group is never sealed.
+    // it. The row ends where it ends itself, not where its slot does. Any other
+    // pending group is never sealed.
     void finish(const Clock& clock, std::int64_t at, nc::SessionDayMemo& memo) {
-        if (open_ && (trading_ends(clock, at, memo) || ends_by_own_days(clock))) seal();
+        if (!open_) return;
+        input_ = nc::ended_with_row(input_, at, clock.input_tf, clock.calendar, clock.symbol);
+        if (trading_ends(clock, at, memo) || ends_by_own_days(clock)) seal();
     }
 
     std::uint64_t opened_before() const noexcept { return opened_before_; }

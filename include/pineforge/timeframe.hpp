@@ -603,6 +603,14 @@ int64_t session_intraday_bucket_end_ms(int64_t ms, int64_t bucket_sec, const std
                                        const std::string& session, internal::BarGrid& grid);
 
 namespace internal {
+// Where a row that a run is given ends. `slot` is the cell on the grid of the hours that holds its
+// stamp, from its opening to the end of its trading. A row that opens with the slot ends with it,
+// also before a break or an early close. Any other row within a day has a grid of its own, like one
+// of an hour from the full hour on beside hours from 09:30: it ends its length behind its stamp, and
+// no list and no hours cut it. One of a day or longer can be stamped before the session that it
+// stands for, as at midnight, and it ends with that session.
+int64_t row_end(int64_t stamp, const SessionPeriod& slot, const native_calendar::Timeframe& tf,
+                const std::string& tz, const std::string& session);
 // What an answer of the calendar rests on beside the instant: the engine call,
 // the lists of days and of single dates, the openings that the bars have shown
 // and the days of a daily feed. Within an engine call a list only grows, so its

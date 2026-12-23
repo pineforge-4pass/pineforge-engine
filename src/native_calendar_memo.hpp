@@ -422,6 +422,19 @@ inline bool trading_ends_with(const SessionCalendar& calendar, const NativeInter
         && day->spans.back().second == script.open_ms;
 }
 
+// The slot of a run's last row, ended where that row ends (internal::row_end), for the questions
+// above and below. A row that doesn't open with its slot reaches behind it, and the trading of a
+// longer bar can be over with it.
+inline NativeInterval ended_with_row(NativeInterval slot, int64_t stamp, const Timeframe& tf,
+                                     const SessionCalendar& calendar, const SymInfo* symbol) {
+    // The slot can open before it trades. A row has either time.
+    const SessionPeriod cell{stamp == slot.eligible_open_ms ? stamp : slot.open_ms, slot.last_traded_close_ms};
+    const internal::TradingCalendarScope dates(nullptr, nullptr, symbol);
+    slot.last_traded_close_ms = internal::row_end(stamp, cell, tf, calendar.timezone(), calendar.literal());
+    slot.next_period_open_ms = std::max(slot.next_period_open_ms, slot.last_traded_close_ms);
+    return slot;
+}
+
 // Whether the market's own days leave no trading in a chart bar behind `input`,
 // the last one it gets. Asked while a TradingCalendarScope of those days is in
 // force; `dates` is its list of all trading days.

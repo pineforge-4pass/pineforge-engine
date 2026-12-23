@@ -11480,15 +11480,17 @@ bool NativeExecutionConsumer::script_trading_ends(
                                               calendar_memo_);
 }
 
-bool NativeExecutionConsumer::final_script_session_closed(bool listed_days) const noexcept {
+bool NativeExecutionConsumer::final_script_session_closed(
+        bool listed_days, std::optional<std::int64_t> stamp) const noexcept {
     if (!script_.has_data || script_.sealed || !last_accepted_input_) return false;
     std::optional<std::int64_t> print;
     if (script_.first_index == script_.last_index) print = script_.first_source_time_ms;
     try {
         // A nominally unfinished bucket can be complete at the calendar's
         // final traded input; a feed that merely stops mid-interval is not.
-        if (listed_days) return script_trading_ends(script_.interval, *last_accepted_input_, print);
-        return native_calendar::trading_ends_with(calendar_, script_.interval, *last_accepted_input_,
+        const auto input = stamp ? ended_with_row(*last_accepted_input_, *stamp) : *last_accepted_input_;
+        if (listed_days) return script_trading_ends(script_.interval, input, print);
+        return native_calendar::trading_ends_with(calendar_, script_.interval, input,
                                                   print, calendar_memo_);
     } catch (...) {
         requests_.carry_live_read_failure(std::current_exception());
@@ -11506,7 +11508,7 @@ bool NativeExecutionConsumer::last_script_runs(
     return run_is_stream_ || batch_script_tail_
         || (selected_epoch_.admitted_selected && selected_preroll(script.open_ms))
         || input.next_period_open_ms >= script.next_period_open_ms
-        || script_trading_ends(script, input, stamp);
+        || script_trading_ends(script, ended_with_row(input, stamp), stamp);
 }
 
 std::optional<native_calendar::NativeInterval> NativeExecutionConsumer::cut_start_period() const {
@@ -13173,7 +13175,7 @@ void NativeExecutionConsumer::pump_batch(NativeStrategyHost& engine, const Bar* 
         // stream_begin uses this pump for Warmup too. Its pending bucket must
         // carry into Realtime; only a complete batch ends its input here.
         const auto* running = std::get_if<NativeRunning>(&state_);
-        const bool session_closed = final_script_session_closed();
+        const bool session_closed = n > 0 && final_script_session_closed(true, bars[n - 1].timestamp);
         if (running && running->phase == NativeRunPhase::Batch
             && (session_closed
                 || (batch_script_tail_ && script_.has_data && !script_.sealed))) {

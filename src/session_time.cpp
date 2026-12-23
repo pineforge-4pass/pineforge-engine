@@ -2677,6 +2677,19 @@ static int64_t joined_close_ms(int64_t bar_ms, const std::string& tz, const std:
     return own_close;
 }
 
+int64_t internal::row_end(int64_t stamp, const SessionPeriod& slot, const native_calendar::Timeframe& tf,
+                          const std::string& tz, const std::string& session) {
+    if (stamp == slot.open) return slot.close;
+    if (tf.is_fixed()) {
+        const int64_t length = native_calendar::fixed_bucket_ms(tf);
+        return stamp <= std::numeric_limits<int64_t>::max() - length ? stamp + length : slot.close;
+    }
+    const auto unit = calendar_period_for(tf.literal());
+    const bool several = unit >= CalendarPeriod::WEEK && tf.count() > 1;
+    return std::max(slot.close, several ? joined_close_ms(stamp, tz, session, unit, tf.count(), true)
+                                        : chart_period_close_ms(stamp, tz, session, unit));
+}
+
 // Whether a chart bar within a day has no period of `tf`, a day or several. Behind an
 // early close the day is over and several days go on. Recorded on TradingView.
 static bool outside_days(int64_t bar_ms, const std::string& tf, const std::string& chart_tf,
