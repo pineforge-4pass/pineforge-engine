@@ -19,12 +19,13 @@ Apache Commons Math 3.6.1 (https://commons.apache.org/proper/commons-math/)
   Copyright 2001-2016 The Apache Software Foundation
   This product includes software developed at
   The Apache Software Foundation (http://www.apache.org/).
-  The eigenvalue and eigenvector steps in src/matrix.cpp are a modified form of
-  the classes EigenDecomposition, TriDiagonalTransformer, HessenbergTransformer
-  and SchurTransformer of org.apache.commons.math3.linear.
+  The eigenvalue, eigenvector and singular value steps in src/matrix.cpp are a
+  modified form of the classes EigenDecomposition, TriDiagonalTransformer,
+  HessenbergTransformer, SchurTransformer and SingularValueDecomposition of
+  org.apache.commons.math3.linear.
   Licensed under the Apache License 2.0.
   SPDX-License-Identifier: Apache-2.0
-  HessenbergTransformer and SchurTransformer are based on JAMA
+  The last three of these classes are based on JAMA
   (https://math.nist.gov/javanumerics/jama/), a cooperative product of
   The MathWorks and the National Institute of Standards and Technology (NIST),
   which has been released to the public domain.

@@ -951,6 +951,9 @@ stops the run with `pine_matrix_error` (`matrix.inv`, `singular_matrix`).
 For a nonsingular square matrix `pinv` gives the same result as `inv`.
 For any other matrix with a missing or infinite cell, `pinv` swaps the
 dimensions and fills the result with missing cells.
+Otherwise it leaves out the singular values that are only rounding: those not
+greater than the largest one times the longer side times 2^-52, and those not
+greater than 2^-511.
 
 On a square matrix with a missing or infinite cell, `eigenvalues` and
 `eigenvectors` stop the run with `pine_matrix_error` (`missing_element`).

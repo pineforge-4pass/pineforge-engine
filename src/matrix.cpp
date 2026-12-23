@@ -1245,6 +1245,217 @@ bool try_inverse(Eigen::MatrixXd m, Eigen::MatrixXd& result) {
     return true;
 }
 
+// A matrix without an inverse has a pseudoinverse by its singular values. The
+// steps follow SingularValueDecomposition of the library that the eigenvalues
+// name above (see NOTICE). Modified: C++, the mirrors stay in the copy of the
+// input, and the product comes at once. Here, too, the last digits depend on the
+// order of the sums.
+
+// The scale keeps the squares in range.
+double length(double x, double y) {
+    const double top = std::max(std::abs(x), std::abs(y));
+    if (top == 0.0 || !std::isfinite(top)) return top;
+    const int scale = std::ilogb(top);
+    x = std::scalbn(x, -scale);
+    y = std::scalbn(y, -scale);
+    return std::scalbn(std::sqrt(x * x + y * y), scale);
+}
+
+// Column k holds a mirror from row `top` on. Reflect column j in it.
+void reflect(Eigen::MatrixXd& m, int top, int k, int j) {
+    const int rows = static_cast<int>(m.rows());
+    double t = 0.0;
+    for (int i = top; i < rows; ++i) t += m(i, k) * m(i, j);
+    t = -t / m(top, k);
+    for (int i = top; i < rows; ++i) m(i, j) += t * m(i, k);
+}
+
+// Rotate columns a and b by the angle with this cosine and sine.
+void rotate(Eigen::MatrixXd& m, int a, int b, double cosine, double sine) {
+    for (int i = 0; i < m.rows(); ++i) {
+        const double x = m(i, a), y = m(i, b);
+        m(i, a) = cosine * x + sine * y;
+        m(i, b) = -sine * x + cosine * y;
+    }
+}
+
+// `u` begins as the matrix, at least as high as wide. The singular values come
+// in falling order, and their vectors in the columns of `u` and `v`.
+void singular_values(Eigen::MatrixXd& u, Eigen::VectorXd& s, Eigen::MatrixXd& v) {
+    constexpr double ROUNDING = 0x1p-52, TINY = 0x1p-966;
+    const int m = static_cast<int>(u.rows()), n = static_cast<int>(u.cols());
+    const int mirrors = std::min(m - 1, n);
+    Eigen::VectorXd e = Eigen::VectorXd::Zero(n), sums(m);
+    s.setZero(n);
+    v.setZero(n, n);
+
+    // Mirror columns and rows in turn until only the diagonal `s` and the one
+    // above it, `e`, are left.
+    for (int k = 0; k < mirrors; ++k) {
+        for (int i = k; i < m; ++i) s[k] = length(s[k], u(i, k));
+        if (s[k] != 0.0) {
+            if (u(k, k) < 0.0) s[k] = -s[k];
+            for (int i = k; i < m; ++i) u(i, k) /= s[k];
+            u(k, k) += 1.0;
+        }
+        s[k] = -s[k];
+        for (int j = k + 1; j < n; ++j) {
+            if (s[k] != 0.0) reflect(u, k, k, j);
+            e[j] = u(k, j);
+        }
+        if (k >= n - 2) continue;
+        e[k] = 0.0;
+        for (int i = k + 1; i < n; ++i) e[k] = length(e[k], e[i]);
+        if (e[k] != 0.0) {
+            if (e[k + 1] < 0.0) e[k] = -e[k];
+            for (int i = k + 1; i < n; ++i) e[i] /= e[k];
+            e[k + 1] += 1.0;
+            for (int i = k + 1; i < m; ++i) {
+                sums[i] = 0.0;
+                for (int j = k + 1; j < n; ++j) sums[i] += e[j] * u(i, j);
+            }
+            for (int j = k + 1; j < n; ++j) {
+                const double t = -e[j] / e[k + 1];
+                for (int i = k + 1; i < m; ++i) u(i, j) += t * sums[i];
+            }
+        }
+        e[k] = -e[k];
+        for (int i = k + 1; i < n; ++i) v(i, k) = e[i];
+    }
+    if (mirrors < n) s[mirrors] = u(mirrors, mirrors);
+    if (n > 1) e[n - 2] = u(n - 2, n - 1);
+    e[n - 1] = 0.0;
+
+    // Turn the mirrors into the vectors, from the last one to the first.
+    u.triangularView<Eigen::StrictlyUpper>().setZero();
+    if (mirrors < n) u.col(mirrors) = Eigen::VectorXd::Unit(m, mirrors);
+    for (int k = mirrors - 1; k >= 0; --k) {
+        if (s[k] == 0.0) {
+            u.col(k) = Eigen::VectorXd::Unit(m, k);
+            continue;
+        }
+        for (int j = k + 1; j < n; ++j) reflect(u, k, k, j);
+        for (int i = k; i < m; ++i) u(i, k) = -u(i, k);
+        u(k, k) += 1.0;
+    }
+    for (int k = n - 1; k >= 0; --k) {
+        if (k < n - 2 && e[k] != 0.0)
+            for (int j = k + 1; j < n; ++j) reflect(v, k + 1, k, j);
+        v.col(k) = Eigen::VectorXd::Unit(n, k);
+    }
+
+    // Rotate `e` away. The values are done from the last to the first.
+    for (int p = n; p > 0;) {
+        int k = p - 2;
+        while (k >= 0 && std::abs(e[k]) > TINY + ROUNDING * (std::abs(s[k]) + std::abs(s[k + 1])))
+            --k;
+        if (k >= 0) e[k] = 0.0;
+        const int first = k + 1;
+        if (first == p - 1) {
+            // Done: make it positive and put it in its place.
+            k = first;
+            if (s[k] <= 0.0) {
+                s[k] = s[k] < 0.0 ? -s[k] : 0.0;
+                v.col(k) = -v.col(k);
+            }
+            for (; k < n - 1 && !(s[k] >= s[k + 1]); ++k) {
+                std::swap(s[k], s[k + 1]);
+                v.col(k).swap(v.col(k + 1));
+                u.col(k).swap(u.col(k + 1));
+            }
+            --p;
+            continue;
+        }
+        int zero = p - 1;
+        for (; zero > k; --zero) {
+            const double beside = std::abs(e[zero]) + (zero != first ? std::abs(e[zero - 1]) : 0.0);
+            if (std::abs(s[zero]) <= TINY + ROUNDING * beside) break;
+        }
+        if (zero > k) s[zero] = 0.0;
+        if (zero == p - 1) {
+            // The last value is zero: rotate the end of `e` upward out of the way.
+            double f = e[p - 2];
+            e[p - 2] = 0.0;
+            for (int j = p - 2; j >= first; --j) {
+                const double t = length(s[j], f), cosine = s[j] / t, sine = f / t;
+                s[j] = t;
+                if (j != first) {
+                    f = -sine * e[j - 1];
+                    e[j - 1] *= cosine;
+                }
+                rotate(v, j, p - 1, cosine, sine);
+            }
+            continue;
+        }
+        if (zero > k) {
+            // Another value is zero: rotate its element of `e` out downward.
+            double f = e[zero];
+            e[zero] = 0.0;
+            for (int j = zero + 1; j < p; ++j) {
+                const double t = length(s[j], f), cosine = s[j] / t, sine = f / t;
+                s[j] = t;
+                f = -sine * e[j];
+                e[j] *= cosine;
+                rotate(u, j, zero, cosine, sine);
+            }
+            continue;
+        }
+        const double scale = std::max({std::abs(s[p - 1]), std::abs(s[p - 2]), std::abs(e[p - 2]),
+                                       std::abs(s[first]), std::abs(e[first])});
+        const double sp = s[p - 1] / scale, spm1 = s[p - 2] / scale, epm1 = e[p - 2] / scale;
+        const double sk = s[first] / scale, ek = e[first] / scale;
+        const double b = ((spm1 + sp) * (spm1 - sp) + epm1 * epm1) / 2.0;
+        const double c = (sp * epm1) * (sp * epm1);
+        double shift = 0.0;
+        if (b != 0.0 || c != 0.0) {
+            shift = std::sqrt(b * b + c);
+            if (b < 0.0) shift = -shift;
+            shift = c / (b + shift);
+        }
+        double f = (sk + sp) * (sk - sp) + shift, g = sk * ek;
+        for (int j = first; j < p - 1; ++j) {
+            double t = length(f, g), cosine = f / t, sine = g / t;
+            if (j != first) e[j - 1] = t;
+            f = cosine * s[j] + sine * e[j];
+            e[j] = cosine * e[j] - sine * s[j];
+            g = sine * s[j + 1];
+            s[j + 1] *= cosine;
+            rotate(v, j, j + 1, cosine, sine);
+            t = length(f, g);
+            cosine = f / t;
+            sine = g / t;
+            s[j] = t;
+            f = cosine * e[j] + sine * s[j + 1];
+            s[j + 1] = -sine * e[j] + cosine * s[j + 1];
+            g = sine * e[j + 1];
+            e[j + 1] *= cosine;
+            rotate(u, j, j + 1, cosine, sine);
+        }
+        e[p - 2] = f;
+    }
+}
+
+Eigen::MatrixXd pseudo_inverse(const Eigen::MatrixXd& matrix) {
+    Eigen::MatrixXd result = Eigen::MatrixXd::Zero(matrix.cols(), matrix.rows());
+    if (matrix.size() == 0) return result;
+    const bool wide = matrix.rows() < matrix.cols();
+    Eigen::MatrixXd u = wide ? Eigen::MatrixXd(matrix.transpose()) : matrix;
+    Eigen::MatrixXd v;
+    Eigen::VectorXd s;
+    singular_values(u, s, v);
+    // Beside the largest value, one this small is only rounding.
+    const double least = std::max(u.rows() * s[0] * 0x1p-52, 0x1p-511);
+    const auto& left = wide ? u : v;
+    auto& right = wide ? v : u;
+    for (Eigen::Index k = 0; k < s.size(); ++k) {
+        right.col(k) *= s[k] > least ? 1.0 / s[k] : 0.0;
+        for (Eigen::Index j = 0; j < result.cols(); ++j)
+            for (Eigen::Index i = 0; i < result.rows(); ++i)
+                result(i, j) += left(i, k) * right(j, k);
+    }
+    return result;
+}
+
 }  // namespace
 
 double NumericMatrix::det() const {
@@ -1291,8 +1502,7 @@ NumericMatrix NumericMatrix::pinv() const {
         return NumericMatrix(s.generate(s.cols(), s.rows(), [](int, int) { return MISSING; }));
     const long double r = s.rows(), c = s.cols();
     const auto work = s.workspace(3 * s.cells() + r * r + c * c + 3 * (r + c));
-    return NumericMatrix(Eigen::MatrixXd(
-        matrix.completeOrthogonalDecomposition().pseudoInverse()), s);
+    return NumericMatrix(pseudo_inverse(matrix), s);
 }
 
 int NumericMatrix::rank() const {

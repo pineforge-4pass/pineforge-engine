@@ -500,6 +500,43 @@ static void test_pinv_square() {
     }
 }
 
+// Recorded on TradingView for eight shapes: how large the last cell must be for
+// the smallest singular value to count. Just below that it is only rounding, and
+// the last cell of the pseudoinverse stays small.
+static void test_pinv_leaves_rounding_out() {
+    struct Shape {
+        int n;
+        std::vector<double> cells;  // the small part of the last one comes below
+        double edge;
+    };
+    const Shape table[] = {
+        {2, {1, 1, 1, 1}, 1.443289932013e-15},
+        {2, {1000, 1000, 1000, 1000}, 1.534772309242e-12},
+        {2, {0.001, 0.001, 0.001, 0.001}, 1.626303258728e-18},
+        {2, {1, 0, 0, 0}, 4.440892098501e-16},
+        {2, {1000, 0, 0, 0}, 4.440892098501e-13},
+        {2, {0.001, 0, 0, 0}, 4.440892098501e-19},
+        {3, {1, 0, 0, 0, 1000, 0, 0, 0, 0}, 6.661338147751e-13},
+        {3, {1, 2, 3, 0, 1, 4, 0, 0, 0}, 2.347935426674e-14},
+    };
+    int wrong = 0;
+    for (const auto& shape : table) {
+        for (const bool above : {false, true}) {
+            const double small = shape.edge * (above ? 1 + 1e-9 : 1 - 1e-9);
+            auto cells = shape.cells;
+            cells.back() += small;
+            const auto inverse = square_matrix(shape.n, cells.data()).pinv();
+            const double last = std::abs(inverse.get(shape.n - 1, shape.n - 1));
+            const bool counts = last * small >= 0.5;
+            if (counts == above) continue;
+            std::fprintf(stderr, "FAIL: pinv, small part %.12g: the smallest singular value %s\n",
+                         small, counts ? "counts" : "does not count");
+            ++wrong;
+        }
+    }
+    assert(wrong == 0 && "pinv leaves out only what is rounding");
+}
+
 static void test_pinv_non_finite_shape() {
     // Expectation corrected: empty -> 3 x 2 missing cells, because TradingView
     // keeps the inverse shape for square inputs. Apply that rule to a rectangle.
@@ -1046,6 +1083,7 @@ int main() {
     test_eigenvalues_missing_element_stops();
     test_rank_more_rows_than_columns_stops();
     test_pinv_square();
+    test_pinv_leaves_rounding_out();
     test_pinv_non_finite_shape();
     test_rank_counts();
     test_eigenvalues_non_square_empty();
