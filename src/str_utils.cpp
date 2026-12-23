@@ -767,8 +767,22 @@ static_assert(std::is_nothrow_copy_constructible_v<decltype(time_format_storage_
 struct TimeFields {
     std::tm local;         // the calendar fields of the zone, with its offset
     int millisecond;
-    std::string_view zone; // as the caller names it
+    const tz_util::ZoneName* zone_name = nullptr;
 };
+
+// Some zones mark winter as daylight time. Prefer an abbreviation that
+// identifies just one of the two names, then fall back to the daylight flag.
+const tz_util::ZoneName* zone_name_at(const tz_util::ZoneNames* names, const std::tm& local) {
+    if (!names) return nullptr;
+    if (local.tm_zone) {
+        const std::string_view abbreviation = local.tm_zone;
+        const bool matches_standard = abbreviation == names->standard.brief;
+        const bool matches_daylight = abbreviation == names->daylight.brief;
+        if (matches_standard != matches_daylight)
+            return matches_daylight ? &names->daylight : &names->standard;
+    }
+    return local.tm_isdst > 0 ? &names->daylight : &names->standard;
+}
 
 // Gathers the text in one window of fixed size: a short text leaves in one
 // piece, and a long one needs no further memory.
@@ -857,9 +871,8 @@ bool write_time_field(TimeText& text, const TimeFields& time, char letter, std::
     case 's': number(at.tm_sec); break;
     case 'S': number(time.millisecond); break;
     case 'z':
-        if (const auto* names = tz_util::zone_names(time.zone)) {
-            const auto& chosen = at.tm_isdst > 0 ? names->daylight : names->standard;
-            name(chosen.brief, chosen.full);
+        if (time.zone_name) {
+            name(time.zone_name->brief, time.zone_name->full);
         } else if (minutes == 0) {
             name("GMT", "Greenwich Mean Time");
         } else {
@@ -915,13 +928,17 @@ void format_time_to(long long timestamp_ms, std::string_view format,
     const std::string& timezone = tz_util::resolve_script_timezone(timezone_in, "format_time");
     const bool before = timestamp_ms % 1000 < 0; // the second began before it
     const time_t secs = static_cast<time_t>(timestamp_ms / 1000 - before);
-    TimeFields time{{}, static_cast<int>(timestamp_ms % 1000 + before * 1000), timezone};
+    TimeFields time{{}, static_cast<int>(timestamp_ms % 1000 + before * 1000)};
+    const auto* names = format.find('z') == format.npos ? nullptr : tz_util::zone_names(timezone);
     if (!timezone.empty() && timezone != "UTC" && timezone != "Etc/UTC") {
         tz_util::ScopedTimezone guard(timezone);
         localtime_r(&secs, &time.local);
+        // Restoring the previous zone can invalidate tm_zone. Keep the table entry.
+        time.zone_name = zone_name_at(names, time.local);
     } else {
         gmtime_r(&secs, &time.local);
         time.local.tm_gmtoff = 0;
+        time.zone_name = zone_name_at(names, time.local);
     }
     time_format_pattern(format, time, output);
 }
