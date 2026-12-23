@@ -3116,6 +3116,19 @@ std::optional<int64_t> named_date(int64_t ms, int64_t day, const std::string& tz
     return named;
 }
 
+// The last date that a search for the next session has to look at. The usual hours
+// repeat, so the week behind the last listed date shows whether they trade at all.
+// Hours with several entries name their next date themselves.
+int64_t last_to_search(int64_t from, const SymInfo& symbol) {
+    std::int32_t key = 0;
+    for (const auto& row : symbol.session_corrections) key = std::max(key, row.first);
+    for (const auto holiday : symbol.session_holidays) key = std::max(key, holiday);
+    const auto last = std::max(from, native_calendar::native_civil_days(key / 10000, key / 100 % 100, key % 100));
+    const auto* hours = native_calendar::kept_calendar(symbol.session, symbol.timezone);
+    const auto next = hours && hours->dated() ? native_calendar::listed_from(*hours, last + 1) : std::nullopt;
+    return next ? next->date : last + 7;
+}
+
 // A stretch with no correction for `ms`, or for `date` where it is given.
 // A date alone says nothing about which instants belong to it.
 const internal::KeptAnswers::Quiet* quiet_at(const internal::KeptAnswers& answers, int64_t ms,
@@ -3395,8 +3408,11 @@ internal::TradingCalendarScope::corrected_day(
 #endif
     // An explicit session takes precedence over a holiday on the same date.
     // Only its own mask applies, even on a normally excluded weekday.
-    // With no session within a year the recurring clock stays in force.
-    for (auto d = from; d < from + 366 && d < native_calendar::native_civil_days(10000, 1, 1); ++d) {
+    // With no session on any later date the recurring clock stays in force.
+    auto last = from + 7;
+    for (auto d = from; d <= last && d < native_calendar::native_civil_days(10000, 1, 1); ++d) {
+        // Most searches have ended by now.
+        if (d == from + 7) last = last_to_search(from, *symbol);
         const auto date = native_calendar::native_civil_date(d);
         const auto key = date.year * 10000 + date.month * 100 + date.day;
         const auto row = std::find_if(rows.begin(), rows.end(),
@@ -3451,9 +3467,9 @@ internal::TradingCalendarScope::corrected_day(
         const auto& holding = carried && !held.value_or(false) ? symbol->session : text;
         return CorrectedDay{holding, *bounds, d, carried, filed_at, held, session_open};
     }
-    // No session in this date's search. The next date gets a longer reach,
-    // so keep just this one, with no stretch of time. A minute walk can
-    // then cross a holiday without searching the same year at every step.
+    // No session from this date on. Keep the answer for this date alone, with
+    // no stretch of time: a later date that is not listed finds a stretch of
+    // its own. A minute walk can then cross a holiday with a single search.
     if (answers && from == day && day >= native_calendar::native_civil_days(1, 1, 1)
         && day < native_calendar::native_civil_days(10000, 1, 1))
         answers->quiet[answers->next++ % std::size(answers->quiet)] = {{}, day - 1, day + 1};
