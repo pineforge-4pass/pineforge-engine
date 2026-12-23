@@ -388,8 +388,7 @@ version number follows semantic versioning over the surfaces the
 - Fixed: `margin_long = 100` or `margin_short = 100` written in C++ settings (`PineStrategyConfig`) counts as set; in 1.16.0 the symbol's own rate, given with `strategy_set_syminfo_metadata`, replaced it.
 - Changed: with `close_entries_rule = "ANY"`, when a margin call is due at a bar's close and the script closes a lot there without cancelling its orders, the call keeps its units of that lot, and the close gets at most the rest.
 - Changed: with `close_entries_rule = "ANY"`, when the script also calls `strategy.cancel_all()` there, the units of the close count first, and the new margin call gets at most the rest.
-- Fixed: with `close_entries_rule = "ANY"`, when the script sends a market order while a margin call waits and then calls `strategy.exit` or `strategy.cancel`, the margin call takes at most what that order leaves of the position (#1724).
-- Changed: when an order fills while a margin call waits and money is missing at that fill, a new margin call replaces the waiting one. It has the next number and a new place in the queue, and the script's exits are treated as at any new margin call (#1724).
+- Changed: when an order fills while a margin call waits and money is missing at that fill, a new margin call replaces the waiting one. It has the next number and a new place in the queue, and the script's exits are treated as at any new margin call.
 
 ### Risk limits
 
