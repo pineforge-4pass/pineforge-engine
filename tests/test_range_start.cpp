@@ -11,13 +11,15 @@
 //
 // Each case runs the engine over all of its rows, with one calculation a bar and
 // with one at every tick of the history. The planner's counts have to be the
-// engine's, and the last bar that runs has to know that it is the last.
+// engine's, and the last bar that runs has to know that it is the last. Two cases
+// read the money of a range that has bars without rows.
 #include <pineforge/engine.hpp>
 #include <pineforge/pineforge.h>
 #include <pineforge/selected_window.h>
 #include <pineforge/selected_window_plan.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -178,6 +180,62 @@ std::vector<std::int64_t> monday_rows(int step, int from, int to) {
     return stamps;
 }
 
+// Buys one unit at the close of the bar of 00:30, or never.
+class Buyer final : public source::PineStrategyHost {
+public:
+    explicit Buyer(bool buys) : buys_(buys) {
+        source::PineStrategyConfig config{};
+        config.initial_capital = 1000.0;
+        configure_pine_strategy(config);
+    }
+    void on_source_bar(const Bar& bar) override {
+        if (buys_ && bar.timestamp == monday + 30 * minute) strategy_entry("L", true);
+    }
+
+private:
+    bool buys_;
+};
+
+// The money of a range from 00:30 to 02:30 on a chart of 30 minutes. Only the bars
+// of 00:00 and 01:30 have rows, all of them at 100. The others are chart bars too
+// and walk their own four prices (docs/pages/magnifier.md), so they count in the
+// largest drop and rise. pineforge.h on buy-and-hold: "bought at the first fill and
+// held to the last close. Without a fill use the first open".
+void money_of_bars_without_rows(const char* name, bool buys, double first_open, double drop, double rise,
+                                double held) {
+    std::vector<Bar> rows;
+    for (const int from : {0, 90})
+        for (const auto stamp : monday_rows(1, from, from + 30)) rows.push_back({100, 100, 100, 100, 1, stamp});
+    const Bar chart[] = {{100, 100, 100, 100, 1, monday},
+                         {first_open, 100, first_open, 100, 1, monday + 30 * minute},
+                         {100, 100, 90, 100, 1, monday + 60 * minute},
+                         {100, 100, 100, 100, 1, monday + 90 * minute},
+                         {100, 105, 100, 104, 1, monday + 120 * minute}};
+    Buyer host(buys);
+    auto handle = static_cast<pf_strategy_t>(&host);
+    strategy_set_syminfo_timezone(handle, "UTC");
+    strategy_set_syminfo_session(handle, "24x7");
+    strategy_set_syminfo_metadata(handle, "qty_step", 1.0);
+    same(name, "chart's own bars", host.set_chart_bars(chart, 5), true);
+    const pf_selected_window_config_v1 window{sizeof window, 1, monday + 30 * minute, monday + 150 * minute};
+    same(name, "range", strategy_set_selected_window_v1(handle, &window), 0);
+    host.run(rows.data(), static_cast<int>(rows.size()), "1", "30", true, 4, MagnifierDistribution::ENDPOINTS);
+    if (!host.last_error().empty()) std::printf("%s: %s\n", name, host.last_error().c_str());
+    same(name, "run status", host.last_run_status(), 0);
+    ReportC report{};
+    host.fill_report(&report);
+    const auto equity = report.metrics.equity;
+    BacktestEngine::free_report(&report);
+    const auto money = [&](const char* what, double got, double expected) {
+        if (std::fabs(got - expected) < 1e-9) return;
+        ++failures;
+        std::printf("FAIL %s: %s %.17g, expected %.17g\n", name, what, got, expected);
+    };
+    money("largest drop", equity.max_equity_drawdown, drop);
+    money("largest rise", equity.max_equity_runup, rise);
+    money("buy-and-hold", equity.buy_hold_return, held);
+}
+
 }  // namespace
 
 int main() {
@@ -225,12 +283,19 @@ int main() {
 
     // The chart's own bars are handed in, and the one of 00:30 has no rows. A start
     // at 00:40 cuts it: 30 rows stay before the start, and 60 follow from 01:00 on.
+    // The bars of 02:00 and 02:30 have none either. The range ends at 02:00, so they
+    // are not part of it.
     auto half_an_hour_missing = monday_rows(1, 0, 120);
     half_an_hour_missing.erase(half_an_hour_missing.begin() + 30, half_an_hour_missing.begin() + 60);
     check({"a cut bar without rows", "1", "30", "24x7", half_an_hour_missing, {},
            monday + 40 * minute, monday + 120 * minute,
            {monday, monday + 60 * minute, monday + 90 * minute}, 30, 1, 60, 2, true, true,
-           monday_rows(30, 0, 120)});
+           monday_rows(30, 0, 180)});
+
+    // The unit bought at 100 falls to 90 and rises to 105. The capital of 1000 buys
+    // ten at 100 and holds them to 104. Without a purchase it goes from 80 to 104.
+    money_of_bars_without_rows("a purchase among bars without rows", true, 100, 10, 5, 40);
+    money_of_bars_without_rows("no purchase among bars without rows", false, 80, 0, 0, 300);
 
     // An end at 00:40. The bar of 00:30 is the last one and takes its rows up to
     // 00:44. Where they stop at 00:39 it is not finished, so it does not run. At

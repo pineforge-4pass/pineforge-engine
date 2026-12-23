@@ -75,16 +75,18 @@ bool check(const std::vector<Bar>& feed, const char* tf, const std::vector<int>&
 
 // The chart's own bars were handed in, and the orders are filled on minutes. One
 // bar of each day has no minutes: the day's last one, one in between, and again
-// the last one. The last bar of the chart ends the day all the same.
+// the last one. The last bar of the chart ends the day all the same. The chart
+// begins at 08:00, with a bar that has none either. That one is the first bar of
+// its day: "session.isfirstbar is the first bar that came" (pineforge.h).
 bool bars_without_minutes() {
     constexpr int step = 30, bars_a_day = 7;  // 06:30 to 10:00
-    constexpr int bare[days] = {6, 2, 6};
+    constexpr int bare[days] = {6, 2, 6}, begin = 3;
     std::vector<Bar> own, minutes;
     for (int d = 0; d < days; ++d) {
-        for (int at = 0; at < bars_a_day * step; ++at) {
+        for (int at = d ? 0 : begin * step; at < bars_a_day * step; ++at) {
             const Bar bar{50, 50, 50, 50, 1.0, origin + (d * day + at) * minute};
             if (at % step == 0) own.push_back(bar);
-            if (at / step != bare[d]) minutes.push_back(bar);
+            if (at / step != bare[d] && (d || at / step != begin)) minutes.push_back(bar);
         }
     }
     Chart host;
@@ -101,11 +103,13 @@ bool bars_without_minutes() {
     bool ok = true;
     for (std::size_t i = 0; i < own.size(); ++i) {
         const auto& bar = host.bars[i];
-        const bool expected = i % bars_a_day == bars_a_day - 1;
-        if (bar.open == own[i].timestamp && bar.last == expected && bar.last_regular == expected) continue;
+        const auto at = (own[i].timestamp - origin) / minute % day;
+        const bool first = i == 0 || at == 0, last = at == (bars_a_day - 1) * step;
+        if (bar.open == own[i].timestamp && bar.first == first && bar.last == last && bar.last_regular == last)
+            continue;
         std::cerr << "FAIL bars without minutes, bar " << i << ": expected open " << own[i].timestamp
-                  << ", both last flags " << expected << "; got " << bar.open << ", " << bar.last << " and "
-                  << bar.last_regular << '\n';
+                  << ", first flag " << first << ", both last flags " << last << "; got " << bar.open << ", "
+                  << bar.first << ", " << bar.last << " and " << bar.last_regular << '\n';
         ok = false;
     }
     return ok;

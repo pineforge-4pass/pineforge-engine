@@ -966,9 +966,13 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
                         return cal ? native_calendar::lower_cut(*cal, *chart, *input, rows.timestamp(i), memo)
                                    : rows.timestamp(i);
                     };
+                    // One that opens at the end of a range or later is not part of it.
+                    pf_selected_window_config_v1 range{};
+                    const auto last = NativeExecutionConsumer::selected_window_pending(*pine, &range)
+                        ? range.end_ms - 1 : end_ms;
                     const auto* first = args.bars;
                     const auto* end = first + args.n;
-                    for (std::size_t i = 0; i < rows.size() && rows.timestamp(i) <= end_ms; ++i) {
+                    for (std::size_t i = 0; i < rows.size() && rows.timestamp(i) <= last; ++i) {
                         first = std::lower_bound(first, end, cut(i),
                             [](const Bar& bar, std::int64_t t) { return bar.timestamp < t; });
                         if (first == end || (i + 1 < rows.size() && first->timestamp >= cut(i + 1)))

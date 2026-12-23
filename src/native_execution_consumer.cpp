@@ -10492,7 +10492,9 @@ void NativeExecutionConsumer::present_session_day(NativeDecisionContext& context
     const bool held = has_bucket && pump_bars_ != nullptr;
 
     std::optional<int64_t> before;
-    const bool run_start = has_bucket && script_.first_index <= 0;
+    // In the pump, a bar without a bucket is a chart bar that came without input.
+    const bool run_start = has_bucket ? script_.first_index <= 0
+                                      : pump_bars_ != nullptr && next_script_index_ == 0;
     if (held && !run_start) {
         before = pumped_last_index_ == script_.first_index - 1
             ? std::optional<int64_t>(pumped_last_label_)
@@ -11493,13 +11495,18 @@ void NativeExecutionConsumer::count_selected_input(const Bar& bar) noexcept {
         ++counts.preroll_input_bars;
     } else {
         ++counts.window_input_bars;
-        // With no fill, use the first window open, never a pre-roll price.
-        if (!selected_has_window_input_) {
-            selected_has_window_input_ = true;
-            selected_first_open_ = bar.open;
-        }
-        selected_last_close_ = bar.close;
     }
+    note_selected_prices(bar);
+}
+
+void NativeExecutionConsumer::note_selected_prices(const Bar& bar) noexcept {
+    if (!selected_epoch_.admitted_selected || selected_preroll(bar.timestamp)) return;
+    // With no fill, use the first window open, never a pre-roll price.
+    if (!selected_has_window_input_) {
+        selected_has_window_input_ = true;
+        selected_first_open_ = bar.open;
+    }
+    selected_last_close_ = bar.close;
 }
 
 void NativeExecutionConsumer::count_selected_script(std::int64_t label) noexcept {
@@ -13034,9 +13041,11 @@ void NativeExecutionConsumer::pump_batch(NativeStrategyHost& engine, const Bar* 
                 base.completion = NativeCompletionKind::Confirmed;
                 last_price_ = bar.close;
                 has_last_price_ = true;
+                select_equity_window(engine, bar.timestamp);
                 deliver_confirmed_script(engine, bar, base);
                 if (failed()) return;
                 ++next_script_index_;
+                note_selected_prices(bar);
                 continue;
             }
             if (native_calendar::in_partial_start_period(start_period, start, bars[i].timestamp)) {
