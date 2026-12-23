@@ -302,9 +302,11 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
     std::shared_ptr<TimeframeAggregator::PeriodSource> chart_periods;
     const auto chart_tf = state.spec
         ? native_calendar::parse_timeframe(state.spec->script_tf) : std::nullopt;
-    // A bar handed in is a chart bar, also when its first price comes later.
+    // A bar of several counted days that began before the first price is no chart bar. A single
+    // day is one, like a cut bar of every other length, and so is a bar handed in.
     const auto& own_chart = host.chart_bars_;
-    std::int64_t first_ms = retained_.bars.empty() ? 0 : retained_.bars.front().timestamp;
+    auto first_ms = std::numeric_limits<std::int64_t>::min();
+    if (chart_tf && chart_tf->count() > 1 && !retained_.bars.empty()) first_ms = retained_.bars.front().timestamp;
     if (!own_chart.empty()) first_ms = std::min(first_ms, own_chart.timestamp(0));
     const auto needs_trading_dates = [&] {
         if (!chart_tf || chart_tf->unit() != native_calendar::TimeframeUnit::Day) return false;

@@ -1,4 +1,6 @@
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     list(APPEND TEST_SOURCES test_day_from_minute_bars)
     pineforge_add_unit_test(test_day_from_minute_bars)
+    list(APPEND TEST_SOURCES test_cut_first_day)
+    pineforge_add_unit_test(test_cut_first_day)
 endif()

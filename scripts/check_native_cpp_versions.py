@@ -298,7 +298,7 @@ BAR_VIEW_READS = {
         'next.bars = InputView(args.is_stream ? next.owned.data() : args.bars,',
         'retained_n_ = retained_.bars.size();',
         'retained_.bars = {};',
-        'std::int64_t first_ms = retained_.bars.empty() ? 0 : retained_.bars.front().timestamp;',
+        'if (chart_tf && chart_tf->count() > 1 && !retained_.bars.empty()) first_ms = retained_.bars.front().timestamp;',
         'if (joins_days(host, retained_.bars, listed.size(), [&](std::size_t i) {',
         '&& joins_days(host, retained_.bars, own_chart.size() - 1, [&](std::size_t i) {',
         'if (needs_aggregation && !retained_.is_stream && !retained_.bars.empty() && needs_trading_dates()) {',
