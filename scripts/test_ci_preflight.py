@@ -14374,6 +14374,46 @@ class SplitHostedReleaseAdmission(unittest.TestCase):
                 {'gke-pr.yml': self.gke, 'release.yml': changed}))
 
 
+class ReleaseMacArchive(unittest.TestCase):
+    """The release builds the Mac archive in a pair of jobs that nothing waits for."""
+
+    def setUp(self):
+        self.workflow = (ROOT / '.github/workflows/release.yml').read_text()
+
+    def assert_refused(self, changed):
+        self.assertNotEqual(changed, self.workflow)
+        self.assertTrue(ci_preflight.release_prebuilt_workflow_findings(changed))
+        self.assertTrue(ci_preflight.runner_findings({'release.yml': changed}))
+
+    def test_the_shipped_pair_is_admitted_and_no_other_job_waits_for_it(self):
+        jobs = _jobs(self.workflow)
+        self.assertTrue(ci_preflight._release_mac_variant(jobs))
+        self.assertEqual(ci_preflight.release_prebuilt_workflow_findings(self.workflow), [])
+        self.assertEqual(ci_preflight.release_credential_findings(self.workflow), [])
+        self.assertEqual(ci_preflight.runner_findings({'release.yml': self.workflow}), [])
+        for job in ('upload', 'notify-hub'):
+            needs, = ci_preflight._job_values(jobs[job], 'needs')
+            self.assertNotIn('macos', needs)
+
+    def test_a_waiting_upload_or_a_weakened_mac_job_is_refused(self):
+        for job, before, after in (
+                ('upload', 'needs: [release, prebuilt-x86, prebuilt-arm]',
+                 'needs: [release, prebuilt-x86, prebuilt-arm, prebuilt-macos]'),
+                ('prebuilt-macos', 'runs-on: macos-26', 'runs-on: macos-latest'),
+                ('prebuilt-macos', 'scripts/build_prebuilt_macos.sh', 'scripts/other.sh'),
+                ('prebuilt-macos', '      contents: read', '      contents: write'),
+                ('upload-macos', "needs.release.result == 'success'", 'true'),
+                ('upload-macos', '| sha256sum --check --strict -', '| cat'),
+                ('upload-macos', 'its build failed', 'all is well')):
+            with self.subTest(job=job, before=before):
+                self.assert_refused(in_job(self.workflow, job, before, after))
+        for job in ('prebuilt-macos', 'upload-macos'):
+            with self.subTest(missing=job):
+                self.assert_refused(self.workflow.replace(f'  {job}:' + _jobs(self.workflow)[job], '', 1))
+        with self.subTest(input='mac_build_fails'):
+            self.assert_refused(self.workflow.replace('      mac_build_fails:\n', '      other:\n', 1))
+
+
 class GkeSmokeOutputAdmission(unittest.TestCase):
     """Four smoke steps and an optional collector retain the admitted identity."""
 

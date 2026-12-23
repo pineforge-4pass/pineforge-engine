@@ -65,6 +65,11 @@ on:
         required: false
         type: boolean
         default: false
+      mac_build_fails:
+        description: 'With dry_run: make the Mac build fail, to see the release go on without its file'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -707,6 +712,68 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The archive for Apple's processors. upload does not wait for it, so a failed
+  # build here never holds the release back: upload-macos adds the file to the
+  # release when it is there and says so on the release when it is not.
+  prebuilt-macos:
+    needs: release
+    runs-on: macos-26
+    permissions:
+      contents: read
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
+      sha256: ${{ steps.pack.outputs.digest }}
+
+    steps:
+      - name: Checkout release commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.dry_run && github.sha || needs.release.outputs.sha }}
+          fetch-depth: 0   # the version helper still observes the git sha
+          persist-credentials: false
+
+      - name: Assert tag still names the emitted release commit
+        if: ${{ !inputs.dry_run }}
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+          SHA: ${{ needs.release.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::invalid emitted release sha: ${SHA}" >&2
+            exit 1
+          fi
+          test "$(git rev-parse "refs/tags/${TAG}^{commit}")" = "${SHA}"
+
+      - name: Write the dry run's VERSION
+        if: ${{ inputs.dry_run }}
+        env:
+          NEXT: ${{ needs.release.outputs.version }}
+        run: printf '%s\n' "${NEXT}" > VERSION
+
+      - name: Refuse the Mac build in a rehearsal that asks for it
+        if: ${{ inputs.dry_run && inputs.mac_build_fails }}
+        run: |
+          echo "::error::this rehearsal asked for a failing Mac build"
+          exit 1
+
+      - name: Build, pack and check the Mac archive
+        id: pack
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+          NEXT: ${{ needs.release.outputs.version }}
+        run: bash scripts/build_prebuilt_macos.sh "${TAG}" "${NEXT}" .
+
+      - name: Keep the verified tarball as a workflow artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: prebuilt-macos-arm64
+          path: |
+            ${{ steps.pack.outputs.tarball }}
+            ${{ steps.pack.outputs.sha256 }}
+          if-no-files-found: error
+          retention-days: 7
+
   upload:
     needs: [release, prebuilt-x86, prebuilt-arm]
     runs-on: ubuntu-24.04
@@ -761,6 +828,68 @@ jobs:
           gh release upload "${TAG}" \
             "artifacts/x86/${X86_TARBALL}" "artifacts/x86/${X86_TARBALL}.sha256" \
             "artifacts/arm/${ARM_TARBALL}" "artifacts/arm/${ARM_TARBALL}.sha256" --clobber
+
+  # Adds the Mac archive to the release, or says on the release and in the run's
+  # summary that there is none. Nothing waits for this job.
+  upload-macos:
+    needs: [release, prebuilt-macos]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download the Mac tarball
+        if: ${{ needs.prebuilt-macos.result == 'success' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: prebuilt-macos-arm64
+          path: artifacts/macos
+
+      - name: Verify the Mac tarball against the build output
+        if: ${{ needs.prebuilt-macos.result == 'success' }}
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+          MAC_TARBALL: ${{ needs.prebuilt-macos.outputs.tarball }}
+          MAC_SHA256: ${{ needs.prebuilt-macos.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
+          [[ "${MAC_TARBALL}" == "pineforge-${TAG}-macos-arm64.tar.gz" ]]
+          [[ "${MAC_SHA256}" =~ ^[0-9a-f]{64}$ ]]
+          test -f "artifacts/macos/${MAC_TARBALL}"
+          test ! -L "artifacts/macos/${MAC_TARBALL}"
+          printf '%s  %s\n' "${MAC_SHA256}" "artifacts/macos/${MAC_TARBALL}" | sha256sum --check --strict -
+          # Recreate the sidecar from the independently verified build output.
+          printf '%s  %s\n' "${MAC_SHA256}" "${MAC_TARBALL}" > "artifacts/macos/${MAC_TARBALL}.sha256"
+
+      - name: Add the Mac file to the release
+        if: ${{ needs.prebuilt-macos.result == 'success' && !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+          MAC_TARBALL: ${{ needs.prebuilt-macos.outputs.tarball }}
+        run: |
+          set -euo pipefail
+          gh release upload "${TAG}" \
+            "artifacts/macos/${MAC_TARBALL}" "artifacts/macos/${MAC_TARBALL}.sha256" --clobber
+
+      - name: Say that this release has no file for Macs
+        if: ${{ needs.prebuilt-macos.result != 'success' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          line="This release has no file for Macs; its build failed."
+          echo "${line}" >> "${GITHUB_STEP_SUMMARY}"
+          if [[ "${DRY_RUN}" == "true" ]]; then exit 0; fi
+          gh release view "${TAG}" --json body --jq .body > notes.md
+          grep -Fxq "${line}" notes.md && exit 0
+          printf '\n%s\n' "${line}" >> notes.md
+          gh release edit "${TAG}" --notes-file notes.md
 
 
   # Notify the pineforge-release hub AFTER the tarballs are uploaded — the hub
