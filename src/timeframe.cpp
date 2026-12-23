@@ -3321,6 +3321,34 @@ internal::PeriodStamps internal::two_leg_trading_day_stamps(const std::string& t
     return stamps;
 }
 
+int64_t internal::official_bar_day_ms(int64_t stamp, const std::string& tz,
+                                      const std::string& session, const Bar* bars, int n,
+                                      const std::string& directory) {
+    const int64_t at = session_covered_instant_ms(stamp, tz, session);
+    const int64_t day = calendar_session_day(at, tz, session);
+    const int shift = trading_date_shift(session);
+    // Midnight in UTC names the date. At an exchange west of it that instant can lie in the late
+    // hours of the day before.
+    const int64_t date = floor_div_day(stamp);
+    if (stamp == date * kMsPerDay && day + shift < date
+        && session_day_open_real_ms(day, tz, session) != stamp)
+        return session_day_open_real_ms(date - shift, tz, session);
+    if (!session_grid_policy::night_leg_first(session, tz, at)) return at;
+    // A night apart from its day parts counts for the next day part that has a bar.
+    const auto days = two_leg_trading_day_stamps(tz, session, bars, n, directory);
+    if (days.size() > 1) {
+        const auto* const behind = std::lower_bound(bars, bars + n, days[1],
+            [](const Bar& bar, int64_t ms) { return bar.timestamp < ms; });
+        return std::prev(behind)->timestamp;
+    }
+    // Where the bars end in that night, the hours say which date trades next.
+    for (auto next = day; next < day + 31; ++next) {
+        if (!traded_session_day(next, tz, session)) continue;
+        return next == day ? at : session_day_open_real_ms(next, tz, session);
+    }
+    return at;
+}
+
 namespace internal {
 int64_t partition_day_close_ms(const NativeDayPartition& days, std::size_t index) {
     return session_day_close_real_ms(days.trade_day[index], days.tz, days.session);

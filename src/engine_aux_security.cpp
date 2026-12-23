@@ -368,24 +368,24 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         int j = 0;
         for (std::size_t k = 0; k < bars.size(); ++k) {
             const int64_t stamp = bars[k].timestamp;
-            // No stamp ends the last bar: it ends at its own period's close, as
-            // set_native_periods bounds it. A later input bar belongs to a bar
-            // that the feed doesn't hold.
-            const int64_t next = k + 1 < bars.size() ? bars[k + 1].timestamp : session_period_close_ms(
-                session_covered_instant_ms(stamp, syminfo_.timezone, syminfo_.session),
-                syminfo_.timezone, syminfo_.session, calendar_period_for(native_security_feeds_[f].tf));
+            const bool last = k + 1 == bars.size();
+            while (j < n_input && input[j] < stamp) ++j;
+            // No stamp ends the last bar: it ends with the day, the week or the
+            // month whose first day it names, however it is stamped. A later
+            // input bar belongs to a bar that the feed doesn't hold.
+            const int64_t day = !last ? stamp
+                : internal::official_bar_day_ms(stamp, syminfo_.timezone, syminfo_.session,
+                                                input_bars + j, n_input - j, directory);
+            const int64_t next = !last ? bars[k + 1].timestamp
+                : session_period_close_ms(day, syminfo_.timezone, syminfo_.session,
+                                          calendar_period_for(native_security_feeds_[f].tf));
             int64_t last_in_period = stamp;
-            while (j < n_input) {
-                const auto time = input[j];
-                if (time >= next) break;
-                if (time >= stamp) last_in_period = time;
-                ++j;
-            }
+            for (; j < n_input && input[j] < next; ++j) last_in_period = std::max(day, input[j]);
             // The daily stamp with no next stamp: a given exchange calendar
             // dates it by the listed day holding it (the next trading day for
             // a night window before a non-trading day), as the chart's own
             // partition does (prepare_chart_day_partition).
-            if (k + 1 == bars.size() && keys[f] == internal::daily_feed_period && !daily_stamp_calendar_.empty())
+            if (last && keys[f] == internal::daily_feed_period && !daily_stamp_calendar_.empty())
                 last_in_period = calendar_trade_instant(daily_stamp_calendar_, stamp, last_in_period);
             np.stamps.push_back(stamp);
             np.trade_instants.push_back(last_in_period);

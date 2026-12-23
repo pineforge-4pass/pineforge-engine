@@ -1545,7 +1545,7 @@ the halt; the adapter ignores the separate native `OrderFill` callback.
 Native requests use `src/native_matching.hpp` through
 `NativeExecutionConsumer`. The old Pine path resolver was removed, along with
 the walk in `resolve_exit_path_fill`. The implementation of `entry_stop_first_touch`
-is gone; its declaration remains (`entry_stop_first_touch` `src/engine_internal.hpp:135`). The order machine
+is gone; its declaration remains (`entry_stop_first_touch` `src/engine_internal.hpp:141`). The order machine
 now finds the next crossing in `next` (`src/order_machine.cpp:3096-3101`).
 
 Those rows are now a matcher-side projection. `tests/trail_exit_product_probe.hpp`

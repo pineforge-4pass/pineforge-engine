@@ -43,6 +43,12 @@ inline bool same_quote(double a, double b) noexcept {
 PeriodStamps late_day_opens(const std::string&, const std::string&,
                             const PeriodStamps&, detail::FeedTimes, int, const std::string&);
 
+// An instant in the trading day with which an official bar of a day, a week or a month begins. Its
+// stamp is that day's opening, an evening that counts for it, or midnight of its date, at the
+// exchange or in UTC. `bars` are the run's own from the stamp on.
+int64_t official_bar_day_ms(int64_t stamp, const std::string& tz, const std::string& session,
+                            const Bar* bars, int n, const std::string& directory);
+
 // Trading date of the period boundary used by crosses_boundary (Monday for weeks).
 int64_t session_period_key(int64_t ms, const std::string& tz, const std::string& session,
                            CalendarPeriod period);
