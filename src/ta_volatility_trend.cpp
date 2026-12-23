@@ -256,10 +256,10 @@ SupertrendResult Supertrend::sample(double high, double low, double close, bool 
     //     na are false, so with no close[1] both bands keep nz's 0;
     //   direction 1 while atr[1] is na, then against the previous line;
     //   superTrend := direction == -1 ? lowerBand : upperBand.
-    // So bar 0 answers the line 0 and bars 1 .. atrPeriod - 1 na, with the
-    // direction 1 throughout (lab tv tape w11-st-warmup-eth15,
-    // tests/fixtures/supertrend_warmup). A direction of -1 is an uptrend,
-    // whose line trails the lower band.
+    // As recorded on TradingView, the line is 0 on bar 0 and na on
+    // bars 1 .. atrPeriod - 1. Direction stays at 1 throughout this
+    // warm-up. A direction of -1 indicates an uptrend, with the line
+    // trailing the lower band.
     // Skipped bars count toward that warm-up, although the ATR moves with the
     // calls alone, and the line before the first call counts as 0. So a site
     // first reached later answers na and 1, then 0 and -1, in turn until its
@@ -350,16 +350,16 @@ DMIResult DMI::sample(double high, double low, double close, bool advance) {
     prev_low_ = low;
     if (is_na(up_move)) return result;
 
-    // `up > down and up > 0` — the TOLERANT relational (|a - b| <=
-    // 1e-10 is equal, ta_compare_band.hpp), not IEEE strict: on the
-    // synthetic NYSE:US_EQ_B 15m bar up = 25.08 - 25.065 and down = 25.04
-    // - 25.025 are both 0.015 in decimal, 3.55e-15 apart in doubles, and
-    // TradingView's ta.dmi books plusDM = minusDM = 0 (`lab tv`
-    // probes confirm the tie rule). A strict model instead credits one
-    // side with the whole 0.015 move, changing the smoothed +DM and +DI,
-    // and therefore ADX at later signals of a third-party strategy.
-    // These are synthetic prices illustrating that tie. One bar's plusDM moves +DI for
-    // weeks, so the strict compare fired a whole ADX > 24 short late.
+    // `up > down and up > 0` treats |a - b| <= 1e-10 as a tie
+    // (ta_compare_band.hpp). Consider a synthetic 15-minute bar with
+    // up = 25.08 - 25.065 and down = 25.04 - 25.025. Both moves are
+    // 0.015 in decimal, but their doubles differ by 3.55e-15.
+    // As recorded on TradingView, ta.dmi gives neither side the move:
+    // plusDM = minusDM = 0.
+    //
+    // A strict comparison would credit one side with the whole 0.015.
+    // Smoothing can carry that difference in +DM and +DI for weeks,
+    // changing when ADX crosses a threshold such as ADX > 24.
     double plus_dm = (float_band_gt(up_move, down_move)
                       && float_band_gt(up_move, 0.0)) ? up_move : 0.0;
     double minus_dm = (float_band_gt(down_move, up_move)

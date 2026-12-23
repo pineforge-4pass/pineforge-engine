@@ -128,10 +128,10 @@ bool first_touch_position(const Bar& bar, bool high_first, double level,
 // long stops only fire on up-segments (price rising through the stop), short
 // stops only fire on down-segments. The gap-fill shortcut uses non-strict
 // comparisons: when bar.open already sits at or beyond the stop level in the
-// firing direction the order fills at open (path position 0). For the
-// open-equals-stop case both legs return 0 simultaneously and the dual-stop
-// arbitration breaks the tie in favour of the long leg — this matches TV's
-// broker emulator on probe 83.
+// firing direction the order fills at open (path position 0). When the
+// open equals both stop levels, both legs return 0.
+// As recorded on TradingView, the broker emulator breaks this tie
+// in favour of the long leg.
 bool entry_stop_first_touch(const Bar& bar, bool high_first, double stop_level,
                             bool is_long, double* out_pos);
 // Same 4-waypoint path, but with the leg order chosen by the caller (so a

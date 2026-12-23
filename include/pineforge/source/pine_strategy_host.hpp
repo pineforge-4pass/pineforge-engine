@@ -341,21 +341,21 @@ struct PineSecurityEvalState {
     bool calling_close_completes_partial = false;
     // A request strictly finer than the finest bars the host supplied (the
     // chart's own bars, a finer input or the auxiliary slice), e.g. "5S" or
-    // "15S" on a lane whose finest bars are 1m: no bar of the requested
+    // "15S" when the finest bars are 1m: no bar of the requested
     // timeframe is loaded, so the site is never fed. ``request.security``
     // reads na on every chart bar, ``request.security_lower_tf`` an empty
     // array, whichever way the bars came in, and the run names the site in
-    // the warning ``request_bars_not_loaded``. That is TradingView's own
-    // reading of a chart bar that holds no loaded bar of the requested lower
-    // timeframe: it keeps the last 2,000,000 bars of it, and on the
-    // BINANCE:ETHUSDT.P 15m and 1D charts over 2025-04-01..2026-05-01
-    // ``request.security(tickerid, "5S", close)`` is na up to
-    // 2026-01-04 22:45 UTC and ``"15S"`` up to 2025-05-18 03:15 UTC (lab tv
-    // pf-krunerr-ltf-horizon / -ltf-count2, 2026-09-26), gaps_on reads na on
-    // the chart bars holding no 5S bar. On a 1D chart of 2,581 bars, 1,191
-    // of them before the first "1" bar, ``request.security_lower_tf(sym, "1",
-    // close)`` gives an array of size 0 there, not na, and the script runs
-    // on (recorded 2026-12-23). False (the default) means "loaded".
+    // the warning ``request_bars_not_loaded``.
+    // As recorded on TradingView, only the last 2,000,000 bars of the
+    // lower timeframe are available. On 24x7 charts of 15m and 1D over
+    // 2025-04-01..2026-05-01, ``request.security(tickerid, "5S", close)``
+    // reads na up to 2026-01-04 22:45 UTC and ``"15S"`` up to 2025-05-18
+    // 03:15 UTC. With gaps_on, chart bars holding no 5S bar read na.
+    // On a 1D chart of 2,581 bars, 1,191 precede the first "1" bar.
+    // On those bars ``request.security_lower_tf(sym, "1", close)``
+    // returns an array of size 0, not na. The script continues to run.
+    //
+    // False (the default) means "loaded".
     bool no_loaded_bars = false;
     // Such a site that the second auxiliary feed serves instead
     // (pine_aux_finer_security.cpp).
@@ -403,15 +403,15 @@ struct PineSecurityEvalState {
     int lower_tf_input_aggregation_ratio = 1;
     std::vector<Bar> lower_tf_input_buffer;
     // Plain ``request.security`` with a requested TF strictly finer than
-    // script_tf, under ``lookahead_on``: TradingView merges the requested bar
-    // opening at or before the calling bar's time and holds it -- on
-    // the BINANCE:BTCUSDT 1D chart ``request.security(tickerid, "15",
-    // ta.rsi(close, 14)[1], lookahead_on)`` reads, on every daily bar,
-    // the 15m RSI of the previous day's LAST bucket, i.e. ``rsi[1]``
-    // evaluated on the day's first 15m bucket, na on the range's first
-    // bar (lab tv notrade-ltf-sample-btc1d, 2025-04-01..20, 18/18,
-    // 2026-09-05), so a plain ``expr`` reads the day's first bucket and
-    // ``expr[k]`` the k-th bucket before it, at the requested cadence.
+    // script_tf, under ``lookahead_on``: hold the requested bar that opens
+    // at or just before the calling bar's time. As recorded on TradingView,
+    // on a 24x7 daily chart over 2025-04-01..20,
+    // ``request.security(tickerid, "15", ta.rsi(close, 14)[1], lookahead_on)``
+    // reads the 15m RSI of the previous day's last bucket. The first bar
+    // of the range reads na because there is no previous bucket.
+    //
+    // The offset counts bars of the requested timeframe. A plain ``expr``
+    // reads the day's first bucket and ``expr[k]`` the k-th bucket before it.
     // When set, the evaluator publishes EVERY completed requested bucket
     // (the exposed history advances per bucket, as under lookahead_off),
     // and feed_request_row takes the calling bar's finer bars, however

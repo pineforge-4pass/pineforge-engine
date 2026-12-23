@@ -615,12 +615,12 @@ void source::PineStrategyHost::begin_request_chart_bar(
     if (shows_bar_once(state)) clear_security(state.sec_id);
 }
 
-// TradingView merges the requested bar opening at or before the calling bar's
-// time. When none does -- OANDA stamps its daily bars at 17:00 ET, inside the
-// break before the 18:00 session they carry -- it reads the one before, the
-// previous slice's last bucket, so the chart body runs before this slice is
-// fed (lab tv w8c-ltfon-xau1d: 278/278 daily bars read the 16:45 ET bucket, or
-// Friday's on the Sunday stamp).
+// As recorded on TradingView, the chart reads the latest requested bar
+// that opened at or before the chart bar's timestamp. A daily stamp at
+// 17:00 ET falls in the break before the 18:00 session. It reads the
+// previous session's 16:45 ET bucket, which is Friday's on a Sunday stamp.
+// Run the chart body before feeding this slice so it still sees the last
+// bucket of the previous slice.
 void source::PineStrategyHost::begin_request_slice(
         SecurityEvalState& state, std::int64_t opening_ms, std::int64_t chart_open_ms) {
     PineSecurityEvalState& pine = pine_security_state(state.sec_id);
@@ -654,9 +654,9 @@ void source::PineStrategyHost::feed_request_row(
     if (pine.first_bucket_published) {
         // The latch is closed (the slice's first bucket is over, or none opens
         // at or before the calling bar's time): the rest of the slice follows
-        // the chart body (release_held_request_rows). A bucket no rule
-        // completed is the bar the script reads then (the Thanksgiving "3"
-        // singleton, lab tv w8c-ltfon-3m-xau1d, the Black Friday bar): finalize
+        // the chart body (release_held_request_rows). As recorded on
+        // TradingView, the Friday bar after Thanksgiving reads the last
+        // 3m bucket even if it holds just one minute. Finalize
         // and publish it first. lookahead_on evaluated it on its sub-bars, so
         // it rewrites that slot, for the caller it had then.
         if (pine.deferred_aux.empty()) {
@@ -1539,31 +1539,31 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         substitute_native_security_bar(state, ab.bar);
         pine.apply_heikin_ashi(ab.bar, true);
         state.eval_complete_count++;
-        // A boundary emission: the input bar opened a NEW bucket and the
-        // aggregator emitted the previous one, still partial (a singleton the
-        // count / real-end / session-close rules never reached: OANDA:XAUUSD
-        // Thanksgiving's 21:54 bucket holding the 21:56 minute, emitted when
-        // 21:59 opens the 21:57 bucket). Under lookahead_on that bucket's
-        // history slot was already opened by its first sub-bar's partial
-        // peek (compute), so the completion must REWRITE it (recompute) --
-        // a fresh compute here committed a phantom copy of the bucket and
-        // shifted every later requested value (the RSI diverged from the
-        // lookahead_off twin's on the same buckets). And the input bar that
-        // opened the new bucket got no peek of its own in this feed, so open
-        // its slot now, exactly as the merge branch below does for a first
-        // sub-bar. Count, real-end and session-close completions carry the
-        // input bar's own bucket (the label matches) and are untouched, as
-        // is lookahead_off (no peeks: every completion is a new slot).
-        // The emitted bucket is a boundary emission exactly when it is not the aggregator's CURRENT
-        // bucket: a boundary completion hands back the previous bucket and re-seats the aggregator
-        // on the one the input opened (feed_calendar_mode / feed_ratio_mode), while every eager
-        // completion (count, real end, session close, the calendar period's last input) leaves the
-        // completed bucket current. The former test compared the label against bar_label_ms(input),
-        // which is the intraday grid open for a fixed-TF bucket but the DAY stamp for a calendar W
-        // / M bucket -- so every weekly completion on its last daily bar looked like a boundary and
-        // committed a phantom copy of the week as one more requested bar (round 7, family I: the
-        // weekly MACD probe's f_count carry decayed twice per week, hist ties compared the week
-        // with its own copy).
+        // An input bar can open a new bucket while the aggregator returns
+        // the previous bucket. For example, the 21:54 bucket on Thanksgiving
+        // holds only the 21:56 minute. It comes out when the 21:59 minute
+        // opens the 21:57 bucket.
+        //
+        // Under lookahead_on, the first sub-bar of the previous bucket
+        // already opened a history slot with compute. Finish that slot
+        // with recompute. A second compute would add an extra bar and
+        // shift later values such as RSI. The input bar that opened the
+        // new bucket still needs its own slot. Open it here, just as the
+        // merge branch below does for the first sub-bar.
+        //
+        // With lookahead_off there are no partial readings. Each completed
+        // bucket gets a new history slot.
+        //
+        // Compare the returned bucket with the aggregator's current one.
+        // At a boundary, feed_calendar_mode and feed_ratio_mode return the
+        // previous bucket and leave the new one current. A bucket completed
+        // by count, end time, session close or the last input of a calendar
+        // period is still current.
+        //
+        // For a week or month, bar_label_ms(input) gives the day's stamp.
+        // Using it here could count the same week twice on its last day.
+        // A weekly calculation would then update its state twice and
+        // compare the week's value with a copy of itself.
         const bool boundary_emission = pine.lookahead_on
             && state.aggregator.is_active()
             && ab.bar.timestamp != state.aggregator.current().timestamp;
@@ -1585,11 +1585,11 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     // opened (or merged into) partial: its count, real end and session
     // close all lie beyond the chart bar's last sub-bar (the Thanksgiving
     // 21:57 3m bucket holding the 21:59 minute alone; the 2-minute 20:57
-    // bucket of a day whose 20:59 minute did not trade). TradingView reads
-    // that bucket at the chart bar's close (lab tv dca-ltf-last-intrabar,
-    // 2026-09-05: 72.64, the 21:59 minute's RSI, where the previous bucket
-    // reads 38.87), so finalize it now, unless its time goes on behind the
-    // chart bar's end. A dense feed whose final bucket completed on its
+    // bucket of a day whose 20:59 minute did not trade). As recorded on
+    // TradingView, the chart bar's close reads that last bucket: the
+    // 21:59 minute's RSI is 72.64, while the previous bucket reads 38.87.
+    // Finalize it now unless it extends past the chart bar's end.
+    // A dense feed whose final bucket completed on its
     // count has no pending partial and is untouched
     // (calling_close_completes_partial).
     if (calling_bar_complete && pine.calling_close_completes_partial
@@ -1945,9 +1945,9 @@ bool source::PineStrategyHost::run_foreign_site_bar(
 //   an array: every requested bar closed inside the chart bar.
 // That period is the chart bar's interval in the chart's calendar, so it does
 // not matter whether the chart's bars came in or are cut from finer ones. On a
-// calendar (D/W/M) chart the bar also reaches from its time to its time_close
-// (tapes tg-xau1d-requests, w11-tclose-xau1d and w11-tclose-la-xau1d,
-// tests/fixtures/daily_break_close). OANDA stamps its XAUUSD daily bars at 17:00
+// calendar (D/W/M) chart the bar also spans time to time_close.
+// As recorded on TradingView, a daily bar can have a timestamp in a
+// break before its session opens. For example, a daily stamp can be at 17:00
 // ET, inside the break of the 1800-1700 session, and the calendar reads such a
 // label as the session that closes at it: a lookahead-off request would read
 // one bar late, a lookahead-on hourly one a session early. lookahead_on of a

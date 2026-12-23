@@ -284,9 +284,9 @@ int64_t session_period_open_ms(int64_t ms, const std::string& tz,
 /// day, floored to the bucket width. This is THE
 /// intraday HTF grid — request.security's ratio buckets
 /// (TimeframeAggregator::bucket_open_ms), tf_change and
-/// time("<intraday tf>") / time_close all read it (pin-time-hours:
-/// time("60") on NYSE:US_EQ_B is 09:30 / 10:30 / .. / 15:30 ET, time("240") on
-/// NSE:NIFTY 09:15 / 13:15 IST). With
+/// time("<intraday tf>") / time_close all read it. As recorded on TradingView,
+/// time("60") gives 09:30 / 10:30 / .. / 15:30 ET for a 09:30 open, and
+/// time("240") gives 09:15 / 13:15 IST for a 09:15 open. With
 /// tz="UTC" and session ""/"24x7" the declared origin is UTC midnight;
 /// widths dividing 24h also equal the continuous epoch grid. For example,
 /// "0930-1200A0900" counts from 09:00 but opens its first hourly bar at
@@ -346,8 +346,8 @@ int64_t session_period_last_traded_close_ms(int64_t ms, const std::string& tz,
 
 // ─── Native daily partition for the CHART symbol's D period ────────────────────
 //
-// TradingView's D period on an exchange-calendar intraday chart is its own
-// daily bar, not the nominal session-day: on CME_MINI:NQ1!/ES1! 15m the
+// As recorded on TradingView, the D period on a 15-minute futures chart
+// follows the exchange's daily bar. Even on a holiday with an early close,
 // time("D"), ta.change(time("D")), timeframe.change("1D") and ta.vwap's
 // default daily anchor follow the exchange TRADE-DATE daily bars, so the
 // 17:00 CT reopen after a US-holiday early close stays inside the D bar that
@@ -357,10 +357,10 @@ int64_t session_period_last_traded_close_ms(int64_t ms, const std::string& tz,
 // 07-07 16:00; 09-01 Labor Day; 11-27 Thanksgiving, to Fri 11-28 12:15;
 // 2026-01-19 MLK; 02-16 Presidents' Day) and the Good-Friday-eve session
 // (Thu 04-17 17:00 CT, 2025) belongs to the Wed 04-16 17:00 bar that runs to
-// the Sun 04-20 reopen -- pinned 2026-09-05 by lab tv o-cme-dayanchor-full
-// (ledger log-20260905t123531z-7fe6b95a: 255 D periods over 2025-04-01 ..
-// 2026-05-01, every start a registry daily-feed row, feed == TV data on
-// 25530/25530 closes). Every nominal session-day rule stays as it is; when
+// the Sun 04-20 reopen. From 2025-04-01 through 2026-05-01, each of the
+// 255 D periods began at a timestamp in the daily feed. The intraday
+// closes in the feed matched the chart over that interval.
+// The nominal session calendar remains the fallback. When
 // the run installs TradingView's own daily bars (strategy_set_native_
 // security_feed "D") on an intraday chart, the engine builds this partition
 // from their stamps -- the same partition request.security "D" evaluators
@@ -370,7 +370,7 @@ int64_t session_period_last_traded_close_ms(int64_t ms, const std::string& tz,
 // stamp is the latest at or before it; its trade day is the session-day of
 // its last chart bar (the merged Memorial-Day bar is Tuesday's); a W / M
 // period groups the native days by the nominal week / month of their trade
-// day and opens on the group's first stamp (b29152c's request.security rule);
+// day and opens on the group's first stamp, just as in request.security;
 // an instant before the first stamp, or at / after the LAST stamp's nominal
 // session-day close, keeps the nominal rules. Without an installed partition
 // (no native daily feed, a 1D chart, another symbol's clock) every function
@@ -382,10 +382,10 @@ int64_t session_period_last_traded_close_ms(int64_t ms, const std::string& tz,
 // day's intraday grid starts there: session_intraday_bucket_open_ms and
 // tf_change's intraday form read the partition's late_opens, as a request
 // evaluator's RATIO aggregator reads the same opens from the daily feed
-// (TimeframeAggregator::set_native_day_opens). NSE's Muhurat session of
-// 2025-10-21 opens 13:45 IST, and its one 60-minute bar is stamped 13:45
-// on TradingView, not 13:15 and 14:15 from the 09:15 day stamp (lab tv
-// w14-htf-60-nifty15).
+// (TimeframeAggregator::set_native_day_opens). As recorded on TradingView,
+// the late session of 2025-10-21 opens at 13:45 IST. Its one 60-minute
+// bar is stamped 13:45. Starting the grid at the usual 09:15 would split
+// the session into two bars stamped 13:15 and 14:15.
 namespace internal {
 // Trade instants are consumed in index order during grouping only.
 class TradeInstants {
@@ -809,10 +809,10 @@ public:
 
     /// Finalize the pending partial bucket exactly as feed() finalizes a
     /// bucket -- the sub-bars it holds ARE the bucket -- and return it
-    /// complete. TradingView surfaces the LAST intrabar of a chart bar at
-    /// that bar's close whatever its minute count (lab tv
-    /// dca-ltf-last-intrabar, 2026-09-05), so a request.security evaluator
-    /// served by a finer feed calls this when its calling chart bar
+    /// complete. As recorded on TradingView, a chart bar's close reveals
+    /// its last intrabar even if that intrabar contains only one minute
+    /// of data. A request.security evaluator served by a finer feed
+    /// therefore calls this when its calling chart bar
     /// completes. The bucket is emitted once: the next boundary resets it
     /// without re-emitting (current_emitted_complete), and a later sub-bar
     /// of the same bucket merges without completing it again, as after any
@@ -855,13 +855,13 @@ public:
     /// files the bar under. Installed, they replace the nominal session
     /// calendar as the period key: an input bar belongs to the native bar
     /// whose stamp is the latest at or before it, so a D period is exactly
-    /// that native bar's span. On CME_MINI:ES1! a holiday session that
-    /// pauses at 12:00 CT and reopens at 17:00 the same day (Labor Day,
-    /// Thanksgiving, Independence Day) is folded by TradingView into the
-    /// NEXT trade date's daily bar with no stamp of its own (lab tv esd pin,
-    /// 2026-09-05: the Sun 08-31 17:00 stamp runs to Tue 09-02 15:45 and is
-    /// Tuesday's bar), so no D period closes at the pause, none opens at the
-    /// reopen, and a data hole inside a native day is not a close. A W / M
+    /// that native bar's span. As recorded on TradingView, a futures session
+    /// that pauses at 12:00 CT and reopens at 17:00 on a holiday (Labor Day,
+    /// Thanksgiving, Independence Day) has no daily stamp of its own. It is
+    /// part of the next trade date's bar. For example, Tuesday's bar runs
+    /// from Sun 08-31 17:00 to Tue 09-02 15:45. No D period closes at the
+    /// pause or opens at the reopen. A gap in the feed within a native day
+    /// does not close the period either. A W / M
     /// period groups the native days by the week group or month of their
     /// trade date (the holiday session belongs to the next trade date, so to
     /// its week). bar_label_ms is the stamp of the bar's native period,
@@ -937,11 +937,11 @@ public:
     /// feed (native_late_day_opens over the evaluator's input): each opens a
     /// session-day that traded later than its day stamp, and the intraday
     /// grid of that session-day starts at it instead of the stamp -- the
-    /// keys feed() splits on, bucket_open_ms and bar_label_ms alike. NSE's
-    /// Muhurat session of 2025-10-21 (13:45 IST, four 15m bars) is one "60"
-    /// bucket stamped 13:45, where the 09:15 day stamp made two (13:15, 14:15)
-    /// and the bucket index ran one ahead for the rest of the feed (lab tv
-    /// w14-htf-60-nifty15, w14-htf-60ema-nifty15). Every other session-day
+    /// keys feed() splits on, bucket_open_ms and bar_label_ms alike.
+    /// As recorded on TradingView, the four 15m bars of the late session
+    /// on 2025-10-21 form one "60" bucket stamped 13:45 IST. Using the
+    /// usual 09:15 day stamp would produce two buckets (13:15, 14:15)
+    /// and shift every later index by one. Every other session-day
     /// keeps the day-stamp grid bit for bit. Empty (the default) changes
     /// nothing; CALENDAR / PASSTHROUGH and a count-only ratio ignore the
     /// call; non-increasing opens install nothing.

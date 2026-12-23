@@ -557,16 +557,16 @@ static int64_t compute_tf_close_ms(int64_t bar_ms,
     int sec = internal::tf_to_clock_seconds(tf);
 
     if (cp == CalendarPeriod::NONE && sec > 0 && sec <= kSecPerDay) {
-        // Intraday time_close is the EXACT exclusive bar-close boundary,
-        // capped at the symbol's session-day end, NOT its last millisecond. TV's
-        // time_close for a 15:15 15m bar is 15:30:00.000, so minute(time_close)
-        // == 30 (verified against the session-close probe, whose
-        // `minute(time_close) >= 30` intraday session-close flatten fires 222
-        // times in TV; the prior `- 1` gave 15:29:59.999 -> minute 29 -> the
-        // flatten never fired). The calendar DAY/WEEK/MONTH branches below are
-        // exact boundaries too: TradingView's time_close("D") - time("D") on
-        // BINANCE:BTCUSDT is 86400000, not 86399999 (lab tv w12-tclose-*,
-        // tests/fixtures/time_close_function).
+        // Intraday time_close is the exclusive end of the bar, capped
+        // at the end of the symbol's session day. As recorded on TradingView,
+        // a 15m bar starting at 15:15 closes at 15:30:00.000. That makes
+        // minute(time_close) == 30, so a condition such as
+        // `minute(time_close) >= 30` holds. Subtracting one millisecond
+        // would give 15:29:59.999 and minute 29.
+        //
+        // The DAY/WEEK/MONTH branches below also use exact boundaries.
+        // On a 24x7 UTC chart, time_close("D") - time("D") is 86400000
+        // milliseconds, not 86399999.
         // Query the shared writer with the input stamp, not a grid label:
         // a short final bucket or late-open prefix cannot use open + width.
         // The valid nonempty session-argument path returns before this helper.
@@ -678,14 +678,14 @@ static bool extended_hours_bounds(const ArgSession& hours, int& first_open,
 
 // Whether the local time of `local_tm` lies in a window of `windows` whose
 // session day is in `days` (1 = Sunday .. 7 = Saturday). A window's session
-// day is the day it starts, but the day it ends for a window that ends at or
-// before its start, past midnight: "1700-1700:23456" opens Monday's session
-// on Sunday at 17:00, "1800-0200:23456" admits Sunday 18:00 and not Friday
-// 18:00, "2330-2430:23456" keeps Friday's 00:00-00:30 tail on Saturday and
-// "0000-0000:23456" is the calendar's weekdays (lab tv tapes
-// w11-sessmask{,2,3}-btc15, tests/fixtures/session_clock). A window that names
-// its days is counted from its date: "1830F-2130F:23456" opens for Monday on
-// Sunday at 18:30.
+// day is its start date unless the end time wraps back to or before the
+// start time, in which case it is the end date. As recorded on TradingView,
+// "1700-1700:23456" opens Monday's session on Sunday at 17:00.
+// "1800-0200:23456" admits Sunday 18:00 but not Friday 18:00.
+// "2330-2430:23456" keeps Friday's 00:00-00:30 tail on Saturday.
+// "0000-0000:23456" follows the calendar's weekdays. A window with explicit
+// day offsets counts from its session date: "1830F-2130F:23456" opens for
+// Monday on Sunday at 18:30.
 bool local_time_in_session_days(const ArgSession& hours, const struct tm& local_tm,
                                 const std::unordered_set<int>& days) {
     const int mod = local_tm.tm_hour * 60 + local_tm.tm_min;
@@ -2169,11 +2169,11 @@ static int joined_periods(const std::string& tf, CalendarPeriod cp) {
 }
 
 // ---------------------------------------------------------------------------
-// A session argument's own D / W / M bars (lane W12-ENG-TIME). time(tf,
-// session, tz) and time_close(tf, session, tz) with a D, W or M tf read the
-// bar TradingView builds on the session argument itself, in the session's
-// timezone (the explicit tz, else syminfo.timezone), not a calendar floor
-// (lab tv tapes w12-tfd-* and w12-tfd2-*, tests/fixtures/session_period):
+// A session argument's own D / W / M bars.
+// As recorded on TradingView, time(tf, session, tz) and
+// time_close(tf, session, tz) use the session's hours to build daily,
+// weekly and monthly bars. The explicit tz sets the session's timezone;
+// otherwise it uses syminfo.timezone. The session sets the boundaries:
 //  - Every session day -- a window's day is the day it starts, the day it
 //    ends for one past midnight, and a list (given, or Monday to Friday for
 //    several windows) leaves days out, as local_time_in_session_days reads
@@ -2199,21 +2199,21 @@ static int joined_periods(const std::string& tf, CalendarPeriod cp) {
 //    session day on a daily-or-higher chart.
 //  - On a daily-or-higher chart a window spelled past midnight without
 //    wrapping ("2330-2430", "2300-2500") stops at the week's end when it opens
-//    on a Saturday: time("D", "2330-2430") on BINANCE:BTCUSDT 1D reads na on
-//    Sunday's 00:00 bar, where the 60-minute chart reads Saturday's 23:30
-//    open (w12-tfd3-btc1d / -btc60). A wrapping window ("2330-0030") is its
-//    end day's and is never cut.
+//    on a Saturday. On a 24x7 daily chart, time("D", "2330-2430") reads na
+//    on Sunday's 00:00 bar. The 60-minute chart reads Saturday's 23:30
+//    open at that same instant. A wrapping window ("2330-0030") belongs
+//    to its end day and is never cut.
 // The bar is the session's on every chart: on a D chart, time(timeframe.period,
 // session, tz) is the day bar that holds the chart bar's time.
 //
 // An intraday tf is built on the session too: its bars open at each window's
 // open and every tf after it, the last cut at the window's close, so
-// time(timeframe.period, "0930-1600") on BINANCE:BTCUSDT 60 reads 09:30 for
+// time(timeframe.period, "0930-1600") on a 24x7 hourly chart reads 09:30 for
 // the 10:00 bar, time("240", "0930-1600") 09:30 then 13:30, and a second
 // window opens its own grid ("0930-1130,1245-1500": 12:45, 13:45); a bar in
-// no window reads na, as passes_session_filter reads it (w12-tfd4-*,
-// w12-tfd3-btc60). A window that opens on the chart's grid reads each chart
-// bar's own time, as before.
+// no window reads na, in agreement with passes_session_filter.
+// When a window opens on the chart's grid, each chart bar reads its
+// own opening time.
 // ---------------------------------------------------------------------------
 // time() / time_close() of a valid session argument: the session's own bar of
 // the timeframe (session_argument_bar for D / W / M,
@@ -2393,39 +2393,39 @@ int64_t symbol_session_time_close(int64_t bar_ms, const std::string& tf,
 }  // namespace detail
 
 // Symbol-clock forms. Without a session argument the D/W/M bar open is the
-// SYMBOL's bar (session-day keyed — 17:00 ET on OANDA forex, 09:30 ET RTH on
+// symbol's bar (session-day keyed — 17:00 ET for forex, 09:30 ET RTH on
 // equities, UTC midnight on a 24x7 UTC symbol), never a UTC calendar-day
 // floor. A VALID session argument defines the bar itself: the session's own
 // D/W/M bar in its timezone (session_argument_bar) -- `time("D",
-// "0000-2359", "America/New_York")` on a UTC crypto symbol rolls at New York
-// midnight (the anchored-VWAP probe anchors a manual VWAP on
-// ta.change() of exactly that and only matches TV's tape 100% with the NY
-// roll, 18% with the symbol's UTC roll), and `time("D", "1700-2400")` on
-// OANDA:XAUUSD opens at 17:00 New York (w12-tfd-xau15). A timezone-looking
+// "0000-2359", "America/New_York")` rolls at New York midnight even on
+// a 24x7 UTC symbol. As recorded on TradingView, a VWAP anchored to
+// ta.change() of that time resets at New York midnight, not UTC midnight.
+// With New York as the symbol's timezone, `time("D", "1700-2400")` opens
+// at 17:00 New York. A timezone-looking
 // string in the session slot is an invalid session (dropped by
 // resolve_session_tz) and falls back to the symbol clock. An intraday tf
 // without a session argument is the symbol's day-stamp-anchored HTF grid
-// bucket: TradingView's time("60") on NYSE:US_EQ_B 15 is 09:30 / 10:30 / .. /
-// 15:30 ET, time("240") on NSE:NIFTY 09:15 / 13:15 IST and on OANDA:XAUUSD
-// 17:00 ET + 4h*k, 00:00 UTC + 4h*k only on 24x7 UTC (pin-time-hours,
-// 2025-04-01..07-01) — the very grid request.security aggregates on
-// (session_intraday_bucket_open_ms), one grid in one place; with one, the
-// session's own grid (session_argument_intraday_bar).
+// bucket. On 15-minute bars over 2025-04-01..07-01, time("60") gives
+// 09:30 / 10:30 / .. / 15:30 ET for regular equity hours. Depending on
+// the day stamp, time("240") gives 09:15 / 13:15 IST, 17:00 ET + 4h*k,
+// or 00:00 UTC + 4h*k on a 24x7 UTC chart. This is the grid used by
+// request.security (session_intraday_bucket_open_ms). A session argument
+// selects its own grid (session_argument_intraday_bar).
 static bool symbol_clock_applies(const std::string& resolved_session,
                                  CalendarPeriod cp) {
     return cp != CalendarPeriod::NONE && resolved_session.empty();
 }
 
-// The close of the symbol's D / W / M period that a daily-or-higher chart bar
-// stamped at `bar_ms` holds: TradingView closes it at the period's last
-// traded close, to the millisecond, whatever time of day the stamp reads --
-// daily stamps at 17:00 ET, an hour before the market's first trade,
-// close at the next 17:00 ET and its weeks on Friday 17:00 ET; NASDAQ:US_EQ_A's
-// days at 16:00 ET and its weeks on Friday 16:00 ET; BINANCE:BTCUSDT's at the
-// next 00:00 UTC (lab tv w11-tclose3-*, tests/fixtures/daily_break_close, and
-// w12-tclose-*1d, tests/fixtures/time_close_function). The chart's
-// time_close (PineStrategyHost::chart_time_close) and time_close("D"/"W"/"M")
-// on such a chart read it alike. A stamp outside its session -- a daily bar a
+// The close of the symbol's D / W / M period containing `bar_ms` on a
+// daily-or-higher chart. As recorded on TradingView, the period ends at
+// its last traded close, to the millisecond, whatever the stamp reads.
+// A day stamped at 17:00 ET, an hour before the first trade, closes at
+// the next 17:00 ET and its week closes on Friday at 17:00 ET. Regular
+// equity sessions close at 16:00 ET and their weeks on Friday at 16:00 ET.
+// On a 24x7 UTC chart the day closes at the next 00:00 UTC.
+// The chart's time_close (PineStrategyHost::chart_time_close) and
+// time_close("D"/"W"/"M") read that same close.
+// A stamp outside its session -- a daily bar a
 // feed stamps at midnight, before the open or after the close -- is the bar
 // of the session it opens
 // (session_covered_instant_ms), so it closes with that session, never before
@@ -2438,13 +2438,13 @@ static bool symbol_clock_applies(const std::string& resolved_session,
 // The stamp of the first session day at or after the symbol-clock D stamp
 // `stamp` that trades: its trading date is a day of the session's list, or,
 // for a session with trading hours and no list, a weekday (the weekday rule
-// of session_period_last_traded_close_ms). TradingView opens a month at its
-// first traded session -- OANDA:XAUUSD's February 2025 at Sunday 02-02
-// 17:00 ET, NASDAQ:US_EQ_A's March at Monday 03-03 09:30 ET, CAPITALCOM:BTCUSD's
-// (1700-1700 every day) at Friday 01-31 17:00 ET -- and on an intraday chart
-// closes it where the next month's opens (w12-tclose-*, tests/fixtures/
-// time_close_function and dst_day_close), where the nominal calendar reads
-// the session of the 1st even on a day that does not trade.
+// of session_period_last_traded_close_ms). As recorded on TradingView, a
+// month opens at its first traded session, even when the 1st is a day off.
+// February 2025 opened on Sunday 02-02 at 17:00 ET for a weekday session,
+// but on Friday 01-31 at 17:00 ET for a 1700-1700 session that trades every
+// day. For regular equity hours, March opened on Monday 03-03 at 09:30 ET.
+// On an intraday chart the month closes when the next month's first
+// traded session opens.
 static int64_t first_traded_day_stamp_ms(int64_t stamp, const std::string& tz,
                                          const std::string& session) {
     const auto* calendar = session_at(session, tz, stamp);
@@ -2492,12 +2492,12 @@ static int64_t first_traded_day_stamp_ms(int64_t stamp, const std::string& tz,
 // The symbol's D bar when its session day lasts 24 hours on the wall clock --
 // 24x7 or empty, or one window whose end is its start (1700-1700,
 // 0000-0000) -- in a zone with daylight saving: the day from one wall-clock
-// open to the next, 23 or 25 hours across a switch, where the runtime's
-// session day is its open plus 24 hours (lab tv w12-tclose-cap1d and
-// w12-tzscan-*, tests/fixtures/dst_day_close: CAPITALCOM:BTCUSD, 1700-1700 New
-// York every day, closes its Saturday 2025-03-08 17:00 EST bar at Sunday
-// 17:00 EDT; ACTIVTRADES:BTCUSD, Europe/Amsterdam, its Sunday 2025-03-30 00:00
-// CET bar at Monday 00:00 CEST). False, and the runtime's day stands, for any
+// open to the next can last 23 or 25 hours. Adding 24 hours to the open
+// would miss the change of offset. As recorded on TradingView, for a
+// 1700-1700 session every day in New York, the Saturday 2025-03-08
+// 17:00 EST bar closes on Sunday at 17:00 EDT. In Europe/Amsterdam,
+// the Sunday 2025-03-30 00:00 CET bar closes on Monday at 00:00 CEST.
+// Return false and use the runtime's session day for any
 // other session, in UTC, on a day the session's list leaves out, and where
 // the chart's native daily partition holds the bar: the feed's stamps and
 // merged days are the symbol's D bars there (session_period_open_ms). A day
@@ -2727,12 +2727,12 @@ int64_t timeframe_time_close(int64_t bar_ms,
         }
         if (const int count = joined_periods(tf, cp); count > 1)
             return joined_close_ms(bar_ms, sym_tz, sym_session, cp, count, tf_is_daily_or_higher(chart_tf));
-        // The exact boundary, as TradingView reads it (w12-tclose-*,
-        // tests/fixtures/time_close_function): on an intraday chart the
-        // session day's close, and a week or month closes where the next one
-        // opens (OANDA:XAUUSD's week at the next Sunday 17:00 ET); on a
-        // daily-or-higher chart the period's last traded close, the chart
-        // bar's own reading (XAUUSD's week on Friday 17:00 ET).
+        // As recorded on TradingView, an intraday chart reads the session
+        // day's close for a day. A week or month closes where the next
+        // one opens, for example on Sunday at 17:00 ET for a session
+        // that reopens then. On a daily-or-higher chart the period ends
+        // at its last traded close, just like the chart bar. For the
+        // same weekly session that is Friday at 17:00 ET.
         // A short last trading day, or a holiday in its place, changes only
         // what a daily-or-higher chart reads: there that day's actual end.
         if (tf_is_daily_or_higher(chart_tf)) {

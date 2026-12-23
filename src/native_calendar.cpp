@@ -1515,7 +1515,7 @@ bool tzdir_realpath_dir(const char* path, std::string& out,
 
 // Effective zoneinfo root used by this libc for relative TZ names.
 // macOS tzset(3) reads /var/db/timezone/zoneinfo and does not document TZDIR;
-// probes on this Darwin libc ignore TZDIR. glibc tzfile.c uses TZDIR when
+// the Darwin libc tested here ignores TZDIR. glibc tzfile.c uses TZDIR when
 // nonempty (relative included) and the compile-time default only when TZDIR
 // is unset or empty; a missing/non-directory TZDIR is fail-closed so names
 // are not accepted from a tree libc will not read.

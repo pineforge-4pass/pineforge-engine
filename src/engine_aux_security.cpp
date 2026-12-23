@@ -49,39 +49,39 @@ static int64_t native_feed_seconds(const std::string& tf) {
 //       (native_late_day_opens).
 // The policy knob is the feed itself: a host that installs no authoritative
 // bars gets a plain aggregation of its input with none of this, and a host
-// that wants the venue's periods installs them. The calibration evidence
-// below is TradingView's, recorded because it is what pinned each rule; the
-// mechanism is venue-generic.
+// that wants the venue's periods installs them. The examples below show
+// why the feed supplies both the values of a bar and the timestamps that
+// define its period.
 //
-// TradingView's request.security(syminfo.tickerid, "D", close) on an intraday
-// chart of CME_MINI:ES1! returns the 15:00 CT settlement, on NASDAQ:US_EQ_A the
-// official closing print, on NSE:NIFTY the exchange's official OHLC -- values
-// no aggregation of the intraday feed produces (pinned 2026-09-04 by lab tv
-// limit-fill probes: 9/9 ES1!, 5/5 US_EQ_A and 2/2 NIFTY fills equal the 1D
-// feed's close and none the last 15m close). The campaign holds those daily
-// bars; this path lets a completed daily bucket carry them while the
-// aggregator keeps deciding WHEN the bucket completes.
+// As recorded on TradingView, request.security(syminfo.tickerid, "D", close)
+// on an intraday chart can return the 15:00 CT futures settlement, the
+// official equity closing print or the close from an exchange's official
+// daily OHLC. In each example the limit fills matched the 1D feed's close,
+// which differed from the last 15m close.
 //
-// Its "W" and "M" requests read TradingView's weekly / monthly bars, which
-// are BUILT FROM THOSE SAME NATIVE DAILY BARS -- o = the first session's
-// daily open, h / l = the daily extremes, c = the last session's daily close,
-// v = the sum -- never from the chart's intraday prints (pinned 2026-09-05 by
-// lab tv, wm-security-buckets: 1473/1473 qty-encoded reads on NYSE:US_EQ_B 15m and
-// CME_MINI:ES1! 15m equal the native-1D-built period, 0 the 15m-built one;
-// synthetic NYSE:US_EQ_B week c 25.02 vs 25.01, another week o = h = 26.1751
-// vs 26.14 / 26.155, ES1! week c 5000.50 = Friday's settlement vs
-// the 15m print 4996.25). So a "W" / "M" evaluator with no feed of its own
+// The aggregator decides when the daily bucket completes. The installed
+// daily feed supplies the values for that bucket.
+//
+// As recorded on TradingView, "W" and "M" requests use those same daily
+// bars. The first session supplies the open and the last supplies the close.
+// The high and low are the daily extremes. Volume is the sum.
+//
+// In a synthetic example the weekly close is 25.02, while aggregating
+// 15m bars gives 25.01. Another week has o = h = 26.1751 vs 26.14 / 26.155.
+// A futures week closes at Friday's settlement of 5000.50, while the last
+// 15m print is 4996.25.
+// A "W" / "M" evaluator with no feed of its own
 // derives its buckets from the installed daily feed, keyed exactly as its
 // aggregator labels the same period.
 //
-// The native feed also decides WHERE a period begins and ends. TradingView's
-// daily bar on CME_MINI:ES1! is the span from one native stamp to the bar
-// before the next: a holiday session that pauses at 12:00 CT and reopens at
-// 17:00 the same day (Labor Day, Thanksgiving, Independence Day) has no
-// stamp of its own and is folded into the NEXT trade date's daily bar, which
-// advances on that session's last bar and carries TradingView's own o/h/l/c/v
-// (the daily-timing probes establish the partition). A synthetic Sunday
-// stamp can span a holiday and end on Tuesday; its daily bar might be
+// The native feed also decides where a period begins and ends. As recorded
+// on TradingView, a futures day runs from one native stamp to the bar before
+// the next. A holiday session that pauses at 12:00 CT and reopens at 17:00
+// the same day (Labor Day, Thanksgiving, Independence Day) has no stamp of
+// its own. It belongs to the next trade date's daily bar. That bar completes
+// on the last bar of the session and carries the daily feed's OHLCV.
+// For example, a bar stamped on Sunday can span a holiday and end on
+// Tuesday. Its daily feed might report these synthetic values:
 // o 5000.00 h 5020.00 l 4980.00 c 4990.00 v 1000000. Another
 // merged session can span a holiday pause, a reopen and an intraday feed hole.
 // A bar spanning a holiday weekend might instead have
@@ -283,17 +283,17 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
                                                   std::optional<int64_t> first_price_ms) {
     diag_native_security_substitutions_ = 0; native_security_feeds_changed_ = false;
     diag_native_security_misses_ = 0;
-    // On the split-feed path the chart's own bars ARE the native feed of the
-    // chart timeframe: TradingView's request.security(tickerid, <the chart's
-    // timeframe>, expr) is the chart series itself, and its "W" / "M" on a
-    // daily chart are those daily bars aggregated -- never the auxiliary 1m
-    // slice re-aggregated (round 7 family M mechanism 4: on NYSE:US_EQ_B 1D the
-    // 1m aggregate can close at synthetic 25.005 while the chart closes at
-    // 25.00, making a third-party strategy's "D" stochastic read K > D
-    // where the chart's own values read K < D; the diagnostic probes
-    // establish which series is authoritative). An explicit native feed of that timeframe (the
-    // 15m lanes' FEED_1D on a 1D chart is the same file) keeps precedence;
-    // the implicit feed lives only for this preparation.
+    // As recorded on TradingView, request.security(tickerid, <the chart's
+    // timeframe>, expr) reads the chart series itself. On a daily chart,
+    // "W" and "M" aggregate the daily bars. Rebuilding them from an
+    // auxiliary 1m feed can change the result. In a synthetic example,
+    // the 1m aggregate closes at 25.005 while the chart closes at 25.00.
+    // The daily stochastic then reads K > D on the aggregate but K < D
+    // on the chart.
+    //
+    // When the feeds are separate, use the chart bars as the native feed
+    // for their timeframe unless the host supplied one explicitly.
+    // This implicit feed lasts only for this preparation.
     bool pushed_chart_feed = false;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     if (aux_security_feed_enabled() && input_bars != nullptr && n_input > 0) {
@@ -550,20 +550,20 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
 }
 
 
-// The chart symbol's own D period from the native daily feed. TradingView's
-// chart-level D consumers on an exchange-calendar intraday chart -- time("D"),
-// ta.change(time("D")), timeframe.change("1D"), ta.vwap's default anchor --
-// follow the exchange's trade-date daily bars, the very bars the "D" feed
-// holds, not the nominal 17:00 CT session opens: a CME holiday session's
-// 17:00 reopen stays inside the D bar that opened before the holiday (pinned
-// 2026-09-05, round 7 family O, ledger log-20260905t123531z-7fe6b95a, lab tv
-// o-cme-dayanchor-full: 255 D periods 2025-04-01 .. 2026-05-01, every start a
-// registry daily-feed row; the Mon 05-26 17:00 CT reopen reads time("D") =
-// Sun 05-25 17:00, timeframe.change("1D") false, ta.vwap cumulating on). The
-// partition is the feed's stamps with each period's trade day as the
-// session-day of its last chart bar (timeframe.hpp NativeDayPartition), built
-// when a "D" feed is installed on an intraday chart (else from the chart's own
-// bars, below); run() installs it for the bar loop. Calendar chart: nominal.
+// As recorded on TradingView, time("D"), ta.change(time("D")),
+// timeframe.change("1D") and ta.vwap's default anchor on an intraday chart
+// follow the exchange's trade dates. From 2025-04-01 through 2026-05-01
+// each of the 255 D periods began at a timestamp in the daily feed.
+//
+// A holiday reopen at 17:00 CT can fall inside the daily bar that opened
+// before the holiday. At the Mon 05-26 17:00 CT reopen, time("D") still
+// reads Sun 05-25 17:00, timeframe.change("1D") is false and ta.vwap
+// keeps accumulating.
+//
+// On an intraday chart, build NativeDayPartition from the "D" feed's
+// stamps or, without that feed, from the chart bars below. The last chart
+// bar in each period sets its trade date. run() installs the partition
+// for the bar loop. Calendar charts use the nominal calendar.
 void BacktestEngine::prepare_chart_day_partition(const Bar* input_bars,
                                                  int n_input) {
     chart_day_partition_ = NativeDayPartition{};

@@ -111,24 +111,24 @@ int64_t timeframe_time_close(int64_t bar_ms,
 // Symbol-clock forms. `sym_tz` / `sym_session` are Pine's syminfo.timezone
 // and syminfo.session (the engine's runtime overrides). For a D/W/M `tf`
 // called WITHOUT a valid session argument the returned open / close is the
-// SYMBOL's daily/weekly/monthly bar (17:00 ET on OANDA forex, 09:30 ET RTH
-// on NASDAQ equities, 00:00 UTC on a 24x7 UTC symbol — see
-// session_period_open_ms in timeframe.hpp). A valid `session` argument is
-// the bar TradingView builds on that session, in the explicit `tz`, else
-// `sym_tz`, else UTC, on every chart (lab tv tapes w12-tfd*,
-// tests/fixtures/session_period): each session day is one D bar from its
-// first window's open to its last window's close (`time("D", "1700-2400",
-// "America/New_York")` opens at 17:00 New York, `time("D", "0000-2359",
-// "America/New_York")` at New York's midnight), na where no day bar holds the
-// bar; a W / M bar, or one of several days counted from 1 January, opens at its
-// first session day and is never na; its time_close is the next one's open on an
-// intraday chart and its last session day's close on a daily-or-higher one.
+// symbol's daily/weekly/monthly bar (17:00 ET for forex, 09:30 ET for
+// regular equity hours, 00:00 UTC on a 24x7 UTC symbol — see
+// session_period_open_ms in timeframe.hpp). As recorded on TradingView,
+// a valid `session` defines the bar on every chart. Use the explicit
+// `tz` if present, otherwise `sym_tz`, falling back to UTC.
+// Each D bar runs from the first window's open to the last window's close.
+// `time("D", "1700-2400", "America/New_York")` opens at 17:00 New York;
+// `time("D", "0000-2359", "America/New_York")` opens at local midnight.
+// A time outside every D bar reads na. A W or M bar, or a bar of several
+// days counted from 1 January, opens on its first session day and never
+// reads na. Its time_close is the next bar's open on an intraday chart
+// and the last session day's close on a daily-or-higher chart.
 // An intraday `tf` without a session argument is the symbol's
 // day-stamp-anchored HTF grid bucket (session_intraday_bucket_open_ms in
-// timeframe.hpp — the grid request.security aggregates on): time("60") on
-// NYSE:US_EQ_B is 09:30 / 10:30 / .. / 15:30 ET, time("240") on NSE:NIFTY 09:15 /
-// 13:15 IST and on OANDA:XAUUSD the 17:00-ET-anchored 4h grid (pin-time-hours
-// tapes, 2025-04-01..07-01); the five-argument forms stay on the epoch grid.
+// timeframe.hpp — the grid request.security aggregates on). As recorded
+// on TradingView over 2025-04-01..07-01, time("60") gives 09:30 / 10:30 /
+// .. / 15:30 ET, and time("240") gives 09:15 / 13:15 IST or a 4h grid
+// from 17:00 ET. The five-argument forms stay on the epoch grid.
 // On a day that the run lists, the bars count from that day's own opening
 // (TradingCalendarScope::listed_bar in timeframe.hpp).
 // With a session argument it is the session's own grid: tf bars from each

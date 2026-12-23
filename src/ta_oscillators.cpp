@@ -96,22 +96,22 @@ Crossover::Crossover()
 bool Crossover::compute(double a, double b) {
     saved_prev_a_ = prev_a;
     saved_prev_b_ = prev_b;
-    // A na input is transparent: no cross on this bar, and the remembered
-    // pair is NOT overwritten, so the next bar with two values compares
-    // against the last bar that had two values. TradingView bridges a na
-    // gap of any length, on either or both sides, var or plain series, with
-    // that pair (lab tv vwap-cross-gap-shapes 4b4fba1f, BINANCE:ETHUSDT.P
-    // 15m 2025-04-08..11, 2026-09-05: seven gap shapes, each crossing on the
-    // first two-value bar iff the pre-gap pair was <=), and it is the PAIR,
-    // not each side's own last value (vwap-cross-pair-vs-series 8c674996:
-    // t4/t5/t6 fire, t1/t2/t3 never). A series that never had a value
-    // before is no edge (cross-na-edge-btc1d f54e24aa, 2026-09-05: neither
-    // crossover(v, 0) nor crossunder(v, 100) on na -> 53.24 at the range
-    // start), nor is a bar whose own value is na (vwap-cross-na-current
-    // 7423ad14). Storing the na here (bcf4436) made every na -> value edge
-    // dead: the VWAP-deviation probe resets its z-score to na
-    // at each session start and crosses +/-2 on the first valid bar of the
-    // session on 58 of its 148 ETH trades (vwap-cross-var-na-edge fa60d948).
+    // As recorded on TradingView, a bar with na on either side cannot
+    // cross. Keep both values from the last bar that had a complete pair.
+    // Updating just the side that has a value would compare two readings
+    // from different bars.
+    //
+    // On the first complete bar after a gap, a crossover requires a > b
+    // now and a <= b on the last complete bar before the gap. This holds
+    // for gaps of any length, on either or both sides, for var and plain
+    // series alike (15-minute bars, 2025-04-08..11).
+    //
+    // With no earlier pair there is nothing to cross. At the start of
+    // the range, na -> 53.24 triggers neither crossover(v, 0) nor
+    // crossunder(v, 100).
+    //
+    // A z-score that resets to na at each session open can still cross
+    // +/-2 on the first valid bar by comparison with the previous session.
     if (is_na(a) || is_na(b)) {
         return false;
     }
@@ -235,10 +235,10 @@ bool Cross::compute(double a, double b) {
     saved_prev_a_ = prev_a;
     saved_prev_b_ = prev_b;
     saved_last_nonzero_sign_ = last_nonzero_sign_;
-    // A na input is transparent, exactly like a tied bar: no cross, and the
-    // remembered sign is the last two-value non-tied bar's (lab tv
-    // vwap-cross-pair-vs-series 8c674996 t5 / vwap-cross-na-current
-    // 7423ad14 cX, cY, 2026-09-05; see Crossover::compute).
+    // As recorded on TradingView, a bar with an na input behaves like
+    // a tie here. It cannot trigger a cross or replace the sign from
+    // the last bar with two distinct values. As in Crossover::compute,
+    // both values must come from the same bar.
     if (is_na(a) || is_na(b)) {
         return false;
     }
@@ -251,11 +251,11 @@ bool Cross::compute(double a, double b) {
     // `ta.crossover`/`ta.crossunder`, which use the simpler immediate-
     // prev <=/>= rule (and so DO fire on a tied → non-tied transition).
     //
-    // Caught by the TA correctness sweep on the (close, open) pair: 5
-    // bars where engine fired but TV didn't (prev tied, last non-tied
-    // bar SAME side as current), and 3 bars where engine didn't fire
-    // but TV did (prev tied, last non-tied bar OPPOSITE side). The
-    // skip-tie rule eliminates both error classes.
+    // For example, suppose close is above open, then equal to open.
+    // The tied bar leaves the positive sign in place. If the next bar
+    // closes above open, there is no cross. If it closes below open,
+    // the sign changes and ta.cross fires. Any number of intervening
+    // ties gives the same result.
     int curr_sign = (a > b) ? 1 : ((a < b) ? -1 : 0);
     bool result = false;
     if (curr_sign != 0 && last_nonzero_sign_ != 0 &&

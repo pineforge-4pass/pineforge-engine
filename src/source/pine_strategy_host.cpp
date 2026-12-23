@@ -5294,19 +5294,19 @@ int64_t source::PineStrategyHost::chart_bar_close_ms(int64_t stamp) const {
                                                         syminfo_.timezone, script_tf_);
 }
 
-// TradingView's time(tf, session, tz, bars_back, timeframe_bars_back) (lab tv
-// tapes te_time_bb_chart and te_time_bb_tf, tests/fixtures/time_bars_back):
-// the chart bar bars_back names -- a past one from the chart's history, na
-// before its first -- then the tf bar holding it, stepped timeframe_bars_back
-// of its own bars. TradingView steps forward, and steps tf bars, on its
-// symbol calendar, closed days included: NASDAQ:US_EQ_A's Thursday 2025-04-17
-// 15:45 bar reads its next bar at Monday 04-21 09:30 over Good Friday, its
-// daily bar of 01-08 the next at 01-10 over the 01-09 closure, time("D", 0,
-// -1) on 04-17 reads 04-21 and time("60", 0, 1) on Monday's 09:30 bar
-// Thursday's 15:30. Without a list the host knows no closed days; the chart's
-// history holds exactly the calendar's bars on every tape but one, whose
-// history lacks bars TradingView's calendar holds (OANDA:XAUUSD's 17:00-18:00
-// ET slot and Good Friday, the test's no-bar slots). So the host reads the
+// As recorded on TradingView, time(tf, session, tz, bars_back, timeframe_bars_back)
+// applies the two offsets in order. First, bars_back selects a chart bar
+// (na before the start of the chart's history). Then timeframe_bars_back
+// counts bars of tf from the one containing that chart bar.
+// Forward steps and steps in tf use the symbol calendar, including holidays.
+// For regular equity hours, the next bar after Thursday 2025-04-17 15:45
+// opens on Monday 04-21 at 09:30, after Good Friday. The daily bar after
+// 01-08 is 01-10 because 01-09 is closed. On 04-17, time("D", 0, -1)
+// reads 04-21. On Monday's 09:30 bar, time("60", 0, 1) reads Thursday's
+// 15:30. The host needs a list to identify closed days. Chart history
+// can also lack bars that the calendar includes, such as the 17:00-18:00
+// ET break before an evening session or the bars on Good Friday.
+// Within the available history the host therefore reads the
 // bars from the input it retains (a batch's, or a stream's warmup); past its
 // edges it walks the symbol's session calendar (session_trades_at): a batch's
 // final bar asks the calendar for the bar after it, as a live bar does. One slot the input does

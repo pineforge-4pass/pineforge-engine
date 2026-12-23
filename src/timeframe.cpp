@@ -1495,10 +1495,10 @@ bool crosses_boundary(int64_t prev_ms, int64_t curr_ms, CalendarPeriod period) {
 
 bool crosses_boundary(int64_t prev_ms, int64_t curr_ms, CalendarPeriod period,
                       const std::string& tz, const std::string& session) {
-    // Calendar periods split on the SESSION-DAY clock: TradingView's forex
-    // daily candle runs 17:00-ET -> 17:00-ET, so the day key must advance at
-    // the session open, not at symbol-local midnight (equities coincide,
-    // which is why an US_EQ_A-only probe cannot discriminate this).
+    // Calendar periods follow the session day. As recorded on TradingView,
+    // a forex daily bar runs from 17:00 ET to 17:00 ET. Its day key changes
+    // at the session open. For equities that trade only during the day,
+    // splitting at local midnight would group the same bars together.
     struct tm prev_tm, curr_tm;
     const int64_t pf_prev_clock = calendar_key_clock_ms(prev_ms, tz, session);
     const int64_t pf_curr_clock = calendar_key_clock_ms(curr_ms, tz, session);
@@ -2376,9 +2376,9 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
         // TradingView's own period partition is installed and the next input
         // bar is known: the bucket completes on the last input bar before
         // the next native stamp -- and only there. The nominal rules below
-        // are not consulted: they would close a CME holiday session at its
-        // 12:00 CT pause or split it from the 17:00 reopen, where TradingView
-        // keeps one daily bar (lab tv esd pin, 2026-09-05).
+        // would split a holiday session at its 12:00 CT pause or its
+        // 17:00 reopen. As recorded on TradingView, both parts of that
+        // session belong to one daily bar.
         complete = leaves_period(*next_input_ms);
         if (complete && !calling_close_ms && s.confirmation.confirm
             && cal_period == CalendarPeriod::DAY) {
@@ -2460,9 +2460,9 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     // it. The nominal rules end a period at its session template's last
     // traded close, and a template knows no trading day it does not declare:
     // an exchange that trades on a weekend date has more of its week after
-    // Friday's close (NSE's Budget-day session of Sun 2026-02-01 is part of
-    // the week Tue 01-27 .. Sun 02-01, and TradingView's weekly bar completes
-    // on that Sunday's last bar, lab tv w14-htf-w-nifty15). A historical run
+    // Friday's close. As recorded on TradingView, the special session on
+    // Sun 2026-02-01 belongs to the week Tue 01-27 .. Sun 02-01. The weekly
+    // bar completes on that Sunday's last bar. A historical run
     // holds the next input bar, and when it lies in this period this bar is
     // not the period's last; its own period key decides, the same key the
     // boundary branch above splits on.
