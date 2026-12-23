@@ -3344,6 +3344,12 @@ bool TimeframeAggregator::close_ahead(int64_t ms, int64_t end_ms) const {
     // On hours that begin at night the last whole slot ends a day.
     const auto slot_end = last_slot_close_ms(ms, input_seconds_, anchor_tz_, anchor_session_);
     if (slot_end > 0) end_ms = std::max(end_ms, slot_end);
+    // The list of all trading days ends the bars of its days. A date with hours of its own is
+    // asked below, and so is every day that no list names.
+    using Days = internal::TradingCalendarScope;
+    if (periods_ && periods_->target && !Days::corrected_day(ms, anchor_tz_, anchor_session_))
+        if (const auto bar = Days::listed_bar(ms, periods_->target->literal(), anchor_tz_, anchor_session_))
+            return end_ms < bar->close;
     if (mode_ == Mode::RATIO && target_seconds_ != kSecPerDay) {
         IntradayClock anchor{anchor_tz_, anchor_session_, nullptr, hours_end_bars_};
         const auto end = intraday_bucket(ms, target_seconds_, anchor, &native_late_opens_,
