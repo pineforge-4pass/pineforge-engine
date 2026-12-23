@@ -2724,7 +2724,7 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar, std::optional<int6
     }
     std::pair<int64_t, int64_t> window{input_bar.timestamp, input_bar.timestamp};
     const bool one_window = calendar_.generation && !security_trace_enabled() && input->is_fixed()
-        && internal::tf_to_clock_seconds(input->literal()) == input_seconds_
+        && native_calendar::fixed_bucket_ms(*input) == input_seconds_ * int64_t{1000}
         && native_calendar::in_session(*calendar, input_bar.timestamp,
                                        native_calendar::window_calendar_memo(*calendar), &window);
     // The interval has the usual hours: a listed date can end the period earlier or later.

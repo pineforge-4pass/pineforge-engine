@@ -180,6 +180,9 @@ BAR_VIEW_READS = {
         'if (!invoke_timeframe_callback(engine, feed.bars.data[at], context)) return false;',
     ),
     'src/source/pine_security_eval.cpp': (
+        # same_period_until: the next official bar of a requested week or month can
+        # move its opening. Only the time of that bar is read.
+        'const auto& bars = native_security_feeds_[static_cast<std::size_t>(official)].bars;',
         # requested_open_ms: without a finer feed, the first official bar of a
         # requested week or month names its first session; it reads times only.
         'print = print_in(native_security_feeds_[static_cast<std::size_t>(official)].bars);',
@@ -217,7 +220,7 @@ BAR_VIEW_READS = {
         # has_native_daily_feed: asks only whether a bound "D" feed holds bars (a
         # native daily feed makes the chart-only key redundant, #1123); it reads no
         # bar and no close.
-        'return !feed.bars.empty()',
+        'return feed.seconds == kSecPerDay && !feed.bars.empty()',
     ),
     'src/source/pine_strategy_host.cpp': (
         'if (args.n > 0 && args.bars == nullptr) {',
@@ -301,7 +304,7 @@ BAR_VIEW_READS = {
         'feeds.n_chart = static_cast<int>(retained_.bars.size());',
         'chart_periods, retained_.bars.data(), retained_.bars.size(), first_ms);',
         # A run with an end leaves out the rows behind its last chart bar.
-        'const auto taken = rows_until(host, retained_.bars,',
+        'const auto taken = rows_until(host, retained_.bars, last_open, chart_periods.get(), needs_aggregation);',
         'const bool goes_on = taken < retained_.bars.size();',
         'retained_.bars = InputView(retained_.bars.data(), taken);',
         '&& !retained_.is_stream && !retained_.bars.empty();',

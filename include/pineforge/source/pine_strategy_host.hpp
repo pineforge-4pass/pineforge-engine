@@ -1990,6 +1990,7 @@ private:
     // A fixed request longer than the chart's timeframe and no multiple of it:
     // one of its periods can end inside a chart bar.
     bool straddles_chart_bars(const std::string& timeframe) const;
+    bool straddles_chart_bars(std::int64_t seconds) const;
     // Whether such a request, registered or known only during the run, takes
     // its periods from the run's finer rows through read_request_periods.
     bool reads_request_periods(const std::string& timeframe, bool lookahead) const;

@@ -26,6 +26,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: with the bar magnifier on, a run that puts the magnifier's bars together from smaller ones asks the calendar once for each stretch of trading hours. It asked for every chart bar and every magnifier bar, several times over. Results are unchanged.
 - Changed: a request that reads the bars of the script's own chart, and a native program's declared series, ask the calendar at the edges of a period and no longer at every bar. Values are unchanged.
 - Changed: a request with lookahead finds the chart bars of its periods without asking the calendar about each one. Values are unchanged.
+- Changed: a request on finer bars whose periods end inside a bar of the chart no longer reads the symbol's hours and the time frame of the finer bars from their texts at every bar. Results are unchanged.
 - Changed: a chart whose bars are put together from smaller ones asks the calendar only where one of its bars can end. It asked at every smaller bar. Results are unchanged.
 - Changed: a script with many requests on finer bars keeps the numbers of those bars in few rows. Three such scripts take 11 to 19 percent less time than on 1.16.0. Values are unchanged.
 - Changed: when a script moves all its lines, boxes and labels on every bar, the engine no longer reads the records of removed ones that are older than all that still stand. 1.16.0 read each of them every time. One such script takes 0.87 of its time on 1.16.0. Drawings and values are unchanged.

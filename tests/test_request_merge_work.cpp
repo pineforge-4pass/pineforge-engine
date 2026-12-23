@@ -18,7 +18,9 @@
 // lookahead as without it. That goes too for the bars of a month that began before
 // the data, which the request leaves out, and for a request that reads the chart's
 // own bars, or reads ahead in them. The bars between the edges don't take the whole
-// step either. The dates and prices are made up.
+// step either. A request with rows of its own whose buckets end inside a bar of the
+// chart asks the calendar with every bar, but reads no time frame from its text
+// again. The dates and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -95,6 +97,7 @@ struct Request {
     Reads reads;
     bool own;       // the bars are the chart's own
     bool evenings;  // each day has one before it
+    bool own_row = false;  // its first period comes ready-made, from a feed of its width
 };
 
 // What the hours from the first to the last bar of the chart ask, with bars of `minutes`
@@ -102,16 +105,19 @@ struct Request {
 std::optional<Asked> run(const Request& request, int minutes) {
     const int width = request.own ? minutes : 60;
     const auto name = std::to_string(width);
-    // With evenings the chart itself begins on that Friday.
+    // With evenings the chart itself begins on that Friday. Where the first period
+    // comes ready-made, the finer bars begin with it.
     const auto chart = bars_of(width, 0, request.evenings);
-    const auto finer = bars_of(minutes, request.evenings ? 0 : friday, request.evenings);
+    const auto finer = bars_of(minutes, request.evenings || request.own_row ? 0 : friday, request.evenings);
     // The list goes on after the last bar: a week that ends it has no known end.
     SessionDates days;
     each_day(friday, weeks + 1, [&](std::int64_t midnight) {
         days.emplace_back(midnight + opens * minute, midnight + closes * minute);
     });
+    const Bar row{100, 100, 100, 100, 90.0 / minutes, monday + opens * minute};
     Host host(request.timeframe, request.reads, request.evenings);
     const bool taken = (!request.listed || host.set_symbol_calendar(days))
+        && (!request.own_row || host.set_native_security_feed(request.timeframe, &row, 1))
         && (request.own
             || host.set_aux_security_feed(finer.data(), static_cast<int>(finer.size()), std::to_string(minutes)));
     if (taken) host.run(chart.data(), static_cast<int>(chart.size()), name, name);
@@ -200,5 +206,15 @@ int main() {
             << one << " of one, expected no more\n";
         ok = ok && same;
     }
+    const Request ready{"90", 20, false, Reads::ended, false, false, true};
+    const auto five = run(ready, 5), one = run(ready, 1);
+    const bool same = five && one && one->texts <= five->texts;
+    if (five && one) {
+        (same ? std::cout : std::cerr)
+            << (same ? "" : "FAIL ") << ready.timeframe << ", its first period ready-made: texts read: "
+            << five->texts << " with bars of five minutes, " << one->texts
+            << " with bars of one, expected no more\n";
+    }
+    ok = ok && same;
     return ok ? 0 : 1;
 }

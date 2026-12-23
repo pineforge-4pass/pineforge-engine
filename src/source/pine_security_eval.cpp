@@ -993,10 +993,12 @@ int64_t source::PineStrategyHost::requested_open_ms(
 }
 
 bool source::PineStrategyHost::straddles_chart_bars(const std::string& timeframe) const {
-    const int requested = request_clock_seconds(timeframe);
-    return script_tf_seconds_ > 0 && requested > script_tf_seconds_
-        && requested % script_tf_seconds_ != 0
-        && calendar_period_for(timeframe) == CalendarPeriod::NONE
+    return calendar_period_for(timeframe) == CalendarPeriod::NONE
+        && straddles_chart_bars(request_clock_seconds(timeframe));
+}
+
+bool source::PineStrategyHost::straddles_chart_bars(std::int64_t seconds) const {
+    return script_tf_seconds_ > 0 && seconds > script_tf_seconds_ && seconds % script_tf_seconds_ != 0
         && calendar_period_for(script_tf_) == CalendarPeriod::NONE;
 }
 
@@ -1038,7 +1040,8 @@ bool source::PineStrategyHost::pine_native_fixed_security_clock(
     // A finer evaluator cadence may divide the request even though the
     // observable chart does not. The merge class is a property of the chart.
     // With lookahead read_request_periods reads whole periods instead.
-    return native_fixed_security_clock(state) && straddles_chart_bars(state.tf)
+    return native_fixed_security_clock(state)
+        && straddles_chart_bars(state.aggregator.target_seconds())
         && !pine_security_state(state.sec_id).lookahead_on;
 }
 
@@ -1522,8 +1525,8 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         std::optional<native_calendar::NativeInterval> input;  // resolved by input_horizon()
         const auto input_horizon = [&] {
             if (calling) {
-                const auto calendar = native_calendar::parse_session(syminfo_.session, syminfo_.timezone);
-                const auto tf = native_calendar::parse_timeframe(security_input_tf_);
+                const auto* calendar = native_calendar::kept_calendar(syminfo_.session, syminfo_.timezone);
+                const auto& tf = state.aggregator.request_frames(state.tf, security_input_tf_).input;
                 if (calendar && tf)
                     input = native_calendar::interval_containing(*calendar, *tf, input_bar.timestamp);
             } else {
@@ -3126,8 +3129,9 @@ std::optional<std::int64_t> source::PineStrategyHost::requested_row_after(
 bool pineforge::source::PineStrategyHost::has_native_daily_feed() const {
     return std::any_of(native_security_feeds_.begin(), native_security_feeds_.end(),
         [](const auto& feed) {
-            return !feed.bars.empty()
-                && internal::native_feed_period(feed.tf) == internal::daily_feed_period;
+            // Every step asks this. A width of a day can also be written in minutes or seconds.
+            return feed.seconds == kSecPerDay && !feed.bars.empty()
+                && calendar_period_for(feed.tf) == CalendarPeriod::DAY;
         });
 }
 
