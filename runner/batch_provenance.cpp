@@ -132,14 +132,14 @@ Value untold_inputs(const Value& applied) {
     auto declared = object();
     for (const auto& name : applied.keys)
         declared[name] = object({{"type","unknown"},{"default",{}},{"value",{}},
-                                 {"resolution",unresolved("receipt_unavailable")}});
+                                 {"resolution",unresolved("foreign_unverified_source")}});
     return declared;
 }
 Value untold_settings(Value& strategy) {
     auto resolution = object();
     for (const auto& setting : types) {
         strategy[setting.first] = Value{};
-        resolution[setting.first] = unresolved("receipt_unavailable");
+        resolution[setting.first] = unresolved("foreign_unverified_source");
     }
     return resolution;
 }

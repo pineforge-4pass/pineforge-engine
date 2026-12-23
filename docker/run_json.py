@@ -308,7 +308,7 @@ def build_provenance(engine: dict, cpp_path, transpiled: bool,
 def untold_settings(provenance: dict, names) -> dict:
     """The record of a library without the settings interface: it tells none of
     its settings. What the run gave it stays under "applied", as it was given."""
-    untold = {"status": "unresolved", "reason": "receipt_unavailable", "raw_default": None}
+    untold = {"status": "unresolved", "reason": "foreign_unverified_source", "raw_default": None}
     for row in provenance["inputs"].values():
         row.update(value=None, resolution=dict(untold))
     provenance["strategy"].update(dict.fromkeys(names))

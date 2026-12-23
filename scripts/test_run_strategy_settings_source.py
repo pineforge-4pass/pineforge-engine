@@ -143,7 +143,7 @@ class FingerprintSettingsTests(unittest.TestCase):
         del lib.strategy_settings_api_version
         told = self._fingerprint(lib)["provenance"]
         # docker/README.md, "Backtest fingerprint": null with the reason, and what the run gave.
-        untold = {"status": "unresolved", "reason": "receipt_unavailable", "raw_default": None}
+        untold = {"status": "unresolved", "reason": "foreign_unverified_source", "raw_default": None}
         self.assertEqual(told["inputs"], {"Length": {
             "type": "unknown", "default": None, "value": None, "resolution": untold}})
         self.assertEqual(told["strategy"], dict.fromkeys(run_strategy.STRATEGY_SEED))

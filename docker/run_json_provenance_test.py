@@ -292,7 +292,7 @@ def review_e2e(image, artifacts, legacy_cpp):
                   set(provenance.get("applied", {}).get(kind, {})) == set(values), values)
         if label.startswith("legacy"):
             # The run takes what it is given; the library tells none of its settings.
-            untold = {"status": "unresolved", "reason": "receipt_unavailable", "raw_default": None}
+            untold = {"status": "unresolved", "reason": "foreign_unverified_source", "raw_default": None}
             check(label + " given text kept", provenance.get("applied") == {
                 "inputs": inputs, "overrides": settings}, provenance.get("applied"))
             check(label + " inputs not told", provenance.get("inputs") == {
@@ -554,12 +554,12 @@ def producer_boundary_e2e(image, artifacts):
                   document.get("strategy"))
         else:
             check(label + " input not told", row.get("default") is None and row.get("value") is None
-                  and row.get("resolution", {}).get("reason") == "receipt_unavailable", row)
+                  and row.get("resolution", {}).get("reason") == "foreign_unverified_source", row)
             check(label + " applied wire kept", applied.get("inputs") == inputs
                   and applied.get("overrides") == overrides, applied)
             check(label + " strategy not told", document.get("strategy", {}).get("initial_capital") is None
                   and document.get("strategy_resolution", {}).get("initial_capital", {}).get("reason")
-                  == "receipt_unavailable", document.get("strategy_resolution"))
+                  == "foreign_unverified_source", document.get("strategy_resolution"))
         check(label + " wire echoes", report.get("applied_inputs") == inputs
               and report.get("applied_overrides") == overrides, report.get("applied_inputs"))
     (artifacts / "checks.json").write_text(json.dumps(checks, indent=2) + "\n")

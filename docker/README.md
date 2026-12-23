@@ -1256,7 +1256,7 @@ the ten strategy() parameters is `null` in `strategy`, with its record under
   "value": null,
   "resolution": {
     "status": "unresolved",
-    "reason": "receipt_unavailable",
+    "reason": "foreign_unverified_source",
     "raw_default": null
   }
 }
@@ -1270,8 +1270,7 @@ and engine to obtain the values.
 
 | Reason | When a setting has it |
 |---|---|
-| `receipt_unavailable` | The library has no checked settings API, so it tells none of its settings. |
-| `foreign_unverified_source` | The library comes from supplied C++ and says itself that it cannot honour this input. `raw_default` holds the default it names; an applied value keeps its wire string. |
+| `foreign_unverified_source` | The library does not confirm the setting: it has no checked settings API, or it comes from supplied C++ and says itself that it cannot honour this input. `raw_default` holds the default it names, `null` where it names none; an applied value keeps its wire string. |
 
 A malformed checked receipt or a non-canonical checked source selector makes the
 complete fingerprint `null`. A receipt with any repeated title is ambiguous and

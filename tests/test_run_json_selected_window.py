@@ -182,7 +182,7 @@ def write_inventory(directory, entries, *, chart=None, artifact_bytes=b"not a li
 
 
 UNRESOLVED_RESOLUTION = {"initial_capital": {
-    "status": "unresolved", "reason": "receipt_unavailable", "raw_default": None}}
+    "status": "unresolved", "reason": "foreign_unverified_source", "raw_default": None}}
 
 
 def unresolved_capital_normalizer(seen=None):

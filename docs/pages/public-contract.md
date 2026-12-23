@@ -389,7 +389,7 @@ These options are gone:
 A strategy library without the checked settings API (repository guide:
 `docs/checked-settings.md`) runs with the same trades and numbers as before.
 Its report no longer names a value for a setting: `strategy` and `inputs` of
-the fingerprint hold `null` with the reason `receipt_unavailable`, and
+the fingerprint hold `null` with the reason `foreign_unverified_source`, and
 `applied` keeps what the run gave
 ([Backtest fingerprint](../../docker/README.md#backtest-fingerprint)). 1.16.0
 took these values from the text of the C++ file where it knew the form.

@@ -2205,7 +2205,7 @@ def test_outputs_typed_provenance_on_off_reader_control(harness, tmp_path, trans
 def test_outputs_a_library_without_the_settings_interface_tells_no_setting(
         harness, tmp_path, transpiled):
     args = combined_outputs_args(tmp_path, transpiled)
-    untold = {"status": "unresolved", "reason": "receipt_unavailable", "raw_default": None}
+    untold = {"status": "unresolved", "reason": "foreign_unverified_source", "raw_default": None}
     documents = []
     for enabled in (False, True):
         lib = combined_outputs_fake_lib(manifest_entry_fixture(), None)

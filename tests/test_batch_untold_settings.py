@@ -17,7 +17,7 @@ SOURCE = """GeneratedStrategy() {
 void init() { get_input_int("Length", 10); }
 """
 INPUTS, OVERRIDES = {"Length": "5"}, {"commission_value": "2"}
-UNTOLD = {"status": "unresolved", "reason": "receipt_unavailable", "raw_default": None}
+UNTOLD = {"status": "unresolved", "reason": "foreign_unverified_source", "raw_default": None}
 
 
 def run(runner, module, work):
