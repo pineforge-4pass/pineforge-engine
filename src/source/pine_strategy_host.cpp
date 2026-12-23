@@ -5975,10 +5975,34 @@ Bar source::PineStrategyHost::request_bar_in_currency(
         // The pair's rates begin after this bar: its prices are unknown.
         conversion.warn(*this);
         converted.open = converted.high = converted.low = converted.close = na<double>();
-        return converted;
+    } else {
+        for (double* price : {&converted.open, &converted.high, &converted.low, &converted.close})
+            *price = conversion.rate.of(*price);
     }
-    for (double* price : {&converted.open, &converted.high, &converted.low, &converted.close})
-        *price = conversion.rate.of(*price);
+
+    // Keep the close the expression sees, including na. Only a new requested
+    // bar promotes it to the previous close, so a rewrite keeps its predecessor.
+    // Another symbol also exposes that predecessor through prev_chart_close()
+    // until run_foreign_site_bar commits the current bar.
+    const auto* cursor = request_delivery_stack_.empty()
+        ? nullptr : request_delivery_stack_.back().runtime_cursor;
+    if (cursor) {
+        // The delivery borrows the mutable cursor running feed().
+        const_cast<PineRuntimeSecurityCursor*>(cursor)->latest_close = converted.close;
+        if (cursor->other_) cursor->other_->site.eval.current_bar.close = cursor->previous_close;
+    } else if (const auto* request = running_request()) {
+        if (foreign_context_) {
+            auto& state = foreign_security_sites_.at(request->sec_id).eval;
+            state.latest_close = converted.close;
+            state.current_bar.close = state.previous_close;
+        } else {
+            for (auto& state : security_eval_states_) {
+                if (state.sec_id != request->sec_id) continue;
+                state.latest_close = converted.close;
+                break;
+            }
+        }
+    }
     return converted;
 }
 

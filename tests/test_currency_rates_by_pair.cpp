@@ -14,7 +14,10 @@
 #include <pineforge/engine.hpp>
 #include <pineforge/memory_plan.h>
 #include <pineforge/run_failure.hpp>
+#include <pineforge/selected_window.h>
+#include <pineforge/series.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
+#include <pineforge/ta.hpp>
 
 #include <cmath>
 #include <cstdint>
@@ -22,6 +25,7 @@
 #include <exception>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -78,7 +82,10 @@ public:
 
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        if (on_request)
+        if (!on_request) return;
+        if (requested_tf.empty())
+            register_security_eval(0, input_tf_, input_tf_, false, false);
+        else
             register_security_eval(0, "SYN:ONE", requested_tf, input_tf_, false, false, false);
     }
     void evaluate_security(int, const Bar& bar, bool) override { on_request(*this, bar); }
@@ -376,6 +383,94 @@ void a_requested_bar_takes_the_rate_of_its_own_opening() {
     CHECK(warnings(host) == "[]");
 }
 
+void converted_true_range(bool runtime, bool other_symbol) {
+    constexpr auto day = 24 * kHour;
+    const auto start = kStart + day;
+    const pf_selected_window_config_v1 window{sizeof window, 1, start, kStart + 5 * day};
+    std::vector<Bar> bars;
+    std::vector<std::int64_t> ends;
+    for (int i = 0; i < 5; ++i) {
+        bars.push_back({64, 80, 48, 72, 1000, kStart + i * day});
+        ends.push_back(kStart + (i + 1) * day);
+    }
+    declared = other_symbol ? "USD" : "JPY";
+    Host host(declared.c_str());
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_session("24x7");
+    CHECK(strategy_set_selected_window_v1(host.handle(), &window) == 0);
+    if (other_symbol) {
+        host.requested_tf = "1D";
+        CHECK(host.set_symbol_feed("SYN:ONE", "1D", bars.data(), ends.data(), 5));
+        CHECK(strategy_set_symbol_facts(host.handle(), "SYN:ONE", "valid", "true") == 0);
+        CHECK(strategy_set_symbol_facts(host.handle(), "SYN:ONE", "currency", "JPY") == 0);
+    }
+    CHECK(hand_in(host, "JPY", "EUR", {{kStart, 0.5}, {start, 0.25}, {start + day, 2},
+                                       {start + 2 * day, 0.5}, {start + 3 * day, 0.125}}) == 0);
+
+    Series<double> close(2);
+    ta::TR tr(true), sparse(true);
+    ta::ATR atr(3);
+    std::vector<double> gaps, ranges, averages, after_skip;
+    const auto read = [&](Host& self, const Bar& raw) {
+        const auto bar = self.request_bar_in_currency(raw, "EUR", declared);
+        close.push(bar.close);
+        CHECK(same({ta::previous_bar_close()}, {close[1]}));
+        if (other_symbol) CHECK(same({self.prev_chart_close()}, {close[1]}));
+        if (bar.timestamp < start) return;  // Only close[1] warms up before the range.
+        gaps.push_back(bar.high - close[1]);
+        ranges.push_back(tr.compute(bar.high, bar.low, bar.close));
+        averages.push_back(atr.compute(bar.high, bar.low, bar.close));
+        if (bar.timestamp != start + day)
+            after_skip.push_back(sparse.compute(bar.high, bar.low, bar.close));
+    };
+    std::optional<source::PineRuntimeSecurityCursor> cursor;
+    if (runtime) {
+        host.on_chart = [&](Host& self, const Bar& bar) {
+            if (!cursor) cursor.emplace(self.make_runtime_security_cursor(
+                other_symbol ? "SYN:ONE" : "", "1D", false, false, false));
+            const auto index = static_cast<std::uint64_t>(self.pine_bar_index());
+            cursor->feed({bar, index, index + 1}, [&](const Bar& requested, bool) {
+                source::PineRuntimeSecurityScope context(self, *cursor);
+                read(self, requested);
+            }, [] {});
+        };
+    } else {
+        host.on_request = read;
+    }
+    host.run(bars.data(), 5, "1D", "1D");
+    CHECK(host.last_run_status() == 0);
+    // High, low, close: (40,24,36) before the range, then (20,12,18),
+    // (160,96,144), (40,24,36), (10,6,9). Each range spans the prior close.
+    CHECK(same(gaps, {20 - 36, 160 - 18, 40 - 144, 10 - 36}));
+    CHECK(same(ranges, {36 - 12, 160 - 18, 144 - 24, 36 - 6}));
+    const double seed = (24 + 142 + 120) / 3.0;
+    CHECK(same(averages, {kNaN, kNaN, seed, (30 + 2 * seed) / 3}));
+    CHECK(same(after_skip, {24, 120, 30}));  // The skipped bar still closed at 144.
+}
+
+void recalculating_a_converted_bar_keeps_its_predecessor() {
+    Host host("USD");
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_session("24x7");
+    CHECK(hand_in(host, "USD", "EUR", {{kStart, 0.5}, {kStart + 3 * kHour, 2}}) == 0);
+    const auto bars = chart(6);
+    host.run(bars.data(), 6, "60", "360");
+    CHECK(host.last_run_status() == 0);
+    auto cursor = host.make_runtime_security_cursor("180", true, false, false);
+    std::vector<double> before;
+    for (std::uint64_t i = 0; i < bars.size(); ++i) {
+        Bar input = bars[i];
+        input.high = input.close = 100.0 + i;
+        cursor.feed({input, i, i + 1}, [&](const Bar& raw, bool) {
+            (void)host.request_bar_in_currency(raw, "EUR", "USD");
+            before.push_back(ta::previous_bar_close());
+        }, [] {});
+    }
+    // Two updates and a final close per bar. Only the last close, 102 * 0.5,
+    // becomes the predecessor of all three calculations of the next bar.
+    CHECK(same(before, {kNaN, kNaN, kNaN, 51, 51, 51}));
+}
+
 void a_requested_bar_ahead_of_the_first_rate_is_na() {
     declared = "USD";
     Host host("USD");
@@ -384,6 +479,13 @@ void a_requested_bar_ahead_of_the_first_rate_is_na() {
     std::vector<Bar> seen;
     host.on_request = [&seen](Host& self, const Bar& bar) {
         seen.push_back(self.request_bar_in_currency(bar, "EUR", "USD"));
+        // The first bar has no predecessor. The second follows a bar with no rate.
+        CHECK(std::isnan(ta::previous_bar_close()));
+        if (seen.size() == 2) {
+            const auto& priced = seen.back();
+            ta::TR tr(true);
+            CHECK(tr.compute(priced.high, priced.low, priced.close) == 40 - 24);
+        }
     };
     completes(host, 2);
     CHECK(seen.size() == 2);
@@ -657,6 +759,12 @@ int main() {
         {"a request of a symbol in a third currency", a_request_of_a_symbol_in_a_third_currency},
         {"a requested bar takes the rate of its own opening",
          a_requested_bar_takes_the_rate_of_its_own_opening},
+        {"true range in a registered request", [] { converted_true_range(false, false); }},
+        {"true range in a runtime request", [] { converted_true_range(true, false); }},
+        {"true range of another symbol, registered", [] { converted_true_range(false, true); }},
+        {"true range of another symbol at runtime", [] { converted_true_range(true, true); }},
+        {"recalculating a converted bar keeps its predecessor",
+         recalculating_a_converted_bar_keeps_its_predecessor},
         {"a requested bar ahead of the first rate is na",
          a_requested_bar_ahead_of_the_first_rate_is_na},
         {"a requested bar without a pair stops the run",
