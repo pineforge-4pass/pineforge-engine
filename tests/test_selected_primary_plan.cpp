@@ -105,12 +105,18 @@ struct Expect {
     std::optional<std::int64_t> fed_first, fed_last, window_first, window_last;
     bool shortfall = false;
     bool horizon = false;
+    // The E or F at which no chart bar opens, with the openings around it.
+    int bound = -1;
+    std::int64_t named = 0, opening_before = 0, opening_behind = 0;
 };
 
 void expect_ok(const SelectedPrimaryPlan& p, const Expect& x) {
     CHECK(p.status == SelectedPlanStatus::Ok);
     CHECK(p.option.empty());
-    CHECK(p.bound == -1);
+    CHECK(p.bound == x.bound);
+    CHECK(p.value_ms == x.named);
+    CHECK(p.previous_boundary_ms == x.opening_before);
+    CHECK(p.next_boundary_ms == x.opening_behind);
     CHECK(p.supplied_input_bars == x.supplied_input);
     CHECK(p.supplied_script_bars == x.supplied_script);
     CHECK(p.available_script_bars == x.available);
@@ -805,12 +811,23 @@ void fixture_bounds_inside_a_period() {
     // expectation corrected in the cases with such an E or F: BoundaryUnaligned -> Ok, because "a
     // chart bar belongs to the range in which it opens" (docs/pages/public-contract.md).
     // With E = 06:05 and with E = 05:30 the hour of 05:00 is the last one, and it is whole.
+    // expectation corrected: no bound -> bound 1 with the hours around it, because "with status Ok
+    // the plan names an E, or else an F, at which no chart bar opens"
+    // (include/pineforge/selected_window_plan.hpp).
+    const auto ends_inside = [](std::int64_t end, std::int64_t opening) {
+        Expect x = expect_full_six_hours_n2();
+        x.bound = 1;
+        x.named = end;
+        x.opening_before = opening;
+        x.opening_behind = opening + kHour;
+        return x;
+    };
     request = full_six_hours_request(2);
     request.end_ms = kBase + 6 * kHour + 5 * kMin;
-    expect_ok(plan_of(rows, request), expect_full_six_hours_n2());
+    expect_ok(plan_of(rows, request), ends_inside(request.end_ms, kBase + 6 * kHour));
     const std::int64_t half_past = kBase + 5 * kHour + 30 * kMin;
     request.end_ms = half_past;
-    expect_ok(plan_of(rows, request), expect_full_six_hours_n2());
+    expect_ok(plan_of(rows, request), ends_inside(half_past, kBase + 5 * kHour));
 
     // A row at 06:00 opens a later hour.
     std::vector<Bar> later = rows;
@@ -820,7 +837,7 @@ void fixture_bounds_inside_a_period() {
 
     // Rows that stop at 05:29 leave the last hour unfinished: 30 rows in the window and no bar.
     const std::vector<Bar> stopped = span(kBase, half_past, kMin);
-    Expect unfinished = expect_full_six_hours_n2();
+    Expect unfinished = ends_inside(half_past, kBase + 5 * kHour);
     unfinished.supplied_input = 330;
     unfinished.supplied_script = 5;
     unfinished.fed_input = 270;
@@ -847,6 +864,9 @@ void fixture_bounds_inside_a_period() {
     CHECK(late_feed.trim_index == 0 && late_feed.preroll_input_bars == 119);
     CHECK(late_feed.preroll_first_bar_ms == kBase + kHour);
     CHECK(late_feed.window_script_bars == 3 && !late_feed.shortfall);
+    CHECK(late_feed.bound == 2 && late_feed.value_ms == request.fed_start_ms);
+    CHECK(late_feed.previous_boundary_ms == kBase + kHour);
+    CHECK(late_feed.next_boundary_ms == kBase + 2 * kHour);
 
     // 240m: 03:00 is on the hour grid but not on the 4-hour grid.
     request = make_request(kBase + 3 * kHour, kBase + 8 * kHour, kBase, 1, "1", "240");
