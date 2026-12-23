@@ -1,6 +1,7 @@
 // A holiday with trades and the following session make one daily bar,
-// but they are still two bars on a chart in minutes. The holiday is
-// listed, or the chart's own bars show it beside an auxiliary feed.
+// but they are still two bars on a chart in minutes. A list of holidays
+// or of all trading days tells it, or the chart's own bars beside an
+// auxiliary feed.
 #include <pineforge/na.hpp>
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -65,6 +66,14 @@ bool same(const Bar& a, const Bar& b) {
         && a.low == b.low && a.close == b.close && a.volume == b.volume;
 }
 
+bool list_holiday(Host& host) { return host.add_session_holiday(20300108); }
+
+// Every trading day, also the one behind the last bar.
+bool list_days(Host& host) {
+    return host.set_symbol_calendar({{at(6, 17), at(7, 16)}, {at(7, 17), at(9, 16)}, {at(9, 17), at(10, 16)},
+                                     {at(10, 17), at(11, 16)}, {at(13, 17), at(14, 16)}});
+}
+
 // The requests then read bars of 12 hours, two in each session.
 bool give_own_bars(Host& host) {
     std::vector<Bar> halves;
@@ -78,15 +87,15 @@ bool give_own_bars(Host& host) {
 }
 
 bool read(Host& host, const std::vector<Bar>& input, const char* from, const char* chart,
-          const std::vector<Bar>& expected, bool listed = true) {
+          const std::vector<Bar>& expected, bool (*tell)(Host&) = list_holiday) {
     host.set_syminfo_timezone("UTC");
     host.set_syminfo_session("1700-1600");
-    if (!host.set_syminfo_string("tickerid", "MADEUP:EVENING")
-        || !(listed ? host.add_session_holiday(20300108) : give_own_bars(host))) {
+    if (!host.set_syminfo_string("tickerid", "MADEUP:EVENING") || !tell(host)) {
         std::cerr << "NOT COMPARED: expected the symbol and its days to be accepted, got a refusal\n";
         return false;
     }
-    const auto name = std::string(from) + " to " + chart + (listed ? "" : " with the chart's own bars");
+    const auto name = std::string(from) + " to " + chart
+        + (tell == list_days ? " with all days listed" : tell == give_own_bars ? " with the chart's own bars" : "");
     host.run(input.data(), static_cast<int>(input.size()), from, chart);
     if (host.last_run_status() || !host.last_error().empty() || host.rows.size() != expected.size()) {
         std::cerr << "NOT COMPARED " << name << ": expected " << expected.size()
@@ -123,15 +132,18 @@ bool read(Host& host, const std::vector<Bar>& input, const char* from, const cha
 }  // namespace
 
 int main() {
-    Host supplied, separate, joined, own;
+    Host supplied, separate, joined, listed, own;
     if (!read(supplied, days, "1D", "1D", days)
         || !read(separate, minutes, "1440", "1440", minutes)
         || !read(joined, minutes, "1440", "1D", days)
-        || !read(own, minutes, "1440", "1D", days, false)) return 1;
+        || !read(listed, minutes, "1440", "1D", days, list_days)
+        || !read(own, minutes, "1440", "1D", days, give_own_bars)) return 1;
     for (std::size_t i = 0; i < days.size(); ++i) {
-        if (supplied.rows[i].until != closes[i] || joined.rows[i].until != supplied.rows[i].until) {
+        if (supplied.rows[i].until != closes[i] || joined.rows[i].until != supplied.rows[i].until
+            || listed.rows[i].until != supplied.rows[i].until) {
             std::cerr << "FAIL time_close on day " << i << ": expected " << closes[i] << ", supplied "
-                      << supplied.rows[i].until << ", joined " << joined.rows[i].until << '\n';
+                      << supplied.rows[i].until << ", joined " << joined.rows[i].until << ", listed "
+                      << listed.rows[i].until << '\n';
             return 1;
         }
     }

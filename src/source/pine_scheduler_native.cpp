@@ -233,22 +233,23 @@ std::size_t rows_until(const PineStrategyHost& host, PineScheduler::InputView ro
     return static_cast<std::size_t>(behind - rows.begin());
 }
 
-// Whether one of the chart's own bars holds prices of two days of the usual hours: the
-// trading on a holiday can count for the next day. The last bar doesn't tell where it ends.
-bool own_bar_joins_days(const PineStrategyHost& host, const ::pineforge::detail::AuxBars& own,
-                        PineScheduler::InputView rows) {
+// Whether one of these days holds prices of two days of the usual hours: the trading on a
+// holiday can count for the next day. `day` tells when the i-th one opens and is over.
+template <class Day>
+bool joins_days(const PineStrategyHost& host, PineScheduler::InputView rows, std::size_t days, Day day) {
     const auto& run = detail::run_consumer(host);
-    const Bar* first = rows.begin();
-    for (std::size_t i = 0; i < own.size(); ++i) {
-        const Bar* const behind = std::lower_bound(first, rows.end(), own.timestamp(i),
-            [](const Bar& row, std::int64_t at) { return row.timestamp < at; });
-        // The rows from `first` on belong to the own bar before this one.
-        if (i > 0 && behind != first) {
-            const auto opens = run.script_calendar_interval(first->timestamp);
-            const auto ends = run.script_calendar_interval((behind - 1)->timestamp);
-            if (opens && ends && opens->open_ms != ends->open_ms) return true;
-        }
-        first = behind;
+    const auto from = [&](std::int64_t at) {
+        return std::lower_bound(rows.begin(), rows.end(), at,
+            [](const Bar& row, std::int64_t time) { return row.timestamp < time; });
+    };
+    for (std::size_t i = 0; i < days; ++i) {
+        const SessionPeriod held = day(i);
+        const Bar* const first = from(held.open);
+        const Bar* const behind = from(held.close);
+        if (first == behind) continue;
+        const auto opens = run.script_calendar_interval(first->timestamp);
+        const auto ends = run.script_calendar_interval((behind - 1)->timestamp);
+        if (opens && ends && opens->open_ms != ends->open_ms) return true;
     }
     return false;
 }
@@ -312,9 +313,16 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
         // Its two sessions belong to one bar even on a chart of single days.
         const auto* openings = host.early_openings();
         if (openings && !openings->holidays.empty()) return true;
+        // A list of all trading days names the two sessions as one day.
+        const auto& listed = host.symbol_calendar();
+        if (joins_days(host, retained_.bars, listed.size(), [&](std::size_t i) {
+                return SessionPeriod{listed[i].first, listed[i].second}; })) return true;
         // Beside an auxiliary feed the chart's own bars cut the requests. They cut the
-        // input in the same places.
-        return host.cuts_requests_by_chart_bars() && own_bar_joins_days(host, own_chart, retained_.bars);
+        // input in the same places. The last one doesn't tell where it ends.
+        return host.cuts_requests_by_chart_bars() && !own_chart.empty()
+            && joins_days(host, retained_.bars, own_chart.size() - 1, [&](std::size_t i) {
+                   return SessionPeriod{own_chart.timestamp(i), own_chart.timestamp(i + 1)};
+               });
     };
     if (needs_aggregation && !retained_.is_stream && !retained_.bars.empty() && needs_trading_dates()) {
         MultiDayFeeds feeds;
