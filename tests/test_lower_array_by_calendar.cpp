@@ -33,7 +33,7 @@ struct Twins final : source::PineStrategyHost {
     const std::string requested;
     std::optional<source::PineRuntimeSecurityCursor> cursor;
     std::size_t next = 0;
-    Array written, chosen;
+    Array written, chosen, history;
     Arrays registered, runtime;
 
     Twins(const std::vector<Bar>& bars, const std::string& tf) : inputs(bars), requested(tf) {
@@ -45,7 +45,10 @@ struct Twins final : source::PineStrategyHost {
     void clear_security(int) override { written.clear(); }
 
     void evaluate_security(int id, const Bar& bar, bool publish) override {
-        if (!publish) return;
+        if (!publish) {
+            if (current_request_delivery(id).actual_complete) history.push_back(bar.close);
+            return;
+        }
         const auto index = security_lower_tf_sub_bar_index(id);
         if (index == 0) written.clear();
         written.push_back(bar.close);
@@ -164,6 +167,60 @@ void days_from_hours() {
     missing.set_syminfo_session("0900-1200:23456");
     missing.check("60", "1W", {{3, 9, 12, 15}});
 }
+
+void monthly_charts() {
+    // The week starting January 29 ends on February 4 (day 35).
+    // The last week of February ends in March, outside these two bars.
+    const auto days = rows(60, day);
+    const Arrays weeks{{7, 14, 21, 28}, {35, 42, 49, 56}};
+    Twins(days, "1W").check("1D", "1M", weeks);
+    const std::vector<Bar> months{
+        {1, 31, 1, 31, 31, monday}, {32, 60, 32, 60, 29, monday + 31 * day}};
+    Twins beside(months, "1W");
+    if (!beside.set_aux_security_feed(days.data(), static_cast<int>(days.size()), "1D"))
+        throw std::runtime_error("NOT COMPARED: daily feed installed 0/1: " + beside.last_error());
+    beside.check("1M", "1M", weeks);
+
+    // December 25 to 29 is a five-day week before the first chart bar.
+    // Its close advances history, and only January's four Fridays show.
+    const auto start = monday + 9 * 60 * minute;
+    const std::vector<Bar> january{{1, 31, 1, 31, 23, start}};
+    std::vector<Bar> weekdays;
+    for (int d = -7; d < 31; ++d) {
+        if ((d + 7) % 7 >= 5) continue;
+        const double price = 32 + d;
+        weekdays.push_back({price, price, price, price, 1, start + d * day});
+    }
+    Twins prior(january, "1W");
+    prior.set_syminfo_session("0900-1200:23456");
+    prior.set_syminfo_metadata("security_range_start_ms", static_cast<double>(monday - 7 * day));
+    if (!prior.set_aux_security_feed(weekdays.data(), static_cast<int>(weekdays.size()), "1D"))
+        throw std::runtime_error("NOT COMPARED: weekday feed installed 0/1: " + prior.last_error());
+    // Friday offsets from January 1 are -3, 4, 11, 18 and 25.
+    prior.check("1M", "1M", {{36, 43, 50, 57}});
+    if (prior.history != Array{29})
+        throw std::runtime_error("FAIL: expected the preceding Friday's close of 29 in history");
+
+    // January through May have 152 days in 2024. The first 21 Sundays
+    // close in that bar; day 154 is the first Sunday of June.
+    const auto ten_months = rows(305, day);
+    Arrays sundays(2);
+    for (int d = 7; d <= 305; d += 7) sundays[d <= 152 ? 0 : 1].push_back(d);
+    Twins(ten_months, "1W").check("1D", "5M", sundays);
+}
+
+void chart_timeframe() {
+    // Ten minute closes make two five-minute bars, each its own only child.
+    const auto minutes = rows(10, minute);
+    Twins(minutes, "5").check("1", "5", {{5}, {10}});
+    // A finer feed ends before either close. The chart still supplies both.
+    const std::vector<Bar> chart{
+        {1, 5, 1, 5, 5, monday}, {6, 10, 6, 10, 5, monday + 5 * minute}};
+    Twins beside(chart, "5");
+    if (!beside.set_aux_security_feed(minutes.data(), 3, "1"))
+        throw std::runtime_error("NOT COMPARED: minute feed installed 0/1: " + beside.last_error());
+    beside.check("5", "5", {{5}, {10}});
+}
 } // namespace
 
 int main() {
@@ -172,6 +229,8 @@ int main() {
         beside_chart();
         weeks_from_days();
         days_from_hours();
+        monthly_charts();
+        chart_timeframe();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

@@ -86,15 +86,16 @@ void test_req_between_input_and_script_aggregated() {
     std::cout << "test_req_between_input_and_script_aggregated passed.\n";
 }
 
-void test_req_equals_script_rejected() {
+// expectation corrected: refused -> one element per bar, because the
+// chart itself closes on minutes 15 and 30 of this one-minute feed.
+void test_req_equals_script_has_one_close() {
     InputPassthroughHarness strat("15");
     auto bars = make_minute_bars(30);
     strat.run(bars.data(), static_cast<int>(bars.size()),
               "1", "15", false, 4, MagnifierDistribution::ENDPOINTS);
-    assert(!strat.last_error().empty());
-    assert(strat.last_error().find(
-        "must be finer than script timeframe") != std::string::npos);
-    std::cout << "test_req_equals_script_rejected passed.\n";
+    assert(strat.last_error().empty());
+    assert((strat.per_bar_arrays == std::vector<std::vector<double>>{{15}, {30}}));
+    assert((strat.per_dispatch_indices == std::vector<int>{0, 0}));
 }
 
 // The session's last minute shares the preceding hour's bucket.
@@ -182,7 +183,7 @@ void test_lower_arrays_by_end() {
 int main() {
     test_req_equals_input_raw_passthrough();
     test_req_between_input_and_script_aggregated();
-    test_req_equals_script_rejected();
+    test_req_equals_script_has_one_close();
     test_complete_hour_before_short_remainder();
     test_req_below_input_is_empty();
     test_lower_arrays_by_end();

@@ -242,7 +242,10 @@ void factory_validation() {
         }, RunFailureCode::request_timeframe_invalid, "{\"api\":\"" + api + "\"}",
            api + ": invalid timeframe literal '2147483648S'");
     }
-    for (const std::string selected : {"6", "12", "M"}) {
+    // expectation corrected: "6" refused -> accepted, because the chart's
+    // own six-minute candle is one element even with a one-minute input.
+    pristine(host.make_runtime_security_cursor("6", false, false, true), "6", "6", false, false, true, false);
+    for (const std::string selected : {"12", "M"}) {
         factory_error([&] {
             host.make_runtime_security_cursor(selected, false, false, true);
         }, RunFailureCode::request_timeframe_unsupported,
@@ -252,10 +255,9 @@ void factory_validation() {
 
     Host calendar;
     calendar.prepare("1", "M");
-    factory_error([&] { calendar.make_runtime_security_cursor("1", false, false, true); },
-        RunFailureCode::request_timeframe_unsupported,
-        "{\"reason\":\"lower_tf_script_unknown\"}",
-        "request.security_lower_tf: script timeframe is unknown");
+    // expectation corrected: unknown chart -> accepted, because a month
+    // contains minute bars even though its length varies.
+    pristine(calendar.make_runtime_security_cursor("1", false, false, true), "1", "M", false, false, true, false);
 
     Host same;
     same.prepare("3", "3", 180000);

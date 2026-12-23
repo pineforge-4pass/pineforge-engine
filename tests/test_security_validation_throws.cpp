@@ -4,10 +4,7 @@
 // test_security_lower_tf_input_passthrough, test_ltf_buffer_no_leak) do
 // NOT exercise:
 //
-//   1. validate_security_timeframes line ~191: a request.security_lower_tf
-//      whose requested TF is NOT finer than input (so it reaches the
-//      input-passthrough block) while the script TF parses to <= 0
-//      seconds (calendar month "M") -> "script timeframe is unknown".
+//   1. An array can read the input bars on a monthly chart.
 //
 //   2. validate_security_timeframes line ~211: a request.security_lower_tf
 //      whose requested TF is >= input, strictly finer than script, an
@@ -86,22 +83,13 @@ std::string run_throw(ThrowHarness& strat,
     return strat.last_error();
 }
 
-// 1. line ~191: LTF, requested TF == input (not finer, so reaches the
-//    input-passthrough block) while script_tf="M" -> tf_to_clock_seconds("M")
-//    is -1 (calendar marker), so script_seconds <= 0 fires the
-//    "script timeframe is unknown" arm. run()'s ratio check sees
-//    tf_ratio("15","M") == -1 (calendar HTF) and does NOT throw early,
-//    so validation is reached.
-void test_ltf_script_tf_unknown_rejected() {
+// expectation corrected: unknown timeframe -> accepted, because a month
+// is a calendar period and a 15-minute input bar fits inside it.
+void test_ltf_monthly_chart_accepts_input() {
     ThrowHarness strat;
-    strat.add_security_lower_tf("15");          // req == input, not finer
+    strat.add_security_lower_tf("15");
     auto err = run_throw(strat, "15", "M", 900000);
-    assert(!err.empty());
-    expect_contains(err, "script timeframe is unknown",
-                    "test_ltf_script_tf_unknown_rejected");
-    expect_contains(err, "request.security_lower_tf",
-                    "test_ltf_script_tf_unknown_rejected");
-    std::cout << "test_ltf_script_tf_unknown_rejected passed.\n";
+    assert(err.empty());
 }
 
 // 2. line ~211: LTF, input=2m, req=3m, script=6m.
@@ -261,7 +249,7 @@ void test_htf_lookahead_emits_partial_evals() {
 }  // namespace
 
 int main() {
-    test_ltf_script_tf_unknown_rejected();
+    test_ltf_monthly_chart_accepts_input();
     test_ltf_req_not_integer_multiple_of_input_rejected();
     test_slot_unknown_sec_id_is_new();
     test_slot_lookahead_off_is_new();

@@ -265,7 +265,12 @@ void source::PineStrategyHost::feed_aux_history(
             pine_feed_security_eval_state(state, bars[i], false, next);
             if (!pine.lower_tf_array_requested) continue;
             auto& rows = pine.lower_tf_input_buffer;
-            if (rows.size() >= static_cast<std::size_t>(pine.lower_tf_input_aggregation_ratio)) {
+            // A short trading week can finish before the chart starts.
+            // Read its history once, at the boundary, even with fewer rows.
+            const bool calendar = state.aggregator.calendar_period() != CalendarPeriod::NONE;
+            if (!rows.empty() && (calendar
+                    ? !next || *next >= first_chart_open || state.aggregator.period_changes(rows.back().timestamp, *next)
+                    : rows.size() >= static_cast<std::size_t>(pine.lower_tf_input_aggregation_ratio))) {
                 const auto consumed = publish_lower_tf_rows(state, pine, rows, false);
                 rows.erase(rows.begin(), rows.begin() + static_cast<std::ptrdiff_t>(consumed));
             }

@@ -378,7 +378,8 @@ bool source::PineStrategyHost::request_needs_session_close(const std::string& ti
 }
 
 void source::PineStrategyHost::check_chart_bound(
-        const std::string& tf, int requested_seconds, std::optional<int> chart_input) const {
+        const std::string& tf, int requested_seconds, bool allow_equal) const {
+    if (tf_is_monthly(script_tf_) && requested_seconds > 0) return;
     if (script_tf_seconds_ <= 0) {
         throw coded<std::runtime_error>(
             RunFailureCode::request_timeframe_unsupported,
@@ -387,7 +388,7 @@ void source::PineStrategyHost::check_chart_bound(
             + tf + "' against script TF"
         );
     }
-    if (!lower_tf_fits(requested_seconds, script_tf_seconds_, chart_input)) {
+    if (!lower_tf_fits(requested_seconds, script_tf_seconds_, allow_equal)) {
         throw coded<std::runtime_error>(
             RunFailureCode::request_timeframe_unsupported,
             {{"reason", "lower_tf_not_finer_than_script"}, {"script_tf", script_tf_}},
@@ -494,16 +495,16 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
         }
 
         if (pine.lower_tf_array_requested) {
-            // Only an explicit request reads the chart's own input.
-            check_chart_bound(state.tf, requested_seconds,
-                              pine.chart_tf_resolved ? std::nullopt : std::optional<int>{input_seconds});
+            const bool chart_bar = !pine.chart_tf_resolved && is_chart_timeframe(state.tf);
+            check_chart_bound(state.tf, requested_seconds, chart_bar
+                              || (!pine.chart_tf_resolved && input_seconds == script_seconds));
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
             const auto& source_tf = security_site_input_tf(state.sec_id, input_tf);
 #else
             const auto& source_tf = input_tf;
 #endif
             const int source_seconds = internal::tf_to_clock_seconds(source_tf);
-            if (requested_seconds % source_seconds != 0) {
+            if (!chart_bar && requested_seconds % source_seconds != 0) {
                 throw coded<std::runtime_error>(
                     RunFailureCode::request_timeframe_unsupported,
                     {{"reason", "lower_tf_not_multiple_of_input"}, {"input_tf", input_tf}},
@@ -514,7 +515,7 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
             }
             pine.lower_tf_requested = true;
             pine.lower_tf_use_input = true;
-            pine.lower_tf_input_aggregation_ratio = requested_seconds / source_seconds;
+            pine.lower_tf_input_aggregation_ratio = chart_bar ? 1 : requested_seconds / source_seconds;
             pine.lower_tf_ratio = script_seconds / requested_seconds;
             pine.lower_tf_seconds = requested_seconds;
         } else if (finer_timeframe(state.tf, script_tf_)
@@ -543,7 +544,7 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
         require_security_timeframe(site.requested_tf, lower_array ? "security_lower_tf" : "security");
         if (!lower_array) continue;
         const auto& tf = site.requested_tf.empty() ? script_tf_ : site.requested_tf;
-        check_chart_bound(tf, request_timeframe_seconds(tf, true), std::nullopt);
+        check_chart_bound(tf, request_timeframe_seconds(tf, true), false);
     }
 }
 
@@ -1087,6 +1088,11 @@ void source::PineStrategyHost::publish_lower_tf_arrays() {
         if (!pine.lower_tf_array_requested || pine.finer_feed_served) continue;
         if (!pine.lower_tf_use_input && !scheduler_uses_aux_security_feed()) continue;
         auto& rows = pine.lower_tf_input_buffer;
+        if (pine.lower_tf_seconds == script_tf_seconds_ && is_chart_timeframe(state.tf)) {
+            // The chart's own candle is authoritative even with a sparse
+            // auxiliary feed or a last session shorter than the usual bar.
+            if (const auto* chart = scheduler_.current_script_bar()) rows.assign(1, *chart);
+        }
         const auto consumed = publish_lower_tf_rows(state, pine, rows);
         rows.erase(rows.begin(), rows.begin() + static_cast<std::ptrdiff_t>(consumed));
     }
@@ -1285,7 +1291,8 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     if (pine.finer_feed_served && !aux_security_finer_feeding_) return;
 #endif
     if (pine.lower_tf_array_requested) {
-        pine.lower_tf_input_buffer.push_back(input_bar);
+        if (pine.lower_tf_seconds != script_tf_seconds_ || !is_chart_timeframe(state.tf))
+            pine.lower_tf_input_buffer.push_back(input_bar);
         return;
     }
     // Most inputs only merge. The last whole step said how far that goes, and
@@ -2033,8 +2040,7 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
     PineRuntimeSecurityCursor cursor;
     cursor.timeframe = canonical_symbol_timeframe(runtime_security_timeframe(timeframe));
     if (lower_array)
-        check_chart_bound(cursor.timeframe, request_timeframe_seconds(cursor.timeframe, true),
-                          std::nullopt);
+        check_chart_bound(cursor.timeframe, request_timeframe_seconds(cursor.timeframe, true), false);
     cursor.chart_timeframe = script_tf_;
     cursor.timezone = syminfo_.timezone;
     cursor.session = syminfo_.session;

@@ -387,8 +387,8 @@ struct PineSecurityEvalState {
     // each chart interval.
     bool lower_tf_array_requested = false;
     int lower_tf_sub_bar_index = 0;
-    // Buffer the supplied rows for this chart bar. The aggregation ratio
-    // counts inputs per complete requested bar, not elements per array.
+    // Buffer the supplied rows for this chart bar. The ratio counts rows
+    // for fixed intervals only. Calendar periods end by their trading dates.
     bool lower_tf_use_input = false;
     // A scalar taking its own rows needs no grouping.
     bool uses_native_intrabar_feed() const noexcept {
@@ -1706,14 +1706,12 @@ private:
     // share the trading dates of their symbols.
     using SymbolDates = std::map<std::string, std::shared_ptr<const internal::TradingSessions>>;
     void open_foreign_security_site(int sec_id, ForeignSecuritySite& site, SymbolDates& dates) const;
-    // Recorded on TradingView: the chart's own five-minute input gives
-    // one five-minute child. A ten-minute request is refused.
-    static bool lower_tf_fits(int requested, int chart, std::optional<int> chart_input) noexcept {
-        return requested < chart || (requested == chart && chart_input == chart);
+    // An explicit request for the chart itself reads its one candle,
+    // including when the run assembles it from shorter rows.
+    static bool lower_tf_fits(int requested, int chart, bool allow_equal) noexcept {
+        return requested < chart || (requested == chart && allow_equal);
     }
-    // Refuses an array of bars that are not finer than the chart's.
-    void check_chart_bound(const std::string& tf, int requested_seconds,
-                           std::optional<int> chart_input) const;
+    void check_chart_bound(const std::string& tf, int requested_seconds, bool allow_equal) const;
     void validate_lower_tf_literal(const std::string& requested_tf,
                                    const std::string& input_tf) const;
     // The site's payload on the next bar of its feed, in the requested

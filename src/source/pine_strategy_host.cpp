@@ -3722,15 +3722,17 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
         : beside_chart ? security_input_tf_ : input_tf_;
     const int row_seconds = internal::tf_to_clock_seconds(rows_tf);
     cursor.no_loaded_bars = finer_timeframe(timeframe, rows_tf);
-    if (lower_array && chart_seconds <= 0 && !cursor.no_loaded_bars)
+    if (lower_array && chart_seconds <= 0 && !cursor.no_loaded_bars
+        && !(tf_is_monthly(cursor.chart_timeframe) && requested_seconds > 0))
         throw coded<std::runtime_error>(
             RunFailureCode::request_timeframe_unsupported,
             {{"reason", "lower_tf_script_unknown"}},
             "request.security_lower_tf: script timeframe is unknown");
-    const auto chart_input = parent || selected.empty() ? std::nullopt
-        : std::optional<int>{inside ? chart_seconds : input_seconds};
+    // Inside a registered request the calling request's own timeframe is the chart here.
+    const bool allow_equal = !parent && !selected.empty()
+        && (inside || input_seconds == chart_seconds || is_chart_timeframe(timeframe));
     if (lower_array && chart_seconds > 0 && (array_seconds <= 0
-        || !lower_tf_fits(array_seconds, chart_seconds, chart_input)))
+        || !lower_tf_fits(array_seconds, chart_seconds, allow_equal)))
         throw coded<std::runtime_error>(
             RunFailureCode::request_timeframe_unsupported,
             {{"reason", "lower_tf_not_finer_than_script"}, {"script_tf", script_tf_}},
@@ -3970,6 +3972,17 @@ void source::PineRuntimeSecurityCursor::feed(
         if (held.size() > 1 && event.index < held.size() - 1
             && held[event.index].timestamp == event.bar.timestamp)
             next = held[event.index + 1].timestamp;
+        // The last input of the chart being evaluated reads its own
+        // candle, including a short final session. Earlier chart bars
+        // caught up by this call still build their own prices below.
+        if (lower_array && !heikinashi && seconds_ == owner->script_tf_seconds_
+            && parent.open_ms <= event.bar.timestamp && event.bar.timestamp < parent.close_ms
+            && owner->is_chart_timeframe(timeframe)) {
+            if (const auto* chart = owner->scheduler_.current_script_bar()) {
+                if (!next || *next >= parent.close_ms) publish(*chart, true);
+                return;
+            }
+        }
     }
 
     const auto* dates = owner ? owner->trading_dates() : nullptr;
