@@ -49,7 +49,8 @@ DISTRIBUTIONS = {"UNIFORM", "COSINE", "TRIANGLE", "ENDPOINTS", "FRONT_LOADED", "
 QUOTE_KEYS = ("report_terminal_quote_time_ms", "report_terminal_quote_close")
 # Symbol fact -> its key in the feed index.
 FACT_KEYS = {"canonical": "tickerid", **{key: key for key in (
-    "type", "timezone", "country", "session", "currency", "trading_hours", "pro_name",
+    "valid", "type", "timezone", "country", "session", "session_kind", "regular_hours",
+    "extended_hours", "session_calendar", "currency", "trading_hours", "pro_name",
     "mintick", "pointvalue")}}
 # Failure codes of the program's own, before a run or after it. The engine
 # gives none of them, so the run in this process has no text for them either.
