@@ -1289,7 +1289,8 @@ std::size_t source::PineStrategyHost::publish_lower_tf_range(
         // A listed day has bars of its own, and the usual hours answer up to the next one.
         if (const auto listed = Days::listed_bar(ms, tf, tz, session, &kept.input)) return listed->close;
         const auto close = session_intraday_bucket_end_ms(ms, seconds, tz, session, kept.input);
-        if (!symbol_calendar_.empty()) kept.input = {};
+        // On a date with hours of its own they answer beside these only, so each child is asked for.
+        if (!symbol_calendar_.empty() || Days::corrected_day(ms, tz, session)) kept.input = {};
         else kept.input.until = std::min(kept.input.until, Days::unchanged_until(ms, tz, session));
         return end_of_bar(ms, close, tf);
     };
