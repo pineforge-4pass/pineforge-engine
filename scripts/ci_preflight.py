@@ -111,9 +111,10 @@ PR_FAST_ROWS_SHA256 = '2cb4ca445fbf30f813a8bc036e5a88e7b157be40496d9502445581dcd
 HOSTED_X86_RUNNER = 'ubuntu-24.04'
 HOSTED_ARM_RUNNER = 'ubuntu-24.04-arm'
 # Only these jobs run on macOS, none with a credential: the pull request job of
-# macos.yml, which builds the library there; the play and guide jobs of
-# macos-parity.yml, which run the public strategies (there and on Linux) and the
-# Mac guide; and the release's Mac archive build.
+# macos.yml, which builds the library there; the play, mac-archive and guide
+# jobs of macos-parity.yml, which run the public strategies (there and on
+# Linux), build the Mac archive and follow the Mac guide with it; and the
+# release's Mac archive build.
 HOSTED_MAC_RUNNER = 'macos-26'
 MAC_PARITY_WORKFLOW = 'macos-parity.yml'
 PR_RUNNER = HOSTED_X86_RUNNER
@@ -325,7 +326,7 @@ JOB_COMMANDS = {
     'corpus-parity.yml': {'authz': None, 'corpus-parity': PARITY, 'corpus-parity-subset': PARITY},
     'docs.yml': {'authz': None, 'build': None},
     'docs-post.yml': {'authz': None, 'build': None},
-    MAC_PARITY_WORKFLOW: {'play': None, 'compare': None, 'guide': None},
+    MAC_PARITY_WORKFLOW: {'play': None, 'compare': None, 'mac-archive': None, 'guide': None},
 }
 GKE_PR_ARM_JOB_COMMANDS = {**JOB_COMMANDS['gke-pr.yml'], 'build-arm': None}
 GKE_PR_CORPUS_JOB_COMMANDS = {'corpus-gitlink-result': None}
@@ -344,7 +345,7 @@ HOSTED_JOB_RUNNERS = {
     'prebuilt-hosted-diagnostic.yml': {'observe': 'ubuntu-24.04'},
     'macos.yml': {'build': HOSTED_MAC_RUNNER},
     MAC_PARITY_WORKFLOW: {'play': HOSTED_MATRIX_RUNNER, 'compare': HOSTED_X86_RUNNER,
-                          'guide': HOSTED_MAC_RUNNER},
+                          'mac-archive': HOSTED_MAC_RUNNER, 'guide': HOSTED_MAC_RUNNER},
     'promote-baseline.yml': GKE_JOB_RUNNERS['promote-baseline.yml'],
     'release-ruleset-probe.yml': GKE_JOB_RUNNERS['release-ruleset-probe.yml'],
 }
@@ -4595,6 +4596,13 @@ RELEASE_SPLIT_MAC_UPLOAD_STEPS = r'''      - name: Download the Mac tarball
           set -euo pipefail
           gh release upload "${TAG}" \
             "artifacts/macos/${MAC_TARBALL}" "artifacts/macos/${MAC_TARBALL}.sha256" --clobber
+          # A run of this job that failed before may have said there was no file.
+          line="This release has no file for Macs; its build failed."
+          gh release view "${TAG}" --json body --jq .body | tr -d '\r' > notes.md
+          if grep -Fxq "${line}" notes.md; then
+            grep -Fxv "${line}" notes.md > notes.new || true
+            gh release edit "${TAG}" --notes-file notes.new
+          fi
 
       - name: Say that this release has no file for Macs
         if: ${{ needs.prebuilt-macos.result != 'success' }}

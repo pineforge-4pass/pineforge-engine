@@ -2082,7 +2082,7 @@ class OptionCAdmission(unittest.TestCase):
 
 
 class MacosJobRunner(unittest.TestCase):
-    """Jobs that may run on macOS, without a credential: build of macos.yml; play and guide of macos-parity.yml."""
+    """The macOS jobs, without a credential: build of macos.yml; play, mac-archive, guide of macos-parity.yml."""
 
     PARITY = '''name: macOS parity
 on:
@@ -2107,7 +2107,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - run: python3 scripts/macos_parity.py compare
+  mac-archive:
+    runs-on: macos-26
+    steps:
+      - run: bash scripts/build_prebuilt_macos.sh v2.0.0 2.0.0 made
   guide:
+    needs: mac-archive
     runs-on: macos-26
     steps:
       - run: source page.sh
@@ -7790,7 +7795,7 @@ exit "$lookup_exit"
                           'prebuilt-hosted-diagnostic.yml': {'observe': 'ubuntu-24.04'},
                           'macos.yml': {'build': 'macos-26'},
                           'macos-parity.yml': {'play': '${{ matrix.runner }}', 'compare': HOSTED_X86,
-                                               'guide': 'macos-26'},
+                                               'mac-archive': 'macos-26', 'guide': 'macos-26'},
                           'docs-post.yml': {'authz': HOSTED_X86, 'build': HOSTED_X86},
                           'native-live.yml': {'authz': HOSTED_X86,
                                               **EXPECTED_GKE_JOBS['native-live.yml'],

@@ -55,13 +55,18 @@ You see `Successfully installed pineforge-codegen-2.0.0`.
 ## 4. The example
 
 The example is the MACD strategy of the engine's tutorial, seven days of
-15-minute BTC prices, and the program that runs a strategy and writes its report.
+15-minute BTC prices, and the program that runs a strategy and writes its report
+(two Python files).
 
 ```bash
 curl -fLO https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/v$V/tutorial/macd/strategy.pine
 curl -fLO https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/v$V/tutorial/data/btcusdt_15m_7d.csv
 curl -fLO https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/v$V/docker/run_json.py
+curl -fLO https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/v$V/docker/pf_bars.py
+ls
 ```
+
+You see those four files, beside the archive and the `converter` folder.
 
 ## 5. From Pine to C++
 
@@ -76,7 +81,7 @@ You see `strategy.cpp`.
 
 ```bash
 clang++ -std=c++17 -O3 -DNDEBUG -ffp-contract=off -fbracket-depth=1024 -fPIC -shared \
-    -I "$PF/include" -I "$PF/include/eigen3" strategy.cpp \
+    -Wno-deprecated-declarations -I "$PF/include" -I "$PF/include/eigen3" strategy.cpp \
     -Wl,-force_load,"$PF/lib/libpineforge.a" -o strategy.dylib
 ls strategy.dylib
 ```
@@ -98,8 +103,9 @@ You see nothing when it works. The report is in `report.json`.
 python3 -c 'import json; r = json.load(open("report.json")); print(json.dumps(r["summary"], indent=2)); print(len(r["trades"]), "trades")'
 ```
 
-You see the number of trades, wins and losses, the net profit and the largest
-drawdown. The list of trades is in `report.json` under `trades`.
+You see a block with `total_trades`, `wins`, `losses`, `net_pnl` and
+`max_drawdown` among others, and then a line that counts the trades. The list of
+trades is in `report.json` under `trades`.
 
 ## Your own script
 

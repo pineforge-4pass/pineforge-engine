@@ -53,7 +53,9 @@ cp "${root}/LICENSE" "${root}/NOTICE" "${root}/VERSION" "${stage}/"
 COPYFILE_DISABLE=1 tar -czf "${out}/${base}.tar.gz" -C "${work}" "${base}"
 (cd "${out}" && shasum -a 256 "${base}.tar.gz" > "${base}.tar.gz.sha256")
 
-# Use the archive as somebody who downloaded it would.
+# Use the archive as somebody who downloaded it would: nothing of the build is
+# left to stand in for a file the archive lacks.
+rm -rf "${work}/build" "${stage}"
 check="${work}/check"
 mkdir "${check}"
 (cd "${out}" && shasum -a 256 -c "${base}.tar.gz.sha256")
