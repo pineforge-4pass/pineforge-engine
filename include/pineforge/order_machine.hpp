@@ -1429,6 +1429,9 @@ struct Order {
     Steps change() const { return along(side, steps); }
 };
 
+// The name that the lot of an opening will carry.
+inline const std::string& name_of(const Order& order) { return order.terms.lot_id; }
+
 // Restore with the same market and rank. A waiting margin call belongs
 // to orders; the caller saves and restores the money side separately.
 struct State {
@@ -2029,21 +2032,10 @@ public:
     // The lots that a call with this scope means, in the order of the book, each with
     // its place there. A use can answer, and false ends the walk.
     template<class Use>
-    void each_lot(const Scope& scope, Use use) const {
-        const auto goes_on = [&](std::size_t place) -> bool {
-            if constexpr (std::is_void_v<decltype(use(place, lots()[place]))>) {
-                use(place, lots()[place]);
-                return true;
-            } else {
-                return use(place, lots()[place]);
-            }
-        };
-        if (!scope.id.empty()) return lots_by_name_.each(lots(), scope.id, goes_on);
-        for (std::size_t place = 0; place < lots().size(); ++place) {
-            order_action::count_work(&order_action::TradeWork::asked);
-            if (!goes_on(place)) return;
-        }
-    }
+    void each_lot(const Scope& scope, Use use) const { each_in(scope, lots(), lots_by_name_, use); }
+    // The same for the waiting orders that carry the name of such a lot.
+    template<class Use>
+    void each_order(const Scope& scope, Use use) const { each_in(scope, orders(), orders_by_name_, use); }
     bool has_lot(const Scope& scope) const {
         bool found = false;
         each_lot(scope, [&](std::size_t, const Lot&) {
@@ -2093,6 +2085,7 @@ protected:
         state_.seen_at = State::Names(nullptr);
         lots_by_name_ = {};
         calls_by_name_ = {};
+        orders_by_name_ = {};
         place_storage_ = {};
         match_.reset();
         output_.reset();
@@ -2223,9 +2216,27 @@ private:
     std::size_t exits_ = 0;
     // Empty workspace only. Exit values never outlive their lot.
     std::vector<Exit> exit_storage_;
-    // Whoever takes a lot or a call out of its list clears the table of that list.
+    // Whoever takes a row out of its list, or gives it another name, clears the table
+    // of that list.
     mutable RowsByName<Lot> lots_by_name_;
     mutable RowsByName<Cover> calls_by_name_;
+    mutable RowsByName<Order> orders_by_name_;
+    template<class Row, class Use>
+    static void each_in(const Scope& scope, const std::vector<Row>& rows, RowsByName<Row>& table, Use& use) {
+        const auto goes_on = [&](std::size_t place) -> bool {
+            if constexpr (std::is_void_v<decltype(use(place, rows[place]))>) {
+                use(place, rows[place]);
+                return true;
+            } else {
+                return use(place, rows[place]);
+            }
+        };
+        if (!scope.id.empty()) return table.each(rows, scope.id, goes_on);
+        for (std::size_t place = 0; place < rows.size(); ++place) {
+            order_action::count_work(&order_action::TradeWork::asked);
+            if (!goes_on(place)) return;
+        }
+    }
     std::vector<std::size_t> place_storage_;
     template<class Predicate>
     bool erase_exits(Lot& lot, Predicate drop);
@@ -2277,6 +2288,7 @@ private:
     void changed_orders() noexcept {
         changed_prices();
         ++order_revision_;
+        orders_by_name_.clear();
     }
     void removing(const Order& order);
     void index_orders();

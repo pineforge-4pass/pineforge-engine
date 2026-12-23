@@ -1045,6 +1045,7 @@ std::size_t RowsByName<Row>::last_row(const std::vector<Row>& rows, const std::s
 }
 template class RowsByName<Lot>;
 template class RowsByName<Cover>;
+template class RowsByName<Order>;
 
 void Machine::restore(State state) {
     // Replaying first appearances puts each split before the same new id.
@@ -1238,6 +1239,7 @@ void Machine::issue_waiting_call() {
     for (auto& lot : state_.lots) sleep_exits(lot);
     const auto number = state_.margin_calls++;
     order.terms.lot_id = money_ ? money_->margin_call_id(number) : std::to_string(number);
+    orders_by_name_.clear();
     reset_book();
     if (order.terms.highest) return;
     // Without a price cap the call is an immediate close of its size on
@@ -1284,6 +1286,7 @@ void Machine::account_close(Instruction terms) {
     auto& order = state_.orders.back();
     count_held(order); // a close that waits already is made anew
     order.terms = std::move(terms);
+    orders_by_name_.clear();
     order.close = Scope{};
     closing_order(order.place);
     reset_book();
@@ -1868,6 +1871,7 @@ Outcomes Machine::submit(Quote quote, Address target, Ticket continuing, storage
         if (old->terms.key != next.terms.key) changed_orders();
         else if (old->side != next.side) changed_prices();
         else ++book_revision_;
+        if (old->terms.lot_id != next.terms.lot_id) orders_by_name_.clear();
         old->terms = std::move(next.terms);
         old->side = next.side;
         old->steps = next.steps;
@@ -2493,10 +2497,13 @@ What Machine::attach(Lot& lot, const Cover& cover, Round& round, bool birth, Tic
 
 bool Machine::has_exit_target(const Scope& scope) const {
     // With no lot in scope, only a working opening can carry the exit.
-    return has_lot(scope)
-        || std::any_of(orders().begin(), orders().end(), [&](const Order& order) {
-               return !order.margin && !order.close && scope.includes(order.terms.lot_id);
-           });
+    if (has_lot(scope)) return true;
+    const auto opens = [](const Order& order) { return !order.margin && !order.close; };
+    // Most scripts send an exit right behind its entry.
+    if (!orders().empty() && opens(orders().back()) && scope.includes(orders().back().terms.lot_id)) return true;
+    bool found = false;
+    each_order(scope, [&](std::size_t, const Order& order) { return !(found = opens(order)); });
+    return found;
 }
 
 Outcome Machine::protect(Cover next, const Targets& targets) {
