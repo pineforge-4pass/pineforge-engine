@@ -227,10 +227,20 @@ bool check(const Hours& hours, const char* name, const char* kind, List list, co
     return ok;
 }
 
+// A chart of 15 minutes whose bars are joined from `parts` shorter ones each.
+bool join(Reader& host, const std::vector<Bar>& chart, int parts) {
+    std::vector<Bar> inputs;
+    for (Bar bar : chart)
+        for (int i = 0; i < parts; ++i, bar.timestamp += quarter / parts) inputs.push_back(bar);
+    host.run(inputs.data(), static_cast<int>(inputs.size()), std::to_string(15 / parts), "15");
+    return true;
+}
+
 // The close of one request on each bar of a chart with few bars, for every kind of symbol. The
 // price counts the bars, and the list has one holiday.
 bool few(const char* name, const char* period, const char* tf, const char* hours, int holiday,
-         const std::vector<Stamp>& opens, const std::vector<double>& want, std::size_t known = 0) {
+         const std::vector<Stamp>& opens, const std::vector<double>& want, std::size_t known = 0,
+         int parts = 1) {
     std::vector<Bar> chart;
     for (const Stamp open : opens) {
         const double price = static_cast<double>(chart.size() + 1);
@@ -241,7 +251,8 @@ bool few(const char* name, const char* period, const char* tf, const char* hours
         Reader host;
         host.periods = {period};
         set_symbol(host, hours, kind);
-        const bool ok = host.add_session_holiday(holiday) && play(host, chart, tf, known);
+        const bool ok = host.add_session_holiday(holiday)
+            && (parts > 1 ? join(host, chart, parts) : play(host, chart, tf, known));
         if (!ran(host, name, hours, kind, ok, chart.size())) {
             same = false;
             continue;
@@ -345,10 +356,13 @@ int main() {
               {at(27, 1800), at(28, 1800), at(29, 1800), at(31, 1800), at(34, 1800)}, {0, 0, 3, 3, 3});
     // As before: a day that begins at night ends with its last whole slot, 13:30 to 13:45.
     constexpr const char* night = "1500-0500,0845-1350:23456";
-    ok &= few("hours that begin at night", "W", "15", night, 20300201,
-              {at(16, 1500), at(17, 1315), at(17, 1330), at(17, 1500), at(18, 1315),
-               at(18, 1330), at(18, 1500), at(21, 1330)},
-              {0, 0, 0, 0, 0, 6, 6, 6});
+    // It is the chart's slot: a bar of five minutes would still fit behind it.
+    for (const int parts : {1, 3})
+        ok &= few(parts > 1 ? "hours that begin at night, from five minutes" : "hours that begin at night",
+                  "W", "15", night, 20300201,
+                  {at(16, 1500), at(17, 1315), at(17, 1330), at(17, 1500), at(18, 1315),
+                   at(18, 1330), at(18, 1500), at(21, 1330)},
+                  {0, 0, 0, 0, 0, 6, 6, 6}, 0, parts);
     // The rule at the top on such hours. The bar of 13:45 ends at 13:50, with its day. The 24th,
     // the 25th and the 30th have no bar and are in no list, so the first bar after them shows
     // the end. 1 February is off: the bar of the 31st ends its week, and the 31st and 4 February

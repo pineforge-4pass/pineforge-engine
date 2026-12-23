@@ -140,6 +140,16 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
             return {aggregator.current(), false, 0};
         held_until = open ? TradingCalendarScope::chart_open_until(*open, timezone, session) : bar.timestamp;
     }
+    // A finer input stands for the chart bar that holds it: where no other whole one fits
+    // behind it, the day is over, although an input of its own width would still fit.
+    const bool gap = next && aggregator.is_active()
+        && *next - aggregator.input_seconds() * 1000 > bar.timestamp;
+    const auto* chart_tf = gap ? NativeExecutionConsumer::bound(*this).running_chart_timeframe() : nullptr;
+    const int input_width = chart_tf ? internal::tf_to_clock_seconds(input) : 0;
+    const int chart_width = input_width > 0 ? tf_to_seconds(chart_tf->literal()) : 0;
+    const bool finer = input_width > 0 && chart_width > input_width;
+    const auto slot_close = finer ? last_chart_slot_close(bar.timestamp, chart_width, timezone, session)
+                                  : std::nullopt;
     // The listed day of the input is looked up once for all the questions below.
     const auto* day = dates.empty() || !aggregator.is_active() ? nullptr
         : kept ? kept->day_of(dates, bar.timestamp) : dated_session(dates, bar.timestamp);
@@ -166,12 +176,12 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
                 // The caller may close beyond its final print. Do not spend
                 // that close while another input before it can still come.
                 auto horizon = caller_close ? std::max(child->close, *caller_close) : child->close;
-                if (day->second == period->close && child->close < day->second
-                    && day->second - child->close < child->close - child->open
-                    && next && *next >= day->second) {
-                    // This was the last whole slot, and the next input shows that
+                if (day->second == period->close && next && *next >= day->second) {
+                    // When this was the last whole slot of the chart, the next input shows that
                     // the clipped one is empty. An unknown next can still be in it.
-                    horizon = std::max(horizon, day->second);
+                    const auto slot = finer ? period_at(nullptr, *chart_tf, bar.timestamp) : child;
+                    if (slot && day->second - slot->close < slot->close - slot->open)
+                        horizon = std::max(horizon, day->second);
                 }
                 if (next && *next > bar.timestamp) {
                     horizon = std::min(horizon, *next);
@@ -212,6 +222,7 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
             auto end = caller_close.value_or(bar.timestamp + step);
             if (const auto chart = NativeExecutionConsumer::bound(*this).script_calendar_interval(bar.timestamp))
                 end = std::max(end, chart->last_traded_close_ms);
+            if (slot_close) end = std::max(end, *slot_close);
             ahead = aggregator.close_ahead(bar.timestamp, end);
         }
         aggregator.set_early_close_completes(!ahead);
@@ -224,6 +235,7 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
     const auto& consumer = NativeExecutionConsumer::bound(*this);
     confirmation.waits_round_the_clock = !consumer.type_ends_short_periods();
     confirmation.dated_by_first_bar = consumer.first_bar_dates_periods();
+    confirmation.slot_close = slot_close;
     auto result = within_day ? aggregator.feed(bar, next, caller_close, confirmation)
         : aggregator.feed(bar, next, caller_close, input, target, confirmation);
     // Between the listed days the next input can lie on one of them, and is asked for there.

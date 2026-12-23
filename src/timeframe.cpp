@@ -2265,6 +2265,7 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
     const auto last_slot = [&]() -> int64_t {
         // While the next input is unknown, one can still come in the short rest of the day.
         if (!has_later_input) return -1;
+        if (s.confirmation.slot_close) return *s.confirmation.slot_close;
         if (!calendar) return last_slot_close_ms(input_bar.timestamp, input_seconds, atz, asess);
         if (!calendar->night_first) return -1;
         const auto close = period.nominal_end(input_bar.timestamp, CalendarPeriod::DAY);
@@ -2421,7 +2422,8 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
             // next day's first input, not on its own last bar (#1421). Other
             // sessions (last_slot_close_ms -1) keep the stamps' answer.
             NativeDayPartitionScope scheduled(nullptr);
-            complete = last_slot_close_ms(input_bar.timestamp, input_seconds, atz, asess) != 0;
+            complete = s.confirmation.slot_close
+                || last_slot_close_ms(input_bar.timestamp, input_seconds, atz, asess) != 0;
         }
     } else if (counted_close || weeks > 1) {
         // Without a known successor, only the group's last trading date can close it.
@@ -3314,6 +3316,14 @@ internal::PeriodStamps internal::two_leg_trading_day_stamps(const std::string& t
 namespace internal {
 int64_t partition_day_close_ms(const NativeDayPartition& days, std::size_t index) {
     return session_day_close_real_ms(days.trade_day[index], days.tz, days.session);
+}
+
+std::optional<int64_t> last_chart_slot_close(int64_t ms, int64_t chart_seconds, const std::string& tz,
+                                             const std::string& session) {
+    if (chart_seconds <= 0 || !session_grid_policy::night_leg_first(session, tz, ms)) return std::nullopt;
+    if (chart_seconds < kSecPerDay) ms = session_intraday_bucket_open_ms(ms, chart_seconds, tz, session);
+    const int64_t close = last_slot_close_ms(ms, chart_seconds, tz, session);
+    return close > 0 ? std::optional<int64_t>(close) : std::nullopt;
 }
 
 // The calling thread's requested bar (runtime_ambient.hpp, RequestedBarScope).

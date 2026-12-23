@@ -685,6 +685,9 @@ struct NativeCloseConfirmation {
     // A week or a month is dated by its first day with a bar and not by the day
     // on which it opens, unless a list of dates names that day.
     bool dated_by_first_bar = true;
+    // The close of its day, for a finer input whose chart bar is the last whole one of a
+    // day that begins at night (internal::last_chart_slot_close).
+    std::optional<int64_t> slot_close = std::nullopt;
 };
 
 class TimeframeAggregator {
@@ -1233,6 +1236,10 @@ int session_trading_date_shift_days(const std::string& session);
 // last instant, or a later one that all windows of the hours count from.
 int64_t session_trading_date(int64_t close, const std::string& tz, const std::string& session);
 int64_t partition_day_close_ms(const NativeDayPartition& days, std::size_t index);
+// The close of the day of `ms` when that day begins with a night apart and its last whole
+// chart bar holds `ms`: less than another bar of this width is left behind it.
+std::optional<int64_t> last_chart_slot_close(int64_t ms, int64_t chart_seconds, const std::string& tz,
+                                             const std::string& session);
 class TradingCalendarScope {
 public:
     // The answers are kept with the openings. A scope that must not read those
