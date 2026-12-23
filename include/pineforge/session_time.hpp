@@ -232,11 +232,11 @@ int64_t session_trading_day_open_ms(int64_t bar_ms,
 // without extended hours holds none, so there each pair is one
 // bar.
 //
-// Pre/post-market predicates assume standard US ETH windows around the day:
-//   premarket : 04:00 – its first open, postmarket: its last close – 20:00,
-// over every window in any order; a break between windows is neither, and an
-// overnight or 24-hour session has
-// neither.
+// The pre-market runs from where the market's extended hours begin on the bar's
+// date to the day's first open, the post-market from its last close to where they
+// end. Without extended hours these edges are 04:00 and 20:00 local time. Windows
+// count in any order; a break between them is neither, and an overnight or 24-hour
+// session has neither.
 // ---------------------------------------------------------------------------
 
 bool session_in_market(const std::string& session,
@@ -267,15 +267,15 @@ bool session_in_market(const std::string& session,
                        int64_t bar_ms,
                        const std::string& chart_tf);
 
-bool session_in_premarket(const std::string& session,
-                          const std::string& tz,
-                          int64_t bar_ms,
+bool session_in_premarket(const std::string& session, const std::string& tz, int64_t bar_ms,
                           const std::string& chart_tf);
-
-bool session_in_postmarket(const std::string& session,
-                           const std::string& tz,
-                           int64_t bar_ms,
+bool session_in_postmarket(const std::string& session, const std::string& tz, int64_t bar_ms,
                            const std::string& chart_tf);
+// With the market's extended hours; an empty text keeps 04:00 and 20:00.
+bool session_in_premarket(const std::string& session, const std::string& tz, int64_t bar_ms,
+                          const std::string& chart_tf, const std::string& extended_hours);
+bool session_in_postmarket(const std::string& session, const std::string& tz, int64_t bar_ms,
+                           const std::string& chart_tf, const std::string& extended_hours);
 
 // ---------------------------------------------------------------------------
 // Deprecated `pine_*` spellings. They are exact inline forwards, kept so
@@ -372,10 +372,10 @@ namespace detail {
 // The close of the intraday `tf` bar holding `bar_ms` on the SYMBOL's own
 // session `session` in `tz`: the chart's time_close as the Pine host reads it
 // on an intraday chart. On a day that the run lists it is the end by that day's
-// hours (TradingCalendarScope::listed_close), else timeframe_time_close's
-// six-argument reading, no syminfo zone. One text of hours means the same hours,
-// whoever gives it, so it follows the session clock above. No tape has a symbol
-// session with an endpoint at its zone's switch hour yet.
+// hours (TradingCalendarScope::listed_close). Without hours it counts from midnight
+// of `tz`, else it is timeframe_time_close's six-argument reading. One text of hours
+// means the same hours, whoever gives it, so it follows the session clock above. No
+// tape has a symbol session with an endpoint at its zone's switch hour yet.
 int64_t symbol_session_time_close(int64_t bar_ms, const std::string& tf,
                                   const std::string& session, const std::string& tz,
                                   const std::string& chart_tf);

@@ -25,10 +25,13 @@
 // The halt cuts the 10:00 bucket after its 11:45 chart bar, whose close is
 // the halt.
 //
-// Row:
+// Rows:
 //   H1  the "240" bucket that opens Wed 10:00 completes on the 11:45 chart
 //       bar, not on the 18:00 reopen bar
-// Its precondition: the whole 06:00 bucket completes on its own last chart
+//   H2  the same where the run lists Wednesday's hours, 1800-1200
+//   H3  a cfd without a list waits for the usual end of that bucket, 14:00.
+//       No chart bar reaches it, so the 18:00 reopen bar completes it
+// Their precondition: the whole 06:00 bucket completes on its own last chart
 // bar, 09:45, so a completion is read on the chart bar whose input made it.
 
 #include <pineforge/engine.hpp>
@@ -124,8 +127,8 @@ const std::int64_t kReopen = utc_ms(2031, 3, 5, 18);
 const std::int64_t kOpenD = utc_ms(2031, 3, 6, 18);
 const std::int64_t kHaltBucket = utc_ms(2031, 3, 5, 10);
 
-// H1: the run with the native daily feed's partition.
-void test_halt_with_day_feed() {
+// The run with the native daily feed's partition.
+void test_halt_with_day_feed(const char* row, const char* type, bool listed, std::int64_t want_ms) {
     const int before = failures;
     std::vector<Bar> chart;
     append_session(chart, kOpenA, 22);
@@ -139,7 +142,8 @@ void test_halt_with_day_feed() {
     RequestedBucketHarness h;
     strategy_set_syminfo_timezone(static_cast<pf_strategy_t>(&h), "UTC");
     strategy_set_syminfo_session(static_cast<pf_strategy_t>(&h), "1800-1600");
-    strategy_set_syminfo_type(static_cast<pf_strategy_t>(&h), "futures");
+    strategy_set_syminfo_type(static_cast<pf_strategy_t>(&h), type);
+    CHECK(!listed || h.add_session_correction(20310305, "1800-1200"), "the listed hours are accepted");
     CHECK(h.set_native_security_feed("D", daily.data(), static_cast<int>(daily.size())),
           "the native daily feed is attached");
     h.run(chart.data(), static_cast<int>(chart.size()), "15", "15", false, 4,
@@ -151,17 +155,19 @@ void test_halt_with_day_feed() {
     // Precondition: the whole 06:00 bucket completes on its 09:45 chart bar.
     check_read_on(h, "precondition, the whole 06:00 bucket", kHaltBucket - 4 * kHour,
                   kHaltBucket - kBar);
-    // H1: the 11:45 chart bar, the last before the halt, completes the 10:00
-    // bucket; the 18:00 reopen bar is one session late.
-    check_read_on(h, "H1, the 10:00 bucket the halt cuts short", kHaltBucket,
-                  kHaltBucket + 7 * kBar);
-    std::printf("test_halt_with_day_feed: %s\n", failures > before ? "FAIL" : "ok");
+    check_read_on(h, row, kHaltBucket, want_ms);
+    std::printf("test_halt_with_day_feed, %s: %s\n", row, failures > before ? "FAIL" : "ok");
 }
 
 }  // namespace
 
 int main() {
-    test_halt_with_day_feed();
+    // The 11:45 chart bar, the last before the halt, completes the 10:00 bucket;
+    // the 18:00 reopen bar is one session late.
+    const std::int64_t halt = kHaltBucket + 7 * kBar;
+    test_halt_with_day_feed("H1, the bucket the halt cuts short", "futures", false, halt);
+    test_halt_with_day_feed("H2, the same with a list", "futures", true, halt);
+    test_halt_with_day_feed("H3, a cfd without a list", "cfd", false, kReopen);
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;

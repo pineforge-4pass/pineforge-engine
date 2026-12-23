@@ -1745,10 +1745,10 @@ PF_API void strategy_set_syminfo_timezone(pf_strategy_t s, const char* tz);
  *  `U` joins them. `NULL` ignored. Call before #run_backtest / #run_backtest_full. */
 PF_API void strategy_set_syminfo_session(pf_strategy_t s, const char* session);
 
-/** Set the instrument class (``syminfo.type``: "forex", "stock", "crypto",
- *  "futures", "index", "fund", "cfd", ...; default "crypto"). Scripts branch
- *  on it for instrument conventions (e.g. the forex pip size). `NULL` /
- *  empty ignored. Call before #run_backtest / #run_backtest_full. */
+/** Set the instrument class (``syminfo.type``: "forex", "stock", "crypto", "futures", "index",
+ *  "fund", "cfd", ...; default "crypto"). Scripts branch on it for instrument conventions (e.g. the
+ *  forex pip size). Without a list of trading days it says whether an early end completes a requested bar:
+ *  no for "forex", "cfd", "crypto". `NULL` / empty ignored. Call before #run_backtest / #run_backtest_full. */
 PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
 
 /** Set one of the texts of ``syminfo`` by Pine member
@@ -1768,6 +1768,8 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
  *  "regular_hours" and "extended_hours" are the hours behind the words
  *  "regular" and "extended" in time() and time_close(). Give both, whichever
  *  kind the chart has: a word without hours of its own reads the chart's.
+ *  Early trading begins and late trading ends with the extended ones, or at
+ *  04:00 and 20:00 without them.
  *  The hours hold from Monday to Friday unless the text names its days, and
  *  not on a date of #strategy_add_syminfo_session_holiday. On a date of
  *  #strategy_add_syminfo_session_correction the word that has the chart's own

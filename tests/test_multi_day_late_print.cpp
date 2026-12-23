@@ -314,12 +314,17 @@ int main() {
     // Rule: only bars with a day supply a period's stamp, prices and volume; made-up dates and prices
     const Bar pair{11, 22, 11, 22, 4, at(1)};
     const Bar end{18, 29, 18, 29, 4, at(8)};
+    const Bar ninth{19, 29, 19, 29, 2, at(9)};
     const std::vector<Bar> regular{pair, {14, 27, 14, 27, 4, at(4)}, end};
-    const std::vector<Bar> missing{pair, {17, 28, 17, 28, 4, at(7)}, {19, 29, 19, 29, 2, at(9)}};
+    const std::vector<Bar> missing{pair, {17, 28, 17, 28, 4, at(7)}, ninth};
     const std::vector<Bar> extended{pair, {99, 101, 1, 27, 12, at(3)}, end};
-    const std::vector<Bar> triples{{11, 24, 11, 24, 6, at(1)}, {17, 29, 17, 29, 6, at(7)}};
-    bool ok = check("dated", true, true, true, "regular", regular);
-    ok &= check("without print", true, false, true, "regular", regular);
+    // A list says which days trade, so the dated 3rd counts without a bar of its own: the pairs
+    // are 1-2, 3-4, 7-8 and 9, and the triples 1-3, 4-8 and 9. No recording shows it. Before,
+    // these rows left it out, as the rows without a list still do.
+    const std::vector<Bar> pairs{pair, {14, 24, 14, 24, 2, at(3)}, {17, 28, 17, 28, 4, at(7)}, ninth};
+    const std::vector<Bar> triples{pair, {14, 28, 14, 28, 6, at(4)}, ninth};
+    bool ok = check("dated", true, true, true, "regular", pairs);
+    ok &= check("without print", true, false, true, "regular", pairs);
     ok &= check("missing next date", true, true, false, "regular", missing);
     ok &= check("regular", false, true, true, "regular", regular);
     ok &= check("extended", false, true, true, "extended", extended);

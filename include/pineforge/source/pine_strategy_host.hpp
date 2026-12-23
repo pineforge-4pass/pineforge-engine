@@ -1017,12 +1017,12 @@ protected:
     bool pine_session_ispremarket(const std::string& session,
                                   const std::string& timezone,
                                   std::int64_t bar_ms) const {
-        return pineforge::pine_session_ispremarket(session, timezone, bar_ms, session_timeframe());
+        return session_in_premarket(session, timezone, bar_ms, session_timeframe(), syminfo_.extended_hours);
     }
     bool pine_session_ispostmarket(const std::string& session,
                                    const std::string& timezone,
                                    std::int64_t bar_ms) const {
-        return pineforge::pine_session_ispostmarket(session, timezone, bar_ms, session_timeframe());
+        return session_in_postmarket(session, timezone, bar_ms, session_timeframe(), syminfo_.extended_hours);
     }
     const std::vector<FixtureIntentRow>& source_pending_view() const;
     // request.security registration, as generated configure_security_evaluators()
@@ -2411,17 +2411,17 @@ protected:
     // it: tf_change(prev_bar_timestamp_, current_bar_.timestamp, tf,
     // syminfo_.timezone, syminfo_.session). True when the series bar opening at
     // `curr_ms` begins a new `tf` period, `prev_ms` being the bar before it
-    // (no prior bar in that series: false). The namespace-level tf_change reads a
-    // calendar timeframe's unit alone, so it answers "2D" as it answers "D".
-    // An N-day timeframe ("2D", "3D", ...) is compared here by the period of
-    // TradingView's N-day partition holding each bar (N trading dates counted
-    // from the year's first, src/source/multi_day_periods.hpp), the partition
-    // an N-day request.security reads. N weeks or months are counted by the
-    // trading dates of the requested session, including for another symbol. Other
-    // timeframes and unavailable N-day partitions keep the namespace-level answer.
-    // The run's partitions are no member of this class, whose layout is the
-    // generated script's ABI: they are parked with the consumer that serves
-    // the run (TimeframeChangeState, src/source/pine_host_reads.hpp).
+    // (no prior bar in that series: false). A day, or several ("2D", "3D", ...),
+    // begins where pine_time() gives the bar another opening than the one before.
+    // A bar outside the hours has none and begins nothing; behind it a day is new
+    // if it opened since. Weeks and months are counted by the trading dates of the
+    // requested session, including for another symbol. Other timeframes keep the
+    // namespace-level answer, which reads a calendar timeframe's unit alone ("2D"
+    // as "D").
+    // The partitions behind N-day periods (N trading dates counted from the year's
+    // first, src/source/multi_day_periods.hpp) are no member of this class, whose
+    // layout is the generated script's ABI: they are parked with the consumer that
+    // serves the run (TimeframeChangeState, src/source/pine_host_reads.hpp).
     bool tf_change(std::int64_t prev_ms, std::int64_t curr_ms, const std::string& tf,
                    const std::string& tz, const std::string& session) const;
     // A class-scope name hides every namespace-level overload: the UTC form
@@ -2667,19 +2667,25 @@ private:
     }
     // Whether the symbol being read, the chart's or a requested one, lists
     // trading days: hours or holidays by date, or a trading calendar.
-    bool lists_trading_days() const noexcept override {
+    bool lists_trading_days() const noexcept {
         return !syminfo_.session_corrections.empty() || !syminfo_.session_holidays.empty()
             || !symbol_calendar().empty();
     }
+    // A list of trading days says when each day ends. Without one the type of the symbol says
+    // whether an early end completes a requested bar: not for forex, cfd and crypto.
+    bool hours_end_requests() const noexcept override { return lists_trading_days() || !data_end_days(); }
     // `keep`: the caller asks on every bar, so the answers are kept for it.
     internal::EarlyOpenings* early_openings(bool keep = false) const;
     internal::TradingCalendarScope scoped_trading_days(bool keep = false) const;
-    // Whether a clock word has to open the lists of the chart's symbol itself:
-    // some of its requests run outside a calculation, where nobody has.
+    // Whether a clock word has to put the hours and lists of the chart's symbol in
+    // force itself: some of its requests run outside a calculation, where nobody has.
     bool lacks_own_days() const {
-        return !foreign_context_ && lists_trading_days()
+        return !foreign_context_ && (lists_trading_days() || running_request())
             && !internal::TradingCalendarScope::symbol_in_force(syminfo_.timezone, syminfo_.session);
     }
+    // Where a live run's next input is due after the one at `open_ms`, by the hours
+    // and the dates the symbol lists. None without such a list.
+    std::optional<std::int64_t> due_after(std::int64_t open_ms) const;
     // The one count of an N-day timeframe's periods, for tf_change, pine_time
     // and pine_time_close: the run's partition, or with `scheduled_from` the
     // scheduled periods around that instant, which need no bar. With one day

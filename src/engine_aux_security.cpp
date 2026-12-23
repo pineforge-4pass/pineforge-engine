@@ -322,7 +322,7 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         request.native_feed_index = -1;
         request.native_bars_by_label.clear();
         request.fixed_clock = FixedPeriodClock{};
-        apply_request_calendar(request.aggregator, request.tf);
+        apply_request_calendar(request.aggregator);
     }
 
     if (native_security_feeds_.empty()) return;
@@ -416,7 +416,7 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
                     if (key != requested_key) continue;
                     state.aggregator = TimeframeAggregator(
                         state.tf, state.evaluator_input_tf, syminfo_.timezone, syminfo_.session);
-                    apply_request_calendar(state.aggregator, state.tf);
+                    apply_request_calendar(state.aggregator);
                     break;
                 }
             }
@@ -620,28 +620,16 @@ bool BacktestEngine::substitute_native_security_bar(SecurityEvalState& state,
     return true;
 }
 
-bool BacktestEngine::calendar_knows_short_days() const noexcept {
+// Quotes of forex, cfd and crypto wait for the usual close, every other kind ends
+// with its last bar.
+bool BacktestEngine::data_end_days() const noexcept {
     return internal::trades_in_listed_sessions(syminfo_.type);
 }
 
-bool BacktestEngine::feed_defines_sessions(const SessionDates& dates) const noexcept {
-    return dates.empty() && calendar_knows_short_days();
-}
-
-void BacktestEngine::apply_request_calendar(TimeframeAggregator& aggregator, const std::string& tf) const {
-    // On a quote stream a period waits for its nominal close or the next open,
-    // a listed one ends on its last accepted input. Where the run does not go
-    // by the type, periods within a day always end there, but not whole days
-    // given in minutes. A request can be registered before its timeframe is
-    // checked, so an invalid one must not throw here.
-    const auto period = native_calendar::parse_timeframe(tf);
-    const bool day_in_minutes = period
-        && period->unit() == native_calendar::TimeframeUnit::Minute
-        && period->count() == kSecPerDay / 60;
-    const bool within_day = !day_in_minutes && !tf_is_daily_or_higher(tf)
-        && !NativeExecutionConsumer::bound(*this).type_ends_short_periods();
-    aggregator.set_early_close_completes(
-        within_day || feed_defines_sessions(daily_stamp_calendar_));
+void BacktestEngine::apply_request_calendar(TimeframeAggregator& aggregator) const {
+    // Where the hours end each requested bar, aggregate_request_input asks them
+    // with the input whose next one is known.
+    aggregator.set_early_close_completes(!hours_end_requests() && data_end_days());
 }
 
 }  // namespace pineforge

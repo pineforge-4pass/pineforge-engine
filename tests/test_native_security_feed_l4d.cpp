@@ -1171,15 +1171,18 @@ void test_native_fixed_period_exchange_early_close() {
     }
 }
 
-// The same undated short session ends on its last accepted input for each type.
+// The gate: on a quote stream such a period keeps its nominal end and is revealed
+// only by the next accepted input.
 void test_native_fixed_period_early_close_gate() {
-    // derived from the rule (TradingView readings W2 + W3, 2026-12-11); the old value had no TradingView reading
+    // expectation corrected: last bar of the early day -> first bar of the next one,
+    // because without a list an early end completes no requested bar of these types
+    // (docs/pages/timeframes.md).
     for (const char* type : {"crypto", "forex", "cfd"}) {
         for (int early_close : {13 * 60, 12 * 60 + 30}) {
             for (bool gaps : {false, true}) {
-                check_exchange_day_tape({30, 30, 0, 75, early_close, type, true, gaps});
-                check_exchange_day_tape({30, 5, 0, 75, early_close, type, true, gaps});
-                check_exchange_day_tape({30, 30, 5, 75, early_close, type, true, gaps});
+                check_exchange_day_tape({30, 30, 0, 75, early_close, type, false, gaps});
+                check_exchange_day_tape({30, 5, 0, 75, early_close, type, false, gaps});
+                check_exchange_day_tape({30, 30, 5, 75, early_close, type, false, gaps});
             }
         }
     }

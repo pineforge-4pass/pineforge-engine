@@ -302,7 +302,7 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
 #endif
         feeds.tz = host.syminfo_.timezone;
         feeds.session = host.syminfo_.session;
-        feeds.exchange_calendar = host.feed_defines_sessions(host.symbol_calendar());
+        feeds.exchange_calendar = !host.hours_end_requests();
         chart_periods = host.counted_date_source(feeds, state.spec->script_tf);
         if (!chart_periods)
             throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
@@ -578,7 +578,7 @@ void PineScheduler::input(
     if (context.input_index >= 0
         && context.input_index + 1 < static_cast<int>(retained_.bars.size())) {
         next_input_ms = retained_.bars[static_cast<std::size_t>(context.input_index + 1)].timestamp;
-    }
+    } else if (retained_.is_stream) next_input_ms = host.due_after(bar.timestamp);
     // The retained chart can close at session end before the nominal grid
     // end. A cursor boundary completes the predecessor, not this input's bar.
     const bool calling_bar_complete = context.completes_script_interval
@@ -655,7 +655,7 @@ void PineScheduler::tick(const Bar& bar, const NativeTickContext& context,
     const bool complete = interval.next_period_open_ms >= script.next_period_open_ms;
     (void)host.scheduler_feed_security_input(
         bar, script.open_ms, prior_input_script_open_ms_ != script.open_ms,
-        interval.next_input_open_ms, complete, false);
+        host.due_after(interval.open_ms).value_or(interval.next_input_open_ms), complete, false);
     prior_input_script_open_ms_ = script.open_ms;
 }
 

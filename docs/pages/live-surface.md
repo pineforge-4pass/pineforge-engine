@@ -73,11 +73,11 @@ configuration**, not one-shot: it stays in effect until a caller passes
 2. The session flags do not read this setting. `session.isfirstbar` is the first
    bar that came. `session.islastbar` goes by the timetable: it is the bar that
    reaches the end of the day, on a chart with early (pre-market) and late
-   (post-market) bars the end of late trading at 20:00 local time; a day that
-   brings no bar there has none. A list of days (`session_corrections`,
-   `session_holidays` or a trading calendar) gives the end of the days it names,
-   and the usual hours give it on the others. Late trading keeps its end on a
-   short day.
+   (post-market) bars the end of late trading; a day that brings no bar there has
+   none. A list of days (`session_corrections`, `session_holidays` or a trading
+   calendar) gives the end of the days it names, and the usual hours give it on the
+   others. Late trading keeps its end on a short day, unless `extended_hours` name
+   another one for that date.
 
    Without a list of days a run has no timetable of a single day: on a chart of the
    usual hours the last bar before the next day is then the last one. The same holds
@@ -90,10 +90,10 @@ configuration**, not one-shot: it stays in effect until a caller passes
    a list. In a historical run a separate print at the scheduled close takes both
    flags from the bar before it in its session, unless the chart has early or late bars.
 
-   A chart has early and late bars when the host sets its `session_kind` to
-   `extended`, or once the run has shown one of them; a print at the close is
-   neither. A request goes by the `session` fact of its own symbol. Hours that run
-   past midnight or around the clock have no early or late bars.
+   A chart has early and late bars when the host sets its `session_kind` to `extended`, or
+   once the run has shown one of them; a print at the close is neither. They run from the start
+   to the end of `extended_hours`, or from 04:00 to 20:00 local time without them. A request reads
+   the facts of its own symbol. Hours past midnight or around the clock have no such bars.
 3. The flag leaves `bar_index` alone. For `last_bar_index`, Pine adds `bar_index_offset` to `horizon_bars - 1` when the horizon is positive, or to the expected last script index otherwise. Where the script asks for the chart's last bars alone, the bars before them come off either number.
    With a positive horizon, `last_bar_time` is exact when the horizon bar is in the
    script-bar array, one script-TF step per missing bar past the array's last bar

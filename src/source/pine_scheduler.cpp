@@ -642,7 +642,7 @@ void PineStrategyHost::init_security_eval_states_for_run(
             state.aggregator = TimeframeAggregator(
                 state.tf, state.evaluator_input_tf, syminfo_.timezone, syminfo_.session);
         state.aggregator.set_week_count(internal::WeekCount::each_year);
-        apply_request_calendar(state.aggregator, state.tf);
+        apply_request_calendar(state.aggregator);
     }
 }
 

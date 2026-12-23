@@ -122,15 +122,19 @@ bool requested_changes(const std::vector<Bar>& bars, const SessionDates& weekday
     return true;
 }
 
+// A holiday after the bars: that list says nothing about the days they miss.
+constexpr std::int32_t later_holiday = 20350601;
+
 bool run(const std::vector<Bar>& bars, const char* type, const SessionDates& dates,
-         std::size_t first_group_size) {
+         bool another_date_listed, std::size_t first_group_size) {
     const auto start = [&](source::PineStrategyHost& host, const char* tf) {
         host.set_syminfo_string("tickerid", "paper:loom");
         host.set_syminfo_timezone("UTC");
         host.set_syminfo_session("0800-1600:23456");
         host.set_syminfo_type(type);
-        if (!dates.empty() && !host.set_symbol_calendar(dates)) {
-            std::fprintf(stderr, "NOT COMPARED %s %s: expected %zu dates, calendar rejected\n",
+        if ((!dates.empty() && !host.set_symbol_calendar(dates))
+            || (another_date_listed && !host.add_session_holiday(later_holiday))) {
+            std::fprintf(stderr, "NOT COMPARED %s %s: expected %zu dates or the holiday, list rejected\n",
                          type, tf, dates.size());
             return false;
         }
@@ -201,8 +205,9 @@ struct Pairs final : source::PineStrategyHost {
 };
 
 // The session opens after noon. January 1 and 2 are the first pair of days,
-// 3 and 4 the second. Friday 5 opens the third pair without a bar.
-bool evening_pairs(std::int64_t first) {
+// 3 and 4 the second. Friday 5 opens the third pair without a bar, with a list
+// that doesn't name it and without any.
+bool evening_pairs(std::int64_t first, bool another_date_listed) {
     constexpr std::int64_t minute = 60'000;
     std::vector<Bar> bars;
     for (const int date : {1, 2, 3, 4, 8}) {
@@ -217,10 +222,12 @@ bool evening_pairs(std::int64_t first) {
     host.set_syminfo_timezone("UTC");
     host.set_syminfo_session("1930-1945");
     host.set_syminfo_type("cfd");
-    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
-    if (!host.last_error().empty() || host.reads.size() != bars.size()) {
-        std::fprintf(stderr, "NOT COMPARED evening: expected %zu bars and no error, got %zu '%s'\n",
-                     bars.size(), host.reads.size(), host.last_error().c_str());
+    const char* const name = another_date_listed ? "evening with a list" : "evening";
+    const bool listed = !another_date_listed || host.add_session_holiday(later_holiday);
+    if (listed) host.run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+    if (!listed || !host.last_error().empty() || host.reads.size() != bars.size()) {
+        std::fprintf(stderr, "NOT COMPARED %s: expected %zu bars and no error, got %zu '%s'\n",
+                     name, bars.size(), host.reads.size(), host.last_error().c_str());
         return false;
     }
     // A pair shows its close from the last bar of its second date. The run's
@@ -229,8 +236,8 @@ bool evening_pairs(std::int64_t first) {
     bool ok = true;
     for (std::size_t i = 0; i < want.size(); ++i) {
         if (host.reads[i] == want[i]) continue;
-        std::fprintf(stderr, "FAIL evening bar %zu: expected pair close %g, got %g\n",
-                     i, want[i], host.reads[i]);
+        std::fprintf(stderr, "FAIL %s bar %zu: expected pair close %g, got %g\n",
+                     name, i, want[i], host.reads[i]);
         ok = false;
     }
     return ok;
@@ -253,13 +260,16 @@ int main() {
         bars.push_back({price, price, price, price, 1, open});
     }
     // multi_day_periods.hpp: a listed feed counts its eight actual sessions.
-    bool ok = run(bars, "stock", {}, 8);
+    bool ok = run(bars, "stock", {}, false, 8);
     // multi_day_periods.hpp: a quote stream counts the missing weekday, leaving seven bars.
-    ok &= run(bars, "cfd", {}, 7);
+    ok &= run(bars, "cfd", {}, false, 7);
+    // So does a listed feed whose list doesn't name the missing weekday.
+    ok &= run(bars, "stock", {}, true, 7);
     // multi_day_periods.hpp: a supplied session calendar counts its listed Wednesday too.
-    ok &= run(bars, "stock", weekdays, 7);
+    ok &= run(bars, "stock", weekdays, false, 7);
     bars.resize(10);  // Up to January 15.
     ok &= requested_changes(bars, weekdays);
-    ok &= evening_pairs(first);
+    ok &= evening_pairs(first, true);
+    ok &= evening_pairs(first, false);
     return ok ? 0 : 1;
 }

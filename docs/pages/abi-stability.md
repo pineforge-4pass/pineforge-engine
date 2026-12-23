@@ -53,7 +53,7 @@ need to know the script host's layout.
 | Scenario | Outcome |
 | --- | --- |
 | A consumer uses only the C ABI of a strategy library, including one built with older headers. | If `pf_abi_version()` matches the consumer's `PF_ABI_VERSION`, use the functions the library provides. The C loader checks the version before binding those functions (`docker/run_json.py:3261`); probe a newer symbol with `dlsym` first. |
-| A consumer built for ABI 8 loads a strategy library stamped 7. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
+| A 2.0.0 consumer loads a strategy library stamped 7, the stamp of 1.16.0. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | A 1.15.0 consumer loads a strategy library stamped 5. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | A 1.8.0 consumer loads a strategy library stamped 4. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | Consumer and library from different majors, or from different 0.x minors. | **No guarantee.** Check `pf_abi_version()` and rebuild. |
@@ -680,9 +680,7 @@ declarations although no measured size or offset moves: the pins for 18
 differ from those for 17 only in their stamp row.
 
 Stream layout 25 also stores `session_kind` in `SymInfo` and `NativeRunSpec`.
-Rebuild C++ callers and the live runner with matching headers for
-`PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22` and layout 25. The C structures
-and setter signatures are unchanged.
+No release has this layout; 1.16.0 has 20.
 2.0.0 uses ABI 10 and stream layout 34. It keeps up to 1,024 values of a series or of an indicator's window in one block of memory and stores in `NativeExecutionConsumer` how far a run has come on its calendar, and `BacktestEngine` loses a member that no run set: the class is 8 bytes smaller, and the members behind it sit 8 bytes earlier. The preceding layout 33 added the regular and extended hours of a symbol to `SymInfo` and `NativeRunSpec` and put the bounds on a program's own lists behind one pointer of `NativeExecutionConsumer`. It also holds the `BacktestEngine` virtual `set_chart_bars`, which moves no measured size or offset. Layout 27 came with the order machine and native margin call notice. The preceding layout 26 added the `BacktestEngine` virtual `set_host_symbol_string`, changing its virtual table without moving any measured size or offset. Both `BacktestEngine::run` overloads with timeframes take the bar magnifier switch as `int`, and `NativeBeginArgs` ends with `bar_magnifier_not_given`; `PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1` announces that a negative number means "not given".
 
 Stream layout 26 also introduced the unfilled order cap.

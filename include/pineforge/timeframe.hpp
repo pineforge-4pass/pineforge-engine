@@ -711,8 +711,8 @@ public:
     /// the period's close as the session template knows it, and a bucket no
     /// input reached completes on the next period's first input. Without a
     /// dated session, the next input can identify the last chart bar of
-    /// a listed session, even when it ends early. A continuous quote
-    /// stream keeps its nominal close (see set_early_close_completes).
+    /// a session that ends early, unless the period has to keep its
+    /// nominal close (see set_early_close_completes).
     /// A fixed intraday bucket can also close early on the last input of a
     /// session-day, and at a session break if it ends at or before the
     /// reopen or its known successor is at or beyond its end; otherwise it
@@ -726,8 +726,8 @@ public:
     /// the calendar chart bar's session close on the split-feed path, where
     /// a finer auxiliary slice advances the request. A fixed bucket can close
     /// on its last input when this close reaches the bucket end and the
-    /// successor leaves the bucket. On a quote stream a D/W/M bucket
-    /// left open by the last input can still complete if the calling
+    /// successor leaves the bucket. A D/W/M bucket that keeps its nominal
+    /// close and is left open by the last input can still complete if the calling
     /// chart bar reaches the period's close. Otherwise it waits for the
     /// next period's first input. A daily chart bar keeps its nominal close
     /// on a day whose prints stop early, so it completes that day, the week
@@ -974,13 +974,14 @@ public:
     /// calendar closes Friday, Thursday completes the week; a listed day
     /// without a print still belongs to the period, so when Friday was
     /// scheduled but had no bar, the next week's first input completes it.
-    /// Without a roster, a listed session's last input can establish
-    /// the close when the next input belongs to a later period. A run
-    /// that lists single days by their hours has a close for every day:
-    /// there it does so only when no close is ahead (close_ahead). A
-    /// continuous quote stream instead keeps the nominal close. Neither
-    /// a gap inside the period nor the end of the feed establishes a
-    /// short day. Native stamps establish which inputs belong together;
+    /// Without a roster, a session's last input can establish the close
+    /// when the next input belongs to a later period: with `on` a day
+    /// ends where its data end, otherwise the period keeps its nominal
+    /// close. The caller sets the value. Where the hours end each bar of
+    /// a request, `on` holds only for an input after which that end is
+    /// no longer ahead (close_ahead).
+    /// Neither a gap inside the period nor the end of the feed establishes
+    /// a short day. Native stamps establish which inputs belong together;
     /// they do not supply a dated close. Fixed intraday buckets use
     /// their own session-final rule in feed_ratio_mode and
     /// next_fixed_completion.
@@ -996,11 +997,12 @@ public:
     void set_hours_end_bars(bool on) { hours_end_bars_ = on; }
     bool hours_end_bars() const { return hours_end_bars_; }
 
-    /// Whether the day, week or month of the input at `ms` still has a
-    /// scheduled close after `end_ms`, the end of the chart bar that holds
-    /// the input. The symbol's lists give the close of the days they name,
-    /// the usual hours that of the others. False for a period within a day,
-    /// and on hours that begin at night: there the last whole slot ends a day.
+    /// Whether the bar that holds the input at `ms` still ends after `end_ms`,
+    /// the end of the chart bar that holds the input. A bar within a day ends
+    /// by its width or where the hours of the day cut it, days, weeks and
+    /// months with the last day that trades. The symbol's lists give the close
+    /// of the days they name, the usual hours that of the others. On hours
+    /// that begin at night the last whole slot reaches the close of its day.
     bool close_ahead(int64_t ms, int64_t end_ms) const;
 
     /// Where a period of several weeks or months is counted from. By default each count
@@ -1052,19 +1054,19 @@ public:
     /// asked twice for it, which pays when more inputs of the day follow.
     int64_t bucket_open_ms(int64_t ms, int64_t& until) const;
 
-    /// Timestamp of the target-TF bar OPENED by an input bar stamped `ms`
-    /// — what TradingView dates the aggregated bar, and what feed() stamps
-    /// on every bucket it starts (finding 473). RATIO -> bucket_open_ms
-    /// (the session-anchored grid open, whether or not the grid-opening
-    /// sub-bar traded: a forex 1m tape that starts at 17:04 ET still yields
-    /// the 17:00 chart bar); CALENDAR -> the day stamp of the session-day
-    /// holding `ms` (the D/W/M bar is dated by its first TRADED session-day,
-    /// so a holiday-Monday week stays Tuesday's bar, but never by a
-    /// thin-open sub-bar inside that day); PASSTHROUGH -> `ms`.
-    /// The declared late-open prefix exception uses the retained actual
-    /// first input instead of a grid label.
-    /// Gap-free feeds whose open is the stamp are bit-identical: there the
-    /// first sub-bar IS the bucket open.
+    /// Timestamp of the bar that starts with the input at `ms`.
+    /// RATIO uses bucket_open_ms, the session grid opening, even if the
+    /// first trade came later. A declared late opening uses the retained
+    /// first input instead. PASSTHROUGH returns `ms`.
+    ///
+    /// CALENDAR uses the bucket opening for daily bars and the native
+    /// stamp where a feed supplies one. When the run lists days off or
+    /// changes to trading hours, a single week or month opens on its first
+    /// trading day, even if no chart bar starts that day.
+    /// Without a list the D/W/M bar is dated by its first TRADED session-day:
+    /// the first input identifies the day, and its session sets the time.
+    /// For example, if the first bar of a week trades on Tuesday, the
+    /// week is stamped with the opening of Tuesday's session.
     int64_t bar_label_ms(int64_t ms) const;
 
     /// Bounds when an installed late open shifts the intraday grid, otherwise
@@ -1236,8 +1238,20 @@ public:
     static std::optional<int64_t> input_date(int64_t ms);
     static std::optional<SessionPeriod> input_day(int64_t ms, const std::string& tz,
                                                   const std::string& session);
-    // Whether the symbol in force has holidays or hours of single dates.
+    // Whether the symbol in force lists days: holidays, hours of single dates or
+    // all of its trading days.
     static bool lists_days(const std::string& tz, const std::string& session);
+    // Whether it has holidays or hours of single dates, which corrected_day reads.
+    static bool corrects_days(const std::string& tz, const std::string& session);
+    // What these lists say about one trading date: when its session ends, or that
+    // it has none. Its own hours and a holiday come first. The list of all trading
+    // days then answers from its first date to its last one. Empty where none does.
+    struct FiledDate {
+        bool trades;
+        int64_t close;
+    };
+    static std::optional<FiledDate> filed_day(int64_t ms, int64_t date, const std::string& tz,
+                                              const std::string& session);
     // A date with hours of its own is a trading date with exactly these hours,
     // also when it is listed as off. Trading on any other date that is off
     // belongs to the next trading date.
@@ -1358,7 +1372,7 @@ public:
     };
     static std::optional<ListedDay> listed_day(int64_t date, const std::string& tz,
                                                const std::string& session);
-    // Borrow the schedule without the partition or supplied intervals.
+    // Borrow the symbol's own lists, without a daily feed or its openings.
     static TradingCalendarScope scheduled(const std::string& tz, const std::string& session);
 private:
     friend struct TradingPeriod;
@@ -1395,12 +1409,19 @@ struct TradingPeriod {
                                            const std::string& session, CalendarPeriod unit,
                                            int count, const TradingSessions* dates,
                                            WeekCount weeks = WeekCount::each_year);
-    // Only when dated hours or a holiday change the last traded endpoint.
-    static std::optional<int64_t> dated_close(int64_t ms, const std::string& tz, const std::string& session,
-                                              CalendarPeriod unit, int count = 1);
+    // The same for a bar between the days on the list of all trading days, as an
+    // early or a late one: its week or month opens with the first day listed there.
+    static std::optional<TradingPeriod> around(int64_t ms, const std::string& tz,
+                                               const std::string& session,
+                                               CalendarPeriod unit, int count);
+    // For a symbol that lists days: only when a list of days changes the last
+    // traded endpoint, or the chart's own bars date the days (charted_days).
+    static std::optional<int64_t> dated_close(int64_t ms, const std::string& tz,
+                                               const std::string& session, CalendarPeriod unit,
+                                               int count = 1, WeekCount weeks = WeekCount::each_year);
     // The same for any bar of days, weeks or months. The bar after it opens at `next_open`.
     static std::optional<int64_t> dated_close(int64_t ms, int64_t next_open, const std::string& tz,
-                                              const std::string& session);
+                                               const std::string& session);
 };
 } // namespace internal
 

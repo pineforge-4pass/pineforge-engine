@@ -2393,9 +2393,10 @@ period for the exchange classes (`"stock"`, `"futures"`, `"index"`, `"fund"`, `"
 A series within the day goes by the same rule: the bar that a short day leaves open comes with the
 day's last input for the exchange classes and for no class at all, and with the next session's first
 bar for the others.
-The C ABI's `strategy_set_syminfo_type` fixes these words. A compiled strategy whose run lists trading
-days (`session_holidays`, `session_corrections`) goes by the timetable: the list gives the end of the
-days it names, the usual hours that of the others. A day that stops earlier waits for the next session.
+The C ABI's `strategy_set_syminfo_type` fixes these words. A compiled strategy goes by them only without a
+list of trading days (`session_holidays`, `session_corrections`). With one the list says when a day ends,
+for every class: the days that it names at their listed close, all others at the usual one. Where the
+chart's bars stop earlier, the value comes with the next session's first bar.
 
 Every calendar series also closes each bucket **once**, and not while the next
 input bar the run holds still belongs to its period. A session template that

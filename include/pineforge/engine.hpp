@@ -741,8 +741,8 @@ struct SymInfo {
     std::string volumetype = "base";
     std::string description = "";
     std::string country;
-    SessionCorrections session_corrections;
-    SessionHolidays session_holidays;
+    SessionCorrections session_corrections;  // A date names the trading day whose last part ends
+    SessionHolidays session_holidays;        // on it, or before it on a date the hours leave out.
     double mintick = 0.01;
     double pointvalue = 1.0;
     // A declared quantity step takes precedence over a minimum contract.
@@ -2525,11 +2525,11 @@ protected:
     // Both scalar setters mark valid rates supplied; invalid rates clear the
     // mark, restore the 1.0 fallback and return false.
     bool install_account_currency_fx_scalar(double rate) noexcept;
-    virtual bool lists_trading_days() const noexcept { return false; }  // a list schedules every day's end
-    // Only listed sessions can imply a short day without a dated close.
-    bool calendar_knows_short_days() const noexcept;
-    bool feed_defines_sessions(const SessionDates& dates) const noexcept;
-    void apply_request_calendar(TimeframeAggregator&, const std::string& tf) const;
+    virtual bool hours_end_requests() const noexcept { return false; }  // each ends where its time_close says
+    // Whether a requested bar ends with its last input when that comes before the
+    // usual close, by the kind of the symbol.
+    bool data_end_days() const noexcept;
+    void apply_request_calendar(TimeframeAggregator&) const;
     void prepare_native_security_feeds(const Bar* input_bars, int n_input);
     void prepare_native_security_feeds(const Bar*, int, std::optional<int64_t> first_price_ms);
     void prepare_chart_day_partition(const Bar* input_bars, int n_input);

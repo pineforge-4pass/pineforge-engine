@@ -46,7 +46,7 @@
 // is 64 bytes larger.
 // The consumer also keeps the bounds on a program's lists behind one pointer, where the number of
 // map pairs stood; that moves no size and no offset.
-// BacktestEngine also gains the virtuals set_aux_security_feed_borrowed, lists_trading_days,
+// BacktestEngine also gains the virtuals set_aux_security_feed_borrowed, hours_end_requests,
 // set_currency_rate_series and set_chart_bars, and has_account_currency_fx_at becomes one, which
 // move none either.
 // expectation corrected: 33u -> 34u, because up to 1,024 values of a series or of an indicator's

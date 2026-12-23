@@ -103,11 +103,14 @@ bool missing_day() {
         static_cast<BacktestEngine*>(&chart), 20300103, "0800-0900");
     if (!read(chart, result, {start, start + 5 * step, start + day, start + day + step,
                               start + day + 2 * step, start + 2 * day})) return false;
-    // Rule: an unowned bar has no daily open or change and cannot start the next comparison; made-up dates and prices
+    // Rule: an unowned bar has no daily open or change; made-up dates and prices.
+    // Behind it the next day begins all the same: recorded on TradingView with early and
+    // late bars, timeframe.change(tf) is true exactly where time(tf) opens.
+    // expectation corrected: 0 -> 1, because that day was compared with the unowned bar.
     const auto& rows = chart.rows;
-    if (is_na(rows[4].open) && !rows[4].change && !rows[5].change
+    if (is_na(rows[4].open) && !rows[4].change && rows[5].change
         && rows[3].confirmed == 43 && rows[4].confirmed == 43) return true;
-    std::cerr << "FAIL: expected missing open, changes 0/0, confirmed 43/43; got "
+    std::cerr << "FAIL: expected missing open, changes 0/1, confirmed 43/43; got "
               << rows[4].open << ", " << rows[4].change << '/' << rows[5].change << ", "
               << rows[3].confirmed << '/' << rows[4].confirmed << '\n';
     return false;
@@ -193,10 +196,10 @@ bool short_friday(const std::string& scenario, Gap gap, int days_off) {
                       << ", got " << row.open << '\n';
             ok = false;
         }
-        // Monday starts a new group only after a whole number of groups.
-        // A daily change also needs the preceding bar to be within hours.
+        // Monday starts a new day behind every gap: timeframe.change() is true where time()
+        // opens. It starts a new group only after a whole number of groups.
         for (std::size_t i = 0; i < periods.size(); ++i) {
-            const bool want = row.at == monday && (i == 0 ? gap == Gap::None : before % (i + 1) == 0);
+            const bool want = row.at == monday && before % (i + 1) == 0;
             if (row.changed[i] == want) continue;
             std::cerr << name << " FAIL at " << row.at << ": expected " << periods[i]
                       << " change " << want << ", got " << row.changed[i] << '\n';

@@ -60,7 +60,7 @@ void BacktestEngine::register_security_eval(int sec_id, const std::string& reque
                 syminfo_.timezone, syminfo_.session);
         }
     }
-    apply_request_calendar(state.aggregator, requested_tf);
+    apply_request_calendar(state.aggregator);
     security_eval_states_.push_back(std::move(state));
 }
 
@@ -198,10 +198,10 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
             }
         }
     }
-    // A list of trading days is a timetable: it ends the days it names, and the
-    // usual hours end the others. Bars that stop before that close leave the day
-    // open, and so the week or the month that ends with it.
-    if (next && lists_trading_days() && feed_defines_sessions(dates)) {
+    // The hours end each requested bar, one within a day too: a list those of the
+    // days it names, the usual ones the others. Where the chart's bars stop before
+    // that end, the bar stays open until the first one of the next day.
+    if (next && hours_end_requests()) {
         const auto step = internal::tf_to_clock_seconds(input) * int64_t{1000};
         bool ahead = false;
         if (step > 0 && *next - step > bar.timestamp) {
@@ -212,6 +212,8 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
             ahead = aggregator.close_ahead(bar.timestamp, end);
         }
         aggregator.set_early_close_completes(!ahead);
+        // Several days end at their own close, not where the next bar leaves them.
+        if (ahead && aggregator.counts_days()) next.reset();
     }
     const bool within_day = aggregator.calendar_period() == CalendarPeriod::NONE;
     auto confirmation = within_day ? NativeCloseConfirmation{confirmed}

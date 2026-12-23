@@ -11,8 +11,8 @@
 // hours. A continuous midnight grid counts every day. A break within the
 // day does not change a declared day mask.
 //
-// Where held sessions supply the calendar and no holiday is listed, count the
-// feeds' dates in their range. Elsewhere a scheduled date needs no bar.
+// Where the bars end the days, count the feeds' dates in their range. Where a
+// list or the hours do, a scheduled date needs no bar.
 // A held daily bar supplies its own timestamp; intraday and unheld dates
 // use the session stamp. Planning proves the periods through the year after
 // the last held date. The source goes on after it, as a live run does, up to

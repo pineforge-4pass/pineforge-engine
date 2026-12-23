@@ -1,13 +1,17 @@
-// TradingView W3, December 11: a daily chart of a 24x5 quote stream waits for
-// the next week's opening bar when its last scheduled session has no print.
+// Measured on TradingView on December 11, on a daily chart of a market that quotes
+// around the clock from Monday to Friday: a week whose last session has no print
+// shows on the next week's first bar. So it does for every kind of symbol in a run
+// whose list of trading days doesn't name the missing Friday. Where the list names it,
+// the week ends with Thursday's bar. Without a list that bar ends it as well, but not
+// for forex, cfd and crypto, where Monday's shows it.
 // request.security on a daily chart: read close[1] in the confirmed weekly context.
 #include <pineforge/na.hpp>
 #include <pineforge/series.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
-#include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 using namespace pineforge;
@@ -16,8 +20,27 @@ namespace {
 
 constexpr std::int64_t minute = 60'000;
 constexpr std::int64_t day = 1440 * minute;
-// Sunday evening labels Monday's session. Day zero of the Unix calendar is Thursday.
+// Sunday evening, 4 July 2027, labels Monday's session. Day zero of the Unix calendar is Thursday.
 constexpr auto first = (3 + 3000 * 7) * day + 17 * 60 * minute;
+
+// Every kind of symbol. The last one isn't given, and pineforge.h says: default "crypto".
+constexpr const char* kinds[]{"stock", "futures", "index", "fund", "forex", "cfd", "crypto", ""};
+
+// What a run knows about its trading days: a holiday after its bars, the missing day, or nothing.
+enum class List { other_date, missing_day, none };
+constexpr const char* list_names[]{"a list of another date", "a list of the missing day", "no list"};
+
+bool give(source::PineStrategyHost& host, const char* kind, List list, int missing) {
+    host.set_syminfo_type(kind);
+    return list == List::none
+        || host.add_session_holiday(list == List::other_date ? 20270901 : missing);
+}
+
+// Whether Thursday's bar ends a period whose Friday has no bar.
+bool ends_on_thursday(const std::string& kind, List list) {
+    const bool waits = kind.empty() || kind == "forex" || kind == "cfd" || kind == "crypto";
+    return list == List::missing_day || (list == List::none && !waits);
+}
 
 struct Read {
     std::int64_t stamp;
@@ -49,7 +72,8 @@ struct Weekly final : source::PineStrategyHost {
     }
 };
 
-bool run(int short_week) {
+bool run(const char* kind, List list, int short_week) {
+    const char* const given = list_names[static_cast<int>(list)];
     std::vector<Bar> chart, quarters;
     for (int w = 0; w < 3; ++w) {
         for (int d = 0; d < 5; ++d) {
@@ -64,42 +88,47 @@ bool run(int short_week) {
     }
 
     Weekly host;
-    if (!host.set_aux_security_feed(quarters.data(), static_cast<int>(quarters.size()), "15")) {
-        std::fprintf(stderr, "NOT COMPARED short week %d: expected feed accepted, got refused: %s\n",
-                     short_week, host.last_error().c_str());
+    if (!give(host, kind, list, 20270709 + 7 * short_week)
+        || !host.set_aux_security_feed(quarters.data(), static_cast<int>(quarters.size()), "15")) {
+        std::fprintf(stderr, "NOT COMPARED '%s', %s, short week %d: expected list and feed accepted, got refused: %s\n",
+                     kind, given, short_week, host.last_error().c_str());
         return false;
     }
     host.run(chart.data(), static_cast<int>(chart.size()), "1D", "1D");
     if (!host.last_error().empty() || host.reads.size() != chart.size()) {
-        std::fprintf(stderr, "NOT COMPARED short week %d: expected %zu reads and no error, "
-                     "got %zu reads, error '%s'\n", short_week, chart.size(), host.reads.size(),
+        std::fprintf(stderr, "NOT COMPARED '%s', %s, short week %d: expected %zu reads and no error, "
+                     "got %zu reads, error '%s'\n", kind, given, short_week, chart.size(), host.reads.size(),
                      host.last_error().c_str());
         return false;
     }
+    // Monday's own price belongs to the next week: there Thursday's close is confirmed.
+    const int thursday = 7 * short_week + 3, monday = thursday + 4;
+    const int shown = ends_on_thursday(kind, list) ? thursday : monday;
+    bool ok = true;
     int weeks = 0;
     double last = na<double>(), previous = na<double>();
     for (std::size_t i = 0; i < chart.size(); ++i) {
         const auto& read = host.reads[i];
         if (read.stamp != chart[i].timestamp) {
-            std::fprintf(stderr, "NOT COMPARED short week %d bar %zu: expected %lld, got %lld\n",
-                         short_week, i, static_cast<long long>(chart[i].timestamp),
+            std::fprintf(stderr, "NOT COMPARED '%s', %s, short week %d bar %zu: expected %lld, got %lld\n",
+                         kind, given, short_week, i, static_cast<long long>(chart[i].timestamp),
                          static_cast<long long>(read.stamp));
             return false;
         }
         const int d = static_cast<int>((read.stamp - first) / day);
-        // A full week closes on Friday. With Friday missing, Monday confirms Thursday's
-        // close. Monday's own price belongs to the next week.
-        if (d % 7 == 4 || d == 7 * (short_week + 1)) {
+        // A full week closes on Friday.
+        if (d % 7 == 4 || d == shown) {
             previous = last;
-            last = d % 7 == 4 ? chart[i].close : chart[i - 1].close;
+            last = d == monday ? chart[i - 1].close : chart[i].close;
             ++weeks;
         }
         const bool same = (is_na(previous) && is_na(read.previous)) || previous == read.previous;
-        std::fprintf(stderr, "short week %d day %d: weeks %d expected %d, prev %g expected %g\n",
-                     short_week, d, read.weeks, weeks, read.previous, previous);
-        assert(read.weeks == weeks && same);
+        if (read.weeks == weeks && same) continue;
+        std::fprintf(stderr, "FAIL '%s', %s, short week %d day %d: weeks %d expected %d, prev %g expected %g\n",
+                     kind, given, short_week, d, read.weeks, weeks, read.previous, previous);
+        ok = false;
     }
-    return true;
+    return ok;
 }
 
 // Lazy-close rows on a daily chart (TradingView, measured; the relation only,
@@ -207,11 +236,66 @@ bool early_close_daily(bool finer_feed) {
     return ok;
 }
 
+// The same July without its last session: no bar of Friday the 30th. Its week and its
+// month show on the first bar of August, a Monday, or on Thursday's bar where that one
+// ends them. Derived from the week above, not measured.
+bool month_without_last_session(const char* kind, List list, bool finer_feed) {
+    const char* const given = list_names[static_cast<int>(list)];
+    const auto eve = first - 4 * day;
+    std::vector<Bar> chart, quarters;
+    std::size_t monday = 0;
+    for (int k = 0; k < 34; ++k) {
+        const auto stamp = eve + k * day;
+        const int weekday = static_cast<int>((stamp / day + 1 + 4) % 7);  // its trading date
+        if (weekday == 0 || weekday == 6 || k == 29) continue;
+        if (k == 32) monday = chart.size();
+        const double close = 41 + k;
+        chart.push_back({close, close, close, close, 2, stamp});
+        for (const int offset : {60, 1425})
+            quarters.push_back({close, close, close, close, 1, stamp + offset * minute});
+    }
+
+    Periods host;
+    bool ok = give(host, kind, list, 20270730)
+        && (!finer_feed
+            || host.set_aux_security_feed(quarters.data(), static_cast<int>(quarters.size()), "15"));
+    if (ok) host.run(chart.data(), static_cast<int>(chart.size()), "1D", "1D");
+    if (!ok || !host.last_error().empty() || host.reads.size() != chart.size()
+        || host.reads[monday].stamp != eve + 32 * day) {
+        std::fprintf(stderr, "NOT COMPARED month, '%s', %s: expected %zu reads and no error, got %zu, error '%s'\n",
+                     kind, given, chart.size(), host.reads.size(), host.last_error().c_str());
+        return false;
+    }
+    const char* names[3] = {"day", "week", "month"};
+    const auto& before = host.reads[monday - 2];
+    const auto& own = host.reads[monday - 1];
+    const auto& next = host.reads[monday];
+    const double price = chart[monday - 1].close;
+    for (int p = 1; p < 3; ++p) {
+        const bool waits = !ends_on_thursday(kind, list);
+        const int on_thursday = own.completions[p] - before.completions[p];
+        const int on_monday = next.completions[p] - own.completions[p];
+        if (on_thursday == (waits ? 0 : 1) && on_monday == (waits ? 1 : 0)
+            && next.completed_close[p] == price) continue;
+        std::fprintf(stderr, "FAIL '%s', %s, %s%s: completions Thursday %d Monday %d (expected %d %d),"
+                     " close %g expected %g\n", kind, given, names[p], finer_feed ? ", finer feed" : "",
+                     on_thursday, on_monday, waits ? 0 : 1, waits ? 1 : 0, next.completed_close[p], price);
+        ok = false;
+    }
+    return ok;
+}
+
 }  // namespace
 
 int main() {
-    bool ok = run(0);
-    ok = run(1) && ok;
+    bool ok = true;
+    for (const char* kind : kinds) {
+        for (const List list : {List::other_date, List::missing_day, List::none}) {
+            for (const int short_week : {0, 1}) ok = run(kind, list, short_week) && ok;
+            for (const bool finer_feed : {true, false})
+                ok = month_without_last_session(kind, list, finer_feed) && ok;
+        }
+    }
     ok = early_close_daily(true) && ok;
     ok = early_close_daily(false) && ok;
     return ok ? 0 : 1;

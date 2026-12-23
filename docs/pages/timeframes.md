@@ -135,13 +135,22 @@ These are counted in `pf_report_t::security_complete_total` and
 `pf_report_t::security_partial_total`. Per-site counters live in
 `security_diag[i]`.
 
-A day, week or month is complete on the chart bar that reaches its end by the
-calendar: the usual hours, the dates that are off and the dates with hours of
-their own. The bar that opens the period is asked like every later one, so a
-week with a single trading date is complete on that date. Where trading stops
-earlier than the calendar says, the value comes with the first bar of the next
-period. Without a list of dates only the usual hours and the run's own next bar
-tell where a period ends.
+Every requested bar, one within a day as well as a day, a week or a month, is
+complete on the first chart bar that reaches its end. The bar that opens the
+period is asked like every later one, so a week with a single trading date is
+complete on that date.
+
+With a list of trading days (`session_holidays`, `session_corrections`) the list
+says when a day ends: the days that it names at their own close, all others at
+the usual one. Where the chart's bars stop before that, the value comes with the
+first bar of the next trading day. Without a list the type of the symbol says
+whether an early end completes a requested bar: no for `forex`, `cfd` and
+`crypto`, yes for every other type, whose value comes with the day's last bar.
+
+A run can be given all of its trading days instead (`symbol_calendar_days`, see
+@ref live_surface). They follow the same rule: a day, several days, a week or a
+month ends with the last listed day in it, at that day's close. Dates after the
+last listed day have the usual hours.
 
 For the lower-TF surface (`request.security_lower_tf`) — including the
 codegen contract, validation rules, and how to hand finer bars in — see

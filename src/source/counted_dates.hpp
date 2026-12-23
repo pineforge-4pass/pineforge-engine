@@ -17,11 +17,12 @@
 
 namespace pineforge::source {
 
-/// Beyond the list, the dates that the feeds hold count if no holiday is
-/// listed and no bar spans several dates, else the scheduled ones.
+/// Beyond the list, the dates that the feeds hold count if no holiday and no
+/// hours of single dates are listed and no bar spans several dates, else the
+/// scheduled ones.
 inline bool held_dates_count(const MultiDayFeeds& feeds, const SymInfo& symbol,
                              const std::string& input_tf) {
-    return symbol.session_holidays.empty()
+    return symbol.session_holidays.empty() && symbol.session_corrections.empty()
         && (feeds.daily_chart || feeds.n_aux || !tf_is_daily_or_higher(input_tf));
 }
 
@@ -81,7 +82,7 @@ private:
     // them, and trading on a listed day off can open a later period before its hours do.
     int64_t opened(int64_t open) const {
         const auto &tz = market_.symbol().timezone, &session = market_.symbol().session;
-        if (open <= last_bar_ || !Days::lists_days(tz, session)) return open;
+        if (open <= last_bar_ || !Days::corrects_days(tz, session)) return open;
         const auto at = session_covered_instant_ms(open, tz, session);
         const auto early = Days::early_open(at, tz, session, Days::corrected_day(at, tz, session));
         return std::min(open, early.value_or(open));

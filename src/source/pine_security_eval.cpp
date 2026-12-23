@@ -1931,6 +1931,10 @@ std::int64_t source::PineStrategyHost::foreign_merge_limit(
     }
     if (array) return *chart_close_ms;
     const auto interval = NativeExecutionConsumer::bound(*this).script_calendar_interval(chart_open_ms);
+    // An early or a late bar lies outside the hours and lasts as long as its timeframe says.
+    if (!calendar_chart && (!interval || interval->last_traded_close_ms <= chart_open_ms)
+        && !(site.lookahead && calendar_period_for(site.tf) != CalendarPeriod::NONE))
+        return site.lookahead ? chart_open_ms : chart_open_ms + std::int64_t{1000} * script_tf_seconds_;
     auto limit = !interval ? chart_open_ms
         : site.lookahead ? interval->open_ms : interval->last_traded_close_ms;
     if (!calendar_chart) return limit;

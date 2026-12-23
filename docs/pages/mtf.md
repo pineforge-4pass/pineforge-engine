@@ -105,6 +105,13 @@ alike. On a day that the run lists with hours of its own that is the end of thos
 hours: with hours to 13:00 the `"60"` bar of 12:30 ends at 13:00. The other days
 keep the usual end.
 
+The bars within a day have one grid for the chart, a request, `time`, `time_close`
+and `timeframe.change`: elapsed time from the day's opening, straight over a change
+of the clock, and the last bar ends at the next opening. With `24x7` or without
+hours a day opens at midnight of the symbol's time zone. So the day on which the
+clock goes forward ends with a `"240"` bar of three hours, and the day on which it
+goes back with one of an hour.
+
 Inside a request the clock words and the `session` flags speak of the requested bar,
 with lookahead on or off and whatever hours the chart has. So `session.isfirstbar`
 in a `"240"` request with lookahead is true on every chart bar of the day's first
@@ -176,6 +183,13 @@ manifest, add optional `tradingHours`, `regularHours` and `extendedHours`
 text to `symbols[key].facts` alongside `type`, `timezone`, `session`,
 `currency` and `mintick`.
 
+`timeframe.change(tf)` is true exactly where `time(tf)` shows a new opening, on
+the chart and in a request. With hours that cover the early and late bars, the
+day, the week and the month begin with the first early bar and the hours count
+from there. With the regular hours they begin at the regular opening. A bar
+outside the hours belongs to no day: `time("D")` is na there, and the first bar
+inside them again begins the day that opened in between.
+
 In `time` and `time_close`, the words `"regular"` and `"extended"` stand for
 hours of the symbol. Give both sets of hours, whichever kind the chart has:
 
@@ -183,6 +197,10 @@ hours of the symbol. Give both sets of hours, whichever kind the chart has:
 strategy_set_syminfo_string(s, "regular_hours", "0930-1600");    /* PINEFORGE_HAS_SESSION_HOURS_V1 */
 strategy_set_syminfo_string(s, "extended_hours", "0400-2000");
 ```
+
+`extended_hours` also says where early trading begins and late trading ends, for
+`session.ispremarket`, `session.ispostmarket` and the first and last bar of the
+day (@ref live_surface). A symbol without them keeps 04:00 and 20:00 local time.
 
 The hours hold from Monday to Friday unless the text names its days. A date
 given to `strategy_add_syminfo_session_holiday` has no session, unless a
