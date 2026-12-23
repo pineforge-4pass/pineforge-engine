@@ -27,6 +27,8 @@ constexpr char dated[] = "0900-1700:23456#20210203/#20210204/0900-1700:23456"
                          "#20210205/0900-1300:23456#20210206/1000-1200:7"
                          "#20210207/0900-1700:23456";
 constexpr char clipped[] = "0900-1700:23456#20210205/0900-1235:23456#20210206/0900-1700:23456";
+// The own hours of two dates, given beside the session string.
+const SessionCorrections listed{{20210205, "0900-1300"}, {20210206, "1000-1200"}};
 
 struct Native final : NativeStrategyHost {
     std::uint64_t callbacks = 0;
@@ -43,6 +45,7 @@ struct Case {
     const char* session;
     std::vector<Stamp> window;
     std::uint64_t scripts;
+    SessionCorrections corrections = listed;
 };
 
 template<class Host>
@@ -101,10 +104,23 @@ bool both(const char* tf, const Case& row) {
 
     const pf_selected_plan_request_v1 request{
         sizeof request, 1, start, end, first, 1, 1, "1", tf, "UTC", "UTC", row.session};
+    // The plan is told the market's own days, as the run is.
+    const std::int32_t closed = 20210203;
+    std::vector<pf_session_correction_v1> own;
+    for (const auto& [date, hours] : row.corrections) own.push_back({date, hours.c_str()});
+    pf_selected_plan_days_v1 days{};
+    days.struct_size = sizeof days;
+    days.version = 1;
+    days.symbol_type = "";
+    days.holidays = &closed;
+    days.holiday_count = 1;
+    days.corrections = own.data();
+    days.correction_count = own.size();
     pf_selected_plan_result_v1 plan{};
     plan.struct_size = sizeof plan;
     plan.version = 1;
-    const int rc = pf_plan_selected_primary_v1(&request, wire.data(), wire.size(), &plan);
+    const int rc = pf_plan_selected_primary_with_days_v1(&request, &days, wire.data(),
+                                                         wire.size(), &plan);
     if (rc || plan.status || plan.trim_index != 1) {
         std::cerr << name << " NOT COMPARED: expected bridge/status/trim 0/0/1, got " << rc
                   << '/' << plan.status << '/' << plan.trim_index << ' ' << plan.option << '\n';
@@ -124,8 +140,8 @@ bool both(const char* tf, const Case& row) {
     spec.timezone = spec.chart_timezone = "UTC";
     spec.session = row.session;
     spec.country = "US";
-    spec.session_holidays = {20210203};
-    spec.session_corrections = {{20210205, "0900-1300"}, {20210206, "1000-1200"}};
+    spec.session_holidays = {closed};
+    spec.session_corrections = row.corrections;
     Native native;
     const auto setup = native.configure_native(spec);
     if (setup.status != NativeSetupStatus::Applied) {
@@ -163,15 +179,21 @@ int main() {
     constexpr auto close = friday + 4 * hour;
     constexpr auto early = friday + 3 * hour + 35 * minute;
     for (const char* tf : {"15", "60", "240"}) {
-        // A correction alone leaves 13:00 inside the usual hours, so the new bar is
-        // incomplete. A 13:00 close in the session string makes it a closing print.
-        ok &= both(tf, {"correction only", regular, {close - minute, close}, 1});
+        // expectation corrected: "correction only" 1 -> 2, "after close" 1 -> 2 and "two prints" 0 -> 1,
+        // because the plan now knows the listed days as the run does.
+        // A date's own 13:00 close makes 13:00 a closing print, whether a correction or
+        // the session string says it.
+        ok &= both(tf, {"correction only", regular, {close - minute, close}, 2});
         ok &= both(tf, {"closing print", dated, {close - minute, close}, 2});
-        // Neither a late print nor a pair of prints is a lone closing print.
-        ok &= both(tf, {"after close", dated, {close - minute, close + minute}, 1});
-        ok &= both(tf, {"two prints", dated, {close, close + minute}, 0});
+        // Told the listed days, a late print and a pair of prints behind a listed 13:00
+        // end each count one bar more than the hours alone would give.
+        ok &= both(tf, {"after close", dated, {close - minute, close + minute}, 2});
+        ok &= both(tf, {"two prints", dated, {close, close + minute}, 1});
         // 12:35 falls inside a bar. Both inputs belong to that one bar.
         ok &= both(tf, {"clipped bar", clipped, {early - minute, early}, 1});
+        // The same cut from the date's own hours alone, with no mark in the session string.
+        ok &= both(tf, {"own clipped bar", regular, {early - minute, early}, 1,
+                        {{20210205, "0900-1235"}, {20210206, "1000-1200"}}});
     }
 
     // Wednesday is a holiday, Friday is short, Saturday opens by correction and Sunday
