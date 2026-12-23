@@ -1503,7 +1503,9 @@ double source::PineStrategyHost::closed_trade_profit(int idx) const {
 }
 
 double source::PineStrategyHost::open_trade_commission(int idx) const {
-    return BacktestEngine::open_trade_commission(sample_index(idx));
+    return read_sample(open_sample(idx), 0.0, [&](const PyramidEntry&) {
+        return BacktestEngine::open_trade_commission(sample_index(idx));
+    });
 }
 
 double source::PineStrategyHost::closed_trade_commission(int idx) const {
@@ -1523,7 +1525,9 @@ double source::PineStrategyHost::closed_trade_exit_price(int idx) const {
 }
 
 double source::PineStrategyHost::open_trade_size(int idx) const {
-    return BacktestEngine::open_trade_size(sample_index(idx)); // a long lot of -2 gives -2 (derived)
+    return read_sample(open_sample(idx), 0.0, [&](const PyramidEntry&) {
+        return BacktestEngine::open_trade_size(sample_index(idx)); // a long lot of -2 gives -2 (derived)
+    });
 }
 
 double source::PineStrategyHost::closed_trade_size(int idx) const {

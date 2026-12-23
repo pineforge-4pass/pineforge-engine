@@ -56,6 +56,8 @@ struct TradeIndices final : source::PineStrategyHost {
 
     void check_open(int i, bool first) const {
         // TradingView reads an na index as zero, even when the list is empty.
+        CHECK(open_trade_size(i) == (first ? 2.0 : 0.0));
+        CHECK(open_trade_commission(i) == (first ? open_trade_commission(0) : 0.0));
         CHECK(open_trade_profit_percent(i) == (first ? open_trade_profit_percent(0) : 0.0));
         CHECK(open_trade_max_runup(i) == (first ? open_trade_max_runup(0) : 0.0));
         CHECK(open_trade_max_runup_percent(i) == (first ? open_trade_max_runup_percent(0) : 0.0));
@@ -238,7 +240,8 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(is_na(s.profit_0));
         // expectation corrected: na -> 0, because TradingView gives zero before the first fill.
         CHECK(s.profit_pct_0 == 0.0);
-        CHECK(is_na(s.commission_0));
+        // expectation corrected: na -> 0, because TradingView gives zero while no trade is open.
+        CHECK(s.commission_0 == 0.0);
         CHECK(is_na(s.entry_bar_idx_0));
         // With no open trades, the entry id and comment are empty.
         CHECK(s.entry_comment_0.empty());
@@ -246,7 +249,8 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(is_na(s.entry_price_0));
         // The entry time at index zero with no open trades is na.
         CHECK(is_na(s.entry_time_0));
-        CHECK(is_na(s.size_0));
+        // expectation corrected: na -> 0, because TradingView gives zero while no trade is open.
+        CHECK(s.size_0 == 0.0);
         // Cumulative metrics return 0.0 (not na) when FLAT — the documented
         // semantics; verifies the early-out branches in
         // open_trade_max_drawdown / _runup / their _percent siblings.
@@ -287,7 +291,8 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(is_na(s.profit_99));
         // expectation corrected: na -> 0, because TradingView gives zero past the last lot.
         CHECK(s.profit_pct_99 == 0.0);
-        CHECK(is_na(s.commission_99));
+        // expectation corrected: na -> 0, derived from the reading without an open trade.
+        CHECK(s.commission_99 == 0.0);
         CHECK(is_na(s.entry_bar_idx_99));
         // The entry id and comment are empty past the last open trade.
         CHECK(s.entry_comment_99.empty());
@@ -295,7 +300,8 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(is_na(s.entry_price_99));
         // The entry time one past the last open trade is na.
         CHECK(is_na(s.entry_time_99));
-        CHECK(is_na(s.size_99));
+        // expectation corrected: na -> 0, derived from the reading without an open trade.
+        CHECK(s.size_99 == 0.0);
         CHECK(near(s.max_dd_99, 0.0));   // cumulative metric → 0, not na
     }
 

@@ -81,9 +81,9 @@ public:
             return false;
         }
         const int open = entry ? 0 : lots;
-        if (std::isnan(open_trade_size(open))) return true;
-        std::fprintf(stderr, "%s FAIL: extra open lot %d units %.17g/na\n",
-                     name, open, open_trade_size(open));
+        const int left = static_cast<int>(physical_position().lot_count);
+        if (left == open) return true;
+        std::fprintf(stderr, "%s FAIL: open lots %d/%d\n", name, left, open);
         return false;
     }
 
