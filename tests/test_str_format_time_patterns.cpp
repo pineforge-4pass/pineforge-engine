@@ -268,8 +268,13 @@ constexpr struct {
     {"UTC+10", "GMT+10:00|GMT+10:00", "GMT+10:00|GMT+10:00"},
     {"GMT-3", "GMT-03:00|GMT-03:00", "GMT-03:00|GMT-03:00"},
     {"GMT+0530", "GMT+05:30|GMT+05:30", "GMT+05:30|GMT+05:30"},
-    // With no table entry, Etc/GMT-4 uses its offset, four hours east of Greenwich.
+    // An Etc name counts its sign the other way: Etc/GMT-4 is four hours east of Greenwich.
     {"Etc/GMT-4", "GMT+04:00|GMT+04:00", "GMT+04:00|GMT+04:00"},
+    {"Etc/GMT+5", "GMT-05:00|GMT-05:00", "GMT-05:00|GMT-05:00"},
+    {"CET", "CET|Central European Standard Time", "CEST|Central European Summer Time"},
+    {"EET", "EET|Eastern European Standard Time", "EEST|Eastern European Summer Time"},
+    {"EST5EDT", "EST|Eastern Standard Time", "EDT|Eastern Daylight Time"},
+    {"Zulu", "UTC|Coordinated Universal Time", "UTC|Coordinated Universal Time"},
 };
 
 bool same(const std::string& actual, const std::string& expected, const std::string& what) {
