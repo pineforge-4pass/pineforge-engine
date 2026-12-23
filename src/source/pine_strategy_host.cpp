@@ -5878,12 +5878,12 @@ source::PineStrategyHost::CurrencyConversion source::PineStrategyHost::currency_
         conversion.detail = why.detail;
         return conversion;
     };
-    if (!currency_code_valid(from) || !currency_code_valid(to)
-        || !currency_code_valid(account_currency) || !currency_code_valid(symbol_currency)) {
+    if (!currency_code_valid(from) || !currency_code_valid(to))
         return no_answer(kCurrencyInvalid);
-    }
-    // The codes alone decide this: a supplied rate of 1 is not the same currency.
+    // A currency is worth one unit of itself, even on a chart with no currency.
     if (from == to) return conversion;
+    if (!currency_code_valid(account_currency) || !currency_code_valid(symbol_currency))
+        return no_answer(kCurrencyInvalid);
     if (const auto pair = pair_rates(from, to, account_currency)) {
         // The chart's opening quote, without the ledger's fallback for a rate
         // the host never supplied.

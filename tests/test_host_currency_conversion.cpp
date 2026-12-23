@@ -430,6 +430,42 @@ void same_currency_request_identity() {
     }
 }
 
+void rate_without_a_symbol_currency() {
+    const Expected invalid{"currency_rate", "request.currency_rate", "invalid_currency", kBadCode};
+    const struct {
+        const char* from;
+        const char* to;
+        bool identity;
+    } pairs[] = {{"USD", "USD", true}, {"USD", "EUR", false}, {"NONE", "NONE", false}};
+    for (const char* account : {"EUR", ""}) {
+        for (const auto& pair : pairs) {
+            ConversionHost host;
+            host.force_symbol_currency("");
+            const char* from = pair.from;
+            const char* to = pair.to;
+            host.body = [&](ConversionHost& self, const Bar& bar) {
+                const auto strict = outcome_of([&] {
+                    return self.request_currency_rate(from, to, account, bar.timestamp);
+                });
+                const double ignored = self.request_currency_rate(from, to, account, bar.timestamp, true);
+                if (pair.identity) {
+                    // One unit of a currency is one unit of itself, even without an account.
+                    CHECK(!strict.refused && strict.value == 1.0);
+                    CHECK(ignored == 1.0);
+                } else {
+                    expect_refusal(strict, invalid, from, to, account, "", bar.timestamp);
+                    CHECK(std::isnan(ignored));
+                }
+            };
+            run(host, tape(1));
+            CHECK(host.last_run_status() == 0);
+            CHECK(host.calculations == 1);
+            CHECK(warnings(host) == (pair.identity ? "[]" : warning_array(refusal_args(
+                "currency_rate", "invalid_currency", from, to, account, "", kStartMs))));
+        }
+    }
+}
+
 void overlong_currency_request() {
     const std::string long_code(33, 'A');
     const Expected invalid{"currency_rate", "request.currency_rate", "invalid_currency", kBadCode};
@@ -1123,6 +1159,7 @@ int main() {
         {"forward_reverse_pair", forward_reverse_pair},
         {"same_currency_without_input_identity", same_currency_without_input_identity},
         {"same_currency_request_identity", same_currency_request_identity},
+        {"rate_without_a_symbol_currency", rate_without_a_symbol_currency},
         {"overlong_currency_request", overlong_currency_request},
         {"curve_effective_boundary_and_future_only_absence",
          curve_effective_boundary_and_future_only_absence},
