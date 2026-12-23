@@ -289,6 +289,35 @@ bool june(int first, bool live) {
     }
     return true;
 }
+
+bool last_day_short() {
+    // January 2030 starts on Tuesday. Friday 18 is trading day 14,
+    // and ends the two weeks that start on Monday 7.
+    const auto early = at(1, 18, 13), usual = at(1, 18, 16);
+    Example example{"a short Friday", "UTC", "0930-1600", {}};
+    std::vector<std::pair<Stamp, Stamp>> dates;
+    for (int date : {1, 2, 3, 4, 7, 8, 9, 10, 11, 14, 15, 16, 17, 18, 21, 22}) {
+        const auto open = at(1, date, 9, 30), end = date == 18 ? early : at(1, date, 16);
+        example.days.push_back({open, end});
+        dates.emplace_back(open, end);
+    }
+    const auto bars = bars_of(example, 30);
+    bool ok = true;
+    for (const char* chart : {"2D", "2W"}) {
+        const auto stamp = at(1, chart[1] == 'D' ? 17 : 7, 9, 30);
+        CloseReader listed, corrected, observed, scheduled;
+        listed.set_syminfo_type("cfd");
+        corrected.set_syminfo_type("cfd");
+        observed.set_syminfo_type("stock");
+        scheduled.set_syminfo_type("cfd");
+        ok &= close_at(listed, "all days", listed.set_symbol_calendar(dates), bars, "30", chart, stamp, early);
+        ok &= close_at(corrected, "Friday's hours", corrected.add_session_correction(20300118, "0930-1300"),
+                       bars, "30", chart, stamp, early);
+        ok &= close_at(observed, "last half hour", true, bars, "30", chart, stamp, early);
+        ok &= close_at(scheduled, "usual end", true, bars, "30", chart, stamp, usual);
+    }
+    return ok;
+}
 }  // namespace
 
 int main() {
@@ -296,5 +325,6 @@ int main() {
     ok &= close_stamps();
     for (int first : {1, 2, 3}) ok &= june(first, false);
     ok &= june(1, true);
+    ok &= last_day_short();
     return ok ? 0 : 1;
 }
