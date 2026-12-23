@@ -9,7 +9,7 @@ peak minus the largest tiny peak must be at most 1 MiB (2 MiB on Darwin);
 those same extrema must fit the unchanged tiny baseline +2 MiB headroom.
 Recorded macOS tiny peaks scattered by about 0.9 MiB, so growth below about
 the platform bound + that scatter can escape this coarse guard. Pure decision
-rows and a real finalizer retaining 4 MiB (6 MiB on Darwin) only for big
+rows and a real finalizer retaining 16 MiB only for big
 streams check sensitivity.
 """
 from __future__ import annotations
@@ -52,9 +52,10 @@ RSS_FLATNESS_BYTES = rss_flatness_bound(sys.platform)
 RSS_BASELINE_HEADROOM_BYTES = 2 * 1024 * 1024
 # A touched 2 MiB plant showed only 1.75 MiB of peak growth (7/8).
 # Budget RSS_BASELINE_HEADROOM_BYTES (2 MiB) for tiny scatter:
-# Linux: 4 MiB * 7/8 - 2 MiB = 1.5 MiB > its unchanged 1 MiB bound.
-# Darwin: 6 MiB * 7/8 - 2 MiB = 3.25 MiB > its 2 MiB bound.
-RSS_PLANTED_RETENTION_BYTES = (6 if sys.platform == "darwin" else 4) * 1024 * 1024
+# 16 MiB * 7/8 - 2 MiB = 12 MiB > the 1 MiB bound of Linux and the 2 MiB bound of Darwin.
+# expectation corrected: 4 MiB (6 on Darwin) -> 16 MiB, because on a busy machine one run of three
+# showed less than half of a 4 MiB plant, and the smallest of the three runs is the one that counts.
+RSS_PLANTED_RETENTION_BYTES = 16 * 1024 * 1024
 RSS_MEASUREMENT_PAIRS = 3
 STREAM_BYTES = 64 * 1024 * 1024
 

@@ -552,7 +552,9 @@ void row_3_control_unchanged() {
 }
 
 // Row 4: documented ticks-mode refusals (higher-timeframe subscriptions,
-// account FX curves) stay refusals.
+// account FX curves) stay refusals. A time without trades is no tick.
+// Expectation corrected: the time was refused -> it is taken, because it makes no
+// bar and converts nothing (docs/pages/native-engine.md, "Stream limitations").
 void row_4_ticks_refusals_preserved() {
     const Bar warmup = flat_bar(T, 100.0, 1.0);
     {
@@ -565,8 +567,8 @@ void row_4_ticks_refusals_preserved() {
         REQUIRE(h.stream_begin(&warmup, 1, "1", "1"));
         CHECK(!h.stream_push_tick(TradeTick{T + kMinute + 1000, 1, 100.0, 1.0}));
         CHECK(h.last_error().find("confirmed-bar") != std::string::npos);
-        CHECK(!h.stream_advance_time(T + 2 * kMinute));
-        CHECK(h.last_error().find("confirmed-bar") != std::string::npos);
+        CHECK(h.stream_advance_time(T + 2 * kMinute));
+        CHECK(h.last_error().empty());
     }
     {
         auto s = base_spec("1164-refuse-fx");
@@ -579,8 +581,8 @@ void row_4_ticks_refusals_preserved() {
         REQUIRE(h.stream_begin(&warmup, 1, "1", "1"));
         CHECK(!h.stream_push_tick(TradeTick{T + kMinute + 1000, 1, 100.0, 1.0}));
         CHECK(h.last_error().find("confirmed-bar") != std::string::npos);
-        CHECK(!h.stream_advance_time(T + 2 * kMinute));
-        CHECK(h.last_error().find("confirmed-bar") != std::string::npos);
+        CHECK(h.stream_advance_time(T + 2 * kMinute));
+        CHECK(h.last_error().empty());
     }
 }
 

@@ -60,6 +60,8 @@ fi
 
 log "materializing derived corpus feeds"
 "$PY" scripts/derive_corpus_feeds.py
+# The finer bars of every chart, for a script that declares the bar magnifier.
+MINUTE_BARS="${PINEFORGE_PARITY_CORPUS_ROOT:-$ROOT_DIR/corpus}/data/ohlcv_ETH-USDT-USDT_1m.csv"
 
 # --- 0b) (optional) regenerate generated.cpp from strategy.pine -------
 # REGEN=1 re-derives every corpus/*/*/generated.cpp from its strategy.pine
@@ -145,10 +147,21 @@ if [[ "${SKIP_RUN:-0}" != "1" ]]; then
             fi
             run_cmd=("$PY" scripts/run_strategy.py "$strat_dir" --so-name "$so_name")
         fi
+        # This corpus doesn't say where its recorded runs began. A run that enters
+        # before the first recorded trade is made again from the bar before it.
+        run_cmd+=(--disable-trading-before-window)
+
+        # A case whose notes set the magnifier's samples gets no finer bars:
+        # it is filled on samples of its chart's own bars.
+        finer_bars="$MINUTE_BARS"
+        if grep -qs '"magnifier_' "$strat_dir/inputs.json"; then
+            finer_bars=""
+        fi
 
         canary_args+=("$strat_dir")
         run_output=""
-        if run_output="$(PINEFORGE_CORPUS_PARITY=1 "${run_cmd[@]}" 2>&1)"; then
+        if run_output="$(PINEFORGE_CORPUS_PARITY=1 PINEFORGE_RUN_MAGNIFIER_FEED="$finer_bars" \
+                         "${run_cmd[@]}" 2>&1)"; then
             n_ok=$((n_ok + 1))
         else
             n_fail=$((n_fail + 1))

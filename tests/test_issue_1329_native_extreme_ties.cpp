@@ -1,5 +1,5 @@
-// The native ta::HighestBars / ta::LowestBars (the default bar ring) on ties at the
-// end of the first full window of consecutive calls: the newest equal value wins.
+// The native ta::HighestBars / ta::LowestBars on ties at the end of the first
+// full window of consecutive calls: the newest equal value wins.
 #include <cstdio>
 #include <deque>
 
@@ -40,7 +40,7 @@ bool check_value(const char* row, const char* type, int bar, double got, double 
 // Expected offsets: derived from the measured rule; not measured on TradingView.
 // The rule, the newest of equal extremes winning, was
 // measured on TradingView with owned scripts (2026-12-02).
-// ta::Highest / ta::Lowest keep the bar ring's values on the same calls.
+// ta::Highest / ta::Lowest answer the values on the same calls.
 bool check_rows(const char* row) {
     constexpr double source[] = {3, 1, 2, 1, 3, 2};
     pineforge::ta::LowestBars low_bars(length);

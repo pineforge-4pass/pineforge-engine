@@ -1,5 +1,4 @@
 #include <pineforge/source/pine_strategy_host.hpp>
-#include "../src/runtime_ambient.hpp"
 #include "../src/source/pine_host_reads.hpp"
 #include "../src/timezone.hpp"
 #include "kept_pages.hpp"
@@ -41,15 +40,14 @@ struct DayLookup {
     std::int64_t get(std::int64_t ms, const std::string& session, const std::string& zone) {
         return T::session_day_key(ms, session, zone);
     }
-    bool holds(std::int64_t) const { return false; }
 };
 template<class T>
 struct DayLookup<T, std::void_t<typename T::DayCursor>> {
     typename T::DayCursor day;
     std::int64_t get(std::int64_t ms, const std::string& session, const std::string& zone) {
-        return T::session_day_key(ms, session, zone, &day);
+        // The daily limits ask like this, with the bar's own date.
+        return T::session_day_key(ms, session, zone, &day, true);
     }
-    bool holds(std::int64_t ms) const { return day.from <= ms && ms < day.until; }
 };
 
 struct Host final : PineStrategyHost {
@@ -59,8 +57,8 @@ struct Host final : PineStrategyHost {
     }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        register_security_eval(0, "20", input_tf_, false, false);
-        register_security_eval(1, "40", input_tf_, false, false);
+        register_security_eval(first_id, "20", input_tf_, false, false);
+        register_security_eval(first_id + 1, "40", input_tf_, false, false);
     }
     void on_source_bar(const Bar& bar) override {
         if (bar.timestamp != price(seen).timestamp) throw std::runtime_error("chart order");
@@ -78,23 +76,24 @@ struct Host final : PineStrategyHost {
     }
     void evaluate_security(int id, const Bar& bar, bool complete) override {
         if (!complete) return;
+        id -= first_id;
         if (id < 0 || id > 1) throw std::runtime_error("unknown site");
         if (bar.close != price(++sent[id] * (id ? 40 : 20) - 1).close)
             throw std::runtime_error("wrong last price");
     }
-    int seen = 0, sent[2]{}, batch_length = 0;
+    int seen = 0, sent[2]{}, batch_length = 0, first_id = 0;
 };
 
 // The kernel steps these two requests itself and names no caller for their
-// deliveries. An explicit projection keeps them in the source host, where
-// every delivery gets its own id.
+// deliveries. It numbers its requests from 0, so a first id of 1 keeps them
+// in the source host, where every delivery gets its own id.
 void count_callers(bool source_host) {
     constexpr int bars = 4000;
     std::vector<Bar> prices;
     for (int i = 0; i < bars; ++i) prices.push_back(price(i));
     Host host;
     host.batch_length = bars;
-    if (source_host) host.set_syminfo_metadata("historical_security_lookahead_projection", 1.0);
+    if (source_host) host.first_id = 1;
     const auto before = detail::request_caller_insertions_for_test;
     const auto lookups = detail::request_caller_lookups_for_test;
     const auto attempts = detail::static_caller_appends_for_test;
@@ -218,7 +217,7 @@ void calendars() {
         auto direct = c.feed;
         for (const auto& bar : tape) {
             const auto t = bar.timestamp;
-            c.answers.push_back({c.push(direct, bar), Cap::session_day_key(t, c.hours, c.zone),
+            c.answers.push_back({c.push(direct, bar), Cap::session_day_key(t, c.hours, c.zone, nullptr, true),
                                  direct.bucket_open_ms(t), direct.bar_label_ms(t)});
         }
     }
@@ -247,30 +246,6 @@ void calendars() {
         for (std::size_t i = 0; i < saved.size(); ++i) clocks[i].feed = saved[i];
         for (std::size_t i = mid; i < tape.size(); ++i) step(i);
     }
-}
-
-// 17:30 lies between the usual start of this session's day (17:00) and its
-// first trade (18:00). The declared start decides which day holds it, so a day
-// kept under one start must not answer under another.
-void day_start() {
-    const std::string zone = "America/New_York", hours = "1800-1700";
-    constexpr std::int64_t t = 1'748'986'200'000;  // Tuesday 2025-06-03 17:30
-    const Scope run;
-    DayLookup<Cap> days;
-    const auto ask = [&] {
-        const auto key = days.get(t, hours, zone);
-        const auto fresh = Cap::session_day_key(t, hours, zone);
-        if (key != fresh)
-            throw std::runtime_error("kept day " + std::to_string(key) + '/' + std::to_string(fresh));
-        if (!days.holds(t)) throw std::runtime_error("NOT COMPARED no day kept");
-        return key;
-    };
-    const auto usual = ask();
-    {
-        const ::pineforge::internal::DayRollScope declared(0.0);  // The day starts at the first trade.
-        if (ask() == usual) throw std::runtime_error("NOT COMPARED the declared start moves no day");
-    }
-    if (ask() != usual) throw std::runtime_error("the usual start did not return");
 }
 
 void continue_live() {
@@ -559,7 +534,6 @@ int main() {
     part("caller ids", ReportSinkEquityTestAccess::callers);
     part("memory window", ReportSinkEquityTestAccess::memory_window);
     part("calendars", calendars);
-    part("declared day start", day_start);
     part("live", continue_live);
     return failed != 0;
 }

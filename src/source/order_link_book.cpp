@@ -202,9 +202,8 @@ void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
         const bool has_distance = std::any_of(cover.legs.begin(), cover.legs.end(),
             [&](const auto& leg) { return leg.from_opening && deferred(leg); });
         auto available = fresh ? cover.number : order_machine::Ticket{};
-        for (auto it = fresh ? orders.begin() : first; it != orders.end(); ++it) {
-            const auto& order = *it;
-            if (order.margin || order.close || !cover.scope.includes(order.terms.lot_id)) continue;
+        const auto publish = [&](std::size_t, const order_machine::Order& order) {
+            if (order.margin || order.close) return;
             const bool buy = order.side == order_machine::Side::Buy;
             const native_order::RequestHandle parent{identity, machine.incarnation(order.place)};
             for (std::size_t i = 0; i < cover.legs.size(); ++i) {
@@ -223,7 +222,10 @@ void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
                 // in the queue when its lot opens.
                 added.items.push_back({key, {ticket, birth, 0}});
             }
-        }
+        };
+        if (fresh) machine.each_order(cover.scope, publish);
+        else for (auto it = first; it != orders.end(); ++it)
+            if (cover.scope.includes(it->terms.lot_id)) publish(0, *it);
     }
     // Only a withdrawal can shrink the old set. Compact it in key order
     // before merging the newly published pairs into the same storage.
@@ -618,10 +620,6 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     }
     const Steps total = opened + sum.steps;
     stage.after_qty = total == opened ? stage.opening : book_units(total, market.step);
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    if (opened)
-        stage.ticket.amount = internal::fixture_execution_value("fee.opening", stage.ticket.amount);
-#endif
     stage.after_price = order_machine::booked_average(sum.value, stage.after_qty, 0, {}, part.price, stage.opening);
 
     stage.phase = PineStrategyHost::NativeSettlementStage::Phase::Ready;

@@ -35,8 +35,12 @@ struct Reader final : source::PineStrategyHost {
     }
 };
 
-bool check(const char* name, bool dated, int slots, std::size_t publish, double price,
+constexpr int second_day = 20300103, later_day = 20300205;
+
+// A list gives `listed` a close at 09:00. 0: no list.
+bool check(const char* name, int listed, int slots, std::size_t publish, double price,
            int following_slots = 2, const char* kind = nullptr) {
+    const bool dated = listed == second_day;
     Reader reader;
     reader.set_syminfo_type("cfd");
     reader.set_syminfo_timezone("UTC");
@@ -50,8 +54,8 @@ bool check(const char* name, bool dated, int slots, std::size_t publish, double 
             return false;
         }
     }
-    if (dated) {
-        const int rc = strategy_add_syminfo_session_correction(handle, 20300103, "0800-0900");
+    if (listed) {
+        const int rc = strategy_add_syminfo_session_correction(handle, listed, "0800-0900");
         if (rc != 0) {
             std::cerr << name << " NOT COMPARED: expected correction result 0, got " << rc << '\n';
             return false;
@@ -118,14 +122,16 @@ bool check(const char* name, bool dated, int slots, std::size_t publish, double 
 
 int main() {
     // Rule: a requested day ends where its dated hours end; made-up dates and prices
-    bool ok = check("dated", true, 2, 7, 61);
-    ok &= check("dated with later prints", true, 4, 7, 61);
-    ok &= check("full day", false, 6, 11, 65);
-    ok &= check("undated short day", false, 2, 8, 61);
+    bool ok = check("dated", second_day, 2, 7, 61);
+    ok &= check("dated with later prints", second_day, 4, 7, 61);
+    ok &= check("full day", 0, 6, 11, 65);
+    // Recorded: a short day that no list names keeps its usual close, and the next day's first bar shows it.
+    ok &= check("undated short day", 0, 2, 8, 61);
+    ok &= check("another day listed", later_day, 2, 8, 61);
     // Rule: the declared kind decides whether bars after the close belong to the day
-    ok &= check("regular with later prints", false, 8, 11, 65, 2, "regular");
+    ok &= check("regular with later prints", 0, 8, 11, 65, 2, "regular");
     // Six bars from 09:00 end at noon with 50+5=55 (count 1); eight from 08:00 end at noon with 60+7=67 (count 2), held at 07:30 next day.
-    ok &= check("extended with later prints", false, 8, 13, 67, 2, "extended");
-    ok &= check("next day after later prints", true, 4, 7, 61, 6);
+    ok &= check("extended with later prints", 0, 8, 13, 67, 2, "extended");
+    ok &= check("next day after later prints", second_day, 4, 7, 61, 6);
     return ok ? 0 : 1;
 }

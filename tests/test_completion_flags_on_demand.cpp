@@ -6,6 +6,7 @@
 
 #include "../src/native_execution_consumer.hpp"
 #include "../src/source/multi_day_periods.hpp"
+#include "../src/timezone.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -228,6 +229,49 @@ std::optional<std::int64_t> next_open(const void* holder, std::size_t position) 
                                       : std::numeric_limits<std::int64_t>::max();
 }
 
+// Within a run the inputs between a chart bar's first one and its last ones only
+// merge. The flags stay those of a walk that asks about every input.
+void a_run_merges_the_inputs_between() {
+    for (const auto& pairing : {std::pair<const char*, const char*>{"1", "15"},
+                               {"5", "60"}, {"15", "D"}, {"15", "2D"}, {"D", "W"}, {"D", "M"}}) {
+        for (const char* zone : {"UTC", "America/New_York", "Asia/Tokyo"}) {
+            for (const char* session : {"24x7", "0930-1600:23456", "1800-1700:23456"}) {
+                const auto spec = spec_for(pairing.first, pairing.second, zone, session);
+                const int minutes = std::string(pairing.first) == "D" ? 1440
+                    : std::stoi(pairing.first);
+                // Every eleventh input is missing: a chart bar's first, its last or one between.
+                std::vector<Bar> bars;
+                for (const auto& bar : chart(1500, minutes))
+                    if ((bar.timestamp - kStart) / (minutes * kMinute) % 11 != 4) bars.push_back(bar);
+                for (const bool told : {false, true}) {
+                    TimeframeAggregator each(spec.script_tf, spec.input_tf, zone, session);
+                    const bool hinted = told && each.supports_fixed_completion();
+                    if (hinted) each.set_early_close_completes(false);
+                    std::vector<unsigned char> complete, boundary;
+                    for (std::size_t i = 0; i < bars.size(); ++i) {
+                        const auto bar = each.feed(bars[i], hinted ? next_open(&bars, i) : std::nullopt);
+                        complete.push_back(bar.is_complete ? 1U : 0U);
+                        boundary.push_back(bar.is_complete && tf_change(bar.bar.timestamp,
+                            bars[i].timestamp, spec.script_tf, zone, session) ? 1U : 0U);
+                    }
+                    const tz_util::ZoneRestoreScope run;
+                    ScriptBucketCursor cursor(spec, {}, bars.front().timestamp, bars.back().timestamp,
+                        told ? ScriptBucketCursor::After{next_open, &bars} : ScriptBucketCursor::After{});
+                    // Once more from the front, as a hash of a shorter prefix walks.
+                    for (int walk = 0; walk < 2; ++walk, cursor.reset()) {
+                        int wrong = 0;
+                        for (std::size_t i = 0; i < bars.size(); ++i) {
+                            const auto flags = cursor.next(bars[i]);
+                            wrong += flags.complete != complete[i] || flags.boundary != boundary[i];
+                        }
+                        CHECK(wrong == 0);
+                    }
+                }
+            }
+        }
+    }
+}
+
 void fixed_cursor_replays_a_short_day_at_the_next_boundary() {
     const auto spec = spec_for("15", "60", "UTC", "0930-1600:23456");
     auto bars = chart(3, 15);
@@ -269,6 +313,47 @@ void generated_cursor_uses_the_next_trading_date() {
     CHECK(friday.complete && !friday.boundary);
     CHECK(!cursor.next(bars[2]).complete);
     CHECK(!cursor.next(bars[3]).complete);
+}
+
+void cursor_completes_several_days_on_their_last() {
+    // Without a supplied partition the days count from 1 January, and
+    // 3 March 2025 is the 62nd. The 62nd, 64th, ... end a period of two days,
+    // the 63rd, 66th, ... one of three.
+    const auto bars = chart(7, 1440);
+    for (const int days : {2, 3}) {
+        ScriptBucketCursor cursor(spec_for("D", days == 2 ? "2D" : "3D"));
+        int date = 62;
+        for (const Bar& bar : bars)
+            CHECK((cursor.next(bar).complete != 0U) == (date++ % days == 0));
+    }
+}
+
+void cursor_completes_several_weeks_and_months_on_their_last() {
+    // Weeks count from Monday, 29 December 1969, and months from January. So 9 March
+    // 2025, the bar with index 6, ends the first two weeks, and 31 March and 30 June,
+    // 28 and 119, end three months.
+    const auto check = [](const char* period, std::vector<Bar> bars, const std::vector<int>& last) {
+        ScriptBucketCursor cursor(spec_for("D", period));
+        for (const Bar& bar : bars) {
+            const auto index = static_cast<int>((bar.timestamp - kStart) / (1440 * kMinute));
+            const auto flags = cursor.next(bar);
+            CHECK((flags.complete != 0U) == (std::count(last.begin(), last.end(), index) != 0));
+            // The bar that has just ended is this input's own.
+            CHECK(!flags.boundary);
+        }
+    };
+    check("2W", chart(35, 1440), {6, 20, 34});
+    check("3M", chart(120, 1440), {28, 119});
+
+    // Without a bar on its last day a period ends with the first input of the next one.
+    for (const auto& [period, last] : {std::pair<const char*, int>{"2W", 6}, {"3M", 28}}) {
+        auto bars = chart(30, 1440);
+        bars.erase(bars.begin() + last);
+        ScriptBucketCursor cursor(spec_for("D", period));
+        for (int i = 0; i < last; ++i) CHECK(!cursor.next(bars[static_cast<std::size_t>(i)]).complete);
+        const auto next = cursor.next(bars[static_cast<std::size_t>(last)]);
+        CHECK(next.complete && next.boundary);
+    }
 }
 
 void subscriptions_borrow_the_forward_look() {
@@ -368,8 +453,11 @@ int main() {
     cursors_match_the_stored_flags();
     scheduler_has_no_flag_arrays_and_restarts_hashes();
     missing_exchange_bar_on_double_completion();
+    a_run_merges_the_inputs_between();
     fixed_cursor_replays_a_short_day_at_the_next_boundary();
     generated_cursor_uses_the_next_trading_date();
+    cursor_completes_several_days_on_their_last();
+    cursor_completes_several_weeks_and_months_on_their_last();
     subscriptions_borrow_the_forward_look();
     std::printf("Completion checks: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

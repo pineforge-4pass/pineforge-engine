@@ -147,25 +147,49 @@ void test_recompute_replaces_the_last_call() {
     check_value(rci.compute(16.0), 0.0, "the next bar is not moved by the recomputes", 6);
 }
 
-// An na source adds no value to the window, in the adapter as in ta::RCI, so
-// the adapter starts one value after ta::RCI on such a series too. This row is
-// the adapter's rule, not a TradingView observation.
-//   bar 5: 11 14 12 17 13 (bar 2 is na): ta::RCI answers 50, the adapter na
-//   bar 6: 14 12 17 13 10: -50
-void test_na_source_adds_no_value() {
+// A bar with an na source writes nothing: its place shows what stood there
+// length + 1 bars before, and the adapter repeats the answer of the call before.
+// expectation corrected: the window of the last five numbers -> the places of
+// the last five bars, because of that rule (measured on TradingView with owned
+// scripts, 2026-12-22).
+//   bar 5: 14 12 17 13 10: -50
+//   bar 6: na
+//   bar 7: 17 13 10 11 16, the 11 of bar 0, ranks 4 2 0 1 3,
+//                          D = 16 + 1 + 4 + 4 + 1 = 26: -30
+//   bar 8: 13 10 11 16 19, ranks 2 0 1 3 4, D = 4 + 1 + 1 + 0 + 0 = 6: 70
+void test_na_source_writes_nothing() {
     const double missing = na<double>();
-    const double closes[] = {11.0, 14.0, missing, 12.0, 17.0, 13.0, 10.0};
+    const double closes[] = {11.0, 14.0, 12.0, 17.0, 13.0, 10.0, missing, 16.0, 19.0};
+    const double expected[] = {-50.0, -50.0, -30.0, 70.0};
     PineRci rci(kLength);
     ta::RCI fixed(kLength);
     for (int bar = 0; bar < 5; ++bar) {
-        check_na(rci.compute(closes[bar]), "na while the window is short", bar);
+        rci.compute(closes[bar]);
         fixed.compute(closes[bar]);
     }
-    check_na(rci.compute(closes[5]), "na on the bar that fills the window", 5);
-    check_value(fixed.compute(closes[5]), 50.0, "the fixed-length class answers on that bar", 5);
-    const double value = rci.compute(closes[6]);
-    check_value(value, -50.0, "first value one value later", 6);
-    check_same(value, fixed.compute(closes[6]), "the fixed-length class's value", 6);
+    for (int bar = 5; bar < 9; ++bar) {
+        const double value = rci.compute(closes[bar]);
+        const double fixed_value = fixed.compute(closes[bar]);
+        check_value(value, expected[bar - 5], "the places of the last five bars", bar);
+        if (is_na(closes[bar])) check_na(fixed_value, "the fixed-length class answers na", bar);
+        else check_same(value, fixed_value, "the fixed-length class's value", bar);
+    }
+}
+
+// An na among the first five bars does not put the first value off, and its
+// place shows 0. The source is that of a recorded script, whose answer on bar 5
+// was above 0 (measured on TradingView with owned scripts, 2026-12-22).
+//   bar 5: 0 29 0 0 79, ranks 1 3 1 1 4, the equal ones on their mean. From the
+//          middle 2 the ranks lie -1 1 -1 -1 2 and the bars -2 -1 0 1 2:
+//          products 2 - 1 + 0 - 1 + 4 = 4, squares 8 and 10
+void test_first_value_after_an_na_source() {
+    const double missing = na<double>();
+    const double sources[] = {1.0, missing, 29.0, missing, missing, 79.0};
+    PineRci rci(kLength);
+    for (int bar = 0; bar < kLength; ++bar)
+        check_na(rci.compute(sources[bar]), "na through bar length - 1", bar);
+    check_value(rci.compute(sources[kLength]), 100.0 * 4.0 / std::sqrt(8.0 * 10.0),
+                "first value on bar length", kLength);
 }
 
 // The shapes of generated code: a reset by assignment, a first-call-bound
@@ -199,7 +223,8 @@ int main() {
     test_first_value_is_on_bar_length();
     test_start_follows_the_length();
     test_recompute_replaces_the_last_call();
-    test_na_source_adds_no_value();
+    test_na_source_writes_nothing();
+    test_first_value_after_an_na_source();
     test_generated_code_shapes();
     std::printf("test_pine_rci_first_value: passed=%d failed=%d\n", passed, failed);
     return failed == 0 ? 0 : 1;

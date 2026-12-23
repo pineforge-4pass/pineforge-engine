@@ -111,10 +111,6 @@ std::string str_match(const std::string& source,
         const auto start = stack_position();
         if (std::regex_search(TextStep(source.data(), start),
                               TextStep(source.data() + source.size(), start), match, re)) {
-            // Return first capture group if exists, else full match
-            if (match.size() > 1) {
-                return match[1].str();
-            }
             return match[0].str();
         }
     } catch (const std::regex_error& error) {

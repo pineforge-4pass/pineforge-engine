@@ -1033,6 +1033,30 @@ void test_negative_and_nonfinite_assumption_clamped() {
     }
 }
 
+// An override takes the place of the declared number, a negative one leaves it.
+// The low of bar 1 is the limit itself: a price has passed it by 0 ticks, never by 1.
+void test_override_of_the_declared_number() {
+    std::printf("test_override_of_the_declared_number\n");
+    const double limit = 2357.29;
+    const double away = limit + 2.0;
+    const std::vector<Bar> bars = {
+        away_bar(0, away),
+        probe_bar(1, away, limit, true, 0),
+        away_bar(2, away),
+        away_bar(3, away),
+    };
+    const struct { int declared, given, trades; } rows[] = {{1, -1, 0}, {1, 0, 1}, {0, 1, 0}};
+    for (const auto& row : rows) {
+        DirectConfigProbe host(row.declared, limit);
+        pineforge::source::StrategyOverrides overrides;
+        overrides.backtest_fill_limits_assumption = row.given;
+        host.set_strategy_override(overrides);
+        host.run(bars.data(), static_cast<int>(bars.size()));
+        CHECK(host.last_run_status() == 0);
+        CHECK(host.trade_count() == row.trades);
+    }
+}
+
 void test_checked_overflow_at_positive_n() {
     std::printf("test_checked_overflow_at_positive_n (F7)\n");
     const std::vector<Bar> bars = {
@@ -1869,6 +1893,7 @@ int main() {
     test_magnifier_off_nondefault_samples();
     test_f5_intrabar_active_matrix();
     test_negative_and_nonfinite_assumption_clamped();
+    test_override_of_the_declared_number();
     test_checked_overflow_at_positive_n();
     test_open_waits_for_depth();
     test_boundary_open_at_exact_limit();

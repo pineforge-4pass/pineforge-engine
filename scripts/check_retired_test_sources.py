@@ -98,9 +98,11 @@ def _read_unquoted(text: str, i: int, path: str) -> tuple[str, int]:
     return ''.join(buf), i
 
 
-def parse_cmake_commands(text: str, path: str = CMAKE_PATH) -> list[tuple[str, list[str]]]:
-    """Tokenize CMake commands into (lowercase_name, args) pairs."""
+def parse_cmake_commands(text: str, path: str = CMAKE_PATH, *,
+                         lines: list[int] | None = None) -> list[tuple[str, list[str]]]:
+    """Tokenize (lowercase_name, args) pairs, optionally recording their starting lines."""
     commands: list[tuple[str, list[str]]] = []
+    previous, line = 0, 1
     i = 0
     n = len(text)
     while i < n:
@@ -114,6 +116,10 @@ def parse_cmake_commands(text: str, path: str = CMAKE_PATH) -> list[tuple[str, l
         match = CMD_NAME.match(text, i)
         if match is None:
             raise NotCompared(f'{path}: unexpected token at offset {i}')
+        if lines is not None:
+            line += text.count('\n', previous, i)
+            previous = i
+            lines.append(line)
         cmd = match.group(0).lower()
         i = match.end()
         while i < n and text[i] in ' \t':

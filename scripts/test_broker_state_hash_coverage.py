@@ -93,7 +93,7 @@ class Coverage(unittest.TestCase):
         path = "src/engine_orders.cpp"
         source = (ROOT / path).read_text()
         push = "    pyramid_entries_.push_back(std::move(lot));\n"
-        read = "    update_equity_extremes();\n"
+        read = "    count_filled_position();\n"
         # The fee assignment distinguishes the two otherwise identical sites.
         for opener, operator in (("open_quoted_position", "="), ("append_quoted_lot", "+=")):
             fee = f"    open_entry_fee_total_ {operator} open_entry_commission(pyramid_entries_.back());"
@@ -102,7 +102,7 @@ class Coverage(unittest.TestCase):
             for case, replacement in (
                 ("missing", push),
                 ("early", read + push),
-                ("conditional", push + "    if (false) update_equity_extremes();\n"),
+                ("conditional", push + "    if (false) count_filled_position();\n"),
             ):
                 with self.subTest(opener=opener, case=case):
                     result, output = self.check(((path, before, replacement + fee),))

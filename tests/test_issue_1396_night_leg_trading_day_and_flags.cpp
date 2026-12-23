@@ -24,12 +24,11 @@ struct Legs final : source::PineStrategyHost {
     }
 };
 
-bool run(bool risk_legs) {
+bool run() {
     Legs host;
     host.set_syminfo_string("tickerid", "AAA:LEG");
     host.set_syminfo_timezone("UTC");
     host.set_syminfo_session("1500-0500,0845-1345:23456");
-    host.set_syminfo_metadata("session_legs", risk_legs ? 1.0 : 0.0);
     std::vector<Bar> bars;
     std::vector<Read> expected;
     std::vector<std::pair<std::int64_t, std::int64_t>> sessions;
@@ -70,9 +69,9 @@ bool run(bool risk_legs) {
         }
         if (a.date != e.date || a.first != e.first || a.first_regular != e.first_regular ||
             a.last != e.last || a.last_regular != e.last_regular || !a.market) {
-            std::fprintf(stderr, "FAIL D1 metadata=%d at %lld: date/first/first regular/last/"
+            std::fprintf(stderr, "FAIL D1 at %lld: date/first/first regular/last/"
                          "last regular/market expected %lld/%d/%d/%d/%d/1 got %lld/%d/%d/%d/%d/%d\n",
-                         risk_legs, (long long)e.stamp, (long long)e.date, e.first, e.first_regular,
+                         (long long)e.stamp, (long long)e.date, e.first, e.first_regular,
                          e.last, e.last_regular, (long long)a.date, a.first, a.first_regular,
                          a.last, a.last_regular, a.market);
             return false;
@@ -83,7 +82,5 @@ bool run(bool risk_legs) {
 }
 
 int main() {
-    const bool off = run(false);
-    const bool on = run(true);
-    return off && on ? 0 : 1;
+    return run() ? 0 : 1;
 }

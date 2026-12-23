@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_one_bar_grid)
+pineforge_add_unit_test(test_one_bar_grid)

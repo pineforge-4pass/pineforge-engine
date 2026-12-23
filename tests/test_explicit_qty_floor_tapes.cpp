@@ -114,7 +114,7 @@ public:
                            "", 0, -1);
         }
         if (current_bar_.timestamp == utc(plan_.close_time))
-            strategy_close("", "X", missing, missing, false);
+            strategy_close_all("X");
     }
 
     const Readout& readout() const { return read_; }
@@ -165,7 +165,7 @@ public:
             }
         }
         if (current_bar_.timestamp == utc(plan_.close_time))
-            strategy_close("", "X", missing, missing, false);
+            strategy_close_all("X");
     }
 
 private:

@@ -27,7 +27,7 @@ int failures = 0;
     ++checks;                                                                   \
     if (!(expr)) {                                                              \
         ++failures;                                                              \
-        std::printf("FAIL %s:%d %s\\n", __FILE__, __LINE__, #expr);          \
+        std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #expr);           \
     }                                                                            \
 } while (false)
 
@@ -354,6 +354,6 @@ int main() {
     empty_close_drop_changes_the_hashed_adapter_receipts();
     f8_sequential_transaction_bits_are_carried_by_the_native_route();
     pooc_over_cap_add_does_not_reopen_after_close_all();
-    std::printf("R4-D L4b policy witnesses: %d checks, %d failures\\n", checks, failures);
+    std::printf("R4-D L4b policy witnesses: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

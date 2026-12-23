@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -50,7 +51,7 @@ ENGINE_ENVIRONMENT = (
     "PINEFORGE_REPORT_SINK_FD", "PINEFORGE_INPUT_TF", "PINEFORGE_SCRIPT_TF",
     "PINEFORGE_BAR_MAGNIFIER", "PINEFORGE_MAGNIFIER_SAMPLES", "PINEFORGE_MAGNIFIER_DIST",
     "PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED", "PINEFORGE_SYMINFO", "PINEFORGE_SYMBOL_FEEDS",
-    "PINEFORGE_MAX_SYMBOL_FEEDS", "PINEFORGE_MAX_INVENTORY_BYTES", "PINEFORGE_TV_COMPAT",
+    "PINEFORGE_MAX_SYMBOL_FEEDS", "PINEFORGE_MAX_INVENTORY_BYTES",
     "PINEFORGE_LIMIT_TA_LOOKBACK", "PINEFORGE_LIMIT_ARRAY_ELEMENTS",
     "PINEFORGE_LIMIT_MATRIX_ELEMENTS", "PINEFORGE_LIMIT_MAP_PAIRS",
     "PINEFORGE_TRADE_START_MS", "PINEFORGE_CHART_TZ", "PINEFORGE_BENCH",
@@ -77,7 +78,6 @@ ALL_OPTIONS = {
     "PINEFORGE_SYMBOL_FEEDS": "symbol feeds.json",
     "PINEFORGE_MAX_SYMBOL_FEEDS": "0",
     "PINEFORGE_MAX_INVENTORY_BYTES": "0",
-    "PINEFORGE_TV_COMPAT": "true",
     "PINEFORGE_LIMIT_TA_LOOKBACK": "15001",
     "PINEFORGE_LIMIT_ARRAY_ELEMENTS": "60000",
     "PINEFORGE_LIMIT_MATRIX_ELEMENTS": "0",
@@ -550,12 +550,13 @@ def test_full_run_is_unchanged(tmp_path, mode, engine_status, base_entrypoint_so
 def test_a_small_container_is_told_what_compiling_takes(tmp_path, newer, older, said):
     box = Box(tmp_path)
     # The script reads the container's limit with cat. This one answers in its place, or fails like it.
+    # The script's own texts go through the usual cat.
     reader = box.bin / "cat"
     reader.write_text('#!/bin/sh\n'
                       'case "$1" in\n'
                       '    /sys/fs/cgroup/memory.max) answer="$STUB_NEWER" ;;\n'
                       '    /sys/fs/cgroup/memory/memory.limit_in_bytes) answer="$STUB_OLDER" ;;\n'
-                      '    *) exit 9 ;;\n'
+                      f'    *) exec {shutil.which("cat")} "$@" ;;\n'
                       'esac\n'
                       '[ -n "$answer" ] && echo "$answer"\n')
     reader.chmod(0o755)
@@ -917,10 +918,12 @@ def test_forbidden_lists_match_run_json(tmp_path):
     assert_build(box.run(ALL_OPTIONS, build=True), box)
     assert not box.observed.exists()
     document = box.manifest()
-    # Dispatch has eleven spawning names, three producer names and twelve exact flags.
+    # Dispatch has eleven spawning names, three producer names and eleven exact flags.
+    # expectation corrected: 12 flags -> 11, because the one that only tests gave is gone
+    # (docs/pages/public-contract.md, "Options that 2.0.0 removed").
     assert len(SPAWNING) == 11
     assert len(PRODUCER) == 3
-    assert len(CHANNEL_FLAGS) == 12
+    assert len(CHANNEL_FLAGS) == 11
     assert set(document["forbidden_environment_spawning"]) == SPAWNING
     assert set(document["forbidden_environment_producer"]) == PRODUCER
     assert set(document["forbidden_flags"]) == CHANNEL_FLAGS

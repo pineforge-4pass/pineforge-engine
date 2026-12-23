@@ -330,6 +330,7 @@ NativeRunSpec base_spec(const char* key) {
     s.volumetype = "base-quote-units";
     s.timezone = "UTC";
     s.session = "24x7";
+    s.session_kind = "regular";  // empty by default, which leaves no byte to flip
     s.regular_hours = "0930-1600";
     s.extended_hours = "0400-2000";
     s.chart_timezone = "UTC";

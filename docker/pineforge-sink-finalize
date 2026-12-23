@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install beside pineforge_sink_finalize.py and pf_sink.py, with mode 0755."""
+"""Install beside pineforge_sink_finalize.py, pf_sink.py and pineforge_result_file.py, with mode 0755."""
 import sys
 
 sys.dont_write_bytecode = True

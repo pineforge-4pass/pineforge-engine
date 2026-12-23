@@ -1,16 +1,15 @@
-"""pf_bar_t/v1 file contract and streaming CSV writer.
+"""pf_bar_t/v1 file contract, streaming CSV writer, and bars out of CSV text (read_csv_bars).
 
-No header: each record is <5dq (OHLCV, open Unix ms), 48 bytes. A feed
-also has <q closes. The canonical JSON sidecar is the commit record. Only
-volume may be NaN; float()'s zero signs and NaN bits are never rewritten.
-
-convert_csv uses two fixed 1 MiB buffers at most. Contract checks are also
-exposed for the mapped reader; mapping and engine ownership belong to L2.
+No header: each record is <5dq (OHLCV, open Unix ms), 48 bytes. A feed also has <q closes. The
+canonical JSON sidecar is the commit record. Only volume may be NaN; float()'s zero signs and NaN
+bits are never rewritten. convert_csv uses two fixed 1 MiB buffers at most. Contract checks are
+also exposed for the mapped reader; mapping and engine ownership belong to L2.
 """
 from __future__ import annotations
 
 import calendar
 import csv
+import ctypes
 import hashlib
 import json
 import math
@@ -18,6 +17,7 @@ import os
 import re
 import stat
 import struct
+import sys
 from contextlib import ExitStack, closing
 from datetime import datetime, timezone
 from itertools import chain
@@ -46,7 +46,7 @@ _SHA_RE = re.compile(r"[0-9a-f]{64}")
 
 
 class BarsError(ValueError):
-    """A catalog-named refusal, without a dependency on run_json or ctypes."""
+    """A catalog-named refusal, without a dependency on run_json."""
 
     def __init__(self, text, reason, *, feed=False):
         super().__init__(text)
@@ -198,8 +198,8 @@ def _csv_rows(path, tf, feed):
                         close = int(cell) if cell else None
                         values = (o, h, l, c, volume, timestamp)
                     else:
-                        values = (float(row["open"]), float(row["high"]), float(row["low"]),
-                                  float(row["close"]), float(row["volume"]), int(row["timestamp"]))
+                        values = (float(row["open"]), float(row["high"]), float(row["low"]), float(row["close"]),
+                                  float((row.get("volume") or "").strip() or "nan"), int(row["timestamp"]))
                         close = None
                 except KeyError as error:
                     raise BarsError(f"{where}: no column {error.args[0]}",
@@ -376,3 +376,143 @@ def convert_csv(csv_path, output_path, *, symbol, tf, feed=False, fresh_private_
                 return metadata
     except OSError as error:
         raise BarsError(f"csv2bin: cannot write {output_path}: {error}", "io", feed=feed) from None
+
+
+# --- Bars out of CSV text, by the reader in the strategy library ------------
+
+_CSV_COLUMNS = ("open", "high", "low", "close", "volume", "timestamp")  # in the order of the header
+_CSV_READ, _CSV_UNKNOWN_ROW, _CSV_NO_ROOM = 0, 1, 2
+_CSV_PIECE = 128 * 1024  # a row with a cell that csv refuses for its length doesn't fit in it
+_CSV_PIECE_ROWS = 4096
+_CSV_UNKNOWN_PIECE = 16 * 1024
+
+
+class _CsvPieceC(ctypes.Structure):
+    """Exact pf_bar_csv_v1 (include/pineforge/bar_csv.h)."""
+    _fields_ = [("struct_size", ctypes.c_uint32), ("version", ctypes.c_uint32),
+                ("text", ctypes.c_void_p), ("text_size", ctypes.c_uint64),
+                ("text_ends", ctypes.c_int32), ("column", ctypes.c_int32 * 7),
+                ("bars", ctypes.c_void_p), ("time_close", ctypes.c_void_p),
+                ("room", ctypes.c_uint64), ("rows", ctypes.c_uint64), ("lines", ctypes.c_uint64),
+                ("text_used", ctypes.c_uint64), ("first_time", ctypes.c_int64),
+                ("last_time", ctypes.c_int64)]
+
+
+def read_csv_bars(library, file, timestamp, *, marked=False, whole=None, room=0,
+                  first_ms=None, last_ms=None):
+    """Bars from an open CSV file: a bytearray with their records, and the digest of all rows' values.
+
+    pf_bar_csv_read_v1 of the strategy library reads the rows, in pieces of a fixed size. A row that
+    it doesn't know goes to csv, and its time to `timestamp`, the program's own function for that.
+    None means that the program has to read the file by its own rules, and it stands at its start
+    again: the library has no such function, the file is a pipe, a column is missing or there twice,
+    the library doesn't know the very first row, a row is refused, or there is no row at all.
+
+    marked: a byte order mark can stand at the start. whole: a hasher that gets the file's bytes.
+    room: the number of rows where it is known, so that the array has that size from the start.
+    first_ms, last_ms: only bars from the one to the other stay. The digests cover all of them.
+    """
+    read = getattr(library, "pf_bar_csv_read_v1", None)
+    if read is None or sys.byteorder != "little" or not file.seekable():
+        return None
+    read.argtypes, read.restype = [ctypes.POINTER(_CsvPieceC)], ctypes.c_int
+    file.seek(0)
+    try:
+        bars = _read_csv_pieces(read, file, timestamp, marked, whole, room, first_ms, last_ms)
+    except (TypeError, ValueError, csv.Error, struct.error):
+        bars = None  # the program's own reader meets the same row and has the words for it
+    if bars is None:
+        file.seek(0)
+    return bars
+
+
+def _read_csv_pieces(read, file, timestamp, marked, whole, room, first_ms, last_ms):
+    text, rows = bytearray(_CSV_PIECE), bytearray(_CSV_PIECE_ROWS * BAR_RECORD.size)
+    text_at, rows_at = (ctypes.addressof(ctypes.c_char.from_buffer(data)) for data in (text, rows))
+    text_view, rows_view = memoryview(text), memoryview(rows)
+    piece = _CsvPieceC(struct_size=ctypes.sizeof(_CsvPieceC), version=1,
+                       bars=rows_at, room=_CSV_PIECE_ROWS)
+    values = hashlib.sha256(SOURCE_VALUES_PREFIX)
+    first_ms = -math.inf if first_ms is None else first_ms
+    last_ms = math.inf if last_ms is None else last_ms
+    kept, used, known = bytearray(room * BAR_RECORD.size), 0, False
+
+    def add(data, first, last):
+        nonlocal used
+        values.update(data)
+        if last < first_ms or first > last_ms:
+            return
+        if first < first_ms or last > last_ms:
+            data = b"".join(data[at:at + BAR_RECORD.size] for at in range(0, len(data), BAR_RECORD.size)
+                            if first_ms <= CLOSE_RECORD.unpack_from(data, at + 40)[0] <= last_ms)
+        if room:  # a file that has grown since its rows were counted doesn't fit: ValueError
+            memoryview(kept)[used:used + len(data)] = data
+        else:
+            kept.extend(data)
+        used += len(data)
+
+    names, size, more = None, 0, True
+    while more:
+        got = file.readinto(text_view[size:])
+        if whole is not None:
+            whole.update(text_view[size:size + got])
+        size, at, more = size + got, 0, got > 0
+        if names is None:
+            names, at = _csv_header(text, size, marked)
+            if names is None:
+                return None
+            piece.column[:] = [*map(names.index, _CSV_COLUMNS), -1]
+        piece.text_ends, result = not more, None
+        while result != _CSV_READ:
+            piece.text, piece.text_size = text_at + at, size - at
+            result = read(ctypes.byref(piece))
+            at += piece.text_used
+            if piece.rows:
+                add(rows_view[:piece.rows * BAR_RECORD.size], piece.first_time, piece.last_time)
+                known = True
+            if result == _CSV_UNKNOWN_ROW and known:
+                end = _csv_lines_end(text, at, size, more)
+                records, times = zip(*_csv_unknown_rows(text[at:end], names, timestamp))
+                add(b"".join(records), min(times), max(times))
+                at = end
+            elif result not in (_CSV_READ, _CSV_NO_ROOM):
+                return None
+        if more and not at and size == len(text):
+            return None  # a row that is longer than a piece
+        text_view[:size - at] = bytes(text_view[at:size])
+        size -= at
+    if not known:
+        return None
+    del kept[used:]
+    return kept, values.hexdigest()
+
+
+def _csv_header(text, size, marked):
+    """The names in the first line, and where the next one starts. None for a line without the columns."""
+    start = 3 if marked and text.startswith(b"\xef\xbb\xbf") else 0
+    ends = [at for at in (text.find(b"\n", start, size), text.find(b"\r", start, size)) if at >= 0]
+    if ends:
+        names = next(csv.reader([text[start:min(ends)].decode("ascii")], strict=True), [])
+        if all(names.count(name) == 1 for name in _CSV_COLUMNS):
+            return names, min(ends) + 1
+    return None, 0
+
+
+def _csv_lines_end(text, at, size, more):
+    """Behind the last whole line of the next 16 KiB, or behind the first one if it is longer."""
+    for end in (min(at + _CSV_UNKNOWN_PIECE, size), size):
+        if end == size and not more:
+            return size
+        end = max(text.rfind(b"\n", at, end), text.rfind(b"\r", at, end)) + 1
+        if end:
+            return end
+    raise ValueError("no line end")
+
+
+def _csv_unknown_rows(text, names, timestamp):
+    """The rows of some whole lines as csv reads them: each one's record and time. An open quote at
+    the end is an error here, because its cell goes on in the lines behind."""
+    lines = (line.decode("utf-8") for line in text.splitlines(keepends=True))
+    for row in csv.DictReader(lines, names, strict=True):
+        time = timestamp(row["timestamp"])
+        yield BAR_RECORD.pack(*(float(row[name]) for name in _CSV_COLUMNS[:5]), time), time

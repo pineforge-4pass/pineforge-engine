@@ -39,7 +39,12 @@ RESULT_LAYOUT = (
     ("window_first_data_ms", 184), ("window_last_data_ms", 192), ("present_mask", 200),
     ("shortfall", 204), ("complete_pending_preroll_at_horizon", 208), ("reserved", 212),
     ("option", 216))
-OPTIONALS = ("preroll_first_bar_ms", "preroll_last_bar_ms", "supplied_first_data_ms",
+CORRECTION_LAYOUT = (("yyyymmdd", 0), ("session", 8))
+DAYS_LAYOUT = (
+    ("struct_size", 0), ("version", 4), ("symbol_type", 8), ("holidays", 16),
+    ("holiday_count", 24), ("corrections", 32), ("correction_count", 40), ("trading_days", 48),
+    ("trading_day_count", 56), ("security_rows", 64), ("security_row_count", 72))
+OPTIONALS =("preroll_first_bar_ms", "preroll_last_bar_ms", "supplied_first_data_ms",
              "supplied_last_data_ms", "fed_first_data_ms", "fed_last_data_ms",
              "window_first_data_ms", "window_last_data_ms")
 COUNTS = ("supplied_input_bars", "supplied_script_bars", "available_script_bars",
@@ -144,6 +149,8 @@ class FakeLibrary:
             self.pf_selected_plan_version = FakeFunction(lambda: version)
         if "pf_plan_selected_primary_v1" in exports:
             self.pf_plan_selected_primary_v1 = FakeFunction(plan_body)
+        if "pf_plan_selected_primary_with_days_v1" in exports:
+            self.pf_plan_selected_primary_with_days_v1 = FakeFunction(plan_body)
 
 
 class Recorder:
@@ -174,6 +181,25 @@ class Recorder:
         if self.write:
             write_result(result_pointer, self.result)
         return self.returns
+
+
+class DaysRecorder(Recorder):
+    """A body of the function that takes the market's days: records what each list holds in
+    the call."""
+
+    def __call__(self, request_pointer, days_pointer, rows, count, result_pointer):
+        code = super().__call__(request_pointer, rows, count, result_pointer)
+        days = days_pointer.contents
+        self.seen[-1]["days"] = {
+            "header": (days.struct_size, days.version), "symbol_type": days.symbol_type,
+            "holidays": days.holidays[:days.holiday_count],
+            "corrections": [(row.yyyymmdd, row.session)
+                            for row in days.corrections[:days.correction_count]],
+            "trading_days": days.trading_days[:2 * days.trading_day_count],
+            "security_rows": [row.timestamp
+                              for row in days.security_rows[:days.security_row_count]],
+        }
+        return code
 
 
 def make_planner(body=None, version=1, exports=swp._EXPORTS):
@@ -219,7 +245,9 @@ class LayoutTests(BridgeCase):
         self.assertEqual(ctypes.sizeof(ctypes.c_void_p), 8)
         for struct, size, layout in ((swp.BarC, 48, BAR_LAYOUT),
                                      (swp.RequestC, 80, REQUEST_LAYOUT),
-                                     (swp.ResultC, 248, RESULT_LAYOUT)):
+                                     (swp.ResultC, 248, RESULT_LAYOUT),
+                                     (swp.CorrectionC, 16, CORRECTION_LAYOUT),
+                                     (swp.DaysC, 80, DAYS_LAYOUT)):
             with self.subTest(struct=struct.__name__):
                 self.assertEqual(ctypes.sizeof(struct), size)
                 self.assertEqual(ctypes.alignment(struct), 8)
@@ -492,6 +520,58 @@ class CallTests(BridgeCase):
                          (b"15", b"240", b"Europe/London"))
         planner.plan(bar_array([60000]), 1, **request())  # a row object only the call holds
         self.assertEqual(recorder.seen[1]["timestamps"], [60000])
+
+
+class MarketDaysTests(BridgeCase):
+    EXPORTS = ("pf_selected_plan_version", "pf_plan_selected_primary_v1",
+               "pf_plan_selected_primary_with_days_v1")
+
+    def test_each_list_reaches_the_function_that_takes_days_alive(self):
+        recorder = DaysRecorder(result=full_result(0xFF))
+        planner, library = make_planner(recorder, exports=self.EXPORTS)
+        plan = planner.plan_with_days(bar_array([60000]), 1, swp.MarketDays(
+            symbol_type="".join(["sto", "ck"]), holidays=[20240109, 20240112],
+            corrections=[(20240104, "".join(["0930-", "1300"]))],
+            trading_days=[(60000, 120000), (120000, 180000)],
+            security_rows=bar_array([30000, 60000, 90000], cls=ForeignBar),
+            security_row_count=2), **request())
+        self.assertEqual(recorder.seen[0]["days"], {
+            "header": (80, 1), "symbol_type": b"stock", "holidays": [20240109, 20240112],
+            "corrections": [(20240104, b"0930-1300")],
+            "trading_days": [60000, 120000, 120000, 180000], "security_rows": [30000, 60000]})
+        self.assertEqual(recorder.seen[0]["timestamps"], [60000])
+        self.assertEqual(recorder.seen[0]["request"]["script_tf"], b"60")
+        self.assertEqual((plan["trim_index"], plan["window_last_data_ms"]), (105, 1007))
+        self.assertEqual(library.pf_plan_selected_primary_v1.calls, 0)
+        planner.plan_with_days(None, 0, swp.MarketDays(), **request())
+        self.assertEqual(recorder.seen[1]["days"], {
+            "header": (80, 1), "symbol_type": b"", "holidays": [], "corrections": [],
+            "trading_days": [], "security_rows": []})
+
+    def test_a_library_without_the_function_is_window_mode_unsupported(self):
+        recorder = Recorder()
+        planner, _ = make_planner(recorder)
+        self.assert_bridge_error("window_mode_unsupported", planner.plan_with_days, None, 0,
+                                 swp.MarketDays(), **request())
+        self.assertEqual(recorder.seen, [])
+        planner.plan(None, 0, **request())  # a plan without days needs no more than before
+        self.assertEqual(len(recorder.seen), 1)
+
+    def test_a_wrong_value_in_a_list_is_refused_before_c(self):
+        recorder = DaysRecorder()
+        planner, _ = make_planner(recorder, exports=self.EXPORTS)
+        for wrong in ({"symbol_type": None}, {"holidays": ["20240109"]}, {"holidays": [2 ** 31]},
+                      {"corrections": [(20240104, None)]}, {"corrections": [(20240104, "a\0b")]},
+                      {"trading_days": [(1.5, 2)]}, {"security_row_count": 1}):
+            with self.subTest(wrong=wrong):
+                self.assert_internal(planner.plan_with_days, None, 0, swp.MarketDays(**wrong),
+                                     **request())
+        self.assertEqual(recorder.seen, [])
+
+    def test_a_refusal_of_the_call_names_the_function(self):
+        planner, _ = make_planner(DaysRecorder(returns=-1, write=False), exports=self.EXPORTS)
+        error = self.assert_internal(planner.plan_with_days, None, 0, swp.MarketDays(), **request())
+        self.assertIn("pf_plan_selected_primary_with_days_v1 refused the call", error.message)
 
 
 class ResultTests(BridgeCase):

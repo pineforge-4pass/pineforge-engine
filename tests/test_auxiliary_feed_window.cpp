@@ -30,6 +30,7 @@ struct Host final : source::PineStrategyHost {
         register_security_eval(0, "1", input_tf_, false, false);
     }
     void evaluate_security(int, const Bar& bar, bool complete) override {
+        digests += aux_security_digest_ != 0;
         if (complete) {
             ++seen;
             last = bar.close;
@@ -38,10 +39,12 @@ struct Host final : source::PineStrategyHost {
     void on_source_bar(const Bar&) override {}
     using PineStrategyHost::prepare_aux_security_feed_ranges;
     using PineStrategyHost::release_aux_security_feed_ranges;
+    using PineStrategyHost::aux_security_digest;
     using PineStrategyHost::aux_security_digest_;
     using PineStrategyHost::aux_security_chart_begin_;
     using PineStrategyHost::aux_security_chart_end_;
     int seen = 0;
+    int digests = 0;  // deliveries that found the feed's digest taken
     double last = 0;
 };
 
@@ -77,7 +80,7 @@ void installed() {
             CHECK(one->aux_security_chart_end_[i] == static_cast<std::size_t>(i * 5 + 5));
         }
     }
-    CHECK(lent.aux_security_digest_ == host.aux_security_digest_);
+    CHECK(lent.aux_security_digest() == host.aux_security_digest());
     for (Host* one : {&lent, &host}) one->release_aux_security_feed_ranges();
     const double expected = rows[4999].close;
     const auto play = [&](Host& one) {
@@ -87,6 +90,7 @@ void installed() {
             CHECK(one.last_error().empty());
             CHECK(one.seen == 5000 && one.last == expected);
         }
+        CHECK(one.digests == 0);  // nobody asked for a hash, so the feed isn't read for one
     };
     play(lent);
     rows[4999].close = -1;  // only the copy stands apart from the caller's rows

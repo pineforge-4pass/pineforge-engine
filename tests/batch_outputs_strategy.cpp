@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Records outputs in the shape that the test names: how many rows and series,
 // and how often an event comes. It keeps no bar and no value itself. When the
-// test asks for it, its list of outputs is wrong, a command runs between the run
-// and the report, or no memory is left for the report.
+// test asks for it, its list of outputs is wrong, somebody stops the program on
+// a bar, a command runs between the run and the report, or no memory is left for
+// the report.
 #include <pineforge/checked_settings.hpp>
 #include <pineforge/native_host.hpp>
 #include <pineforge/pineforge.h>
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <climits>
+#include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
@@ -34,6 +36,7 @@ int number(const char* name, int otherwise) {
 class OutputsStrategy final : public NativeStrategyHost {
     static constexpr int colour = 1, gaps = 2; // two slots with values of their own kind
     const int series_ = number("TEST_SERIES", 10), every_ = number("TEST_EVENT_EVERY", 10);
+    const int stop_ = number("TEST_STOP_AT", -1);
     int bar_ = 0;
 
     double value(int slot, int bar, double close) const {
@@ -72,6 +75,7 @@ public:
 
     void on_native_bar(const Bar& bar, const NativeDecisionContext& context) override {
         const int index = bar_++;
+        if (index == stop_) std::raise(SIGTERM);
         if (!outputs_enabled_ || index > last) return;
         output_bar(context.script_bar_open_ms, context.script_interval.next_period_open_ms);
         for (int slot = 0; slot < series_; ++slot) output_value(slot, value(slot, index, bar.close));

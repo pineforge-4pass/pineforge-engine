@@ -14,11 +14,6 @@ namespace pine::orders {
 
 inline constexpr double maximum_units = 1'000'000'000'000;
 
-namespace detail {
-double checked_size_price(double price);
-double checked_grossed_unit(double unit);
-}
-
 inline double size_price(const Settings& settings, const Moment& moment, om::Side side,
                          const om::Price& price, const om::PriceSteps* grid = nullptr) {
     const auto levels = om::on_tick(price, side, settings.tick,
@@ -33,7 +28,7 @@ inline double size_price(const Settings& settings, const Moment& moment, om::Sid
     }
     const auto quote = pineforge::order_action::nearest_tick(
         mark, settings.tick, buy ? settings.slippage : -settings.slippage);
-    return detail::checked_size_price(quote.slipped);
+    return quote.slipped;
 }
 
 namespace detail {
@@ -57,10 +52,8 @@ inline bool unfunded(const Settings& settings, const Moment& moment, double qty)
         && moment.equity <= 0;
 }
 
-// The units cash buys. A percent fee checks the unit cost it has raised first.
-inline double purchase(const Settings& settings, double cash,
-                       pineforge::order_action::UnitCost cost) {
-    if (std::isfinite(settings.digits)) cost.total = detail::checked_grossed_unit(cost.total);
+// The units cash buys.
+inline double purchase(double cash, pineforge::order_action::UnitCost cost) {
     return cost.units(cash);
 }
 
@@ -69,13 +62,14 @@ template<class Convert>
 inline double declared_quotient(const Settings& settings, double bare, double equity,
                                 Convert convert) {
     const double limit = settings.margin_long == 0 && settings.margin_short == 0 ? 100.0 : infinity;
-    // Cash is already the base amount. Multiplying it by 100 first
-    // could overflow, and dividing a percentage first changes ties.
-    const double budget = settings.size_kind == SizeKind::PercentOfEquity
-        ? equity * std::min(settings.size, limit) / 100 : settings.size;
     const double unit = detail::rounded_money(bare * settings.factor, settings.digits)
                       + settings.fee_per_unit;
-    const double money = pineforge::order_action::budget_after_fee(budget, settings.fee_per_order);
+    // The percentage is divided by 100 before it meets the equity, and that product is
+    // rounded. An amount of cash counts as it is written, with all of its digits.
+    const double money = settings.size_kind == SizeKind::PercentOfEquity
+        ? pineforge::order_action::budget_after_fee(
+              equity * (std::min(settings.size, limit) / 100), settings.fee_per_order)
+        : settings.size;
     return convert(money, pineforge::order_action::UnitCost{bare, unit});
 }
 
@@ -91,10 +85,7 @@ inline bool negative_share(const Settings& settings, const Moment& moment, doubl
     if (settings.margin_long > 0 || settings.margin_short > 0) return true;
     const double bare = pineforge::order_action::sizing_unit_value(
         unit_price(), settings.point_value, moment.rate);
-    const double share = std::abs(declared_quotient(settings, bare, moment.equity,
-        [&settings](double cash, pineforge::order_action::UnitCost cost) {
-            return purchase(settings, cash, cost);
-        }));
+    const double share = std::abs(declared_quotient(settings, bare, moment.equity, purchase));
     if (detail::whole_step_units(share, settings.step) == 0) return true;
     throw pineforge::coded<std::runtime_error>(
         pineforge::RunFailureCode::pine_invalid_argument,
@@ -158,9 +149,9 @@ inline void check_size(double units, const char* function) {
 }
 
 // A share of 0 percent or less, or above 100, stops the script. A missing one
-// counts as not given.
-inline void check_share(double percent, const char* function) {
-    if (!std::isfinite(percent) || (percent > 0 && percent <= 100)) return;
+// counts as not given. Beside a size of a step or more the share isn't looked at.
+inline void check_share(double percent, double qty, const QuantityStep& step, const char* function) {
+    if (!std::isfinite(percent) || (percent > 0 && percent <= 100) || cut_units(qty, step) != 0) return;
     throw pineforge::coded<std::runtime_error>(
         pineforge::RunFailureCode::pine_invalid_argument,
         {{"function", function}, {"argument", "RE10025"},
@@ -179,12 +170,18 @@ inline void check_made(const Desk& machine, const om::Outcome& made, const om::S
     };
     // A fresh order has a new place, the last in the queue.
     if (made.place != made.before) return check(machine.orders().back().steps);
-    for (const auto& lot : machine.lots()) {
-        if (!scope.includes(lot.id)) continue;
+    // A count between two good ones is good.
+    om::Steps least = 0, most = 0;
+    machine.each_lot(scope, [&](std::size_t, const om::Lot& lot) {
         // An exit without units or without a price has no order.
-        for (const auto& x : lot.exits)
-            if (x.terms.key == made.key && x.made && !x.work.empty()) check(x.plan);
-    }
+        for (const auto& x : lot.exits) {
+            if (!x.made || x.work.empty() || x.terms.key != made.key) continue;
+            least = std::min(least, x.plan);
+            most = std::max(most, x.plan);
+        }
+    });
+    check(least);
+    check(most);
 }
 
 // Recorded on TradingView: an entry or plain order of 1e100 to 1e307 units is dropped
@@ -209,11 +206,7 @@ inline SizedOrder order_size(const Settings& settings, const Moment& moment,
 
     const double quantity = std::isfinite(qty) ? qty
         : settings.size_kind == SizeKind::Units ? settings.size
-        : money_quotient(settings, unit_price(),
-                         moment.equity, moment.rate,
-                         [&settings](double cash, pineforge::order_action::UnitCost cost) {
-                             return purchase(settings, cash, cost);
-                         });
+        : money_quotient(settings, unit_price(), moment.equity, moment.rate, purchase);
     // Without a step count the book refuses the order.
     if (std::isfinite(quantity) && quantity >= dropped_units) return {{quantity, std::nullopt}, basis};
     const auto size = cut_size(quantity, settings.step);

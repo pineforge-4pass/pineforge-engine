@@ -1,12 +1,15 @@
-// Selected primary planner C bridge fixtures (pf_plan_selected_primary_v1).
+// Selected primary planner C bridge fixtures (pf_plan_selected_primary_v1 and
+// pf_plan_selected_primary_with_days_v1).
 //
 // It is registered in tests/CMakeLists.txt, which also links it against
 // pineforge_window_plan.
 //
 // The C bridge is reached through the shared helper only. The kernel archive is
 // linked so the C++ planner can be called in the same process as a reference:
-// every C result is compared field by field with the C++ plan of the same
-// input, so no calendar, count or boundary logic is repeated here. The frozen
+// every C result without the market's days is compared field by field with the
+// C++ plan of the same input, so no calendar, count or boundary logic is
+// repeated here. The bars of several days that the bridge makes itself are
+// compared with bars counted by hand. The frozen
 // words (status 0..6, bound, mask bits, flags, layout) are asserted as literals
 // from the bridge's frozen layout, never read back from the header under
 // test.
@@ -56,16 +59,20 @@ const char* scenario = "initialization";
                   #type "::" #member " offset");                               \
     CHECK(offsetof(type, member) == static_cast<std::size_t>(offset))
 
-// The two exported calls, taken through function pointers so that their
+// The three exported calls, taken through function pointers so that their
 // declared signatures are part of what compiles.
 using VersionFn = std::uint32_t (*)(void);
 using PlanFn = int (*)(const pf_selected_plan_request_v1*, const pf_bar_t*, std::uint64_t,
                        pf_selected_plan_result_v1*);
+using PlanWithDaysFn = int (*)(const pf_selected_plan_request_v1*, const pf_selected_plan_days_v1*,
+                               const pf_bar_t*, std::uint64_t, pf_selected_plan_result_v1*);
 const VersionFn version_fn = &pf_selected_plan_version;
 const PlanFn plan_fn = &pf_plan_selected_primary_v1;
+const PlanWithDaysFn plan_with_days_fn = &pf_plan_selected_primary_with_days_v1;
 
 constexpr std::int64_t kMin = 60'000;
 constexpr std::int64_t kHour = 60 * kMin;
+constexpr std::int64_t kDay = 24 * kHour;
 constexpr std::int64_t kBase = 1'704'067'200'000;  // 2024-01-01T00:00:00Z, a Monday
 
 // ── Layout ───────────────────────────────────────────────────────────────────
@@ -82,6 +89,11 @@ static_assert(alignof(pf_selected_plan_request_v1) == 8, "request alignment");
 static_assert(sizeof(pf_selected_plan_result_v1) == 248, "result size");
 static_assert(alignof(pf_selected_plan_result_v1) == 8, "result alignment");
 static_assert(sizeof(pf_selected_plan_result_v1::option) == 32, "option size");
+static_assert(std::is_standard_layout<pf_selected_plan_days_v1>::value
+                  && std::is_trivially_copyable<pf_selected_plan_days_v1>::value,
+              "the days are plain data");
+static_assert(sizeof(pf_selected_plan_days_v1) == 80, "days size");
+static_assert(sizeof(pf_session_correction_v1) == 16, "size of the hours of one date");
 
 void fixture_layout() {
     scenario = "layout and version";
@@ -136,6 +148,20 @@ void fixture_layout() {
     LAYOUT(pf_selected_plan_result_v1, complete_pending_preroll_at_horizon, 208);
     LAYOUT(pf_selected_plan_result_v1, reserved, 212);
     LAYOUT(pf_selected_plan_result_v1, option, 216);
+
+    LAYOUT(pf_selected_plan_days_v1, struct_size, 0);
+    LAYOUT(pf_selected_plan_days_v1, version, 4);
+    LAYOUT(pf_selected_plan_days_v1, symbol_type, 8);
+    LAYOUT(pf_selected_plan_days_v1, holidays, 16);
+    LAYOUT(pf_selected_plan_days_v1, holiday_count, 24);
+    LAYOUT(pf_selected_plan_days_v1, corrections, 32);
+    LAYOUT(pf_selected_plan_days_v1, correction_count, 40);
+    LAYOUT(pf_selected_plan_days_v1, trading_days, 48);
+    LAYOUT(pf_selected_plan_days_v1, trading_day_count, 56);
+    LAYOUT(pf_selected_plan_days_v1, security_rows, 64);
+    LAYOUT(pf_selected_plan_days_v1, security_row_count, 72);
+    LAYOUT(pf_session_correction_v1, yyyymmdd, 0);
+    LAYOUT(pf_session_correction_v1, session, 8);
 
     // The row type the bridge reads in place: five doubles, then the timestamp,
     // identical to pineforge::Bar.
@@ -244,6 +270,7 @@ SelectedPlanRequest reference_request(const pf_selected_plan_request_v1& c) {
     request.engine_timezone = c.engine_timezone;
     request.session = c.session;
     request.feed_tolerant = c.feed_tolerant != 0;
+    request.restart_periods_each_year = true;
     return request;
 }
 
@@ -427,6 +454,21 @@ void fixture_success() {
     }
 }
 
+// Six weeks of days from 6 January 2025, the first Monday of its year, and a start
+// two weeks later. Counted from 1969 the bars would open a week later.
+void fixture_bars_of_two_weeks() {
+    scenario = "bars of two weeks begin anew in each year";
+    const std::int64_t day = 24 * kHour;
+    const std::int64_t first = kBase + 371 * day;
+    const Run run = run_both(make_request(first + 14 * day, first + 42 * day, first, 5, "1D", "2W"),
+                             span(first, first + 42 * day, day));
+    CHECK(run.rc == 0 && run.c.status == 0);
+    expect_maps(run.c, run.plan);
+    CHECK(run.c.preroll_first_bar_ms == first);
+    CHECK(run.c.used_script_bars == 1 && run.c.preroll_input_bars == 14);
+    CHECK(run.c.window_script_bars == 2 && run.c.window_input_bars == 28);
+}
+
 // ── Nullable transport ───────────────────────────────────────────────────────
 
 void fixture_nullable_transport() {
@@ -490,18 +532,24 @@ void fixture_planner_refusals() {
         request.input_tf = "";  // an empty timeframe is a planner error, not a bridge one
         expect_refusal(run_both(request, rows), 1, "input_tf");
     }
-    expect_refusal(run_both(full_six_hours_request(5001), rows), 1, "preroll_bars", -1, 5001);
     // A NULL row pointer with a positive count is never dereferenced by the
     // bridge: it reaches the planner, which refuses it.
     expect_refusal(run_raw(full_six_hours_request(2), nullptr, nullptr, 3), 1, "rows");
 
-    scenario = "CalendarUnsupported (word 2)";
+    scenario = "any warm-up and any two zones are planned";
     {
-        pf_selected_plan_request_v1 request = full_six_hours_request(2);
+        // expectation corrected: words 1 and 2 -> 0, because "preroll_bars is any number" and
+        // chart_timezone "decides nothing here" (include/pineforge/selected_window_plan.hpp).
+        pf_selected_plan_request_v1 request = full_six_hours_request(5001);
         request.chart_timezone = "UTC";
-        request.engine_timezone = "America/New_York";  // refused at the identity comparison
-        expect_refusal(run_both(request, rows), 2, "timezone");
+        request.engine_timezone = "America/New_York";
+        const auto run = run_both(request, rows);
+        CHECK(run.rc == 0 && run.c.status == 0);
+        expect_maps(run.c, run.plan);
+        CHECK(run.c.used_script_bars == 3 && run.c.shortfall == 1);
     }
+
+    scenario = "CalendarUnsupported (word 2)";
     {
         pf_selected_plan_request_v1 request = full_six_hours_request(2);
         request.chart_timezone = "Not/AZone";
@@ -514,7 +562,7 @@ void fixture_planner_refusals() {
         expect_refusal(run_both(request, rows), 2, "session");
     }
 
-    scenario = "partial start skipped, unaligned feed end still returns word 3";
+    scenario = "a start and an end inside a period are planned";
     {
         pf_selected_plan_request_v1 request = full_six_hours_request(2);
         request.start_ms = kBase + 3 * kHour + kMin;
@@ -523,12 +571,22 @@ void fixture_planner_refusals() {
         CHECK(run.rc == 0 && run.c.status == 0);
         expect_maps(run.c, run.plan);
         CHECK(run.c.bound == -1 && option_is(run.c, ""));
+        CHECK(run.c.value_ms == 0);
+        CHECK(run.c.previous_boundary_ms == 0 && run.c.next_boundary_ms == 0);
         CHECK(run.c.trim_index == 60 && run.c.fed_input_bars == 240);
         CHECK(run.c.window_first_data_ms == kBase + 4 * kHour);
         CHECK(run.c.fed_script_bars == 4 && run.c.window_script_bars == 2);
-        request.end_ms += kMin;
-        expect_refusal(run_both(request, rows), 3, "end_ms", 1, request.end_ms,
-                       kBase + 6 * kHour, kBase + 7 * kHour);
+        // E = 05:01: the hour of 05:00 is the last one, and it is whole. The plan is the same.
+        // expectation corrected: word 3 -> 0, because no bound has to be a chart open
+        // (docs/pages/public-contract.md).
+        request.end_ms = kBase + 5 * kHour + kMin;
+        const auto cut = run_both(request, rows);
+        CHECK(cut.rc == 0 && cut.c.status == 0);
+        expect_maps(cut.c, cut.plan);
+        CHECK(cut.c.fed_input_bars == 240 && cut.c.window_script_bars == 2);
+        CHECK(cut.c.bound == 1 && cut.c.value_ms == request.end_ms);
+        CHECK(cut.c.previous_boundary_ms == kBase + 5 * kHour);
+        CHECK(cut.c.next_boundary_ms == kBase + 6 * kHour);
     }
 
     scenario = "FeedRangeInvalid (word 4)";
@@ -617,14 +675,228 @@ void fixture_descriptor_refusals() {
     }
 }
 
+// ── The market's days ────────────────────────────────────────────────────────
+
+const char* const kHours = "0930-1600:23456";  // Monday to Friday
+constexpr std::int64_t kOpening = 9 * kHour + 30 * kMin;
+constexpr std::int64_t kClosing = 16 * kHour;
+
+pf_selected_plan_days_v1 no_days() {
+    pf_selected_plan_days_v1 days;
+    std::memset(&days, 0, sizeof days);
+    days.struct_size = static_cast<std::uint32_t>(sizeof days);
+    days.version = 1;
+    days.symbol_type = "";
+    return days;
+}
+
+// One row a day, at `at`, on these days after kBase.
+Feed days_at(std::int64_t at, std::initializer_list<int> days) {
+    Feed feed;
+    for (const int day : days) feed.add(kBase + day * kDay + at);
+    return feed;
+}
+
+pf_selected_plan_result_v1 plan_with(const pf_selected_plan_days_v1& days,
+                                     const pf_selected_plan_request_v1& request, const Feed& feed) {
+    pf_selected_plan_result_v1 out = sentinel();
+    CHECK(plan_with_days_fn(&request, &days, feed.c.data(), feed.c.size(), &out) == 0);
+    CHECK(out.status == 0);
+    return out;
+}
+
+// An end at which no chart bar opens is planned and named with the openings around it. A program
+// that wants these alone asks without rows.
+void fixture_openings_around_an_end() {
+    // 3 January at 01:00: bars of four hours open at 00:00 and at 04:00. T = F = 1 ms before E.
+    scenario = "the openings of four hours, asked without rows";
+    const std::int64_t third = kBase + 2 * kDay;
+    pf_selected_plan_request_v1 request =
+        make_request(third + kHour - 1, third + kHour, third + kHour - 1, 0, "60", "240");
+    const auto expect_around = [&](const pf_selected_plan_result_v1& c, std::int64_t previous,
+                                   std::int64_t next) {
+        CHECK(c.status == 0 && c.bound == 1 && c.value_ms == request.end_ms);
+        CHECK(c.previous_boundary_ms == previous && c.next_boundary_ms == next);
+    };
+    const Run run = run_raw(request, nullptr, nullptr, 0);
+    CHECK(run.rc == 0);
+    expect_maps(run.c, run.plan);
+    expect_around(run.c, third, third + 4 * kHour);
+    expect_around(plan_with(no_days(), request, Feed{}), third, third + 4 * kHour);
+
+    // 1 January 2025. 2024 counts its weeks from 1 January, so two of them open on 30 December,
+    // and 2025 begins anew with its first Monday, the 6th.
+    scenario = "the openings of two weeks around New Year";
+    const std::int64_t new_year = kBase + 366 * kDay;
+    request = make_request(new_year - kDay, new_year, new_year - kDay, 0, "1D", "2W");
+    expect_around(run_raw(request, nullptr, nullptr, 0).c, new_year - 2 * kDay, new_year + 5 * kDay);
+
+    // 11 January at 00:00. With 1 and 15 January off, three trading days open on the 2nd, 5th,
+    // 10th, 16th and 19th. Without rows the scheduled dates count, and the run's rows agree.
+    scenario = "the openings of three trading days";
+    const std::int32_t off[] = {20240101, 20240115};
+    pf_selected_plan_days_v1 days = no_days();
+    days.holidays = off;
+    days.holiday_count = 2;
+    const std::int64_t second = kBase + kDay + kOpening;
+    request = make_request(second, kBase + 10 * kDay, second, 0, "1D", "3D");
+    request.session = kHours;
+    for (const Feed& rows : {Feed{}, days_at(kOpening, {1, 2, 3, 4, 7, 8, 9})})
+        expect_around(plan_with(days, request, rows), kBase + 9 * kDay + kOpening,
+                      kBase + 15 * kDay + kOpening);
+}
+
+void fixture_listed_days() {
+    scenario = "days that name nothing change nothing";
+    {
+        const Run run = run_both(full_six_hours_request(2), full_six_hours());
+        const auto planned = plan_with(no_days(), full_six_hours_request(2), full_six_hours());
+        CHECK(std::memcmp(&planned, &run.c, sizeof planned) == 0);
+    }
+
+    // Two weeks from Monday, 1 January, a row a day. The second one has no Friday, the 12th.
+    scenario = "each list of days reaches the planner";
+    const Feed rows = days_at(kOpening, {0, 1, 2, 3, 4, 7, 8, 9, 10});
+    pf_selected_plan_request_v1 request =
+        make_request(kBase, kBase + 14 * kDay, kBase, 0, "1D", "1W");
+    request.session = kHours;
+    CHECK(plan_with(no_days(), request, rows).window_script_bars == 1);
+    {
+        const std::int32_t off[] = {20240112};
+        pf_selected_plan_days_v1 days = no_days();
+        days.holidays = off;
+        days.holiday_count = 1;
+        CHECK(plan_with(days, request, rows).window_script_bars == 2);
+    }
+    {
+        // The dates with a row, and Monday, the 15th.
+        std::vector<std::int64_t> dates;
+        for (const int day : {0, 1, 2, 3, 4, 7, 8, 9, 10, 14}) {
+            dates.push_back(kBase + day * kDay + kOpening);
+            dates.push_back(kBase + day * kDay + kClosing);
+        }
+        pf_selected_plan_days_v1 days = no_days();
+        days.trading_days = dates.data();
+        days.trading_day_count = dates.size() / 2;
+        CHECK(plan_with(days, request, rows).window_script_bars == 2);
+    }
+    {
+        // The half hours of Thursday, the 4th, until 13:00. The bar of 09:30 goes on until 13:30.
+        const Feed half_hours =
+            span(kBase + 3 * kDay + kOpening, kBase + 3 * kDay + 13 * kHour, 30 * kMin);
+        request = make_request(kBase + 3 * kDay, kBase + 4 * kDay, kBase, 0, "30", "240");
+        request.session = kHours;
+        CHECK(plan_with(no_days(), request, half_hours).window_script_bars == 0);
+        const pf_session_correction_v1 short_day[] = {{20240104, "0930-1300"}};
+        pf_selected_plan_days_v1 days = no_days();
+        days.corrections = short_day;
+        days.correction_count = 1;
+        CHECK(plan_with(days, request, half_hours).window_script_bars == 1);
+    }
+}
+
+void fixture_bars_of_several_days() {
+    // 1 to 21 January without the 10th, on a market that trades every day: a bar of three days
+    // opens on the 1st, 4th, 7th, 10th, 13th, 16th and 19th. The range begins on the 16th and
+    // wants two bars before it. The one of the 10th opens before the row of the 11th, so the
+    // rows start on the 9th.
+    scenario = "bars of three days from daily bars";
+    const Feed rows =
+        days_at(0, {0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20});
+    const auto plan = plan_with(
+        no_days(), make_request(kBase + 15 * kDay, kBase + 21 * kDay, kBase, 2, "1D", "3D"), rows);
+    CHECK(plan.supplied_script_bars == 7 && plan.available_script_bars == 5);
+    CHECK(plan.trim_index == 8 && plan.fed_first_data_ms == kBase + 8 * kDay);
+    CHECK(plan.used_script_bars == 2 && plan.preroll_input_bars == 6);
+    CHECK(plan.preroll_first_bar_ms == kBase + 9 * kDay);
+    CHECK(plan.preroll_last_bar_ms == kBase + 12 * kDay);
+    CHECK(plan.window_script_bars == 2 && plan.window_input_bars == 6);
+
+    // A stock from Monday, the 1st, to Thursday, the 11th. The chart has no row on Wednesday, the
+    // 3rd: its bars open on the 1st, the 5th and the 10th, and the last one waits for its third
+    // date. The requests' feed has that Wednesday: they open on the 1st, the 4th and the 9th.
+    scenario = "the dates of the requests' feed count too";
+    const Feed chart = days_at(kOpening, {0, 1, 3, 4, 7, 8, 9, 10});
+    const Feed requests = days_at(kOpening, {0, 1, 2, 3, 4});
+    pf_selected_plan_request_v1 request =
+        make_request(kBase, kBase + 11 * kDay, kBase, 0, "1D", "3D");
+    request.session = kHours;
+    pf_selected_plan_days_v1 days = no_days();
+    days.symbol_type = "stock";
+    CHECK(plan_with(days, request, chart).window_script_bars == 2);
+    days.security_rows = requests.c.data();
+    days.security_row_count = requests.c.size();
+    CHECK(plan_with(days, request, chart).window_script_bars == 3);
+}
+
+void fixture_days_refusals() {
+    const Feed feed = full_six_hours();
+    const pf_selected_plan_request_v1 good = full_six_hours_request(2);
+    const auto refused = [&](const pf_selected_plan_request_v1* request,
+                             const pf_selected_plan_days_v1* days) {
+        pf_selected_plan_result_v1 out = sentinel();
+        const pf_selected_plan_result_v1 before = out;
+        CHECK(plan_with_days_fn(request, days, feed.c.data(), feed.c.size(), &out) == -1);
+        CHECK(std::memcmp(&out, &before, sizeof out) == 0);
+    };
+    const auto refused_with = [&](auto change) {
+        pf_selected_plan_days_v1 days = no_days();
+        change(days);
+        refused(&good, &days);
+    };
+
+    scenario = "days descriptor";
+    refused(&good, nullptr);
+    const pf_selected_plan_days_v1 empty = no_days();
+    refused(nullptr, &empty);
+    refused_with([](pf_selected_plan_days_v1& days) { days.struct_size = 79; });
+    refused_with([](pf_selected_plan_days_v1& days) { days.version = 2; });
+    refused_with([](pf_selected_plan_days_v1& days) { days.symbol_type = nullptr; });
+
+    scenario = "a count without its array";
+    refused_with([](pf_selected_plan_days_v1& days) { days.holiday_count = 1; });
+    refused_with([](pf_selected_plan_days_v1& days) { days.correction_count = 1; });
+    refused_with([](pf_selected_plan_days_v1& days) { days.trading_day_count = 1; });
+    refused_with([](pf_selected_plan_days_v1& days) { days.security_row_count = 1; });
+
+    scenario = "a date that is none, no hours, and trading days out of order";
+    const std::int32_t no_date[] = {20240231};
+    refused_with([&](pf_selected_plan_days_v1& days) {
+        days.holidays = no_date;
+        days.holiday_count = 1;
+    });
+    for (const pf_session_correction_v1 wrong :
+         {pf_session_correction_v1{20240231, "0930-1300"}, pf_session_correction_v1{20240104, nullptr}}) {
+        refused_with([&](pf_selected_plan_days_v1& days) {
+            days.corrections = &wrong;
+            days.correction_count = 1;
+        });
+    }
+    const std::int64_t empty_day[] = {kBase, kBase};
+    const std::int64_t backwards[] = {kBase + kDay, kBase + 2 * kDay, kBase, kBase + kDay};
+    refused_with([&](pf_selected_plan_days_v1& days) {
+        days.trading_days = empty_day;
+        days.trading_day_count = 1;
+    });
+    refused_with([&](pf_selected_plan_days_v1& days) {
+        days.trading_days = backwards;
+        days.trading_day_count = 2;
+    });
+}
+
 }  // namespace
 
 int main() {
     fixture_layout();
     fixture_success();
+    fixture_bars_of_two_weeks();
     fixture_nullable_transport();
     fixture_planner_refusals();
     fixture_descriptor_refusals();
+    fixture_openings_around_an_end();
+    fixture_listed_days();
+    fixture_bars_of_several_days();
+    fixture_days_refusals();
     if (failures != 0) {
         std::fprintf(stderr, "test_selected_window_plan_c: %d check(s) failed\n", failures);
         return 1;

@@ -1,7 +1,7 @@
-// strategy.close_all() reaches the engine the way the code generator writes it:
-// strategy_close("") -- a close with no place and an empty id (pineforge_codegen
-// visit_call.py, the close_all branch). docs/order-machine.md :91: a close_all is a
-// close for every lot, always named "Close position order".
+// A close of every lot shows "Close position order" in the trade list, whether the
+// script writes strategy.close_all() or strategy.close(""). While it waits, each has
+// the id of its own call: "Close position order" for the first, "Close entry(s) order
+// strategy.close_<k>" for the second (docs/order-machine.md, "The Pine mapping").
 #include <pineforge/source/pine_native_host.hpp>
 
 #include <cmath>
@@ -45,7 +45,7 @@ SymInfo symbol() {
     return out;
 }
 
-enum class Close { Generated, Named, Direct, Placed, EmptyAtPlace };
+enum class Close { Empty, Named, All, Placed, EmptyAtPlace };
 
 struct Cancel {
     const char* id = nullptr;
@@ -73,9 +73,9 @@ public:
             strategy_entry("L" + std::to_string(index + 1), true, kNaN, kNaN, 2.0);
         } else if (index == lots_ + 1) {
             CHECK(near(live_position_size(), 2.0 * lots_));
-            if (how_ == Close::Generated) strategy_close("");
+            if (how_ == Close::Empty) strategy_close("");
             if (how_ == Close::Named) strategy_close("L1");
-            if (how_ == Close::Direct) strategy_close_all();
+            if (how_ == Close::All) strategy_close_all();
             if (how_ == Close::Placed) strategy_close("L1", {}, kNaN, kNaN, false, 3);
             if (how_ == Close::EmptyAtPlace) strategy_close("", {}, kNaN, kNaN, false, 1);
         }
@@ -98,17 +98,17 @@ void run(CloseAllProbe& host) {
     CHECK(host.last_error().empty());
 }
 
-// One long of 2, then close_all in the generator's form on bar 2: one trade,
-// exit id the close-all id, at bar 3's open, flat after.
-void generated_close_all_names_its_fill_the_close_all_id() {
-    std::printf("generated_close_all_names_its_fill_the_close_all_id\n");
-    CloseAllProbe host(Close::Generated, 1);
+// One long of 2, then a close with an empty id on bar 2: one trade at bar 3's
+// open, shown with the name of a close of every lot, flat after.
+void empty_close_shows_the_position_order() {
+    std::printf("empty_close_shows_the_position_order\n");
+    CloseAllProbe host(Close::Empty, 1);
     run(host);
     CHECK(host.trade_count() == 1);
     if (host.trade_count() == 1) {
         const Trade& t = host.get_trade(0);
         CHECK(t.entry_id == "L1");
-        // Generated strategy.close("") closed the lot.
+        // strategy.close("") closed the lot.
         CHECK(t.exit_id == "Close position order");
         CHECK(near(t.qty, 2.0));
         CHECK(near(t.exit_price, 50.25));
@@ -116,15 +116,15 @@ void generated_close_all_names_its_fill_the_close_all_id() {
     CHECK(near(host.live_position_size(), 0.0));
 }
 
-// Two lots of 2 under pyramiding 2: the generated close_all closes both, and
-// both trades carry the close-all id.
-void generated_close_all_names_every_lot_it_closes() {
-    std::printf("generated_close_all_names_every_lot_it_closes\n");
-    CloseAllProbe host(Close::Generated, 2);
+// Two lots of 2 under pyramiding 2: the close with an empty id closes both, and
+// both trades carry that name.
+void empty_close_closes_every_lot() {
+    std::printf("empty_close_closes_every_lot\n");
+    CloseAllProbe host(Close::Empty, 2);
     run(host);
     CHECK(host.trade_count() == 2);
     for (int index = 0; index < host.trade_count(); ++index) {
-        // Generated strategy.close("") closed both lots.
+        // strategy.close("") closed both lots.
         CHECK(host.get_trade(index).exit_id == "Close position order");
     }
     CHECK(near(host.live_position_size(), 0.0));
@@ -140,10 +140,10 @@ void named_close_keeps_its_id() {
     if (host.trade_count() == 1) CHECK(host.get_trade(0).exit_id == "Close entry(s) order L1");
 }
 
-// Control: the direct strategy_close_all() call names the position close.
-void direct_close_all_keeps_its_id() {
-    std::printf("direct_close_all_keeps_its_id\n");
-    CloseAllProbe host(Close::Direct, 1);
+// Control: strategy_close_all() names the position close.
+void close_all_shows_the_position_order() {
+    std::printf("close_all_shows_the_position_order\n");
+    CloseAllProbe host(Close::All, 1);
     run(host);
     CHECK(host.trade_count() == 1);
     // strategy.close_all closed the lot.
@@ -153,6 +153,7 @@ void direct_close_all_keeps_its_id() {
 // Rules 5 and 8: cancel finds the working order by its id until it fills.
 void cancel_close_by_id() {
     constexpr auto position = "Close position order";
+    constexpr auto first = "Close entry(s) order strategy.close_0";
     constexpr auto placed = "Close entry(s) order strategy.close_2";
     const auto check = [](Close how, Cancel cancel, const char* exit_id) {
         CloseAllProbe host(how, 1, cancel);
@@ -164,25 +165,28 @@ void cancel_close_by_id() {
             CHECK(host.get_trade(0).exit_bar_index == 3);
         }
     };
-    check(Close::Direct, {position}, nullptr);
-    check(Close::Generated, {position}, nullptr);
-    check(Close::Direct, {position, 0, true}, nullptr);
-    check(Close::Direct, {position, 1}, "Close position order"); // strategy.close_all
-    check(Close::Direct, {"__pine_close_all"}, "Close position order"); // strategy.close_all
-    check(Close::Generated, {"__pine_close_all"}, "Close position order"); // strategy.close("")
+    check(Close::All, {position}, nullptr);
+    // expectation corrected: cancelled -> closes, because strategy.close("") waits as
+    // strategy.close_0 (docs/order-machine.md, "The Pine mapping").
+    check(Close::Empty, {position}, "Close position order"); // strategy.close("")
+    check(Close::Empty, {first}, nullptr);
+    check(Close::All, {position, 0, true}, nullptr);
+    check(Close::All, {position, 1}, "Close position order"); // strategy.close_all
+    check(Close::All, {"__pine_close_all"}, "Close position order"); // strategy.close_all
+    check(Close::Empty, {"__pine_close_all"}, "Close position order"); // strategy.close("")
     check(Close::Placed, {position}, "Close entry(s) order L1"); // strategy.close("L1")
     check(Close::Placed, {placed}, nullptr);
-    check(Close::EmptyAtPlace, {"Close entry(s) order strategy.close_0"}, nullptr);
+    check(Close::EmptyAtPlace, {first}, nullptr);
 }
 
 }  // namespace
 
 int main() {
     cancel_close_by_id();
-    generated_close_all_names_its_fill_the_close_all_id();
-    generated_close_all_names_every_lot_it_closes();
+    empty_close_shows_the_position_order();
+    empty_close_closes_every_lot();
     named_close_keeps_its_id();
-    direct_close_all_keeps_its_id();
-    std::printf("close_all generated id: %d checks, %d failures\n", checks, failures);
+    close_all_shows_the_position_order();
+    std::printf("ids of a close of every lot: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

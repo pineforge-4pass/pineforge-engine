@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -26,13 +27,18 @@ struct CloseReader final : source::PineStrategyHost {
     }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        register_security_eval(0, requested, input_tf_, ahead, false, false);
+        if (!in_run) register_security_eval(0, requested, input_tf_, ahead, false, heikinashi);
     }
     void evaluate_security(int, const Bar& bar, bool complete) override {
         close = bar.close;
         if (complete && first_requested < 0) first_requested = bar.timestamp;
     }
     void on_source_bar(const Bar& bar) override {
+        if (in_run) {
+            const std::uint64_t at = opens.size();
+            if (!cursor) cursor.emplace(make_runtime_security_cursor(requested, ahead, false, false, heikinashi));
+            cursor->feed({bar, at, at + 1}, [&](const Bar& value, bool) { close = value.close; }, [] {});
+        }
         opens.push_back(bar.timestamp);
         reads.push_back(close);
         if (opens.size() == 1 && !security_eval_states_.empty())
@@ -40,7 +46,9 @@ struct CloseReader final : source::PineStrategyHost {
     }
 
     std::string requested;
-    bool ahead, native = false;
+    bool ahead, native = false, heikinashi = false;
+    bool in_run = false;  // made during the run, as by a script that works its timeframe out
+    std::optional<source::PineRuntimeSecurityCursor> cursor;
     double close = na<double>();
     std::int64_t first_requested = -1;
     std::vector<std::int64_t> opens;
@@ -79,7 +87,7 @@ bool first_hour(const char* row, bool split) {
     for (auto t = monday - hour; t < open + 2 * day; t += hour)
         finer.push_back(candle(t, 31 + (t - open) / hour));
     if (split) {
-        host.set_syminfo_metadata("security_range_start_na_warmup", open - hour);
+        host.set_syminfo_metadata("security_range_start_ms", open - hour);
         if (!auxiliary(row, host, finer)) return false;
         host.run(chart.data(), static_cast<int>(chart.size()), "1D", "1D");
     } else {
@@ -219,6 +227,254 @@ bool final_close(const char* chart_tf, const char* request_tf, std::int64_t widt
     }
     return true;
 }
+
+// The last bar of a chart of several days or weeks goes on after the one it opens in. It
+// reads the finer bars up to its own end, and a longer request that ends there is complete.
+// The last hour has no bar, and three more days follow the chart. A gathered chart is built
+// from the hours themselves, with its own bars handed in beside them.
+bool last_of_several(const char* row, const char* tf, int days, int bars, const char* longer,
+                     bool gathered = false) {
+    constexpr auto first = 19'723 * day;  // Monday 2024-01-01, 00:00 UTC
+    const auto end = first + bars * days * day;
+    std::vector<Bar> chart, finer;
+    for (auto t = first; t < end; t += days * day) chart.push_back(candle(t, 50));
+    for (auto t = first; t < end + 3 * day; t += hour)
+        if (t != end - hour) finer.push_back(candle(t, 100 + (t - first) / hour));
+    const double want = 100 + (end - 2 * hour - first) / hour;
+    for (const char* asked : {"60", longer}) {
+        CloseReader host(asked, false);
+        if (!auxiliary(row, host, finer)) return false;
+        if (!gathered) host.run(chart.data(), bars, tf, tf);
+        else if (host.set_chart_bars(chart.data(), bars))
+            host.run(finer.data(), bars * days * 24 - 1, "60", tf, true);
+        if (!aligned(row, host, chart)) return false;
+        if (host.reads.back() == want) continue;
+        std::fprintf(stderr, "FAIL %s: last chart bar expected %g from the request in \"%s\", got %g\n",
+                     row, want, asked, host.reads.back());
+        return false;
+    }
+    return true;
+}
+
+struct TradingDay { std::int64_t open, close; };
+
+// A second, finer feed ends the last chart bar where the first one does: with that bar's last
+// day, whatever the bar's plain length is. `starts` are the days that open a chart bar, `last`
+// is the day that ends the last one. Rows of later days follow.
+bool last_on_second_feed(const char* row, const char* tf, const char* zone, const char* hours,
+                         const std::vector<TradingDay>& days, std::initializer_list<std::size_t> starts,
+                         std::size_t last) {
+    constexpr auto half = hour / 2;
+    const auto price = [&](std::int64_t t) { return 100. + (t - days.front().open) / half; };
+    std::vector<Bar> chart, first, second;
+    for (const auto i : starts) chart.push_back(candle(days[i].open, 50));
+    for (const auto& [open, close] : days)
+        for (auto t = open; t < close; t += half) {
+            second.push_back(candle(t, price(t)));
+            if ((t - open) % hour == 0) first.push_back(candle(t, price(t)));
+        }
+    CloseReader host("30", false);
+    host.set_syminfo_timezone(zone);
+    host.set_syminfo_session(hours);
+    if (!auxiliary(row, host, first)) return false;
+    if (!host.set_aux_security_finer_feed(second.data(), static_cast<int>(second.size()), "30")) {
+        std::fprintf(stderr, "NOT COMPARED %s: expected an accepted second feed, got '%s'\n",
+                     row, host.last_error().c_str());
+        return false;
+    }
+    host.run(chart.data(), static_cast<int>(chart.size()), tf, tf);
+    if (!aligned(row, host, chart)) return false;
+    const double want = price(days[last].close - half);
+    if (host.reads.back() == want) return true;
+    std::fprintf(stderr, "FAIL %s: last chart bar expected %g from the second feed, got %g\n",
+                 row, want, host.reads.back());
+    return false;
+}
+
+bool ends_with_its_last_day() {
+    const auto weekdays = [](std::initializer_list<int> january) {
+        std::vector<TradingDay> days;
+        for (const int d : january) {
+            const auto midnight = (19'722 + d) * day;  // January 1, 2024 is day 19,723, a Monday
+            days.push_back({midnight + 8 * hour, midnight + 16 * hour});
+        }
+        return days;
+    };
+    // Friday 5 and Monday 8 make the last bar of two days.
+    const bool pair = last_on_second_feed("2D over a weekend", "2D", "UTC", "0800-1600:23456",
+                                          weekdays({1, 2, 3, 4, 5, 8, 9, 10}), {0, 2, 4}, 5);
+    // No trading on Monday 8: the last week opens on Tuesday and ends on Friday 12 all the same.
+    const bool week = last_on_second_feed("1W from Tuesday", "1W", "UTC", "0800-1600:23456",
+                                          weekdays({1, 2, 3, 4, 5, 9, 10, 11, 12, 15, 16}), {0, 5}, 8);
+    // New York sets its clocks back on Sunday, November 3, 2024: a day of 25 hours.
+    constexpr auto sunday = 20'030 * day + 4 * hour;
+    const bool autumn = last_on_second_feed("1D of 25 hours", "1D", "America/New_York", "24x7",
+        {{sunday - day, sunday}, {sunday, sunday + 25 * hour}, {sunday + 25 * hour, sunday + 49 * hour}},
+        {0, 1}, 1);
+    // February begins on day 32 and ends on Thursday, February 29, day 60.
+    const bool month = last_on_second_feed("1M", "1M", "UTC", "0800-1600:23456",
+                                           weekdays({1, 2, 31, 32, 33, 60, 61, 64}), {0, 3}, 5);
+    return pair && week && autumn && month;
+}
+
+// Hours beside a chart of months. February has none: a request shorter than a month keeps its
+// last value there, and a longer one takes the chart bar itself. Hours of May follow the chart.
+bool beside_months() {
+    constexpr std::int64_t opens[]{19'723, 19'754, 19'783, 19'814};  // January 1 to April 1, 2024
+    constexpr std::int64_t may = 19'844;
+    std::vector<Bar> chart, finer;
+    for (const auto open : opens) chart.push_back(candle(open * day, 50. + chart.size()));
+    for (auto t = opens[0] * day; t < (may + 3) * day; t += hour)
+        if (t < opens[1] * day || t >= opens[2] * day)
+            finer.push_back(candle(t, 100. + (t - opens[0] * day) / hour));
+    // The last hour before a day: 100 plus the hours since January 1, less one.
+    const auto before = [&](std::int64_t date) { return 99. + (date - opens[0]) * 24; };
+    const double january = before(opens[1]), march = before(opens[3]), april = before(may);
+    const double absent = na<double>();
+
+    struct Request {
+        const char* tf;
+        bool heikinashi, in_run;
+        std::vector<DailyRead> expected;
+    };
+    const std::vector<Request> requests{
+        {"60", false, false, {{0, january}, {1, january}, {2, march}, {3, april}}},
+        {"60", false, true, {{0, january}, {1, january}, {2, march}, {3, april}}},
+        {"1D", false, false, {{0, january}, {1, january}, {2, march}, {3, april}}},
+        {"3M", false, false, {{0, absent}, {1, absent}, {2, march}, {3, march}}},
+        // The chart's own bars, and not those that the hours would give.
+        {"1M", false, false, {{0, 50}, {1, 51}, {2, 52}, {3, 53}}},
+        {"1M", true, false, {{0, 50}, {2, 52}, {3, 53}}},
+    };
+    bool ok = true;
+    for (const auto& request : requests) {
+        CloseReader host(request.tf, false);
+        host.heikinashi = request.heikinashi;
+        host.in_run = request.in_run;
+        if (!auxiliary("months", host, finer)) return false;
+        host.run(chart.data(), static_cast<int>(chart.size()), "1M", "1M");
+        if (!aligned("months", host, chart)) return false;
+        for (const auto& [i, want] : request.expected) {
+            const double got = host.reads[i];
+            if (is_na(want) ? is_na(got) : got == want) continue;
+            std::fprintf(stderr, "FAIL months, \"%s\"%s%s: chart bar %zu expected %g, got %g\n", request.tf,
+                         request.heikinashi ? ", Heikin-Ashi" : "", request.in_run ? ", made during the run" : "",
+                         i, want, got);
+            ok = false;
+        }
+    }
+
+    // A month is no whole number of weeks.
+    const std::vector<Bar> weeks{candle(opens[0] * day, 1), candle((opens[0] + 7) * day, 2)};
+    CloseReader weekly("1W", false);
+    if (weekly.set_aux_security_feed(weeks.data(), static_cast<int>(weeks.size()), "1W"))
+        weekly.run(chart.data(), static_cast<int>(chart.size()), "1M", "1M");
+    if (weekly.last_error().find("must evenly divide") == std::string::npos) {
+        std::fprintf(stderr, "FAIL months: expected a refusal of weeks beside them, got '%s'\n",
+                     weekly.last_error().c_str());
+        ok = false;
+    }
+    return ok;
+}
+
+// On a chart of quarters a month is a shorter request like any other: it reads the hours beside
+// the chart, also when it is made during the run, and its official bars where they are handed in.
+bool months_of_quarters() {
+    // January 1 to July 1, 2024
+    constexpr std::int64_t opens[]{19'723, 19'754, 19'783, 19'814, 19'844, 19'875, 19'905};
+    const std::vector<Bar> chart{candle(opens[0] * day, 50), candle(opens[3] * day, 51)};
+    std::vector<Bar> hours, official;
+    for (auto t = opens[0] * day; t < opens[6] * day; t += hour)
+        hours.push_back(candle(t, 100. + (t - opens[0] * day) / hour));
+    for (int month = 0; month < 6; ++month) official.push_back(candle(opens[month] * day, 70 + month));
+    // The last hour before a day: 100 plus the hours since January 1, less one.
+    const auto before = [&](std::int64_t date) { return 99. + (date - opens[0]) * 24; };
+
+    const struct {
+        const char* name;
+        bool ahead, in_run, own;
+        double first, second;
+    } rows[]{
+        {"beside hours", false, false, false, before(opens[3]), before(opens[6])},
+        {"beside hours, made during the run", false, true, false, before(opens[3]), before(opens[6])},
+        // The third month of each quarter closes with it, and the first one opens with it.
+        {"official", false, false, true, 72, 75},
+        {"official, lookahead", true, false, true, 70, 73},
+    };
+    bool ok = true;
+    for (const auto& row : rows) {
+        CloseReader host("1M", row.ahead);
+        host.in_run = row.in_run;
+        if (!row.own && !auxiliary(row.name, host, hours)) return false;
+        if (row.own && !host.set_native_security_feed("1M", official.data(), static_cast<int>(official.size()))) {
+            std::fprintf(stderr, "NOT COMPARED %s: expected accepted official months, got '%s'\n",
+                         row.name, host.last_error().c_str());
+            return false;
+        }
+        host.run(chart.data(), static_cast<int>(chart.size()), "3M", "3M");
+        if (!aligned(row.name, host, chart)) return false;
+        if (host.reads[0] == row.first && host.reads[1] == row.second) continue;
+        std::fprintf(stderr, "FAIL months of quarters, %s: expected %g and %g, got %g and %g\n", row.name,
+                     row.first, row.second, host.reads[0], host.reads[1]);
+        ok = false;
+    }
+    return ok;
+}
+
+// An official bar belongs to the chart bar in which it closes, as any other finer bar does.
+bool official_bars_by_their_close() {
+    struct Row {
+        const char* name;
+        const char* hours;
+        const char* requested;
+        const char* input_tf;
+        const char* chart_tf;
+        std::vector<Bar> official, input;
+        std::vector<Bar> reads;  // each chart bar, with the price that it reads
+    };
+    // Recorded on TradingView with the weeks of 131 months: a month reads the last week that
+    // ends in it. Week k of 2024 has the price k. The fifth goes on until February 5 and the
+    // ninth until March 4, and the 13th ends with March.
+    constexpr std::int64_t january = 19'723 * day, february = 19'754 * day, march = 19'783 * day;
+    Row weeks{"weeks of months", "24x7", "1W", "1M", "1M", {},
+              {candle(january, 50), candle(february, 50), candle(march, 50)},
+              {candle(january, 4), candle(february, 8), candle(march, 13)}};
+    for (int k = 1; k <= 14; ++k) weeks.official.push_back(candle(january + (k - 1) * 7 * day, k));
+
+    // The second day ends at 13:00, as the input shows. By the hours its fourth hour goes on
+    // until 13:30, but no other day has a part of it. Hour k of day d has the price 10 * d + k.
+    constexpr auto morning = monday + 9 * hour + 30 * minute;
+    Row hours{"hours of a short day", "0930-1600", "60", "30", "1D", {}, {},
+              {candle(morning, 17), candle(morning + day, 24), candle(morning + 2 * day, 37)}};
+    for (int d = 1; d <= 3; ++d) {
+        const auto open = morning + (d - 1) * day;
+        const int halves = d == 2 ? 7 : 13;
+        for (int i = 0; i < halves; ++i) hours.input.push_back(candle(open + i * 30 * minute, 50));
+        for (int k = 1; 2 * k <= halves + 1; ++k)
+            hours.official.push_back(candle(open + (k - 1) * hour, 10 * d + k));
+    }
+
+    bool ok = true;
+    for (const auto* row : {&weeks, &hours}) {
+        CloseReader host(row->requested, false);
+        host.set_syminfo_session(row->hours);
+        if (!host.set_native_security_feed(row->requested, row->official.data(),
+                                           static_cast<int>(row->official.size()))) {
+            std::fprintf(stderr, "NOT COMPARED %s: expected accepted official bars, got '%s'\n", row->name,
+                         host.last_error().c_str());
+            return false;
+        }
+        host.run(row->input.data(), static_cast<int>(row->input.size()), row->input_tf, row->chart_tf);
+        if (!aligned(row->name, host, row->reads)) return false;
+        for (std::size_t i = 0; i < row->reads.size(); ++i) {
+            if (host.reads[i] == row->reads[i].close) continue;
+            std::fprintf(stderr, "FAIL %s: chart bar %zu expected %g, got %g\n", row->name, i,
+                         row->reads[i].close, host.reads[i]);
+            ok = false;
+        }
+    }
+    return ok;
+}
 }  // namespace
 
 int main() {
@@ -230,5 +486,14 @@ int main() {
     const bool hole = hourly_feed_hole();
     const bool week = final_close("1D", "W", day, 7);
     const bool intraday = final_close("15", "60", 15 * minute, 4);
-    return hours && slice && daily && fixed && late && hole && week && intraday ? 0 : 1;
+    // The week ends with the seventh bar of two days, four weeks with the second of two.
+    const bool days = last_of_several("2D", "2D", 2, 7, "1W");
+    const bool weeks = last_of_several("2W", "2W", 14, 2, "4W");
+    const bool gathered = last_of_several("2D from hours", "2D", 2, 7, "1W", true);
+    const bool second = ends_with_its_last_day();
+    const bool months = beside_months();
+    const bool quarters = months_of_quarters();
+    const bool official = official_bars_by_their_close();
+    return hours && slice && daily && fixed && late && hole && week && intraday
+        && days && weeks && gathered && second && months && quarters && official ? 0 : 1;
 }

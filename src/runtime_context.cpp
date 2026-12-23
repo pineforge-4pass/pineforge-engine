@@ -211,6 +211,8 @@ struct RuntimeContextService::Impl {
     Entry* active = nullptr;
     Creation* creating = nullptr;
     std::uint64_t active_frontier = 0;
+    // The caller outside a replay, and the rows a caller that reads ahead can read.
+    std::uint64_t caller = 0, ahead = 0;
 
     ~Impl() { clear(); }
     void clear() noexcept {
@@ -231,8 +233,13 @@ struct RuntimeContextService::Impl {
         active = nullptr;
         creating = nullptr;
         active_frontier = 0;
+        caller = ahead = 0;
         live = charged = storage_failed = false;
     }
+    std::uint64_t bound_rows() const {
+        return lease ? (lease->valid ? lease->count : 0) : source ? source->size() : 0;
+    }
+    std::uint64_t readable_rows() const noexcept { return std::max(accepted, ahead); }
     OwnedStorageUsage observation(const Entry* candidate = nullptr) const noexcept {
         OwnedStorage out;
         out.metadata(sizeof(Impl));
@@ -280,7 +287,7 @@ struct RuntimeContextService::Impl {
     };
     Bar read(std::uint64_t index, std::uint64_t frontier, ReadWindow& window) const {
         if (storage_failed) throw std::logic_error("runtime history storage previously failed");
-        if (index >= accepted) throw std::out_of_range("runtime history frontier");
+        if (index >= readable_rows()) throw std::out_of_range("runtime history frontier");
         if (lease) {
             if (!lease->valid) throw std::logic_error("expired runtime batch lease");
             return lease->bars[index];
@@ -468,8 +475,7 @@ void RuntimeContextService::begin_live() {
 }
 void RuntimeContextService::accept_batch(std::uint64_t frontier) {
     auto& p = impl();
-    const auto count = p.lease && p.lease->valid ? p.lease->count
-        : p.source ? p.source->size() : 0;
+    const auto count = p.bound_rows();
     if (p.live || (!p.lease && !p.source) || (p.lease && !p.lease->valid))
         throw std::logic_error("runtime batch lease is not live");
     if (frontier < p.accepted || frontier > count)
@@ -485,7 +491,7 @@ std::uint64_t RuntimeContextService::accepted_frontier() const noexcept {
     return impl_ ? impl_->accepted : 0;
 }
 std::uint64_t RuntimeContextService::callback_frontier() const noexcept {
-    return impl_ && impl_->active ? impl_->active_frontier : accepted_frontier();
+    return !impl_ ? 0 : impl_->active ? impl_->active_frontier : impl_->readable_rows();
 }
 std::uint64_t RuntimeContextService::frontier_before(std::int64_t instant) const {
     if (!impl_) return 0;
@@ -499,8 +505,17 @@ std::uint64_t RuntimeContextService::frontier_before(std::int64_t instant) const
     }
     return first;
 }
+std::optional<Bar> RuntimeContextService::row(std::uint64_t index) const {
+    if (!impl_ || index >= impl_->readable_rows()) return std::nullopt;
+    Impl::ReadWindow window;
+    return impl_->read(index, impl_->readable_rows(), window);
+}
 RuntimeContextHandle RuntimeContextService::active_context() const noexcept {
-    return impl_ && impl_->active ? impl_->active->handle : RuntimeContextHandle{};
+    if (!impl_) return {};
+    if (impl_->active) return impl_->active->handle;
+    // No context has serial 0: this only tells the outside callers apart.
+    return impl_->caller ? RuntimeContextHandle{impl_->generation, 0, impl_->caller}
+                         : RuntimeContextHandle{};
 }
 RuntimeContextHandle RuntimeContextService::get_or_create(
         const RuntimeContextKey& key, const Factory& factory) {
@@ -547,10 +562,8 @@ void RuntimeContextService::advance(RuntimeContextHandle handle, std::uint64_t f
     p.active = &e;
     try {
         Impl::ReadWindow window;
-        while (e.consumed < frontier) {
-            p.active_frontier = e.consumed + 1;
-            const RuntimeContextEvent event{p.read(e.consumed, frontier, window), e.consumed,
-                                             p.active_frontier};
+        const auto consume = [&](const RuntimeContextEvent& event) {
+            p.active_frontier = event.frontier;
             std::optional<std::uint64_t> used;
             if (p.options.runtimeHistoryBudgetBytes) {
                 const auto before = p.observation();
@@ -559,8 +572,12 @@ void RuntimeContextService::advance(RuntimeContextHandle handle, std::uint64_t f
             }
             e.evaluator->consume(*this, handle, event);
             p.budget(0, 0, nullptr, false, used);
+        };
+        while (e.consumed < frontier) {
+            consume({p.read(e.consumed, frontier, window), e.consumed, e.consumed + 1});
             ++e.consumed;
         }
+        if (p.caller && !previous) consume({{}, frontier, frontier, false});
         e.published_frontier = frontier;
         e.has_published = true;
         e.advancing = false;
@@ -619,5 +636,24 @@ RuntimeContextService& RuntimeContextService::operator=(const RuntimeContextServ
         p.enabled = other.impl_->enabled;
     }
     return *this;
+}
+std::optional<std::uint64_t> RuntimeContextService::creating_template() const noexcept {
+    if (!impl_ || !impl_->creating) return std::nullopt;
+    return impl_->creating->key.template_id;
+}
+RuntimeCallerScope::RuntimeCallerScope(
+        RuntimeContextService& service, std::uint64_t caller, bool reads_ahead)
+    : service_(service) {
+    auto& p = service_.impl();
+    if (!caller) throw std::invalid_argument("runtime caller is zero");
+    const auto ahead = reads_ahead ? p.bound_rows() : 0;
+    previous_caller_ = std::exchange(p.caller, caller);
+    previous_ahead_ = std::exchange(p.ahead, ahead);
+}
+RuntimeCallerScope::~RuntimeCallerScope() {
+    if (auto* p = service_.impl_.get()) {
+        p->caller = previous_caller_;
+        p->ahead = previous_ahead_;
+    }
 }
 } // namespace pineforge

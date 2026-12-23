@@ -248,8 +248,7 @@ if os.environ.get("STUB_RUN_JSON_VALIDATE"):
     def validate_without_loading_library(args):
         validate(args)
         with open(os.path.join(log, "run_json.lookback.json"), "w") as handle:
-            json.dump({"maximum": getattr(args, "ta_lookback", "missing"),
-                       "compat_limits": args.compat_limits}, handle)
+            json.dump({"maximum": getattr(args, "ta_lookback", "missing")}, handle)
         raise SystemExit(0)
 
     # Only successful forwarding checks use the Python parser.
@@ -508,9 +507,7 @@ def test_helper_refuses_a_malformed_inventory(box, data, code):
 
 @pytest.mark.parametrize("extra,env", [
     (["--max-inventory-bytes", "8388608"], None),
-    (["--tv-compat"], None),
     ([], {"PINEFORGE_MAX_INVENTORY_BYTES": "8388608"}),
-    ([], {"PINEFORGE_TV_COMPAT": "true"}),
 ])
 def test_helper_refuses_an_oversize_inventory(box, extra, env):
     supplied, cpp, so, out = helper_files(box)
@@ -527,10 +524,7 @@ def test_helper_refuses_an_oversize_inventory(box, extra, env):
     (8388609, []),
     (8388609, ["--max-inventory-bytes", "0"]),
     (8388608, ["--max-inventory-bytes", "8388608"]),
-    (8388608, ["--tv-compat"]),
-    (8388609, ["--tv-compat", "--max-inventory-bytes", "0"]),
-    (8388609, ["--max-inventory-bytes", "0", "--tv-compat"]),
-    (8388609, ["--tv-compat", "--max-inventory-bytes", "8388609"]),
+    (8388609, ["--max-inventory-bytes", "8388609"]),
 ])
 def test_helper_inventory_limits_accept_the_complete_inventory(box, size, extra):
     supplied, cpp, so, out = helper_files(box, entries=MIXED)
@@ -566,6 +560,21 @@ def test_helper_inventory_limit_usage_errors(box, value):
                                   "must be a nonnegative integer (0 means unlimited)\n")
     assert not out.exists()
     assert box.events() == []
+
+
+# docs/pages/public-contract.md, "Options that 2.0.0 removed".
+@pytest.mark.parametrize("extra,env,name", [
+    (["--tv-compat"], None, "--tv-compat"),
+    ([], {"PINEFORGE_TV_COMPAT": "true"}, "PINEFORGE_TV_COMPAT"),
+])
+def test_helper_refuses_tv_compat(box, extra, env, name):
+    supplied, cpp, so, out = helper_files(box)
+    result = run_helper(box, supplied, cpp, so, out, extra=extra, env=env)
+    assert result.returncode == 2
+    assert result.stderr.endswith(
+        f"bind_compiled_inventory: error: {name} is gone; give --max-symbol-feeds 256, "
+        "--max-inventory-bytes 8388608 and --limit-ta-lookback 15000 in its place\n")
+    assert not out.exists()
 
 
 def test_helper_refuses_an_unreadable_inventory(box):
@@ -681,8 +690,8 @@ def test_helper_source_reimplements_nothing_and_loads_no_library():
 # --- The entrypoint ---------------------------------------------------------------
 
 def assert_runner_refusal(box, result):
-    # Usage errors: docs/pages/run-failure-codes.md:509-511, docker/README.md:256-258,924.
-    # The entrypoint maps the status and keeps the failure on stdout (docker/README.md:273,519).
+    # Usage errors: docs/pages/run-failure-codes.md:509-511, docker/README.md:261-263,932.
+    # The entrypoint maps the status and keeps the failure on stdout (docker/README.md:278,527).
     assert result.returncode == 4, result
     assert box.logged("run_json.status.json") == 2, result
     assert json.loads(result.stdout)["code"] == "run_request_invalid", result
@@ -718,35 +727,45 @@ def test_entrypoint_runner_refuses_invalid_limits(runner_box, name, flag, value)
 @pytest.mark.parametrize("value,expected", [(None, None), ("15001", 15001), ("0", 0)])
 def test_entrypoint_leaves_lookback_to_the_runner_environment(box, value, expected):
     put_cpp(box)
-    env = {"PINEFORGE_TV_COMPAT": "true", "STUB_RUN_JSON_VALIDATE": "1"}
+    env = {"STUB_RUN_JSON_VALIDATE": "1"}
     if value is not None:
         env["PINEFORGE_LIMIT_TA_LOOKBACK"] = value
     result = run_entrypoint(box, env)
-    assert normalized(box.logged("run_json.argv.json")) == old_argv("false") + ["--tv-compat"]
+    assert normalized(box.logged("run_json.argv.json")) == old_argv("false")
     assert result.returncode == 0, result.stderr
     assert box.logged("run_json.status.json") == 0
-    assert box.logged("run_json.lookback.json") == {"maximum": expected, "compat_limits": True}
+    assert box.logged("run_json.lookback.json") == {"maximum": expected}
+
+
+# docs/pages/public-contract.md, "Options that 2.0.0 removed".
+@pytest.mark.parametrize("value", ["true", "0"])
+def test_entrypoint_refuses_tv_compat(box, value):
+    put_cpp(box)
+    result = run_entrypoint(box, {"PINEFORGE_TV_COMPAT": value})
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr == (
+        "[pineforge] error: PINEFORGE_TV_COMPAT is gone; set PINEFORGE_MAX_SYMBOL_FEEDS=256, "
+        "PINEFORGE_MAX_INVENTORY_BYTES=8388608 and PINEFORGE_LIMIT_TA_LOOKBACK=15000 in its place\n")
+    assert box.events() == []
 
 
 def test_entrypoint_runner_refuses_empty_lookback(runner_box):
     put_cpp(runner_box)
-    result = run_entrypoint(runner_box, {"PINEFORGE_TV_COMPAT": "true",
-                                         "PINEFORGE_LIMIT_TA_LOOKBACK": ""})
-    assert normalized(runner_box.logged("run_json.argv.json")) == old_argv("false") + ["--tv-compat"]
-    # An empty lookback is a usage error (docker/README.md:777-782,902-903,924).
+    result = run_entrypoint(runner_box, {"PINEFORGE_LIMIT_TA_LOOKBACK": ""})
+    assert normalized(runner_box.logged("run_json.argv.json")) == old_argv("false")
+    # An empty lookback is a usage error (docker/README.md:785-790,910-911,932).
     assert_runner_refusal(runner_box, result)
 
 
 @pytest.mark.parametrize("value", ["0", "8388608"])
-def test_entrypoint_forwards_inventory_limit_and_compat_to_both_tools(box, value):
+def test_entrypoint_forwards_inventory_limit_to_both_tools(box, value):
     put_pine(box)
-    result = run_entrypoint(box, dict(SELECTED_ENV, PINEFORGE_TV_COMPAT="true",
-                                      PINEFORGE_MAX_INVENTORY_BYTES=value,
+    result = run_entrypoint(box, dict(SELECTED_ENV, PINEFORGE_MAX_INVENTORY_BYTES=value,
                                       PINEFORGE_MAX_SYMBOL_FEEDS="0"))
     assert result.returncode == 0, result.stderr
     runner = box.logged("run_json.argv.json")
     binder = box.logged("helper.argv.json")
-    assert runner.count("--tv-compat") == binder.count("--tv-compat") == 1
     assert runner[runner.index("--max-inventory-bytes") + 1] == value
     assert binder[binder.index("--max-inventory-bytes") + 1] == value
     assert runner[runner.index("--max-symbol-feeds") + 1] == "0"
@@ -840,7 +859,7 @@ def test_entrypoint_runner_refuses_invalid_report_sink_fd(runner_box, value):
     observed = f"observed runner argv: {argv!r}\n{result!r}"
     assert normalized(argv) == old_argv("false") + ["--report-sink-fd", value], observed
     assert argv.count("--report-sink-fd") == 1, observed
-    # Descriptor limits and failure status: docker/README.md:256-258,515-519.
+    # Descriptor limits and failure status: docker/README.md:261-263,523-527.
     assert_runner_refusal(runner_box, result)
 
 

@@ -18,6 +18,7 @@
 // (time_tradingday changing between two R rows), so a night's 03:00 bar reads
 // the value of that night's 15:00 row.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -97,9 +98,9 @@ std::vector<std::pair<std::int64_t, std::int64_t>> fixture_calendar() {
 // run is made.
 class TradingDayHost final : public pineforge::source::PineStrategyHost {
 public:
-    TradingDayHost() {
-        set_syminfo_timezone(kZone);
-        set_syminfo_session(kSession);
+    explicit TradingDayHost(const char* session = kSession, const char* zone = kZone) {
+        set_syminfo_timezone(zone);
+        set_syminfo_session(session);
     }
     void on_source_bar(const pineforge::Bar&) override {}
 };
@@ -159,6 +160,29 @@ void test_outside_calendar_is_free_function() {
     }
 }
 
+// A day off on which the exchange trades at hours of its own names itself, as
+// on TradingView: a Saturday, a Friday that has only its evening, a Sunday
+// afternoon. The dates and hours are made up.
+void test_a_day_off_with_its_own_hours_names_itself() {
+    std::printf("test_a_day_off_with_its_own_hours_names_itself\n");
+    TradingDayHost host("0915-1530:23456", "Asia/Kolkata");
+    CHECK(host.add_session_correction(20010113, "0915-1530"));
+    CHECK(host.add_session_correction(20010119, "1800-1900"));
+    CHECK(host.add_session_correction(20010121, "1420-1515"));
+    // Asia/Kolkata is UTC+5:30 all year.
+    const auto kolkata = [](int d, int hh, int mm) {
+        return utc_at(2001, 1, d, hh, mm) - std::int64_t{330} * 60 * 1000;
+    };
+    for (const auto& [day, hour, minute] : {std::array{13, 9, 15}, std::array{13, 15, 15},
+                                            std::array{19, 18, 0}, std::array{19, 18, 45},
+                                            std::array{21, 14, 20}, std::array{21, 15, 0}}) {
+        CHECK(host.pine_time_tradingday_calendar(kolkata(day, hour, minute)) == utc_at(2001, 1, day, 0, 0));
+    }
+    // The days around them keep their dates.
+    CHECK(host.pine_time_tradingday_calendar(kolkata(12, 9, 15)) == utc_at(2001, 1, 12, 0, 0));
+    CHECK(host.pine_time_tradingday_calendar(kolkata(22, 9, 15)) == utc_at(2001, 1, 22, 0, 0));
+}
+
 }  // namespace
 
 #endif  // PINEFORGE_HAS_TIME_TRADINGDAY_CALENDAR_V1
@@ -168,6 +192,7 @@ int main() {
     test_holiday_eve_names_next_open_day();
     test_ordinary_days_name_their_date();
     test_outside_calendar_is_free_function();
+    test_a_day_off_with_its_own_hours_names_itself();
 #else
     // The host header does not declare the member yet.
     std::printf("FAIL time_tradingday calendar member absent\n");

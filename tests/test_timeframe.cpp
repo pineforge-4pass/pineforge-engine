@@ -103,10 +103,58 @@ static void test_detect_timeframe_extreme_timestamp_gaps() {
         make_bar(1, 1, 1, 1, 1, earliest + 600000),
     };
 
-    CHECK(detect_timeframe(bars, 2) == "W");
-    CHECK(detect_timeframe(bars + 1, 2) == "1");
-    // The upper median of the two increasing gaps is the wider gap.
-    CHECK(detect_timeframe(bars, 4) == "W");
+    // expectation corrected: "W" -> "", "1" -> "" and "W" -> "5", because the distance itself
+    // is the timeframe and no longer the nearest of ten (docs/pages/timeframes.md). The widest
+    // distance is none, a step back in time is none, and of two equally frequent ones the
+    // shorter is the bars' own.
+    CHECK(detect_timeframe(bars, 2).empty());
+    CHECK(detect_timeframe(bars + 1, 2).empty());
+    CHECK(detect_timeframe(bars, 4) == "5");
+}
+
+// docs/pages/timeframes.md, "Auto-detection": the distance between the bars is the timeframe.
+static void test_detect_timeframe_is_the_distance() {
+    std::printf("test_detect_timeframe_is_the_distance\n");
+    constexpr int64_t second = 1000, minute = 60 * second, hour = 60 * minute, day = 24 * hour;
+    struct Row {
+        const char* bars;
+        std::vector<int64_t> distances;
+        const char* timeframe;  // Empty where the caller has to state it.
+    };
+    // Bars at the opening and four hours later, over two weeks.
+    std::vector<int64_t> four_hours;
+    for (int bar = 0; bar < 20; ++bar)
+        four_hours.push_back(bar % 2 == 0 ? 4 * hour : bar % 10 == 9 ? 68 * hour : 20 * hour);
+    const Row rows[] = {
+        {"a second", {second, second}, "1S"},
+        {"30 seconds", {30 * second, 30 * second}, "30S"},
+        {"a minute, with bars missing", {minute, 2 * minute, minute, 5 * minute, minute}, "1"},
+        {"10 minutes", {10 * minute, 10 * minute}, "10"},
+        {"45 minutes", {45 * minute, 45 * minute}, "45"},
+        {"4 hours, two bars a day", four_hours, "240"},
+        {"12 hours", {12 * hour, 12 * hour}, "720"},
+        {"a day, over a weekend", {day, day, 3 * day, day}, "D"},
+        {"2 days, without a day off", std::vector<int64_t>(6, 2 * day), "2D"},
+        {"a week", {7 * day, 7 * day}, "W"},
+        {"2 weeks", {14 * day, 14 * day}, "2W"},
+        {"a month", {31 * day, 28 * day, 31 * day, 30 * day}, "M"},
+        {"half a second", {second / 2, second / 2}, ""},
+        {"90 seconds", {90 * second, 90 * second}, ""},
+        {"13 hours, around the clock", {13 * hour, 11 * hour, 13 * hour, 11 * hour}, ""},
+        {"13 hours, from the second bar", {11 * hour, 13 * hour, 11 * hour}, ""},
+        {"two bars over a weekend", {3 * day}, ""},
+        {"3 days, with weekends", {3 * day, 5 * day, 3 * day, 5 * day, 5 * day}, ""},
+        {"3 months", {90 * day, 91 * day, 92 * day, 92 * day}, ""},
+    };
+    for (const Row& row : rows) {
+        std::vector<Bar> bars(1);
+        for (const int64_t distance : row.distances)
+            bars.push_back(make_bar(1, 1, 1, 1, 1, bars.back().timestamp + distance));
+        const std::string got = detect_timeframe(bars.data(), static_cast<int>(bars.size()));
+        if (got != row.timeframe)
+            std::printf("  %s: expected \"%s\", got \"%s\"\n", row.bars, row.timeframe, got.c_str());
+        CHECK(got == row.timeframe);
+    }
 }
 
 // True when `call` throws the refusal a timeframe count past int already
@@ -128,10 +176,24 @@ static bool seconds_refused(const char* tf) {
     return refused_like_count_past_int([tf] { return tf_to_seconds(tf); });
 }
 
+// True when `tf` is refused as a text that names no timeframe.
+static bool names_none(const std::string& tf) {
+    try {
+        (void)tf_to_seconds(tf);
+    } catch (const std::invalid_argument& error) {
+        const RunFailureValue failure = classify_run_failure(error);
+        return failure.code == RunFailureCode::pine_invalid_argument && failure.args
+            && *failure.args == "{\"argument\":\"timeframe\",\"rule\":\"unparseable\"}"
+            && error.what() == "Cannot parse resolution '" + tf + "'. - Invalid format";
+    } catch (...) {
+    }
+    return false;
+}
+
 // A count the parser admits whose seconds do not fit the int this API
 // returns. Minutes take the refusal of a count past int; a positive calendar
-// count whose seconds exceed int returns -1. A negative overflow is refused.
-// The last count that fits keeps its exact seconds.
+// count whose seconds exceed int returns -1. The last count that fits keeps
+// its exact seconds. A count below 0 names no timeframe, whatever its size.
 static void test_tf_to_seconds_int_overflow() {
     std::printf("test_tf_to_seconds_int_overflow\n");
     static_assert(std::numeric_limits<int>::max() / 60 == 35791394, "int is 32-bit");
@@ -144,18 +206,17 @@ static void test_tf_to_seconds_int_overflow() {
     CHECK(seconds_refused("35791395"));
     CHECK(seconds_refused("71582789"));  // its product wraps to 44
     CHECK(seconds_refused("2147483647"));
-    CHECK(tf_to_seconds("-35791394") == -2147483640);
-    CHECK(seconds_refused("-35791395"));
     // Weeks.
     CHECK(tf_to_seconds("3550W") == 2147040000);
     CHECK(internal::tf_to_clock_seconds("3551W") == -1);
-    CHECK(tf_to_seconds("-3550W") == -2147040000);
-    CHECK(seconds_refused("-3551W"));
-    // Days: the existing guard; a negative count past the int.
+    // Days: the existing guard.
     CHECK(tf_to_seconds("24855D") == 2147472000);
     CHECK(internal::tf_to_clock_seconds("24856D") == -1);
-    CHECK(tf_to_seconds("-24855D") == -2147472000);
-    CHECK(seconds_refused("-24856D"));
+    // expectation corrected: -2147483640, -2147040000, -2147472000 and three times out of
+    // int range -> names no timeframe, because the count is a whole number without a sign
+    // (timeframe.hpp, names_timeframe).
+    for (const char* tf : {"-35791394", "-3550W", "-24855D", "-35791395", "-3551W", "-24856D"})
+        CHECK(names_none(tf));
     // tf_ratio: a minute target past the int is refused, never read as a
     // calendar period; equal calendar-only literals pass their bars through.
     CHECK(tf_ratio("1", "35791394") == 35791394);
@@ -363,6 +424,59 @@ static void test_run_rejects_script_tf_finer_than_input_tf() {
     CHECK(strat.last_error().empty());
 }
 
+// ─── a day asked for in minutes ───────────────────────────────────────────────
+
+class ChartBar : public NoopStrategy {
+public:
+    int64_t close_of(int64_t open, const std::string& tf, const std::string& session,
+                     const std::string& zone) {
+        script_tf_ = tf;
+        syminfo_.session = session;
+        syminfo_.timezone = zone;
+        current_bar_.timestamp = open;
+        return time_close();
+    }
+};
+
+// TradingView calls "1440" intraday and gives its bar the times of the daily bar, on a chart of
+// its own and on a finer one. Recorded on a market that never closes, with stock hours and with
+// an evening joined to its day. In a session argument the bar is cut to those hours, and na
+// outside.
+static void test_day_in_minutes() {
+    std::printf("test_day_in_minutes\n");
+    CHECK(tf_is_intraday("1440"));
+    CHECK(!tf_is_daily("1440"));
+    CHECK(!tf_is_intraday("1D"));
+    CHECK(tf_is_daily("1D"));
+    CHECK(internal::tf_is_shorter_than_day("720"));
+    CHECK(!internal::tf_is_shorter_than_day("1440"));
+    struct Day {
+        std::string session;
+        std::string timezone;
+        int64_t open;
+        int64_t close;
+    };
+    const Day days[] = {
+        {"24x7", "UTC", 1765152000000LL, 1765238400000LL},
+        {"0930-1600", "America/New_York", 1765204200000LL, 1765227600000LL},
+        {"1900-0745U0830-1320", "America/Chicago", 1765155600000LL, 1765221600000LL},
+    };
+    constexpr int64_t hour = 3600000;
+    for (const Day& day : days) {
+        ChartBar chart;
+        CHECK(chart.close_of(day.open, "1440", day.session, day.timezone) == day.close);
+        const int64_t bar = day.open + 2 * hour;  // on a chart of 60 minutes
+        CHECK(pine_time(bar, "1440", "", "", "60", day.timezone, day.session) == day.open);
+        CHECK(pine_time_close(bar, "1440", "", "", "60", day.timezone, day.session) == day.close);
+    }
+    const std::string hours = "1000-1200", zone = days[2].timezone, session = days[2].session;
+    const int64_t ten = 1765209600000LL;  // 10:00 in Chicago
+    CHECK(pine_time(ten + hour, "1440", hours, "", "60", zone, session) == ten);
+    CHECK(pine_time_close(ten + hour, "1440", hours, "", "60", zone, session) == ten + 2 * hour);
+    CHECK(is_na(pine_time(ten - hour, "1440", hours, "", "60", zone, session)));
+    CHECK(is_na(pine_time_close(ten - hour, "1440", hours, "", "60", zone, session)));
+}
+
 // ─── main ─────────────────────────────────────────────────────────────────────
 
 int main() {
@@ -372,6 +486,7 @@ int main() {
     test_tf_ratio();
     test_detect_timeframe_sample();
     test_detect_timeframe_extreme_timestamp_gaps();
+    test_detect_timeframe_is_the_distance();
     test_tf_to_seconds_int_overflow();
     test_ratio_aggregation();
     test_count_only_cycle();
@@ -379,6 +494,7 @@ int main() {
     test_calendar_daily_aggregation();
     test_calendar_weekly_aggregation();
     test_run_rejects_script_tf_finer_than_input_tf();
+    test_day_in_minutes();
 
     std::printf("\n=== Results: %d passed, %d failed ===\n",
                 tests_passed, tests_failed);

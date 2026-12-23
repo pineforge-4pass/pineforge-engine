@@ -32,7 +32,7 @@ namespace pineforge {
 namespace detail {
 // An addition extends the same totals as a walk over the physical lots.
 struct LotTotals {
-    std::size_t count = 0;
+    std::size_t count = 0; std::uint64_t lots = 0;  // how many lots, and which: BookLinks::mark
     double fees = 0;
     order_machine::EntryValue prices, accounting;
     order_action::BookSteps steps;
@@ -322,9 +322,6 @@ struct BacktestEngine::NativeSettlementStage::OneLot {
                const execution::ReverseTo& reversal, const execution::Fill& fill,
                const execution::LifecycleEffects* lifecycle, double quote_fx);
     static std::optional<OneLot> read(const NativeSettlementStage&, internal::SettlementEntry);
-#ifdef PINEFORGE_VALUE_INVALID_FIXTURES
-    static bool fixture_fused(const NativeSettlementStage&);
-#endif
 
     bool stage(const BacktestEngine& engine, const execution::Action& action,
                const execution::Fill& fill, const execution::CloseScope& book_or_opening,

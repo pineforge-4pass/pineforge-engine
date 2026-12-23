@@ -111,7 +111,6 @@ void BacktestEngine::reset_run_state() {
     // Request incarnations are report provenance scoped to one run.
     next_order_incarnation_ = 1;
     lot_excursion_hook_ = nullptr;
-    fold_exit_trail_peak_ = std::numeric_limits<double>::quiet_NaN();
 
     // Equity + position-size extremes.
     max_equity_ = initial_capital_;

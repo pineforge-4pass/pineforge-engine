@@ -63,10 +63,9 @@ struct Seen {
 
 class FlagScript final : public source::PineStrategyHost {
 public:
-    FlagScript(const char* session, bool session_legs) {
+    explicit FlagScript(const char* session) {
         set_syminfo_session(session);
         set_syminfo_timezone("UTC");
-        set_syminfo_metadata("session_legs", session_legs ? 1.0 : 0.0);
     }
 
     void on_source_bar(const Bar& bar) override {
@@ -89,7 +88,6 @@ public:
         configure_pine_strategy(config);
         set_syminfo_session(kSplitSession);
         set_syminfo_timezone("UTC");
-        set_syminfo_metadata("session_legs", 1.0);
     }
 
     void on_source_bar(const Bar& bar) override {
@@ -162,7 +160,7 @@ bool split_session_flags() {
     append_split_day(bars, 0);
     append_split_day(bars, 1);
     bars.push_back(flat(stamp(2, 1500)));
-    FlagScript script(kSplitSession, true);
+    FlagScript script(kSplitSession);
     if (!run_aligned(row, script, bars)) return false;
     script.seen.pop_back();
     return check_flags(row, script,
@@ -204,7 +202,7 @@ bool single_leg_unchanged() {
     std::vector<Bar> bars;
     append_slots(bars, stamp(0, 930), stamp(0, 1600));
     append_slots(bars, stamp(1, 930), stamp(1, 1600));
-    FlagScript script(kSingleLegSession, false);
+    FlagScript script(kSingleLegSession);
     if (!run_aligned(row, script, bars)) return false;
     return check_flags(row, script, {stamp(0, 930), stamp(1, 930)},
                        {stamp(0, 1545), stamp(1, 1545)});
@@ -215,7 +213,7 @@ bool midday_break_is_per_day() {
     std::vector<Bar> bars;
     append_midday_day(bars, 0);
     append_midday_day(bars, 1);
-    FlagScript script(kMiddayBreakSession, false);
+    FlagScript script(kMiddayBreakSession);
     if (!run_aligned(row, script, bars)) return false;
     return check_flags(row, script, {stamp(0, 930), stamp(1, 930)},
                        {stamp(0, 1545), stamp(1, 1545)});
@@ -226,7 +224,7 @@ bool overnight_break_is_per_day() {
     std::vector<Bar> bars;
     append_overnight_break_day(bars, 0);
     append_overnight_break_day(bars, 1);
-    FlagScript script(kOvernightBreakSession, false);
+    FlagScript script(kOvernightBreakSession);
     if (!run_aligned(row, script, bars)) return false;
     return check_flags(row, script, {stamp(0, 1900), stamp(1, 1900)},
                        {stamp(1, 1315), stamp(2, 1315)});
@@ -243,7 +241,7 @@ std::vector<Bar> weekend_bars() {
 
 bool sunday_evening_opens_monday() {
     constexpr char row[] = "sunday_evening_opens_monday";
-    FlagScript script(kJoinedNightNoDays, false);
+    FlagScript script(kJoinedNightNoDays);
     if (!run_aligned(row, script, weekend_bars())) return false;
     return check_flags(row, script, {stamp(3, 1900), stamp(6, 1900), stamp(7, 1900)},
                        {stamp(4, 1315), stamp(7, 1315), stamp(8, 1315)});
@@ -319,7 +317,7 @@ bool legacy_short_and_full_legs_unchanged() {
     std::vector<Bar> short_bars;
     append_slots(short_bars, stamp(1, 845), stamp(1, 1330));
     short_bars.push_back(flat(stamp(1, 1725)));
-    FlagScript short_script(kLegacySplitSession, true);
+    FlagScript short_script(kLegacySplitSession);
     if (!run_aligned("legacy_short_day", short_script, short_bars)) return false;
     // The trailing next-session bar only gives the leg a successor; it is not compared.
     short_script.seen.pop_back();
@@ -328,7 +326,7 @@ bool legacy_short_and_full_legs_unchanged() {
     std::vector<Bar> full_bars;
     append_slots(full_bars, stamp(1, 845), stamp(1, 1345));
     full_bars.push_back(flat(stamp(1, 1725)));
-    FlagScript full_script(kLegacySplitSession, true);
+    FlagScript full_script(kLegacySplitSession);
     if (!run_aligned("legacy_full_day", full_script, full_bars)) return false;
     full_script.seen.pop_back();
     if (!check_flags("legacy_full_day", full_script, {stamp(1, 845)},
@@ -339,7 +337,7 @@ bool legacy_short_and_full_legs_unchanged() {
     std::vector<Bar> night_bars;
     append_slots(night_bars, stamp(0, 1725), stamp(1, 500));
     night_bars.push_back(flat(stamp(1, 1725)));
-    FlagScript night_script(kLegacySplitSession, true);
+    FlagScript night_script(kLegacySplitSession);
     if (!run_aligned("legacy_full_night", night_script, night_bars)) return false;
     night_script.seen.pop_back();
     return check_flags("legacy_full_night", night_script, {stamp(0, 1725)},

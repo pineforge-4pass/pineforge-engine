@@ -45,13 +45,17 @@ Calls are serialized: there is no concurrent use of one store.
 A record is a key and a value, each a byte string of any length including
 zero. The caller's comparator defines both identity and order. A `put` whose key
 is equal to a live record's key replaces that record's key bytes and value
-bytes and keeps its handle; any other `put` adds a record. The comparator
-reads whole keys through bounded reads of a `ScratchByteSource`, so a key can be
-larger than a page. It must be a deterministic strict weak ordering, and it must
-not throw, allocate in proportion to the population, touch the store, retain
-its sources, depend on addresses or consult mutable external state. The order
-id in `ScratchKeyOrder` is a nonzero schema version: reopening under another id
-is refused.
+bytes and keeps its handle; any other `put` adds a record. `overwrite` takes a
+handle, an offset and some bytes, and changes that range of the live record's
+value where it lies: the key, the length, the handle and the place of the value
+in the backing stay.
+
+The comparator reads whole keys through bounded reads of a `ScratchByteSource`,
+so a key can be larger than a page. It must be a deterministic strict weak
+ordering, and it must not throw, allocate in proportion to the population, touch
+the store, retain its sources, depend on addresses or consult mutable external
+state. The order id in `ScratchKeyOrder` is a nonzero schema version: reopening
+under another id is refused.
 
 The native order and market admission journals reject an imported record with
 an undeclared enum value, even when the number fits its field. Both
@@ -161,19 +165,21 @@ fixture separately checks 3,000 literal round-trip trades.
 
 One transaction is active at a time. `begin` snapshots the logical state
 including handle allocation, and reads inside it include the pending edits.
-`put`, `erase` and `commit` need an active transaction. `commit(durability)`
-publishes a committed state only when it returns `ok`; `buffered` permits an
-orderly close and reopen, `data` and `full` additionally call the backing's
-durability hook, journal and data before publication. A memory backing does not
-advertise durability: asking it for `data` or `full` fails the commit.
+`put`, `overwrite`, `erase` and `commit` need an active transaction.
+`commit(durability)` publishes a committed state only when it returns `ok`;
+`buffered` permits an orderly close and reopen, `data` and `full` additionally
+call the backing's durability hook, journal and data before publication. A
+memory backing does not advertise durability: asking it for `data` or `full`
+fails the commit.
 
-A failed `put`, `erase` or `commit` leaves the transaction active and
-rollback-only. From then on only `rollback` is accepted; `begin`, `put`, `erase`,
-`commit` and every read, walk and digest return `programming_error` and change
-nothing. `rollback` restores every pre-begin byte, handle, count, allocation
-counter and the exact iteration order, however many pages were evicted or
-spilled meanwhile, and the space the aborted transaction used stays reusable:
-repeated begin, put and rollback cycles do not grow the backing without bound.
+A failed `put`, `overwrite`, `erase` or `commit` leaves the transaction active
+and rollback-only. From then on only `rollback` is accepted; `begin`, `put`,
+`overwrite`, `erase`, `commit` and every read, walk and digest return
+`programming_error` and change nothing. `rollback` restores every pre-begin
+byte, handle, count, allocation counter and the exact iteration order, however
+many pages were evicted or spilled meanwhile, and the space the aborted
+transaction used stays reusable: repeated begin, put and rollback cycles do not
+grow the backing without bound.
 A mutation attempted from inside a read, comparison or source callback returns
 `programming_error` with no effect at all; it does not poison the transaction.
 
@@ -185,15 +191,15 @@ refused by the backing publishes nothing.
 
 `ScratchStatus` has no capacity member and the API has no `RunFailureCode`
 conversion. A `put` never refuses because a resident slot is full: it spills to
-the backing. Backing I/O failure (including medium exhaustion) makes `put` and
-`erase` return `io_error`; other mutation failures return `programming_error`.
-These include input/comparison failure, a call outside a transaction or handle
-domain exhaustion. A failed `put` leaves its output untouched. These statuses
-prescribe no run failure or retry. The host provisions the
-backing: a production backing extends or spills, and a fixed test backing is
-sized by its test for the whole workload. The guard test fails if the closed
-status vocabulary gains a member or if a contract header gains an exception,
-a growing container or a heap call.
+the backing. Backing I/O failure (including medium exhaustion) makes `put`,
+`overwrite` and `erase` return `io_error`; other mutation failures return
+`programming_error`. These include input/comparison failure, a call outside a
+transaction, handle domain exhaustion or a range past the end of a value. A
+failed `put` leaves its output untouched. These statuses prescribe no run
+failure or retry. The host provisions the backing: a production backing extends
+or spills, and a fixed test backing is sized by its test for the whole workload.
+The guard test fails if the closed status vocabulary gains a member or if a
+contract header gains an exception, a growing container or a heap call.
 
 ## Digests
 
@@ -320,10 +326,13 @@ well under one byte per handle ever issued even when the live set is bounded.
 | `io_error` | Backing I/O failed, or a carried allocation failure must be raised. |
 | `corrupt` | Stored bytes failed validation. |
 
-`put` and `erase` return `io_error` for backing I/O failure; other failures return
-`programming_error`. Erasing an absent handle returns `not_found` in an active
-transaction that is not rollback-only. `commit` reports the failing backing call's
-own status. Reads preserve backing `io_error`/`corrupt` and comparator failures.
+`put`, `overwrite` and `erase` return `io_error` for backing I/O failure; other
+failures return `programming_error`. Erasing or overwriting an absent handle
+returns `not_found` in an active transaction that is not rollback-only. An
+`overwrite` past the end of the value is refused with `programming_error`. Both
+refusals change nothing, and the transaction stays usable. `commit` reports the
+failing backing call's own status. Reads preserve backing `io_error`/`corrupt`
+and comparator failures.
 
 When a saved exit placement or pending order contains an invalid birth cursor
 or fill evaluation, the C++ scratch reader throws `ExitScratchError` with
@@ -371,7 +380,7 @@ the wrong value.
 4. Supply a deterministic comparator and bump its order id when the key schema
    changes.
 5. Group edits in a transaction, and call `rollback` on any non-`ok` result of
-   `put`, `erase` or `commit`.
+   `put`, `overwrite`, `erase` or `commit`.
 6. Never mutate the store from a callback, and never pass `put` a source that
    reads the same store.
 7. Use `state_digest` for state hashing and `ordered_digest` for content
@@ -408,6 +417,10 @@ link of `CommandScratchStore`, which they declare and do not define.
 | Buffer misuse, cancellation, failing medium, failing comparator | `misuse_and_error_surface` | no store to open |
 | Geometry floor and refused opens | `geometry_and_open_validation` | no store to open |
 | Randomized differential walk against a sorted model | `differential_random_walk` | no store to open |
+| `overwrite` changes the bytes where they lie: cells and pages, rollback, commit, reopen; no record moves, no space is taken or freed | `overwrite_changes_the_bytes_where_they_lie` | `overwrite` is absent |
+| Refused calls of `overwrite` | `overwrite_refusals_change_nothing` | `overwrite` is absent |
+| A failing read, a failing write and a torn write at every call of an `overwrite` and its commit | `overwrite_survives_a_failure_at_every_call` | `overwrite` is absent |
+| The page whose last use is the longest ago leaves the cache, an empty slot first | `tests/test_scratch_page_order.cpp` | it passes before too: it keeps the order of the backing's calls as it was |
 
 The store fixture is registered unconditionally in
 `tests/lanes.d/scratch-backing-store-and-contract.cmake`, together with the backing fixture and the
@@ -423,9 +436,9 @@ heap for the no-allocation fixture.
 
 These are named so nobody builds on an assumption:
 
-* A partial in-place write inside a value (`patch` by handle and offset) and a
-  value replacement by handle alone. A consumer chunks a large object into
-  records keyed by object and chunk index, or asks for an additive patch.
+* A value replacement by handle alone, and a write that changes the length of a
+  value. A consumer chunks a large object into records keyed by object and
+  chunk index, and puts the record anew when its length changes.
 * Reverse iteration (`last`, `prev`) and range erase. A descending comparator
   gives descending order.
 * The implementations of the `disk`, `memfd` and `tmpfs` backings, and any

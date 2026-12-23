@@ -394,9 +394,10 @@ void finite_boundary_sized_vs_explicit() {
     Probe sized(QtyType::CASH, cash, CommissionType::PERCENT, 0.0, 100.0);
     sized.script = [](Probe& p, int index) {
         if (!index) {
-            // Rule 18c: round cash before dividing by the price.
-            CHECK(same_bits(p.fixture_units(snapshot()), 3.0));
-            CHECK(p.default_entry_qty(100.0) == 3.0);
+            // expectation corrected: 3 -> 2.99999, because an amount of cash counts as it is
+            // written, not rounded to ten digits (recorded on TradingView on 22 December 2026).
+            CHECK(same_bits(p.fixture_units(snapshot()), last_step_below_three));
+            CHECK(same_bits(p.default_entry_qty(100.0), last_step_below_three));
             p.strategy_entry("L", true);
         }
         if (index == 2) p.strategy_close("L");
@@ -414,9 +415,9 @@ void finite_boundary_sized_vs_explicit() {
     if (actual.trades.size() != 1 || reference.trades.size() != 1) return;
     const auto& a = actual.trades[0];
     const auto& b = reference.trades[0];
-    // Derived from rule 18b and rule 18c (machine play); no TradingView reading
-    // Cash rounds to 300 before division by 100; explicit units just below three lose one step.
-    CHECK(same_bits(a.qty, 3.0));
+    // expectation corrected: 3 -> 2.99999 for the cash size, because the amount isn't rounded
+    // before the division. Both sizes are just below three and lose the same last step.
+    CHECK(same_bits(a.qty, last_step_below_three));
     CHECK(same_bits(b.qty, last_step_below_three));
     CHECK(same_bits(a.entry_price, b.entry_price));
     CHECK(same_bits(a.exit_price, b.exit_price));

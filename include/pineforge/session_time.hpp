@@ -31,24 +31,38 @@ inline std::int32_t parse_session_date(std::string_view text) noexcept {
     return valid_session_date(date) ? date : 0;
 }
 
+// The days that a symbol lists, as far as `counts` takes their dates.
+template<class Sink, class Symbol, class Counts>
+inline void hash_listed_days(Sink& f, const Symbol& symbol, const Counts& counts) {
+    std::uint64_t own = 0, off = 0;
+    for (const auto& row : symbol.session_corrections) own += counts(row.first) ? 1 : 0;
+    for (const auto date : symbol.session_holidays) off += counts(date) ? 1 : 0;
+    f.u(own);
+    for (const auto& row : symbol.session_corrections) {
+        if (!counts(row.first)) continue;
+        f.u(row.first);
+        f.s(row.second);
+    }
+    f.u(off);
+    for (const auto date : symbol.session_holidays)
+        if (counts(date)) f.u(date);
+}
+
+// With `days` false the listed days add nothing. The state of a run leaves them out
+// here and folds each of them once a later trading day has come.
 template<class Sink, class Symbol>
-inline void hash_symbol_metadata(Sink& f, const Symbol& symbol) {
+inline void hash_symbol_metadata(Sink& f, const Symbol& symbol, bool days = true) {
     if (!symbol.regular_hours.empty() || !symbol.extended_hours.empty()) {
         f.s("symbol-session-hours/v1");
         f.s(symbol.regular_hours);
         f.s(symbol.extended_hours);
     }
-    if (symbol.country.empty() && symbol.session_corrections.empty()
-        && symbol.session_holidays.empty()) return;
+    const bool listed = days
+        && !(symbol.session_corrections.empty() && symbol.session_holidays.empty());
+    if (symbol.country.empty() && !listed) return;
     f.s("symbol-local-dates/v1");
     f.s(symbol.country);
-    f.u(symbol.session_corrections.size());
-    for (const auto& row : symbol.session_corrections) {
-        f.u(row.first);
-        f.s(row.second);
-    }
-    f.u(symbol.session_holidays.size());
-    for (const auto date : symbol.session_holidays) f.u(date);
+    hash_listed_days(f, symbol, [listed](std::int32_t) { return listed; });
 }
 
 // TradingView accepts fixed-offset names like "GMT+1" / "UTC-5" with the
@@ -97,30 +111,32 @@ int64_t timeframe_time_close(int64_t bar_ms,
 // Symbol-clock forms. `sym_tz` / `sym_session` are Pine's syminfo.timezone
 // and syminfo.session (the engine's runtime overrides). For a D/W/M `tf`
 // called WITHOUT a valid session argument the returned open / close is the
-// SYMBOL's daily/weekly/monthly bar (17:00 ET on OANDA forex, 09:30 ET RTH
-// on NASDAQ equities, 00:00 UTC on a 24x7 UTC symbol — see
-// session_period_open_ms in timeframe.hpp). A valid `session` argument is
-// the bar TradingView builds on that session, in the explicit `tz`, else
-// `sym_tz`, else UTC, on every chart (lab tv tapes w12-tfd*,
-// tests/fixtures/session_period): each session day is one D bar from its
-// first window's open to its last window's close (`time("D", "1700-2400",
-// "America/New_York")` opens at 17:00 New York, `time("D", "0000-2359",
-// "America/New_York")` at New York's midnight), na where no day bar holds the
-// bar; a W / M bar opens at its week's or month's first session day and is
-// never na; time_close of a W / M is the next period's open on an intraday
-// chart and its last session day's close on a daily-or-higher one.
+// symbol's daily/weekly/monthly bar (17:00 ET for forex, 09:30 ET for
+// regular equity hours, 00:00 UTC on a 24x7 UTC symbol — see
+// session_period_open_ms in timeframe.hpp). As recorded on TradingView,
+// a valid `session` defines the bar on every chart. Use the explicit
+// `tz` if present, otherwise `sym_tz`, falling back to UTC.
+// Each D bar runs from the first window's open to the last window's close.
+// `time("D", "1700-2400", "America/New_York")` opens at 17:00 New York;
+// `time("D", "0000-2359", "America/New_York")` opens at local midnight.
+// A time outside every D bar reads na. A W or M bar, or a bar of several
+// days counted from 1 January, opens on its first session day and never
+// reads na. Its time_close is the next bar's open on an intraday chart
+// and the last session day's close on a daily-or-higher chart.
 // An intraday `tf` without a session argument is the symbol's
 // day-stamp-anchored HTF grid bucket (session_intraday_bucket_open_ms in
-// timeframe.hpp — the grid request.security aggregates on): time("60") on
-// NYSE:US_EQ_B is 09:30 / 10:30 / .. / 15:30 ET, time("240") on NSE:NIFTY 09:15 /
-// 13:15 IST and on OANDA:XAUUSD the 17:00-ET-anchored 4h grid (pin-time-hours
-// tapes, 2025-04-01..07-01); the five-argument forms stay on the epoch grid.
+// timeframe.hpp — the grid request.security aggregates on). As recorded
+// on TradingView over 2025-04-01..07-01, time("60") gives 09:30 / 10:30 /
+// .. / 15:30 ET, and time("240") gives 09:15 / 13:15 IST or a 4h grid
+// from 17:00 ET. The five-argument forms stay on the epoch grid.
+// On a day that the run lists, the bars count from that day's own opening
+// (TradingCalendarScope::listed_bar in timeframe.hpp).
 // With a session argument it is the session's own grid: tf bars from each
 // window's open, the last cut at its close (time("240", "1800-1700") on
 // OANDA:XAUUSD opens at 18:00 ET, time(timeframe.period, "0930-1600") on
 // BINANCE:BTCUSDT 60 at 09:30), na outside every window.
-// With sym_tz="UTC" and an empty / "24x7" sym_session these equal the five-argument forms exactly.
-// "2D" reads a single day here: only a run counts periods of several (PineStrategyHost::pine_time).
+// For D/W/M with a `tz` and no session the five-argument forms read that zone, these the symbol's clock.
+// "2D" without a session argument is a single day here: only a run counts it (PineStrategyHost::pine_time).
 //
 // Feature macro: generated code tests this to decide whether the trailing
 // (sym_tz, sym_session) pair exists (`PF_PINE_TIME_SESSION_DAY_ARGS(tz, s)`
@@ -165,6 +181,9 @@ int local_dayofweek(int64_t bar_ms, const std::string& tz);
 int local_month(int64_t bar_ms, const std::string& tz);
 int local_year(int64_t bar_ms, const std::string& tz);
 int local_weekofyear(int64_t bar_ms, const std::string& tz);
+// The ISO 8601 week of a date, 1 to 53, from its year, day of the year and weekday:
+// weeks begin on Monday, and the one that holds the year's first Thursday is week 1.
+int iso_week_of_year(const std::tm& date);
 
 // True when local_tm falls within any of the comma-separated HHMM-HHMM
 // windows in windows_body.  "24x7" or empty always returns true.
@@ -213,11 +232,11 @@ int64_t session_trading_day_open_ms(int64_t bar_ms,
 // without extended hours holds none, so there each pair is one
 // bar.
 //
-// Pre/post-market predicates assume standard US ETH windows around the day:
-//   premarket : 04:00 – its first open, postmarket: its last close – 20:00,
-// over every window in any order; a break between windows is neither, and an
-// overnight or 24-hour session has
-// neither.
+// The pre-market runs from where the market's extended hours begin on the bar's
+// date to the day's first open, the post-market from its last close to where they
+// end. Without extended hours these edges are 04:00 and 20:00 local time. Windows
+// count in any order; a break between them is neither, and an overnight or 24-hour
+// session has neither.
 // ---------------------------------------------------------------------------
 
 bool session_in_market(const std::string& session,
@@ -248,15 +267,15 @@ bool session_in_market(const std::string& session,
                        int64_t bar_ms,
                        const std::string& chart_tf);
 
-bool session_in_premarket(const std::string& session,
-                          const std::string& tz,
-                          int64_t bar_ms,
+bool session_in_premarket(const std::string& session, const std::string& tz, int64_t bar_ms,
                           const std::string& chart_tf);
-
-bool session_in_postmarket(const std::string& session,
-                           const std::string& tz,
-                           int64_t bar_ms,
+bool session_in_postmarket(const std::string& session, const std::string& tz, int64_t bar_ms,
                            const std::string& chart_tf);
+// With the market's extended hours; an empty text keeps 04:00 and 20:00.
+bool session_in_premarket(const std::string& session, const std::string& tz, int64_t bar_ms,
+                          const std::string& chart_tf, const std::string& extended_hours);
+bool session_in_postmarket(const std::string& session, const std::string& tz, int64_t bar_ms,
+                           const std::string& chart_tf, const std::string& extended_hours);
 
 // ---------------------------------------------------------------------------
 // Deprecated `pine_*` spellings. They are exact inline forwards, kept so
@@ -352,10 +371,11 @@ inline bool pine_session_ispostmarket(const std::string& session, const std::str
 namespace detail {
 // The close of the intraday `tf` bar holding `bar_ms` on the SYMBOL's own
 // session `session` in `tz`: the chart's time_close as the Pine host reads it
-// on an intraday chart (timeframe_time_close's six-argument reading, no
-// syminfo zone). It keeps the plain wall-clock windows: the session clock
-// above is pinned on script arguments only, and no tape has a symbol session
-// with an endpoint at its zone's switch hour yet.
+// on an intraday chart. On a day that the run lists it is the end by that day's
+// hours (TradingCalendarScope::listed_close). Without hours it counts from midnight
+// of `tz`, else it is timeframe_time_close's six-argument reading. One text of hours
+// means the same hours, whoever gives it, so it follows the session clock above. No
+// tape has a symbol session with an endpoint at its zone's switch hour yet.
 int64_t symbol_session_time_close(int64_t bar_ms, const std::string& tf,
                                   const std::string& session, const std::string& tz,
                                   const std::string& chart_tf);

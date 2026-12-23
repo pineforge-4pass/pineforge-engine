@@ -1,0 +1,55 @@
+name: macOS build
+
+# The engine is released for Linux. Users of the optimizer build it from source
+# on a Mac, where the C++ library and the linker refuse things that every Linux
+# build accepts. This job builds the library there, links the tutorial's
+# strategies with every object of the library loaded, and runs them. It runs no
+# test suite and holds no credential. The image has CMake and Ninja; the
+# configure step fetches the pinned Eigen.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/macos.yml'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'include/**'
+      - 'src/**'
+      - 'tutorial/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: macOS build
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.repo.fork == false }}
+    runs-on: macos-26
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the exact same-repository PR head
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Build the library and the tutorial's strategies
+        run: |
+          set -euo pipefail
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DPINEFORGE_BUILD_TESTS=OFF -DPINEFORGE_BUILD_TUTORIAL=ON
+          cmake --build build --target pineforge pineforge_window_plan \
+            strategy_tutorial_macd strategy_tutorial_mtf_htf strategy_tutorial_mtf_ltf
+
+      - name: Run the tutorial's strategies
+        run: |
+          set -euo pipefail
+          python3 tutorial/run.py
+          python3 tutorial/run_stream.py
+          python3 tutorial/run_mtf.py

@@ -5,7 +5,7 @@
 // 1800-1700 session, and the kernel reads such a label as the session that
 // closes at it (test_daily_stamp_in_the_break, tests/test_native_instrument_
 // feed.cpp). TradingView merges another symbol's bars by the chart bar's own
-// period instead (read_ahead_foreign_security_sites, src/source/
+// period instead (foreign_merge_limit, src/source/
 // pine_security_eval.cpp): a lookahead-off request reads the last requested
 // bar closed by the chart bar's close, the next 17:00 ET, and a lookahead-on
 // request of an intraday timeframe the last one opened by the chart bar's

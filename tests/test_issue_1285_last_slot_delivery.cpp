@@ -83,11 +83,31 @@ private:
     std::vector<double> req_seen_;
 };
 
-void row(const char* name, const Chart& chart, const char* session) {
+// How the run gets the chart: its bars, bars of one minute that make them up, or both.
+// TradingView's chart is the same one each time, so the expected values are, too.
+enum class Way { Bars, Minutes, Both };
+
+void row(const std::string& row_name, const Chart& chart, const char* session, const char* type,
+         Way way) {
+    const std::string full = row_name + (*type ? std::string("_") + type : std::string())
+        + (way == Way::Bars ? "" : way == Way::Minutes ? "_from_minutes" : "_beside_minutes");
+    const char* name = full.c_str();
     DailyHost host;
     host.set_syminfo_timezone(kZone);
     host.set_syminfo_session(session);
-    host.run(chart.bars.data(), static_cast<int>(chart.bars.size()), "15", "15");
+    if (*type) host.set_syminfo_type(type);
+    std::vector<Bar> minutes;
+    for (Bar bar : chart.bars)
+        for (int i = 0; i < 15; ++i, bar.timestamp += kMinute) minutes.push_back(bar);
+    const int count = static_cast<int>(minutes.size());
+    if (way == Way::Both && !host.set_aux_security_feed(minutes.data(), count, "1")) {
+        ++failures;
+        std::printf("ROW %s FAIL \"minutes install\" \"NOT COMPARED: %s\"\n", name,
+                    host.last_error().c_str());
+        return;
+    }
+    if (way == Way::Minutes) host.run(minutes.data(), count, "1", "15");
+    else host.run(chart.bars.data(), static_cast<int>(chart.bars.size()), "15", "15");
     if (!host.last_error().empty()) {
         ++failures;
         std::printf("ROW %s FAIL \"run succeeds\" \"%s\"\n", name, host.last_error().c_str());
@@ -139,7 +159,10 @@ int main() {
         expect_from(chart, taipei_ms(2025, 3, 5, 15, 0), 1001.0);
         expect_from(chart, taipei_ms(2025, 3, 6, 13, 30), 1002.0);
         expect_from(chart, taipei_ms(2025, 3, 7, 13, 30), 1003.0);
-        row("two_leg_daily_close_waits_for_the_last_slot", chart, "1500-0500,0845-1346");
+        for (const char* type : {"", "futures"})
+            for (const Way way : {Way::Bars, Way::Minutes, Way::Both})
+                row("two_leg_daily_close_waits_for_the_last_slot", chart, "1500-0500,0845-1346",
+                    type, way);
     }
     // The one-leg guard (0845-1345, a day without its 13:30 bar) is removed:
     // no measurement covers a one-leg session, so this test asserts none.

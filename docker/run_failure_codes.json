@@ -122,11 +122,11 @@
     }
    },
    "class": "no_data",
-   "description": "A script's account-currency conversion had no rate to read. strategy.convert_to_account, strategy.convert_to_symbol and request.currency_rate (function convert_to_account, convert_to_symbol and currency_rate) answer only from the rate the embedding host supplied, in account-currency units per one unit of the symbol's currency: a scalar, or the curve point in effect at the evaluated time. reason is rate_unavailable when the host supplied no rate in effect at time_ms, unsupported_pair for a pair other than the symbol's currency and the account's, and invalid_currency for a missing or invalid currency code. The same currency on both sides needs no rate and never raises this code; no rate is guessed, derived from another pair or taken from a similar code. from and to are the currencies the call converts between, symbol_currency and account_currency the two the host's rate joins, and time_ms the evaluation's time in Unix milliseconds. The currencies of request.currency_rate may be text the script computed, and time_ms comes from the engine's evaluation. request.currency_rate with ignore_invalid_currency returns na instead of stopping and reports this code and these arguments as a run warning.",
+   "description": "A script's currency conversion had no rate to read. strategy.convert_to_account, strategy.convert_to_symbol and request.currency_rate (function convert_to_account, convert_to_symbol and currency_rate, the last one also for a request with currency =) answer only from the rates the embedding host supplied: the rates of a pair of currencies, divided by where only the other direction was supplied, or a scalar or a curve from the chart symbol's currency to the account's. reason is rate_unavailable when the pair's rates all begin after time_ms, or when the pair is the chart symbol's currency and the account's and no rate joins the two, unsupported_pair when the script asks for another pair and the host supplied no rates for that one, and invalid_currency for a missing or invalid currency code. The same currency on both sides needs no rate and never raises this code; no rate is guessed, worked out of two other pairs or taken from a similar code. from and to are the currencies the call converts between, symbol_currency is the currency of the symbol being evaluated, account_currency the account's, and time_ms the evaluation's time in Unix milliseconds. The currencies of request.currency_rate and of a request with currency = may be text the script computed, and time_ms comes from the engine's evaluation. request.currency_rate with ignore_invalid_currency returns na instead of stopping and reports this code and these arguments as a run warning.",
    "english": [
     "{call}: no account-currency conversion rate for \"{from}\" to \"{to}\" at time {time_ms} (symbol currency \"{symbol_currency}\", account currency \"{account_currency}\"): a currency is missing or invalid",
-    "{call}: no account-currency conversion rate for \"{from}\" to \"{to}\" at time {time_ms} (symbol currency \"{symbol_currency}\", account currency \"{account_currency}\"): the host supplied no rate in effect at that time",
-    "{call}: no account-currency conversion rate for \"{from}\" to \"{to}\" at time {time_ms} (symbol currency \"{symbol_currency}\", account currency \"{account_currency}\"): the host-supplied rate converts only between the symbol currency and the account currency"
+    "{call}: no account-currency conversion rate for \"{from}\" to \"{to}\" at time {time_ms} (symbol currency \"{symbol_currency}\", account currency \"{account_currency}\"): the host supplied no rate in effect at that time; strategy_set_currency_rate_series takes the rates of a pair, and the programs read them as currency_rates",
+    "{call}: no account-currency conversion rate for \"{from}\" to \"{to}\" at time {time_ms} (symbol currency \"{symbol_currency}\", account currency \"{account_currency}\"): the host supplied no rate for this pair; strategy_set_currency_rate_series takes the rates of a pair, and the programs read them as currency_rates"
    ],
    "retryable": false,
    "since": "1.13.0"
@@ -781,7 +781,12 @@
       "matrix.restore",
       "matrix.inv",
       "matrix.eigenvalues",
-      "matrix.rank"
+      "matrix.rank",
+      "matrix.sort",
+      "matrix.eigenvectors",
+      "matrix.mult",
+      "matrix.diff",
+      "matrix.sum"
      ]
     },
     "reason": {
@@ -798,7 +803,8 @@
       "column_count_mismatch",
       "element_count_mismatch",
       "singular_matrix",
-      "missing_element"
+      "missing_element",
+      "columns_rows_mismatch"
      ]
     }
    },
@@ -809,6 +815,7 @@
     "add_col: values size mismatch",
     "add_row: values size mismatch",
     "eigenvalues: matrix has a missing element",
+    "eigenvectors: matrix has a missing element",
     "inv: matrix is singular",
     "matrix.add_col on empty matrix: use add_row first",
     "matrix.add_col: column index out of range",
@@ -818,8 +825,10 @@
     "matrix.col: column index out of range",
     "matrix.concat: column count mismatch",
     "matrix.concat: row count mismatch",
+    "matrix.diff: Matrices 'id1' and 'id2' must have an equal number of rows and columns to be added.",
     "matrix.get: column index out of range",
     "matrix.get: row index out of range",
+    "matrix.mult: The number of columns in the matrix 'id1' must be equal to the number of rows in the matrix (or the number of elements in the array) 'id2'.",
     "matrix.new: negative dimensions",
     "matrix.rank: column index out of range",
     "matrix.remove_col: column index out of range",
@@ -828,10 +837,12 @@
     "matrix.row_ref: row index out of range",
     "matrix.set: column index out of range",
     "matrix.set: row index out of range",
+    "matrix.sort: column index out of range",
     "matrix.submatrix: column index out of range",
     "matrix.submatrix: from_col must be <= to_col",
     "matrix.submatrix: from_row must be <= to_row",
     "matrix.submatrix: row index out of range",
+    "matrix.sum: Matrices 'id1' and 'id2' must have an equal number of rows and columns to be added.",
     "matrix.swap_columns: column index out of range",
     "matrix.swap_rows: row index out of range",
     "reshape: total element count must match"
@@ -1080,7 +1091,7 @@
     }
    },
    "class": "unsupported",
-   "description": "The requested report mode cannot be provided for this run. Two causes: the host has no provider bridge for the mode and contract (run_json), or the native kernel refuses a SUMMARY_ONLY run that configures a selected window or an execution observer without a report sink at begin, because that capture has no exact trade rows. Remedy for the second cause: drop the window or the observer, or select FULL; bounded capture uses STREAMED with a sink.",
+   "description": "The requested report mode cannot be provided for this run. Two causes: the host has no provider bridge for the mode and contract, or the native kernel refuses a SUMMARY_ONLY run that configures a selected window or an execution observer without a report sink at begin, because that capture has no exact trade rows. Remedy for the second cause: drop the window or the observer, or select FULL; bounded capture uses STREAMED with a sink.",
    "english": [
     "unsupported report mode: {mode} (no {contract} provider bridge for this host)",
     "unsupported report mode: {mode} (a selected window or execution observer cannot be captured exactly under {contract} in this mode: drop it or select FULL; bounded capture uses STREAMED with a sink)"
@@ -1323,7 +1334,7 @@
     "request.security: requested timeframe '{requested}' is finer than input '{input}'. Use request.security_lower_tf for sub-input timeframes.",
     "request.security_lower_tf: requested timeframe '{requested}' is not an integer divisor of input '{input}' (ratio {ratio} is non-integer; chart bars cannot be evenly subdivided)",
     "request.security_lower_tf: requested timeframe '{requested}' is not an integer multiple of input '{input}' (cannot aggregate raw input bars to requested TF)",
-    "request.security_lower_tf: requested timeframe '{requested}' must be finer than script timeframe '{script}'. Lower-TF API requires a strictly finer timeframe.",
+    "request.security_lower_tf: requested timeframe '{requested}' must be finer than script timeframe '{script}'. The timeframe must not be longer than the chart's.",
     "request.security_lower_tf: requested timeframe '{requested}' must evenly divide script timeframe '{script}' (script_tf must be an integer multiple of requested TF)",
     "request.security_lower_tf: script timeframe is unknown — cannot validate '{requested}' against script TF"
    ],
@@ -1598,6 +1609,7 @@
     "magnifier path count exhausted",
     "magnifier timestamp exhausted",
     "native calendar parse failed at configure",
+    "native intrabar path bar[{index}].{field} must be positive",
     "native intrabar path failed validation",
     "native intrabar path timeframe or bar count is invalid",
     "native intrabar timeframe parse failed at configure",
@@ -2127,7 +2139,8 @@
       "unknown_key",
       "ambiguous_key",
       "frozen",
-      "unparseable_value"
+      "unparseable_value",
+      "removed"
      ]
     }
    },
@@ -2155,7 +2168,8 @@
     "unknown override key",
     "value above maximum",
     "value below minimum",
-    "{entrypoint}: {message}"
+    "{entrypoint}: {message}",
+    "{input} is no longer a setting. {message}"
    ],
    "retryable": false,
    "since": "1.4.0"
@@ -2205,6 +2219,12 @@
       "strategy_set_syminfo_pointvalue",
       "strategy_set_syminfo_timezone",
       "strategy_set_syminfo_session",
+      "strategy_set_syminfo_string",
+      "strategy_set_syminfo_tick_table",
+      "strategy_add_syminfo_session_holiday",
+      "strategy_add_syminfo_session_correction",
+      "strategy_set_currency_rate_series",
+      "strategy_set_native_security_feed",
       "pf_output_series_limit_set_checked",
       "pf_output_series_limit_failure",
       "pf_map_pairs_limit_set_checked",
@@ -2355,6 +2375,7 @@
     "native confirmed bar timestamp is out of order or off the input grid",
     "native confirmed bar timestamp overflows",
     "native confirmed bar timestamp overflows the input grid",
+    "native confirmed bar[{index}].{field} must be positive",
     "native duplicate overlapping input slot",
     "native input is not aligned",
     "native stream cannot mix confirmed bars and ticks",
@@ -2512,6 +2533,7 @@
       "point_value",
       "account_fx",
       "price_tick",
+      "price_tick_table",
       "session_calendar"
      ]
     }
@@ -2747,9 +2769,9 @@
     }
    },
    "class": "input",
-   "description": "The requested pre-roll is outside the range of zero to 5000 script bars.",
+   "description": "The requested pre-roll is below zero.",
    "english": [
-    "Pre-roll must be between zero and 5000 script bars."
+    "Pre-roll must be zero or more script bars."
    ],
    "retryable": false,
    "since": "1.5.0"

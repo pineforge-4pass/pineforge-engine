@@ -29,6 +29,7 @@
 #include <vector>
 #include <deque>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <map>
 #include <mutex>
@@ -185,6 +186,22 @@ template <class Rec>
 inline const Rec& drawing_missing_record() noexcept {
     static const Rec missing = drawing_missing_value<Rec>();
     return missing;
+}
+
+// The one edit that gives a label another text. Every other edit leaves the
+// text alone, so it needs neither the text nor room for one.
+struct DrawingTextEdit {
+    std::string& text;
+    void operator()(LabelRec& rec) const noexcept { rec.text = std::move(text); }
+};
+template <class Edit>
+inline constexpr bool is_drawing_text_edit_v = std::is_same_v<std::decay_t<Edit>, DrawingTextEdit>;
+template <class Field>
+inline constexpr bool is_drawing_text_field_v = std::is_same_v<Field, std::string LabelRec::*>;
+
+// A label without its text.
+inline LabelRec drawing_numbers(const LabelRec& rec) {
+    return {rec.x, rec.y, rec.xloc, rec.yloc, {}, rec.alive};
 }
 
 // The object code comes from the record type, never from the script.
@@ -710,6 +727,13 @@ public:
         prepare_write();
         index_ = retired(index_, id);
     }
+    // A drawing, a label without its text.
+    Rec numbers(std::uint32_t id) const {
+        std::lock_guard<std::mutex> lock(*mutex_);
+        const auto fields = lookup(index_, id);
+        if constexpr (label) return {fields.x, fields.y, fields.xloc, fields.yloc, {}, fields.alive};
+        else return fields;
+    }
     Rec read(std::uint32_t id, ScriptCacheCharge& pin,
              const std::shared_ptr<ScriptCacheBudget>& budget) const {
         std::lock_guard<std::mutex> lock(*mutex_);
@@ -829,12 +853,14 @@ class StandingDrawingRecords {
         ScriptCacheCharge charge;
         std::size_t text = 0;        // text_bytes() of its records
         std::uint32_t standing = 0;  // a bit for each slot that holds a record
+        std::uint32_t number = 0;    // the IDs of its drawings, divided by kWidth
         Slot slots[kWidth];
 
         Block() noexcept {}
         // The destructor clears a copy that ends halfway.
         Block(const Block& other, const Budget& budget) : Block() {
             charge.pin(budget, other.charge.bytes());
+            number = other.number;
             for (std::uint32_t at = 0; at < kWidth; ++at) {
                 if (!other.stands(at)) continue;
                 ::new (&slots[at].rec) Rec(other.slots[at].rec);
@@ -877,6 +903,12 @@ class StandingDrawingRecords {
     std::uint32_t size_ = 0;      // IDs issued
     // A copy may share blocks and nodes with this store, as in DrawingRecordStore.
     mutable std::atomic<bool> shared_{false};
+    // The block found last, because a script mostly goes on in the same one. It
+    // is always a block that this store holds, or null. Several threads may read
+    // a finished store and set this at once. Each block that they can meet here
+    // was complete before they got the store, and it knows its own number, so
+    // the pointer needs no order with anything else.
+    mutable std::atomic<Block*> last_{nullptr};
 
     // What `place` holds, for writing: itself while nothing else holds it, else
     // a copy in its place. For the fence see DrawingRecordStore::own().
@@ -892,16 +924,46 @@ class StandingDrawingRecords {
     std::uint32_t newest() const noexcept { return (size_ - 1) >> kBits; }
     bool in_ring(std::uint32_t number) const noexcept { return newest() - number < kRing; }
     // Null when nothing stands in it any more.
-    const Block* block_at(std::uint32_t number) const noexcept {
-        if (in_ring(number)) return static_cast<const Block*>(ring_[number % kRing].get());
+    Block* block_at(std::uint32_t number) const noexcept {
+        if (in_ring(number)) return static_cast<Block*>(ring_[number % kRing].get());
         if (number >> (levels_ * kBits)) return nullptr;
-        const void* at = root_.get();
+        void* at = root_.get();
         for (auto level = levels_; at && level-- > 0;)
             at = static_cast<const Node*>(at)->kids[digit(number, level)].get();
-        return static_cast<const Block*>(at);
+        return static_cast<Block*>(at);
     }
-    // The block of a drawing that stands, for writing.
+    // A test counts here how often a call looks for its drawing, and how often
+    // that goes through the ring or the tree.
+    static void count_lookup([[maybe_unused]] bool walks) noexcept {
+#ifdef PINEFORGE_TEST_DRAWING_LOOKUP
+        PINEFORGE_TEST_DRAWING_LOOKUP(walks);
+#endif
+    }
+    [[gnu::noinline]] Block* find_block(std::uint32_t number) const noexcept {
+        auto* block = block_at(number);
+        if (block) last_.store(block, std::memory_order_relaxed);
+        return block;
+    }
+    // The block in which a drawing stands. Null when it does not stand.
+    Block* block_of(std::uint32_t id) const noexcept {
+        if (id >= size_) return nullptr;
+        auto* block = last_.load(std::memory_order_relaxed);
+        const bool walks = !block || block->number != id >> kBits;
+        count_lookup(walks);
+        if (walks) block = find_block(id >> kBits);
+        return block && block->stands(id & kMask) ? block : nullptr;
+    }
+    // The same for writing. Where no copy can hold the block too, that is all.
+    Block* own_block_of(std::uint32_t id) {
+        auto* block = block_of(id);
+        if (!block || !shared_.load(std::memory_order_relaxed)) return block;
+        block = &own_block(id >> kBits);
+        last_.store(block, std::memory_order_relaxed);
+        return block;
+    }
+    // The block of a drawing that stands, made this store's own.
     Block& own_block(std::uint32_t number) {
+        count_lookup(true);
         if (in_ring(number)) return own<Block>(ring_[number % kRing]);
         auto* place = &root_;
         for (auto level = levels_; level-- > 0;)
@@ -927,7 +989,7 @@ class StandingDrawingRecords {
         *place = std::move(block);
     }
     // Takes a block out of the tree, and every node that this leaves empty.
-    // own_block() has made the whole way to it this store's own.
+    // The whole way to it is this store's own, own_block_of() has seen to that.
     void drop(std::uint32_t number) noexcept {
         std::array<Node*, kLevels> way{};
         auto* node = static_cast<Node*>(root_.get());
@@ -944,11 +1006,13 @@ class StandingDrawingRecords {
     }
     // Pays for all texts of a block. False: the budget has no room for them.
     bool pay(Block& block, std::size_t text) {
-        const auto paid = block.charge.bytes() - kBlockBytes;
-        if (text > paid && !block.charge.acquire(budget_, steps(text - paid))) return false;
-        block.text = text;
-        const auto needed = kBlockBytes + steps(text);
-        if (block.charge.bytes() >= needed + 4096) block.charge.pin(budget_, needed);
+        if constexpr (std::is_same_v<Rec, LabelRec>) {  // no other kind has any
+            const auto paid = block.charge.bytes() - kBlockBytes;
+            if (text > paid && !block.charge.acquire(budget_, steps(text - paid))) return false;
+            block.text = text;
+            const auto needed = kBlockBytes + steps(text);
+            if (block.charge.bytes() >= needed + 4096) block.charge.pin(budget_, needed);
+        }
         return true;
     }
     template<class Visit>
@@ -976,7 +1040,8 @@ public:
     StandingDrawingRecords(StandingDrawingRecords&& other) noexcept
         : budget_(other.budget_), ring_(std::move(other.ring_)), root_(std::move(other.root_)),
           levels_(std::exchange(other.levels_, 0)), size_(std::exchange(other.size_, 0)),
-          shared_(other.shared_.exchange(false, std::memory_order_relaxed)) {}
+          shared_(other.shared_.exchange(false, std::memory_order_relaxed)),
+          last_(other.last_.exchange(nullptr, std::memory_order_relaxed)) {}
     StandingDrawingRecords& operator=(StandingDrawingRecords&& other) noexcept {
         if (this != &other) {
             budget_ = other.budget_;
@@ -986,15 +1051,16 @@ public:
             size_ = std::exchange(other.size_, 0);
             shared_.store(other.shared_.exchange(false, std::memory_order_relaxed),
                           std::memory_order_relaxed);
+            last_.store(other.last_.exchange(nullptr, std::memory_order_relaxed),
+                        std::memory_order_relaxed);
         }
         return *this;
     }
 
     // Null when the drawing does not stand.
     const Rec* find(std::uint32_t id) const noexcept {
-        if (id >= size_) return nullptr;
-        const auto* block = block_at(id >> kBits);
-        return block && block->stands(id & kMask) ? &block->slots[id & kMask].rec : nullptr;
+        const auto* block = block_of(id);
+        return block ? &block->slots[id & kMask].rec : nullptr;
     }
     // Gives `rec` the next ID. False when the budget has no room for it. Then
     // nothing has changed, and `rec` still has its value.
@@ -1007,12 +1073,14 @@ public:
             if (!charge.acquire(budget_, kBlockBytes + steps(more))) return false;
             auto fresh = std::make_shared<Block>();
             fresh->charge = std::move(charge);
+            fresh->number = number;
             // The ring comes around: what still stands here goes into the tree.
             if (place && static_cast<const Block*>(place.get())->standing)
                 keep(number - kRing, place);
             place = std::move(fresh);
         }
         auto& block = own<Block>(place);
+        last_.store(&block, std::memory_order_relaxed);
         if (!pay(block, block.text + more)) return false;
         ::new (&block.slots[at].rec) Rec(std::move(rec));
         block.standing |= bit(at);
@@ -1020,28 +1088,37 @@ public:
         return true;
     }
     void forget(std::uint32_t id) {
-        if (!find(id)) return;
+        auto* block = own_block_of(id);
+        if (!block) return;
         const auto number = id >> kBits;
-        auto& block = own_block(number);
-        auto& rec = block.slots[id & kMask].rec;
-        (void)pay(block, block.text - text_bytes(rec));
+        auto& rec = block->slots[id & kMask].rec;
+        (void)pay(*block, block->text - text_bytes(rec));
         rec.~Rec();
-        block.standing &= ~bit(id & kMask);
-        if (block.standing || number == newest()) return;  // the newest one takes the next drawing
+        block->standing &= ~bit(id & kMask);
+        if (block->standing || number == newest()) return;  // the newest one takes the next drawing
+        last_.store(nullptr, std::memory_order_relaxed);
         if (in_ring(number)) ring_[number % kRing].reset();
         else drop(number);
     }
-    // Changes a drawing that stands. False when the budget has no room for its
-    // new text: it has changed all the same, and this store has to be given up.
+    // Changes a drawing where it lies, if it stands. False when the budget has
+    // no room for its new text: it has changed all the same, and this store has
+    // to be given up.
     template<class Edit>
     bool edit(std::uint32_t id, Edit&& apply) {
-        auto& block = own_block(id >> kBits);
-        auto& rec = block.slots[id & kMask].rec;
-        const auto before = text_bytes(rec);
-        apply(rec);
-        if constexpr (std::is_same_v<Rec, LabelRec>)  // a short text would keep a long one's buffer
+        auto* block = own_block_of(id);
+        if (!block) return true;
+        auto& rec = block->slots[id & kMask].rec;
+        if constexpr (std::is_same_v<Rec, LabelRec>) {
+            const auto length = rec.text.size(), room = text_bytes(rec);
+            apply(rec);
+            if (rec.text.size() == length && text_bytes(rec) == room) return true;
+            // A short text would keep a long one's buffer.
             if (rec.text.size() <= std::string{}.capacity()) rec.text.shrink_to_fit();
-        return pay(block, block.text - before + text_bytes(rec));
+            return pay(*block, block->text - room + text_bytes(rec));
+        } else {
+            apply(rec);
+            return true;
+        }
     }
     // Every drawing that stands, in the order of the IDs.
     template<class Visit>
@@ -1146,6 +1223,12 @@ class LegacyDrawingRecords {
         if (standing_) return standing_->find(id) != nullptr;
         return !forgets_ || pages_->alive(id);
     }
+    // A linefill keeps its lines when it has gone, as long as something is left
+    // of it. A drawing of another kind has to be alive.
+    bool present(const Rec& rec) const noexcept {
+        if constexpr (std::is_same_v<Rec, LinefillRec>) return !forgets_ || rec.alive;
+        else return rec.alive;
+    }
     // The caller still has the value when a file fails.
     void save(std::uint32_t id, Rec&& value) {
         if (standing_) {
@@ -1157,7 +1240,7 @@ class LegacyDrawingRecords {
             auto& target = memory_.write(id);
             const auto before = bytes(target), after = bytes(value);
             if (after <= before || charge_.acquire(budget_, after - before)) {
-                target = std::move(value);
+                std::swap(target, value);  // moved in, a short text would keep a long one's buffer
                 if (after < before) charge_.pin(budget_, charge_.bytes() - (before - after));
                 return;
             }
@@ -1262,6 +1345,8 @@ public:
         return *this;
     }
     bool forgets() const noexcept { return forgets_; }
+    // Not even a direct C++ borrow is left of a removed drawing.
+    bool holds_only_standing() const noexcept { return forgets_ && !table(); }
     std::int32_t size() const noexcept { return count_; }
     std::size_t spilled() const noexcept { return pages_ ? count_ : 0; }
     std::uint64_t archive_bytes() const { return pages_ ? pages_->storage_bytes() : 0; }
@@ -1312,8 +1397,35 @@ public:
         }
         return load_unpinned(id, pin);
     }
+    // One field of a drawing, read where the drawing lies. Nothing else is
+    // copied. A missing drawing answers with the na record's field.
+    template<class Field>
+    auto get(std::uint32_t id, Field field) const {
+        const auto of = [&](const Rec& rec) {
+            return std::invoke(field, present(rec) ? rec : drawing_missing_record<Rec>());
+        };
+        if (auto* pins = table()) {
+            std::lock_guard<std::mutex> lock(pins->mutex);
+            const auto found = pins->records.find(id);
+            if (found != pins->records.end()) {
+                found->second->account(budget_);
+                return of(found->second->value);
+            }
+        }
+        if (standing_) {
+            const auto* rec = standing_->find(id);
+            return of(rec ? *rec : drawing_missing_record<Rec>());
+        }
+        if (!pages_) return of(memory_.read(id));
+        if constexpr (is_drawing_text_field_v<Field>) {
+            ScriptCacheCharge pin;
+            auto rec = pages_->read(id, pin, budget_);
+            return present(rec) ? std::move(rec.text) : std::string{};
+        } else return of(pages_->numbers(id));
+    }
     std::shared_ptr<const Rec> read(std::uint32_t id) const { return borrow(id, false); }
     std::shared_ptr<Rec> write(std::uint32_t id) { return borrow(id, true); }
+    // Changes a drawing where it lies. A missing one stays as it is.
     template<class Edit>
     void edit(std::uint32_t id, Edit&& apply) {
         if (pins_) {
@@ -1321,32 +1433,48 @@ public:
             const auto found = pins_->records.find(id);
             if (found != pins_->records.end()) {
                 auto& pin = *found->second;
-                if (pin.writable) {
-                    apply(pin.value);
-                } else {
-                    // A reader must see the edit but its release must not
-                    // leave a delayed write. Publish before updating its view.
-                    ScriptCacheCharge copy;
-                    copy.pin(budget_, bytes(pin.value));
-                    Rec next = pin.value;
-                    apply(next);
-                    if (pages_) pages_->write(id, next);
-                    else save(id, Rec(next));
-                    pin.value = std::move(next);
+                if (present(pin.value)) {
+                    if (pin.writable) {
+                        apply(pin.value);
+                    } else {
+                        // A reader must see the edit but its release must not
+                        // leave a delayed write. Publish before updating its view.
+                        ScriptCacheCharge copy;
+                        copy.pin(budget_, bytes(pin.value));
+                        Rec next = pin.value;
+                        apply(next);
+                        if (pages_) pages_->write(id, next);
+                        else save(id, Rec(next));
+                        pin.value = std::move(next);
+                    }
                 }
                 pin.account(budget_);
                 return;
             }
         }
         if (standing_) {
-            if (standing_->find(id) && !standing_->edit(id, std::forward<Edit>(apply)))
-                spill_standing();
+            const auto change = [&](Rec& rec) { if (present(rec)) apply(rec); };
+            if (!standing_->edit(id, change)) spill_standing();
             return;
         }
+        constexpr bool new_text = is_drawing_text_edit_v<Edit>;
+        if (!pages_) {
+            const auto& rec = memory_.read(id);
+            if (!present(rec)) return;
+            if constexpr (new_text) {
+                Rec next = drawing_numbers(rec);
+                apply(next);
+                save(id, std::move(next));
+            } else apply(memory_.write(id));
+            return;
+        }
+        Rec next = pages_->numbers(id);
+        if (!present(next)) return;
         ScriptCacheCharge pin;
-        Rec next = load_unpinned(id, pin);
+        if constexpr (std::is_same_v<Rec, LabelRec> && !new_text)
+            next = pages_->read(id, pin, budget_);  // the file gets the record anew, with its text
         apply(next);
-        save(id, std::move(next));
+        pages_->write(id, next);
     }
     void erase(std::uint32_t id) {
         if (standing_) standing_->forget(id);
@@ -1447,6 +1575,8 @@ struct DrawingSlot {
     Rec load(ScriptCacheCharge&) const { return *value; }
     const Rec& borrow() const { return *value; }
     Rec& borrow() { return *value; }
+    template<class Edit>
+    void edit(Edit&& apply) { apply(*value); }
 };
 
 // The explicit-slot path reuses deleted slots. Its geometry is already
@@ -1526,10 +1656,11 @@ struct DrawingSlot<LabelRec> {
             charge.pin(source->budget, value->text.capacity());
             return;
         }
-        ScriptCacheCharge pin;
-        auto record = load(pin);
-        apply(record);
-        *this = DrawingSlot(logical_id, std::move(record), source);
+        if constexpr (is_drawing_text_edit_v<Edit>) {
+            auto record = drawing_numbers(*value);
+            apply(record);
+            *this = DrawingSlot(logical_id, std::move(record), source);
+        } else apply(*value);  // its text stays where it is, in memory or in a file
     }
 };
 
@@ -1721,14 +1852,22 @@ class DrawingArena {
     }
 
     Rec& bound_write(int32_t id) {
-        if (bound_->slot_for(id) < 0) {
+        const std::int32_t slot = bound_->slot_for(id);
+        if (slot < 0) {
             stale_sink_.reset();
             return stale_sink_.value;
         }
-        ensure_bound_unique();
+        ensure_bound_unique();  // a copy of the state has the same slots
         stale_sink_.reset();
-        const std::int32_t slot = bound_->slot_for(id);
         return bound_->slots.write(static_cast<std::uint32_t>(slot)).borrow();
+    }
+
+    // The part of alive() that is too long for a script's loop.
+    [[gnu::noinline]] bool find_alive(int32_t id) const {
+        if (!bound_) return id >= 0 && id < recs_.size() && recs_.alive(id);
+        const std::int32_t slot = (id >= 0) ? bound_->slot_for(id) : -1;
+        return slot >= 0
+            && bound_->slots.read(static_cast<std::uint32_t>(slot)).value->alive;
     }
 
     // The three writes of a bounded arena -- creation, deletion and an edit --
@@ -1949,14 +2088,15 @@ public:
     }
 
     bool alive(int32_t id) const {
-        if (bound_) {
-            const std::int32_t slot = (id >= 0) ? bound_->slot_for(id) : -1;
-            return slot >= 0
-                && bound_->slots.read(static_cast<std::uint32_t>(slot)).value->alive;
+        if constexpr (detail::is_builtin_drawing_record_v<Rec>) {
+            // A script may ask on every bar about all that it ever drew. The order holds what
+            // stands, the oldest first: what went before that needs neither a look nor a call.
+            if (recs_.holds_only_standing() && (order_.empty() || id < order_.front())) return false;
+            return find_alive(id);
+        } else {
+            return id >= 0 && id < recs_.size()
+                && recs_.read(static_cast<std::uint32_t>(id)).alive;
         }
-        if (id < 0 || id >= recs_.size()) return false;
-        if constexpr (detail::is_builtin_drawing_record_v<Rec>) return recs_.alive(id);
-        else return recs_.read(static_cast<std::uint32_t>(id)).alive;
     }
 
     std::size_t spilled_records() const noexcept {
@@ -2070,13 +2210,23 @@ struct DrawingBuiltinAccess {
         return a.at(h.id);
     }
 
-    // Normal getters do not escape a reference into the record store.
-    template <class Rec, class Handle>
-    static Rec value(const DrawingArena<Rec>& a, Handle h) {
+    // A normal getter reads its one field where the drawing lies. It copies
+    // nothing else, and no reference into the record store escapes.
+    template <class Rec, class Handle, class Field>
+    static auto get(const DrawingArena<Rec>& a, Handle h, Field field) {
         if (h.id < 0 || h.id >= a.size())
             drawing_na_error(drawing_object_code<Rec>(), "drawing access on na handle");
-        if (missing(a, h)) return drawing_missing_value<Rec>();
-        return copy_source(a, h);
+        if (!a.bound_) return a.recs_.get(static_cast<std::uint32_t>(h.id), field);
+        const auto found = a.bound_->slot_for(h.id);
+        const auto* slot = found < 0 ? nullptr
+            : &a.bound_->slots.read(static_cast<std::uint32_t>(found));
+        if constexpr (is_drawing_text_field_v<Field>) {
+            ScriptCacheCharge pin;
+            return slot && slot->value->alive ? slot->load(pin).text : std::string{};
+        } else {
+            return std::invoke(field, slot && slot->value->alive ? *slot->value
+                                                                 : drawing_missing_record<Rec>());
+        }
     }
 
     template <class Rec, class Handle>
@@ -2105,22 +2255,20 @@ struct DrawingBuiltinAccess {
         a.flush_borrows();
         a.check_id(h.id);
         if (a.bound_config_) {
-            if constexpr (std::is_same_v<Rec, LabelRec>) {
-                const auto slot = a.bound_->slot_for(h.id);
-                if (slot >= 0) {
-                    a.ensure_bound_unique();
-                    a.stale_sink_.reset();
-                    a.bound_->slots.write(slot).edit(std::forward<Edit>(apply));
-                    return;
-                }
+            const auto slot = a.bound_->slot_for(h.id);
+            if (slot >= 0) {
+                a.ensure_bound_unique();  // a copy of the state has the same slots
+                a.stale_sink_.reset();
+                a.bound_->slots.write(slot).edit(std::forward<Edit>(apply));
+                return;
             }
-            apply(a.bound_write(h.id));
+            a.stale_sink_.reset();
+            apply(a.stale_sink_.value);
             // Release any text moved into the discard destination.
             a.stale_sink_.reset();
             return;
         }
         // An edit of a missing resident record changes nothing.
-        if (missing(a, h)) return;
         a.recs_.edit(h.id, std::forward<Edit>(apply));
     }
 };
@@ -2175,10 +2323,10 @@ inline Line pf_line_new_pts(DrawingArena<LineRec>& a, ChartPoint p1, ChartPoint 
                     p1.price, p2.price, xloc, false, false, true });
 }
 
-inline int64_t pf_line_get_x1(DrawingArena<LineRec>& a, Line h) { return detail::DrawingBuiltinAccess::value(a, h).x1; }
-inline int64_t pf_line_get_x2(DrawingArena<LineRec>& a, Line h) { return detail::DrawingBuiltinAccess::value(a, h).x2; }
-inline double  pf_line_get_y1(DrawingArena<LineRec>& a, Line h) { return detail::DrawingBuiltinAccess::value(a, h).y1; }
-inline double  pf_line_get_y2(DrawingArena<LineRec>& a, Line h) { return detail::DrawingBuiltinAccess::value(a, h).y2; }
+inline int64_t pf_line_get_x1(DrawingArena<LineRec>& a, Line h) { return detail::DrawingBuiltinAccess::get(a, h, &LineRec::x1); }
+inline int64_t pf_line_get_x2(DrawingArena<LineRec>& a, Line h) { return detail::DrawingBuiltinAccess::get(a, h, &LineRec::x2); }
+inline double  pf_line_get_y1(DrawingArena<LineRec>& a, Line h) { return detail::DrawingBuiltinAccess::get(a, h, &LineRec::y1); }
+inline double  pf_line_get_y2(DrawingArena<LineRec>& a, Line h) { return detail::DrawingBuiltinAccess::get(a, h, &LineRec::y2); }
 
 inline void pf_line_set_x1(DrawingArena<LineRec>& a, Line h, int64_t v) { detail::DrawingBuiltinAccess::edit(a, h, [=](LineRec& r) { r.x1 = v; }); }
 inline void pf_line_set_x2(DrawingArena<LineRec>& a, Line h, int64_t v) { detail::DrawingBuiltinAccess::edit(a, h, [=](LineRec& r) { r.x2 = v; }); }
@@ -2204,13 +2352,14 @@ inline void pf_line_set_xloc(DrawingArena<LineRec>& a, Line h, int64_t x1, int64
 // real computation: infinite line, ignores extend; valid for xloc.bar_index (spec §3.6).
 inline double pf_line_get_price(DrawingArena<LineRec>& a, Line h, int64_t x) {
     // A missing line reads as the na record, so its price is na.
-    const LineRec r = detail::DrawingBuiltinAccess::value(a, h);
-    if (r.xloc == XLoc::bar_time)                 // bar_time lines are an argument error
-        detail::drawing_argument_error("line.get_price", "xloc",
-                                       DiagnosticCode::index_required,
-                                       "line.get_price requires xloc.bar_index");
-    if (r.x1 == r.x2) return na<double>();              // degenerate vertical -> na
-    return r.y1 + (r.y2 - r.y1) / (double)(r.x2 - r.x1) * (double)(x - r.x1); // infinite line, ignores extend
+    return detail::DrawingBuiltinAccess::get(a, h, [x](const LineRec& r) {
+        if (r.xloc == XLoc::bar_time)                 // bar_time lines are an argument error
+            detail::drawing_argument_error("line.get_price", "xloc",
+                                           DiagnosticCode::index_required,
+                                           "line.get_price requires xloc.bar_index");
+        if (r.x1 == r.x2) return na<double>();              // degenerate vertical -> na
+        return r.y1 + (r.y2 - r.y1) / (double)(r.x2 - r.x1) * (double)(x - r.x1); // infinite line, ignores extend
+    });
 }
 
 inline Line pf_line_copy(DrawingArena<LineRec>& a, Line h) {
@@ -2231,10 +2380,10 @@ inline Box pf_box_new_pts(DrawingArena<BoxRec>& a, ChartPoint top_left, ChartPoi
                    top_left.price, bottom_right.price, xloc, true });
 }
 
-inline int64_t pf_box_get_left  (DrawingArena<BoxRec>& a, Box h) { return detail::DrawingBuiltinAccess::value(a, h).left; }
-inline int64_t pf_box_get_right (DrawingArena<BoxRec>& a, Box h) { return detail::DrawingBuiltinAccess::value(a, h).right; }
-inline double  pf_box_get_top   (DrawingArena<BoxRec>& a, Box h) { return detail::DrawingBuiltinAccess::value(a, h).top; }
-inline double  pf_box_get_bottom(DrawingArena<BoxRec>& a, Box h) { return detail::DrawingBuiltinAccess::value(a, h).bottom; }
+inline int64_t pf_box_get_left  (DrawingArena<BoxRec>& a, Box h) { return detail::DrawingBuiltinAccess::get(a, h, &BoxRec::left); }
+inline int64_t pf_box_get_right (DrawingArena<BoxRec>& a, Box h) { return detail::DrawingBuiltinAccess::get(a, h, &BoxRec::right); }
+inline double  pf_box_get_top   (DrawingArena<BoxRec>& a, Box h) { return detail::DrawingBuiltinAccess::get(a, h, &BoxRec::top); }
+inline double  pf_box_get_bottom(DrawingArena<BoxRec>& a, Box h) { return detail::DrawingBuiltinAccess::get(a, h, &BoxRec::bottom); }
 
 inline void pf_box_set_left  (DrawingArena<BoxRec>& a, Box h, int64_t v) { detail::DrawingBuiltinAccess::edit(a, h, [=](BoxRec& r) { r.left = v; }); }
 inline void pf_box_set_right (DrawingArena<BoxRec>& a, Box h, int64_t v) { detail::DrawingBuiltinAccess::edit(a, h, [=](BoxRec& r) { r.right = v; }); }
@@ -2279,9 +2428,9 @@ inline Label pf_label_new_pt(DrawingArena<LabelRec>& a, ChartPoint point, std::s
     return pf_label_new(a, point.index, point.price, std::move(text), XLoc::bar_index, yloc);
 }
 
-inline int64_t     pf_label_get_x(DrawingArena<LabelRec>& a, Label h)    { return detail::DrawingBuiltinAccess::value(a, h).x; }
-inline double      pf_label_get_y(DrawingArena<LabelRec>& a, Label h)    { return detail::DrawingBuiltinAccess::value(a, h).y; }
-inline std::string pf_label_get_text(DrawingArena<LabelRec>& a, Label h) { return detail::DrawingBuiltinAccess::value(a, h).text; }
+inline int64_t     pf_label_get_x(DrawingArena<LabelRec>& a, Label h)    { return detail::DrawingBuiltinAccess::get(a, h, &LabelRec::x); }
+inline double      pf_label_get_y(DrawingArena<LabelRec>& a, Label h)    { return detail::DrawingBuiltinAccess::get(a, h, &LabelRec::y); }
+inline std::string pf_label_get_text(DrawingArena<LabelRec>& a, Label h) { return detail::DrawingBuiltinAccess::get(a, h, &LabelRec::text); }
 
 inline void pf_label_set_x(DrawingArena<LabelRec>& a, Label h, int64_t v) { detail::DrawingBuiltinAccess::edit(a, h, [=](LabelRec& r) { r.x = v; }); }
 inline void pf_label_set_y(DrawingArena<LabelRec>& a, Label h, double v)  { detail::DrawingBuiltinAccess::edit(a, h, [=](LabelRec& r) { r.y = v; }); }
@@ -2298,7 +2447,7 @@ inline void pf_label_set_yloc(DrawingArena<LabelRec>& a, Label h, YLoc yloc) {
     detail::DrawingBuiltinAccess::edit(a, h, [=](LabelRec& r) { r.yloc = yloc; });
 }
 inline void pf_label_set_text(DrawingArena<LabelRec>& a, Label h, std::string text) {
-    detail::DrawingBuiltinAccess::edit(a, h, [&](LabelRec& r) { r.text = std::move(text); });
+    detail::DrawingBuiltinAccess::edit(a, h, detail::DrawingTextEdit{text});
 }
 
 inline Label pf_label_copy(DrawingArena<LabelRec>& a, Label h) {
@@ -2313,12 +2462,27 @@ inline Linefill pf_linefill_new(DrawingArena<LinefillRec>& a, Line l1, Line l2) 
     return Linefill{ a.alloc(LinefillRec{ l1.id, l2.id, true }) };
 }
 inline Line pf_linefill_get_line1(DrawingArena<LinefillRec>& a, Linefill h) {
-    return Line{ detail::DrawingBuiltinAccess::value(a, h).line1 };
+    return Line{ detail::DrawingBuiltinAccess::get(a, h, &LinefillRec::line1) };
 }
 inline Line pf_linefill_get_line2(DrawingArena<LinefillRec>& a, Linefill h) {
-    return Line{ detail::DrawingBuiltinAccess::value(a, h).line2 };
+    return Line{ detail::DrawingBuiltinAccess::get(a, h, &LinefillRec::line2) };
 }
 inline void pf_linefill_delete(DrawingArena<LinefillRec>& a, Linefill h) { a.erase(h.id); }
+
+// A linefill goes with either of its lines. An arena of lines knows no
+// linefills, so a program that has both calls this whenever lines have gone,
+// deleted or collected. A linefill made over na lines has none to lose. One
+// made over a line that has already gone stays until the next line goes.
+#define PINEFORGE_HAS_LINEFILLS_FOLLOW_V1 1
+inline void pf_linefills_follow(DrawingArena<LinefillRec>& fills, const DrawingArena<LineRec>& lines) {
+    const auto gone = [&](std::int32_t line) { return line >= 0 && !lines.alive(line); };
+    std::vector<std::int32_t> without;
+    for (const auto id : fills.order()) {
+        const auto fill = detail::DrawingBuiltinAccess::read(fills, Linefill{id});
+        if (gone(fill->line1) || gone(fill->line2)) without.push_back(id);
+    }
+    for (const auto id : without) fills.erase(id);
+}
 
 // ============================ visual no-op sink (spec §3.6) ==================
 // Evaluates + discards args (so side effects/typechecking still happen), returns void.

@@ -585,10 +585,12 @@ void test_stream_across_a_closed_session() {
         // Tue 09:45 never arrived: 10:00 is refused, and nothing ran for it.
         CHECK(!gapped.stream_push_bar(rth_bar(et(1, 10, 0))));
         // expectation corrected: the first clause alone -> the whole text, because a
-        // refusal names the first missing bar and the lists that take a closed day.
+        // refusal names the first missing bar, the call that says the market was
+        // closed, and the lists that take a closed day (docs/pages/streaming.md).
         CHECK(gapped.last_error() == "native stream has an in-session gap: the first missing bar opens at "
-            "2026-04-07 09:45 (America/New_York). If the market was closed, add a day off to the run's "
-            "session_holidays, or a short day with its hours to its session_corrections.");
+            "2026-04-07 09:45 (America/New_York). If the market was closed, call stream_advance_time with the "
+            "opening time of your next bar, or add a day off to the run's session_holidays, or a short day "
+            "with its hours to its session_corrections.");
         CHECK(gapped.bars == before);
         CHECK(push(gapped, et(1, 9, 45)));
         CHECK(gapped.bars == before + 1);
@@ -607,6 +609,83 @@ void test_stream_across_a_closed_session() {
     CHECK(host.stream_end(false));
 }
 
+// ---- 6. hours that end within the missing bar -------------------------------
+
+// The bars of Monday 2026-04-06 in UTC, and one behind a missing bar. The times are
+// minutes from Monday's midnight.
+struct GapRow {
+    const char* name;
+    const char* hours;
+    const char* own;      // the hours that Monday is listed with, or null
+    int width, first, last, next;
+    const char* missing;
+    const char* advice;   // behind the words that every gap has
+    const char* written;  // the hours, or Monday's own, with the window of the advice
+};
+
+// Where the hours end within the missing bar, the refusal writes them so that the bar
+// before it takes the rest. The same bars then follow without a gap.
+void test_hours_that_end_within_the_missing_bar() {
+    constexpr std::int64_t kMonday = 20549 * kDay;  // days_from_civil(2026, 4, 6)
+    constexpr const char* kMinuteLeft = " The hours 0845-1346 end 1 minute into the missing bar. If trading "
+        "ends at 13:45, write this window as 0845-1345E0845-1346.";
+    const GapRow rows[] = {
+        // The bars of 08:45 to 13:30, then Tuesday's of 08:45.
+        {"one window", "0845-1346", nullptr, 15, 525, 810, 1965, "13:45", kMinuteLeft, "0845-1345E0845-1346"},
+        // The night behind the same day opens at 15:00.
+        {"beside a night", "1500-0500,0845-1346", nullptr, 15, 525, 810, 900, "13:45", kMinuteLeft,
+         "1500-0500,0845-1345E0845-1346"},
+        // The bars of 09:30 to 14:30, then Tuesday's of 09:30.
+        {"half a bar", "0930-1600", nullptr, 60, 570, 870, 2010, "15:30", " The hours 0930-1600 end 30 minutes "
+         "into the missing bar. If trading ends at 15:30, write this window as 0930-1530E0930-1600.",
+         "0930-1530E0930-1600"},
+        // The bar of noon alone is missing, and the hours go on behind it.
+        {"a gap at noon", "0845-1346", nullptr, 15, 525, 705, 735, "12:00", "", nullptr},
+    };
+    for (const GapRow& row : rows) {
+        const std::string tf = std::to_string(row.width);
+        std::vector<Bar> bars;
+        for (int minute = row.first; minute <= row.last; minute += row.width) {
+            bars.push_back(rth_bar(kMonday + minute * kMinute));
+        }
+        const std::size_t before = bars.size();
+        bars.push_back(rth_bar(kMonday + row.next * kMinute));
+        // What a stream says with the first `warm` bars as its warmup; nothing when it takes them all.
+        const auto refusal = [&](bool written, NativeSlotLabelPolicy policy, std::size_t warm) -> std::string {
+            const char* hours = written && !row.own ? row.written : row.hours;
+            NativeRunSpec spec = session_spec("f14-early-end", hours, tf.c_str());
+            spec.input_tf = tf;
+            spec.slot_label_policy = policy;
+            if (row.own) spec.session_corrections.emplace_back(20260406, written ? row.written : row.own);
+            CountingHost host;
+            if (host.configure_native(spec).status != NativeSetupStatus::Applied) return "not configured";
+            bool taken = host.stream_begin(bars.data(), static_cast<int>(warm), tf, tf);
+            for (std::size_t i = warm; taken && i < bars.size(); ++i) taken = host.stream_push_bar(bars[i]);
+            return taken ? "" : host.last_error();
+        };
+        const auto check = [&](const char* place, NativeSlotLabelPolicy policy, std::size_t warm,
+                               const std::string& want) {
+            const std::string label = std::string(row.name) + ", " + place + ", " + policy_name(policy);
+            scenario = label.c_str();
+            const std::string got = refusal(false, policy, warm);
+            CHECK(got == want);
+            if (got != want) std::printf("    got '%s'\n", got.c_str());
+            if (row.written) CHECK(refusal(true, policy, warm).empty());
+        };
+        const std::string missing = std::string(": the first missing bar opens at 2026-04-06 ") + row.missing
+            + " (UTC). If the market was closed, ";
+        const std::string lists = std::string("add a day off to the run's session_holidays, or a short day with "
+            "its hours to its session_corrections.") + row.advice;
+        const std::string live = "native stream has an in-session gap" + missing
+            + "call stream_advance_time with the opening time of your next bar, or " + lists;
+        check("live", NativeSlotLabelPolicy::Canonical, before, live);
+        check("live", NativeSlotLabelPolicy::FeedTolerant, before, live);
+        // A warmup is handed over as a whole, so no call can close the market within it.
+        check("warmup", NativeSlotLabelPolicy::Canonical, bars.size(),
+              "bar[" + std::to_string(before) + "].timestamp follows an in-session gap" + missing + lists);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -615,6 +694,7 @@ int main() {
     test_subscription_across_a_break();
     test_acid_tape();
     test_stream_across_a_closed_session();
+    test_hours_that_end_within_the_missing_bar();
     std::printf("native session boundaries: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

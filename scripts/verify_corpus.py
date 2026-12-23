@@ -2372,7 +2372,7 @@ def verify_one(strategy_dir: Path, *, verbose: bool = True, show_diffs: int = 0)
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     ap.add_argument("strategy_dir", nargs="?", help="Single strategy folder, e.g. corpus/basic/greedy")
     ap.add_argument("--corpus-root", type=Path, default=None,
                     help="Mounted corpus root (default: checkout corpus/).")

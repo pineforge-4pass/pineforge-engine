@@ -51,6 +51,13 @@ struct ReportSinkEquityTestAccess {
 }
 #endif
 
+// A run gives its closed rows up only for a program that says it never reads them by
+// number. The programs here say that they do, except where a case sets this to zero.
+static int reads_closed_rows = 1;
+extern "C" __attribute__((visibility("default"))) int strategy_reads_trade_history() {
+    return reads_closed_rows;
+}
+
 namespace {
 using namespace pineforge;
 constexpr std::int64_t start_ms = INT64_C(1736121600000);
@@ -199,12 +206,6 @@ struct Observation {
 class Strategy final : public source::PineStrategyHost {
 public:
     explicit Strategy(Options options, bool streamable = true) : options_(std::move(options)) {
-        // "UTC", not "UTC+0": a selected window's source-bar count compares the
-        // chart zone's clock token with this one (selected_window_plan.cpp
-        // admit_clock, clock_token), and "UTC+0" is a token of its own. The
-        // mismatch makes the count throw engine_invariant at the run's begin
-        // (pine_scheduler_native.cpp selected_executed_source_bars); the Pine
-        // host latches it, skips every source bar and the capture finds none.
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
         set_syminfo_mintick(0.25);
@@ -618,7 +619,13 @@ struct Reversals final : source::PineStrategyHost {
         set_broker_state_hash_recording(true);
     }
     bool every_row;
+    // It trades on the bars before this one.
+    int last = std::numeric_limits<int>::max();
+    // Each look for a closed row by its number.
+    std::uint64_t lookups() const { return trades_.read_cache_stats().lookup_probe_count; }
     std::size_t base = 0, seals = 0;
+    // Each block of decoded rows that the ledger has asked for, and the table of them.
+    std::uint64_t blocks() const { return trades_.read_cache_stats().allocation_attempt_count; }
     void observe() {
         // Each successful seal advances the global base exactly once.
         if (base != trades_.base()) {
@@ -630,6 +637,7 @@ struct Reversals final : source::PineStrategyHost {
         if (every_row) source::ReportSinkEquityTestAccess::drain(*this, receipt(*this).count_t);
         observe();
         const int i = pine_bar_index();
+        if (i >= last) return;
         // Eight cuts keep this cycle's tail live through retirement.
         // Turn the ninth unit into the next nine-unit position.
         if (i % 9 == 0) strategy_entry("turn", (i / 9) % 2 == 0, missing, missing, 9);
@@ -637,11 +645,32 @@ struct Reversals final : source::PineStrategyHost {
     }
 };
 
+// At each script bar the run looks for closed rows that may go into the report. When all of
+// them have gone, and while no other trade closes, it has nothing to look at.
+void quiet_bars_look_at_no_row() {
+    Directory directory;
+    const auto lookups = [&](int quiet) {
+        Reversals host(false);
+        host.last = 4 * 9;
+        const auto bars = tape(host.last + quiet);
+        install(host, directory.file());
+        host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
+        require(host.last_error().empty(), latched_error(host));
+        require(host.closed_trade_count() == 4 * 9 - 1,
+                "expected nine closes in each of four cycles, without the last turn");
+        return host.lookups();
+    };
+    const auto few = lookups(1000), more = lookups(4000);
+    require(few > 0 && few == more,
+            "looks at closed rows: " + std::to_string(few) + " with 1,000 quiet bars, "
+            + std::to_string(more) + " with 4,000");
+}
+
 void seal_cadence() {
     Directory directory;
-    const auto bars = tape(9 * 16 + 2);
     Reversals reference(true), bulk(false);
-    const auto run = [&](Reversals& host, Report& report) {
+    const auto run = [&](Reversals& host, Report& report, std::size_t closes = 9 * 16) {
+        const auto bars = tape(static_cast<int>(closes) + 2);
         const auto path = directory.file();
         install(host, path);
         tail_files = 0;
@@ -649,8 +678,8 @@ void seal_cadence() {
         require(host.last_error().empty(), latched_error(host));
         host.observe();
         host.fill_report(&report.value);
-        require(receipt(host).complete && host.closed_trade_count() == 144,
-                "expected sixteen cycles with nine closes each");
+        require(receipt(host).complete && host.closed_trade_count() == closes,
+                "expected nine closes in each cycle");
         return read(path);
     };
     Report one, many;
@@ -662,6 +691,24 @@ void seal_cadence() {
     require(tail_files == 1 && bulk.seals > 0 && bulk.seals <= bulk.closed_trade_count() / 4 + 1,
             "position-tail files=" + std::to_string(tail_files)
             + " seals=" + std::to_string(bulk.seals));
+
+    // Now the rows really go. Whenever some go, the ledger's decoded rows go with them, so
+    // a step that decodes a row on its way out asks for a new block each time. The
+    // report, the memory of the open position and the next close must need none.
+    reads_closed_rows = 0;
+    Reversals few(false), more(false);
+    Report given, longer;
+    const auto gave_up = run(few, given);
+    (void)run(more, longer, 9 * 64);
+    reads_closed_rows = 1;
+    invariant([&] { (void)few.closed_trade(0); });
+    require(gave_up == expected, "giving the rows up changed the serialized report");
+    compare_summary(one.value, given.value);
+    require(few.seals == bulk.seals && more.seals > 3 * few.seals,
+            "expected as many seals with the rows kept, and more for a longer tape");
+    require(few.blocks() == more.blocks(),
+            "blocks of decoded rows: " + std::to_string(few.blocks()) + " for 144 closes, "
+            + std::to_string(more.blocks()) + " for 576");
 }
 #endif
 
@@ -949,6 +996,10 @@ void sealed_setter_refusal(Directory& directory, const Options& options, bool re
 
 int main(int argc, char** argv) {
 #if defined(__linux__)
+    if (argc == 2 && std::strcmp(argv[1], "quiet") == 0) {
+        quiet_bars_look_at_no_row();
+        return 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "cadence") == 0) {
         seal_cadence();
         return 0;

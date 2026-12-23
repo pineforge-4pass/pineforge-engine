@@ -367,11 +367,8 @@ static void first_window_open() {
     check(FX, NY, utc_ms(2025, 6, 9, 21), date);
     check("1700-1600", "America/Chicago", utc_ms(2025, 6, 9, 22), date);
     check("1500-0500,0845-1345", "Asia/Taipei", utc_ms(2025, 6, 9, 7), utc_ms(2025, 6, 10, 1));
-    // #1407: known deviation from a plain 1800-1700 session (day opens 18:00); kept for 2.0.0, removed in 2.0.1.
-    // expectation corrected: 22:00 -> 21:00 UTC, because that lead stamps the day one hour early.
-    for (const auto t : {utc_ms(2025, 6, 9, 22), date}) {
-        CHECK_EQ_MS(session_period_open_ms(t, NY, "1800-1700", CalendarPeriod::DAY), utc_ms(2025, 6, 9, 21));
-    }
+    // expectation corrected: 21:00 -> 22:00 UTC, because the day begins where its hours begin.
+    check("1800-1700", NY, utc_ms(2025, 6, 9, 22), date);
     check(RTH, UTC, utc_ms(2025, 6, 10, 9, 30), utc_ms(2025, 6, 10, 13));
     check("24x7", UTC, date, utc_ms(2025, 6, 10, 23));
 }

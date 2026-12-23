@@ -697,6 +697,26 @@ void change_group_after_market(int kind) {
     s.link.end();
 }
 
+// A name without a kind makes no group ("joins no group", orders/call.hpp). When one
+// of two such bids fills, the other neither goes nor loses units.
+void share_group_name_without_a_kind(int) {
+    Strategy s;
+    s.step(1);
+    s.begin();
+    s.play(flat(0, 100), [&](const Piece&, bool) {
+        s.link.order("near", true, 90, none, 1, {}, "pair", 0);
+        s.link.order("far", true, 80, none, 3, {}, "pair", 0);
+        check("NOT COMPARED: two bids", 2u, source::OrderLinkTest::orders(s.link).size());
+    });
+    s.play(bar(1, 100, 100, 85, 85), [&](const Piece&, bool) {
+        check("the near bid has filled", 1, s.signed_position_size());
+        const auto& orders = source::OrderLinkTest::orders(s.link);
+        if (check("the far bid still waits", 1u, orders.size()))
+            check("all its units", 3, orders.front().steps);
+    });
+    s.link.end();
+}
+
 void change_size_with_room(int) {
     Strategy s;
     s.step(1);
@@ -862,6 +882,37 @@ void pending_after_spent_trail(int d) {
     check("spent trail left in pending list", 0, s.link.pending_orders({}));
     s.link.close_bar(100 + 7*d, [](const Piece&, bool) {});
     s.link.end();
+}
+
+// The rule is recorded on TradingView; the prices here are our own. The calculation after
+// the opening makes an exit whose trail has already begun at this very price. Without a
+// distance its stop is that price, so it trades there at once and waits for no better one.
+void trail_begun_at_the_fill(int d) {
+    Strategy s;
+    s.declaration().calc_on_order_fills = true;
+    s.begin();
+    s.play(flat(0, 100), [&](const Piece&, bool) { s.enter("A", d, 1); });
+    int calls = 0;
+    // The better extreme comes first: 104 for the long lot, 96 for the short one.
+    s.play(d > 0 ? bar(1, 100, 104, 94, 101) : bar(1, 100, 106, 96, 99),
+           [&](const Piece& so_far, bool) {
+        if (++calls > 1) {
+            check("units behind the opening", 0, s.signed_position_size());
+            return;
+        }
+        check("price of the opening's calculation", 100, so_far.close);
+        check("units at the opening", d, s.signed_position_size());
+        auto exit = whole_exit("X", "A");
+        exit.trail_price = 100 - 2 * d;
+        exit.trail_offset = 0;
+        s.link.exit(exit);
+    });
+    s.link.end();
+    if (!check("closed trades", 1u, s.closed_trade_count())) return;
+    const auto trade = s.closed_trade(0);
+    check("entry price", 100, trade.entry_price);
+    check("exit price", 100, trade.exit_price);
+    check("exit bar", 1, trade.exit_bar_index);
 }
 
 void working_exit_hash(int) {
@@ -1534,6 +1585,39 @@ void position_room_in_steps(int d) {
     // Booked units are multiples of 0.00000001, even for three tenths.
     add(1.2, 0.9, 3.0);
     add(0.8999999999999999, 0.6, 2.7);
+}
+
+// Recorded on TradingView: an entry takes a position to 1,000,000,000,000 units at most, also
+// when the script sets a larger limit. A plain order goes past that, and the units that a turn
+// closes don't count.
+void largest_position(int d) {
+    constexpr double most = 1'000'000'000'000, part = 800'000'000'000;
+    struct Row { const char* name; double limit, first, second, held; bool plain; };
+    for (const auto& row : {
+             Row{"the second entry is cut", none, part, part, most, false},
+             Row{"a larger limit lifts nothing", 2 * most, part, part, most, false},
+             Row{"plain orders", none, part, part, 2 * part, true},
+             Row{"a turn", none, -part, most, most, false}}) {
+        Strategy s;
+        auto& config = s.declaration();
+        config.pyramiding = 2;
+        config.margin_long = config.margin_short = 0;
+        s.begin();
+        if (!std::isnan(row.limit)) s.link.most_units(row.limit);
+        const auto send = [&](const char* id, double units) {
+            const bool buy = (units > 0) == (d > 0);
+            if (row.plain) s.link.order(id, buy, none, none, std::abs(units), {}, {}, 0);
+            else s.link.entry(id, buy, none, none, std::abs(units), {}, {}, 0);
+        };
+        s.play(flat(0, 100), [&](const Piece&, bool) { send("first", row.first); });
+        s.play(flat(1, 100), [&](const Piece&, bool) {
+            check("first holding", d * row.first, s.signed_position_size());
+            send("second", row.second);
+        });
+        s.play(flat(2, 100));
+        check(row.name, d * row.held, s.signed_position_size());
+        s.link.end();
+    }
 }
 
 void replace_plain_order(int d) {
@@ -3285,6 +3369,7 @@ int main() {
     run("repeat market group kind", repeat_market_group_kind, 1);
     run("change group after market", change_group_after_market, 1);
     run("change group name without a kind", change_group_after_market, 0);
+    run("share a group name without a kind", share_group_name_without_a_kind, 1);
     run("the increase fits beside the projected market order", change_size_with_room, 1);
     run("raise a waiting bid by all the room", [](int) { raise_waiting_bid(3, 3); }, 1);
     run("raise a waiting bid by less than the room", [](int) { raise_waiting_bid(2, 2); }, 1);
@@ -3369,6 +3454,7 @@ int main() {
         run("sizing on a fine tick", sizing_uses_working_tick, d);
         run("unit sizes on the declared step", unit_sizes, d);
         run("position room in steps", position_room_in_steps, d);
+        run("largest position", largest_position, d);
         run("infinite quantity on a plain replacement", replace_plain_order, d);
         run("no declared step", undeclared_step, d);
         run("shown and filled size without a declared step", undeclared_step_quotes, d);
@@ -3378,6 +3464,7 @@ int main() {
         run("orders on close", orders_on_close, d);
         run("FIFO half close across a margin call", fifo_half_close_across_margin_call, d);
         run("calculations", calculations, d);
+        run("trail begun at the fill", trail_begun_at_the_fill, d);
         run("daily fills", daily_fills, d);
         run("cap reached inside a bar", cap_inside_bar, d);
         run("cap reached before the close", cap_before_close, d);

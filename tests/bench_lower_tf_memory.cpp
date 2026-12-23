@@ -98,15 +98,15 @@ int main() {
     // Warm shared clock and host caches outside the measured runs.
     {
         Host warm(true);
-        Bar bar{50, 52, 49, 51, 60, 86400000};
-        warm.run(&bar, 1, "60", "60");
-        if (!warm.last_error().empty()) return 1;
+        std::vector<Bar> hour(children);
+        for (int i = 0; i < children; ++i) hour[i] = {50, 52, 49, 51, 1, 86400000LL + i * 60000LL};
+        warm.run(hour.data(), children, "1", "60");
+        if (!warm.last_error().empty() || !warm.valid || warm.delivered != children) return 1;
     }
     // The state that each part must end in: the same numbers on x86 and on ARM.
     const auto base = measure("chart", false, false, true, 0, 13667491134152511458ULL, ok);
     measure("request", true, false, false, base, 12156612084367761965ULL, ok);
     measure("magnifier", false, true, false, base, 17074927298261479880ULL, ok);
     measure("both", true, true, false, base, 8325741035406172675ULL, ok);
-    measure("synthesized", true, false, true, base, 14391694773647655465ULL, ok);
     return ok ? 0 : 1;
 }

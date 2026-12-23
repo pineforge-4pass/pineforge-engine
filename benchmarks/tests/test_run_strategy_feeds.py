@@ -102,6 +102,12 @@ class DerivedFeedGate(unittest.TestCase):
     def test_own_feed_untrimmed(self) -> None:
         self.assert_no_derived_feed("--ohlcv", str(self.feed), "--no-trim-output")
 
+    def test_own_feed_without_a_tape(self) -> None:
+        # expectation corrected: a derived feed -> none, because a run without a tape and
+        # without --emit-window-ohlcv has no window and writes every trade (the header
+        # of run_strategy.py).
+        self.assert_no_derived_feed("--ohlcv", str(self.feed))
+
     def test_inputs_json_names_its_own_feed(self) -> None:
         """inputs.json's ohlcv_csv replaces the (derived) default --ohlcv."""
         self.write_tape()
@@ -113,10 +119,6 @@ class DerivedFeedGate(unittest.TestCase):
     def test_default_feed_is_derived(self) -> None:
         self.write_tape()
         self.assert_derived_feed()
-
-    def test_tapeless_run_reads_the_reference_window(self) -> None:
-        """No tape and no --emit-window-ohlcv: the window is the reference feed's."""
-        self.assert_derived_feed("--ohlcv", str(self.feed))
 
     def test_inputs_json_names_a_derived_chart_feed(self) -> None:
         self.write_tape()

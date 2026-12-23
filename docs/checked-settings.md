@@ -41,7 +41,8 @@ that version mismatch too, and a library exporting only some of
 `strategy_settings_api_version`, `strategy_create_checked`,
 `strategy_set_input_checked` and `strategy_set_override_checked`
 (`strategy_library_incompatible`, reason `settings_api_mismatch`); it keeps the
-legacy setters only when none of them is exported.
+legacy setters only when none of them is exported, and its report then says for
+each setting that the library does not tell it.
 
 The declarations and status codes are in `pineforge/pineforge.h`:
 

@@ -154,7 +154,7 @@ public:
 
 class FloorZeroPublic final : public LiteralProbeBase {
 public:
-    explicit FloorZeroPublic(bool full_residual) {
+    FloorZeroPublic() {
         source::PineStrategyConfig config;
         config.initial_capital = 12841.8043809999995;
         config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
@@ -167,8 +167,6 @@ public:
         configure_pine_strategy(config);
         syminfo_mintick_ = 0.01;
         qty_step_ = 0.0001;
-        set_syminfo_metadata("margin_zero_cover_full_liquidation",
-                            full_residual ? 1.0 : 0.0);
     }
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0) strategy_entry("L", true, kNaN, kNaN, 2.7738);
@@ -193,7 +191,6 @@ public:
         configure_pine_strategy(config);
         syminfo_mintick_ = 0.01;
         qty_step_ = 0.0001;
-        set_syminfo_metadata("margin_zero_cover_full_liquidation", 1.0);
     }
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0)
@@ -286,13 +283,11 @@ void exact_legacy_margin_literals_use_three_public_probes() {
         bar(4514.70, 4539.00, 4500.00, 4530.00, 4000),
         bar(4530.00, 4530.00, 4530.00, 4530.00, 5000),
     };
-    FloorZeroPublic one_contract(false);
-    FloorZeroPublic full_residual(true);
+    FloorZeroPublic one_contract;
     one_contract.run(floor_bars.data(), static_cast<int>(floor_bars.size()));
-    full_residual.run(floor_bars.data(), static_cast<int>(floor_bars.size()));
     const auto floor_qty = one_contract.margin_quantities();
     const auto floor_price = one_contract.margin_prices();
-    CHECK(one_contract.last_error().empty() && full_residual.last_error().empty());
+    CHECK(one_contract.last_error().empty());
     CHECK(floor_qty.size() == 2U && floor_price.size() == 2U);
     CHECK(floor_qty.size() == 2U && near(floor_qty[0], 0.0392, 1e-9));
     CHECK(floor_price.size() == 2U && near(floor_price[0], 4514.70, 1e-9));
@@ -300,12 +295,6 @@ void exact_legacy_margin_literals_use_three_public_probes() {
     if (floor_price.size() == 2U) CHECK_NEAR(floor_price[1], 4539.00, 1e-9);
     CHECK(near(one_contract.position(), -1.7346, 1e-9));
     CHECK(one_contract.has_short() && one_contract.owner_cleared());
-    CHECK(near(full_residual.position(), -1.7346, 1e-9)
-          && full_residual.has_short() && full_residual.owner_cleared());
-    const auto full_residual_price = full_residual.margin_prices();
-    CHECK(full_residual_price.size() == 2U);
-    if (full_residual_price.size() == 2U)
-        CHECK_NEAR(full_residual_price[1], 4539.00, 1e-9);
 
     TrueFlatPublic flat;
     const std::vector<Bar> flat_bars = {

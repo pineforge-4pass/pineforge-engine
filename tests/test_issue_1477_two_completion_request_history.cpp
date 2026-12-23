@@ -44,7 +44,7 @@ public:
         set_syminfo_timezone("UTC");
         set_syminfo_session("0900-1200");
         if (adapter) {
-            set_syminfo_metadata("security_range_start_na_warmup", static_cast<double>(at(0)));
+            set_syminfo_metadata("security_range_start_ms", static_cast<double>(at(0)));
         }
     }
 

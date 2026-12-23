@@ -82,7 +82,8 @@ codes it tested the text alone, so a script stopped by an empty
   not arguments, so a failing run cannot carry results out through them.
   Two codes state their own exceptions: `pine_timezone_error` carries the
   refused `zone`, and `currency_conversion_rate_unavailable` the currencies
-  `from` and `to` of a `request.currency_rate` call, each of which may be
+  `from` and `to` of a `request.currency_rate` call or of a request with
+  `currency =`, each of which may be
   text the script computed; the second also carries `time_ms`, the time of
   the evaluation that asked, as the first carries `bar_index`.
 - **Resource measurements are an explicit allowance.** Like the existing
@@ -125,29 +126,38 @@ parameter's value; at the parameter exactly the run goes on. Its
 retryability and typed arguments are listed below.
 
 The 1.13.0 addition is `currency_conversion_rate_unavailable` (class
-`no_data`), the refusal of a script's account-currency conversion that has no
-rate to read. `strategy.convert_to_account`, `strategy.convert_to_symbol` and
-`request.currency_rate` answer only from the rate the embedding host supplied
-(#strategy_set_account_currency_fx_scalar, the `account_currency_fx` metadata
+`no_data`), the refusal of a script's currency conversion that has no
+rate to read. `strategy.convert_to_account`, `strategy.convert_to_symbol`,
+`request.currency_rate` and a request with `currency =` answer only from the
+rates the embedding host supplied: the pairs of
+#strategy_set_currency_rate_series, and the rate from the chart symbol's currency
+to the account's (#strategy_set_account_currency_fx_scalar, the
+`account_currency_fx` metadata
 key or #strategy_set_account_currency_fx_series); the same currency on both
 sides needs none. For a chart calculation, the evaluation time for the
-rate is the chart bar's open. Its `reason` is `rate_unavailable` when no
-supplied rate is in effect then, `unsupported_pair` for a pair other than
-the symbol's currency and the account's, and `invalid_currency` for a missing or
+rate is the chart bar's open. Its `reason` is `rate_unavailable` when the pair's
+rates all begin later, or when the pair is the chart symbol's currency and the
+account's and no rate joins the two. It is `unsupported_pair` when the script asks for
+another pair and the host has supplied no rates for that one,
+and `invalid_currency` for a missing or
 invalid currency code. Its `function` is the call without its namespace
-(`convert_to_account`, `convert_to_symbol`, `currency_rate`), `from` and `to`
-are the currencies the call converts between, `symbol_currency` and
-`account_currency` the two the host's rate joins, and `time_ms` the evaluated
+(`convert_to_account`, `convert_to_symbol`, `currency_rate`, the last one also
+for a request with `currency =`), `from` and `to`
+are the currencies the call converts between, `symbol_currency` is the currency
+of the symbol being evaluated,
+`account_currency` the account's, and `time_ms` the evaluated
 time in Unix milliseconds. `request.currency_rate` with
 `ignore_invalid_currency` returns `na` instead of stopping and reports the
-same code and arguments as a run warning (#strategy_get_run_warnings). Its
+same code and arguments as a run warning (#strategy_get_run_warnings). The text
+names the pair that is missing and how to hand it in. Its
 retryability and typed arguments are listed below.
 
 In 1.14.0, generated `strategy.convert_to_account` and
 `strategy.convert_to_symbol` calls can use `strategy_convert_identity_or_warn`.
-That helper records the same warning once per call site if it cannot read a
-rate. It returns `na` on a bar before the first point of a supplied rate
-curve, and the input value otherwise.
+That helper returns the converted amount where the pair has a rate. It records
+the same warning once per call site if it cannot read a
+rate, and then returns `na` on a bar before the first rate of a supplied
+pair, and the input value otherwise.
 
 The 1.11.0 additions are `runtime_history_budget_exhausted` (class
 `resource`), the refusal of a dynamic runtime context that exceeds its
@@ -169,7 +179,7 @@ of a timezone argument that the calendar does not accept. Its retryability and
 typed arguments are listed below.
 A timezone database lookup that cannot be carried out raises `out_of_memory`
 for a memory failure or `engine_unclassified_error` for another host failure,
-including a missing database directory.
+including a missing database directory and a zone file that is cut short.
 
 The run-quota additions are `run_descriptor_limit_exceeded` (74),
 `run_quota_configuration_invalid` (78), and `run_resource_quota_exceeded`
@@ -260,7 +270,7 @@ other `strategy_create_failed` lines omit it.
 | --- | --- | --- | --- | --- |
 | `chart_bars_rejected` | `input` | no | `field` (vocab, 6 values, optional), `index` (integer, optional), `reason` (vocab, 12 values) | The run's chart bars (the request's OHLCV) were refused. |
 | `chart_bars_unreadable` | `input` | no | `reason` (vocab, 9 values) | The harness could not read the run's OHLCV file. |
-| `currency_conversion_rate_unavailable` | `no_data` | no | `account_currency` (string), `from` (string), `function` (vocab, 3 values), `reason` (vocab, 3 values), `symbol_currency` (string), `time_ms` (integer), `to` (string) | A script's account-currency conversion had no rate to read. strategy.convert_to_account, strategy.convert_to_symbol and request.currency_rate (function convert_to_account, convert_to_symbol and currency_rate) answer only from the rate the embedding host supplied, in account-currency units per one unit of the symbol's currency: a scalar, or the curve point in effect at the evaluated time. reason is rate_unavailable when the host supplied no rate in effect at time_ms, unsupported_pair for a pair other than the symbol's currency and the account's, and invalid_currency for a missing or invalid currency code. The same currency on both sides needs no rate and never raises this code; no rate is guessed, derived from another pair or taken from a similar code. from and to are the currencies the call converts between, symbol_currency and account_currency the two the host's rate joins, and time_ms the evaluation's time in Unix milliseconds. The currencies of request.currency_rate may be text the script computed, and time_ms comes from the engine's evaluation. request.currency_rate with ignore_invalid_currency returns na instead of stopping and reports this code and these arguments as a run warning. |
+| `currency_conversion_rate_unavailable` | `no_data` | no | `account_currency` (string), `from` (string), `function` (vocab, 3 values), `reason` (vocab, 3 values), `symbol_currency` (string), `time_ms` (integer), `to` (string) | A script's currency conversion had no rate to read. strategy.convert_to_account, strategy.convert_to_symbol and request.currency_rate (function convert_to_account, convert_to_symbol and currency_rate, the last one also for a request with currency =) answer only from the rates the embedding host supplied: the rates of a pair of currencies, divided by where only the other direction was supplied, or a scalar or a curve from the chart symbol's currency to the account's. reason is rate_unavailable when the pair's rates all begin after time_ms, or when the pair is the chart symbol's currency and the account's and no rate joins the two, unsupported_pair when the script asks for another pair and the host supplied no rates for that one, and invalid_currency for a missing or invalid currency code. The same currency on both sides needs no rate and never raises this code; no rate is guessed, worked out of two other pairs or taken from a similar code. from and to are the currencies the call converts between, symbol_currency is the currency of the symbol being evaluated, account_currency the account's, and time_ms the evaluation's time in Unix milliseconds. The currencies of request.currency_rate and of a request with currency = may be text the script computed, and time_ms comes from the engine's evaluation. request.currency_rate with ignore_invalid_currency returns na instead of stopping and reports this code and these arguments as a run warning. |
 | `diagnostic_budget_exceeded` | `resource` | no | `cap_bytes` (integer), `requested_bytes` (integer), `used_bytes` (integer) | The diagnostics exceed their admitted byte budget. |
 | `engine_command_value_invalid` | `engine_fault` | no | `field` (string), `reason` (vocab, 3 values), `stage` (vocab, 7 values) | The engine derived an invalid command value (non-finite, invalid text or an overflowing finite value) from its own book, equity, margin, sizing, fee, slippage or settlement state: an engine fault, never a strategy failure. stage names where it was derived. |
 | `engine_invariant` | `engine_fault` | no | `reason` (vocab, 1 values, optional) | An engine invariant failed: a PineForge bug. |
@@ -277,7 +287,7 @@ other `strategy_create_failed` lines omit it.
 | `pine_array_error` | `strategy` | no | `collection` (vocab, 2 values, optional), `method` (vocab, 12 values, optional), `reason` (vocab, 5 values) | An array call failed: an index out of bounds, an inverted slice, an empty array, an invalid size, or a modified historical collection. |
 | `pine_invalid_argument` | `strategy` | no | `argument` (identifier, optional), `function` (identifier, optional), `rule` (vocab, 7 values) | A built-in refused the value of one of its arguments. |
 | `pine_map_capacity_exceeded` | `strategy_limit` | no | `bar_index` (integer), `code` (identifier), `currSize` (integer), `maxSize` (integer) | A distinct map insertion exceeds that map's pair limit: the number the caller set, else 50,000 in a converted script and none in a native host. Zero selects no limit. Counts and bar index are engine-owned context; code is the fixed TradingView identifier RE10070. |
-| `pine_matrix_error` | `strategy` | no | `function` (vocab, 18 values), `reason` (vocab, 12 values) | A matrix built-in refused its arguments (an index, a dimension, a size, a missing element, an empty or a singular matrix). |
+| `pine_matrix_error` | `strategy` | no | `function` (vocab, 23 values), `reason` (vocab, 13 values) | A matrix built-in refused its arguments (an index, a dimension, a size, a missing element, an empty or a singular matrix). |
 | `pine_na_reference` | `strategy` | no | `object` (vocab, 10 values) | The script called a method on an na reference (an array, matrix, map, drawing or object id). |
 | `pine_runtime_limit` | `strategy_limit` | no | `limit` (vocab, 8 values), `max` (integer, optional) | The script reached a TradingView or PineForge resource limit. |
 | `pine_string_error` | `strategy` | no | `reason` (vocab, 6 values) | A string built-in refused its arguments. |
@@ -287,7 +297,7 @@ other `strategy_create_failed` lines omit it.
 | `recorded_request_refused` | `input` | no | `reason` (vocab, 5 values) | A recorded request series was refused. |
 | `report_budget_exceeded` | `resource` | no | `cap_bytes` (integer), `channel` (vocab, 2 values), `requested_bytes` (integer), `used_bytes` (integer) | The report exceeds its admitted byte budget. |
 | `report_channel_failed` | `resource` | no | `channel` (vocab, 5 values), `reason` (vocab, 5 values) | A report transport could not complete. |
-| `report_mode_unsupported` | `unsupported` | no | `contract` (string), `mode` (string) | The requested report mode cannot be provided for this run. Two causes: the host has no provider bridge for the mode and contract (run_json), or the native kernel refuses a SUMMARY_ONLY run that configures a selected window or an execution observer without a report sink at begin, because that capture has no exact trade rows. Remedy for the second cause: drop the window or the observer, or select FULL; bounded capture uses STREAMED with a sink. |
+| `report_mode_unsupported` | `unsupported` | no | `contract` (string), `mode` (string) | The requested report mode cannot be provided for this run. Two causes: the host has no provider bridge for the mode and contract, or the native kernel refuses a SUMMARY_ONLY run that configures a selected window or an execution observer without a report sink at begin, because that capture has no exact trade rows. Remedy for the second cause: drop the window or the observer, or select FULL; bounded capture uses STREAMED with a sink. |
 | `report_platform_unavailable` | `engine_fault` | no | `field` (vocab, 6 values) | The runner cannot establish an execution-platform fact its report contract requires. A pre-load backstop for an image that claimed results-digest support, raised before any strategy code loads. |
 | `report_post_execution_failed` | `engine_fault` | no | `phase` (vocab, 3 values), `reason` (vocab, 4 values) | The engine could not finish producing the result after strategy execution completed: a deadline or an otherwise unclassified failure in result assembly, the results digest or serialization. An engine fault, never a strategy failure; a specific typed engine fault keeps its own code. |
 | `report_result_invalid` | `engine_fault` | no | `field` (string), `reason` (vocab, 4 values) | The report producer generated an invalid canonical result: an engine or harness fault, never a strategy failure. |
@@ -321,16 +331,16 @@ other `strategy_create_failed` lines omit it.
 | `selected_primary_rows_limit_exceeded` | `resource` | no | `limit` (string), `requested` (string), `used` (string) | Selected primary-row capacity was exceeded by an actual reservation. limit is the actual limit, used is the actual used-before value, and requested is the actual delta; all are canonical unsigned decimal uint64_t values in domain 0..18446744073709551615. Equality passes. An absent bound imposes no logical limit; explicit 0 is finite 0. |
 | `selected_script_bars_limit_exceeded` | `resource` | no | `limit` (string), `requested` (string), `used` (string) | Selected script-bar capacity was exceeded by an actual reservation. limit is the actual limit, used is the actual used-before value, and requested is the actual delta; all are canonical unsigned decimal uint64_t values in domain 0..18446744073709551615. Equality passes. An absent bound imposes no logical limit; explicit 0 is finite 0. |
 | `selected_source_rows_limit_exceeded` | `resource` | no | `limit` (string), `requested` (string), `used` (string) | Selected source-row capacity was exceeded by an actual reservation. limit is the actual limit, used is the actual used-before value, and requested is the actual delta; all are canonical unsigned decimal uint64_t values in domain 0..18446744073709551615. Equality passes. An absent bound imposes no logical limit; explicit 0 is finite 0. |
-| `setting_rejected` | `input` | no | `entrypoint` (vocab, 4 values, optional), `input` (pine_source, optional), `minimum_bytes` (string, optional), `reason` (vocab, 21 values, optional) | A run setting (an input or a strategy() override) was refused. |
+| `setting_rejected` | `input` | no | `entrypoint` (vocab, 4 values, optional), `input` (pine_source, optional), `minimum_bytes` (string, optional), `reason` (vocab, 22 values, optional) | A run setting (an input or a strategy() override) was refused. |
 | `setting_unsupported` | `unsupported` | no | none | A setting this compiled strategy cannot honour. |
 | `strategy_create_failed` | `engine_fault` | no | none | The compiled strategy could not be created. |
-| `strategy_library_incompatible` | `engine_fault` | no | `abi` (integer, optional), `missing` (vocab, 20 values, optional), `reason` (vocab, 9 values) | The compiled strategy library does not match the harness. |
+| `strategy_library_incompatible` | `engine_fault` | no | `abi` (integer, optional), `missing` (vocab, 26 values, optional), `reason` (vocab, 9 values) | The compiled strategy library does not match the harness. |
 | `strategy_runtime_error` | `strategy` | no | none | The script stopped itself with runtime.error(); the message, possibly empty, is the text. |
 | `strategy_settings_rejected` | `strategy` | no | `field` (vocab, 33 values) | A strategy() declaration setting (or its override) is not a value the engine accepts. |
 | `strategy_value_invalid` | `strategy` | no | `field` (string), `reason` (vocab, 3 values) | The strategy supplied an invalid actionable value (a non-finite number, invalid text or an overflowing finite value) to a declaration, setting or command that needs a valid one. |
 | `stream_input_rejected` | `input` | no | none | A streaming input (bar, tick or auxiliary bar) was refused. |
 | `symbol_feeds_refused` | `symbol_feeds` | no | `field` (vocab, 6 values, optional), `input_tf` (timeframe, optional), `reason` (vocab, 50 values), `script_tf` (timeframe, optional) | Other symbols' bars installed for request.security were refused. |
-| `symbol_metadata_rejected` | `symbol_metadata` | yes | `field` (vocab, 17 values) | The symbol's catalog metadata (syminfo) is not a value the engine accepts. |
+| `symbol_metadata_rejected` | `symbol_metadata` | yes | `field` (vocab, 18 values) | The symbol's catalog metadata (syminfo) is not a value the engine accepts. |
 | `syminfo_unreadable` | `symbol_metadata` | yes | `reason` (vocab, 4 values) | The harness could not read the run's syminfo file. |
 | `window_boundary_unaligned` | `input` | no | `bound` (vocab, 3 values), `next_boundary_ms` (integer), `previous_boundary_ms` (integer), `value_ms` (integer) | A selected-window boundary (start, end or fed start) is not aligned to the script calendar; the adjacent boundaries are carried. |
 | `window_calendar_unsupported` | `unsupported` | no | `session` (nullable_string), `timezone` (string) | The timezone and session the selected window needs make a calendar the engine does not support; session may be null. |
@@ -341,7 +351,7 @@ other `strategy_create_failed` lines omit it.
 | `window_lineage_mismatch` | `input` | no | `actual` (scalar), `expected` (scalar), `field` (string) | A requested window field differs from the study's lineage. |
 | `window_mode_unsupported` | `unsupported` | no | `capability` (string), `requested` (integer, optional), `timeframe` (string, optional) | The runner does not support the requested selected-window mode or a limit its build declares on it. capability names what is unsupported; timeframe carries the offending canonical timeframe and requested the offending pre-roll length where the refusal names one. Which optional argument goes with which capability is the trusted raisers' duty, not the registry's. |
 | `window_no_observations` | `input` | no | `end_ms` (integer), `start_ms` (integer) | The selected window holds no observations to score. |
-| `window_preroll_out_of_range` | `input` | no | `requested` (integer) | The requested pre-roll is outside the range of zero to 5000 script bars. |
+| `window_preroll_out_of_range` | `input` | no | `requested` (integer) | The requested pre-roll is below zero. |
 | `window_prestart_fill` | `engine_fault` | no | `fill_ms` (integer), `start_ms` (integer) | A fill was dated before the selected window: an engine invariant failure. |
 | `window_prestart_state_violation` | `engine_fault` | no | `position_size` (number), `resting_orders` (integer), `time_ms` (integer) | A position or a resting order existed before the selected window started: an engine invariant failure. |
 | `window_pruner_unsupported` | `unsupported` | no | `pruner` (string) | A study that requests a selected window together with a trial pruner other than none is refused before any trial is allocated; pruner is the requested pruner's name as the caller sent it. Optimizer-only: run_json never raises it, because a backtest has no pruner. |
@@ -505,15 +515,11 @@ catalog is not proof that the source paths it names enforce anything.
   `--max-symbol-feeds N` bounds both symbol count and total feed count;
   exceeding it keeps `symbol_feeds_refused` with reason `too_many_symbols`
   or `too_many_feeds` and a message naming N. `--max-inventory-bytes N`
-  bounds inventory input: an oversize inventory keeps
-  `window_mode_unsupported` with capability
-  `selected_window_request_feed_inventory` in the runner, or exit 10 in
-  `bind_compiled_inventory.py`. Unset or `0` means unlimited; positive
+  bounds the inventory that `bind_compiled_inventory.py` reads: with an
+  oversize one it ends with exit 10. The runner takes the option and reads
+  no inventory. Unset or `0` means unlimited; positive
   integers set limits; empty, negative and non-integer values are usage
   errors (runner `run_request_invalid`, exit 2; binder argparse, exit 2).
-  `--tv-compat` selects defaults of 256 symbols/feeds and 8 MiB inventory
-  from the runner's one compatibility set. Explicit limits, including `0`,
-  always win.
 - **`window_calendar_unsupported`** takes `session` as a `nullable_string`: a
   JSON string, or `null` when the request names no session. `window_lineage_mismatch`
   and `report_shape_request_invalid` carry request values as `scalar`.
@@ -553,7 +559,9 @@ catalog is not proof that the source paths it names enforce anything.
   refusals `report_shape_request_invalid`, `report_shape_unsupported` and
   `results_digest_unsupported`; `report_result_invalid`, for a non-finite
   canonical result; and `report_post_execution_failed`, for a failure after
-  the strategy has finished. The other nine have none:
+  the strategy has finished. A bound of a range can lie anywhere, so only a
+  planner library of an earlier version can still lead to
+  `window_boundary_unaligned`. The other nine have none:
   `window_report_mismatch` is the caller's (above), and the producers of
   `window_no_observations`, `window_lineage_mismatch`,
   `window_feed_identity_changed`, `window_input_cap_exceeded`,
@@ -768,9 +776,8 @@ limit of its own; the first string made from it has.
 
 For series-length TA, a positive `--limit-ta-lookback N` sets the maximum for
 `max_bars_back`. The adapter raises `pine_runtime_limit` with `max: N` when a
-window asks for more than N bars back. No cap is set by default.
-`--tv-compat` selects 15,000 unless the operator supplies an explicit value;
-`0` selects unlimited.
+window asks for more than N bars back. No cap is set by default, and `0`
+selects unlimited. TradingView's cap is 15,000.
 
 `pine_limit_stop("live_drawings", N, english)` uses the operator's configured
 capacity `N` as `max` and raises the existing nonretryable
@@ -798,6 +805,14 @@ names, `RunFailureValue`, and the codes `RunFailureCode::none`,
 `setting_rejected` and `out_of_memory` are part of the contract too. Where the
 script is prepared, an exception that already carries a code keeps it; a
 latched failure without one reads `setting_rejected`.
+
+A setting of an earlier version that is no longer one is refused with
+`setting_rejected`: `input` is its name, `reason` is `removed`, and the text
+says what to give instead or that nothing is needed. The Pine source host
+checks the names given to #strategy_set_syminfo_metadata and
+#strategy_set_syminfo_string. The next run then stops before its first bar,
+whatever the value is.
+A name that no version took stops nothing and has no effect.
 
 ## Strategy identifier admission
 
@@ -851,7 +866,10 @@ sum is taken after the writes, so here `used` is above `limit`:
 - `resource` is `scratch_bytes`;
 - `stage` is `execution` when the engine was writing. `artifact` is then `sink`
   for the file of the report sink, else `table`;
-- `stage` is `assembly` and `artifact` is `json` when the program was writing;
+- `stage` is `assembly` and `artifact` is `json` when the program was writing.
+  `artifact` is `sink` when it was about to add the report to a
+  [result file](@ref result_file), and `requested` is then the size of all that it
+  adds;
 - `stage` is `publication` and `artifact` is `stdout` when the finished report does
   not fit. That is so only with a [limit for a container](@ref memory_container),
   where the files of the run have a share of it. `requested` is then the size of the

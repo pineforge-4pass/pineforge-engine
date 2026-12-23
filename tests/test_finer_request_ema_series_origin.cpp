@@ -19,8 +19,8 @@
 // with tf = "5" in the first row and tf = "15" in the control.
 //
 // Invented bars, a symbol that trades all day (UTC, type crypto). The run
-// declares its first chart bar as series_origin_ms and then
-// security_range_start_na_warmup = 0, as the TradingView tape driver does for
+// declares its first chart bar as series_origin_ms and as
+// security_range_start_ms, as the TradingView tape driver does for
 // an intraday chart with a request feed. Every minute of 5-minute bar j (j
 // counted from the first chart bar) carries 100 + j, so chart bar k opens at
 // 100 + 3k. The request feed also holds the day before at 999; no requested
@@ -125,7 +125,7 @@ public:
     // The tape driver's declaration for this run shape.
     void declare_origin() {
         set_syminfo_metadata("series_origin_ms", static_cast<double>(kFirstChartBar));
-        set_syminfo_metadata("security_range_start_na_warmup", 0.0);
+        set_syminfo_metadata("security_range_start_ms", static_cast<double>(kFirstChartBar));
     }
 
     int fill_bar = -1;

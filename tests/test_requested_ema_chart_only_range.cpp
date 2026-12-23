@@ -1,14 +1,10 @@
-// A fixed request's EMA warms up on its own closes, independent of
-// chart-only declarations and the timing of any auxiliary bars.
+// A fixed request's EMA warms up on its own closes, independent of the
+// declared origin and the timing of any auxiliary bars.
 //
 // The rows whose expectation was corrected for #1380 are instances of the
 // requested ta.ema warm-up measured on TradingView with owned scripts
 // (2026-12-07): na until the length-th requested close, then their mean (see
 // test_finer_request_ema_series_origin).
-//
-// The run states that it is such a window with the syminfo metadata key
-// "security_chart_only_range" (a value above 0). That declaration affects
-// neither the seed nor the number of closes needed for a fixed request.
 //
 // The scripts the rows stand for, on a 15-minute chart with no request feed:
 //   R1  e = request.security(syminfo.tickerid, "D", ta.ema(close, 3))
@@ -19,25 +15,23 @@
 //   R4  R1's request on a chart that trades round the clock, type forex
 //   R5  consistency: R1's and R2's requests on the same bars with
 //       series_origin_ms alone (equal to the first chart bar) vs with
-//       security_chart_only_range; every requested value, comparison and
-//       negation on every chart bar is equal between the two runs
+//       nothing declared; every requested value, comparison and negation on
+//       every chart bar is equal between the two runs
 //   R6  finer request under series_origin_ms alone: a "5" request inside
 //       ta.ema(close, 3) on a 15-minute chart fed by 5-minute bars with
 //       series_origin_ms equal to the first bar gives the same warm-up as
-//       security_chart_only_range on the same five-minute closes
+//       the same five-minute closes with nothing declared
 //   R7  A 00:15 chart origin includes the 00:10 bucket of the same date.
 //
 // Invented bars. Every bar of one requested bar carries one price, so the
 // requested close is that price.
 //
 // Controls, same bars:
-//   the origin declared and the range-start flag written 0, the new key
-//     absent (what the reference driver writes when a request feed is
-//     attached or the feed does not start on the origin): the same warm-up
+//   the origin declared and the requests' start declared at the first bar
+//     (what the reference driver writes when a request feed is attached or
+//     the feed does not start on the origin): the same warm-up
 //   a request feed attached that starts three days after the first chart
-//     bar, with the key on and off: three closes seed both series
-//   a request finer than the chart, with the key on and off: the same
-//     readings both times
+//     bar: three closes seed the series
 
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -71,7 +65,6 @@ constexpr std::int64_t kMinute = 60'000;
 constexpr std::int64_t kQuarter = 15 * kMinute;
 constexpr std::int64_t kDay = 1440 * kMinute;
 constexpr int kSessionBars = 26;
-constexpr const char* kRangeKey = "security_chart_only_range";
 constexpr const char* kWarmUp = "na for length - 1 requested bars, then their simple average";
 
 // Unix ms of a UTC civil date-time (days_from_civil).
@@ -215,7 +208,7 @@ void test_daily_request_warms_up() {
     const char* row = "R1 daily request";
     const int before = failures;
     RequestHost h("D", 3);
-    expect_success(run_chart_only(h, daily_shape_chart(), kStock, {{kRangeKey, 1.0}}), row);
+    expect_success(run_chart_only(h, daily_shape_chart(), kStock, {}), row);
     check_series(h, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
     std::printf("test_daily_request_warms_up: %s\n", failures > before ? "FAIL" : "ok");
 }
@@ -231,7 +224,7 @@ void test_daily_comparison_before_seed() {
     const int before = failures;
     const bool want_above[5] = {false, false, false, true, false};
     RequestHost h("D", 3);
-    expect_success(run_chart_only(h, daily_shape_chart(), kStock, {{kRangeKey, 1.0}}), row);
+    expect_success(run_chart_only(h, daily_shape_chart(), kStock, {}), row);
     CHECK(h.closes.size() >= 5, row, "the requested bars complete");
     for (std::size_t i = 0; i < 5 && i < h.closes.size(); ++i) {
         const bool above = !is_na(h.emas[i]) && h.closes[i] > h.emas[i];
@@ -286,7 +279,7 @@ void test_hourly_request_warms_up() {
     }
     const auto chart = hourly_shape_chart();
     RequestHost h("60", 5);
-    expect_success(run_chart_only(h, chart, kStock, {{kRangeKey, 1.0}}), row);
+    expect_success(run_chart_only(h, chart, kStock, {}), row);
     check_series(h, row, want_close, want_ema, 10, kWarmUp);
 
     CHECK(h.on_chart.size() == chart.size(), row, "one script pass per chart bar");
@@ -338,103 +331,101 @@ std::vector<Bar> forex_shape_chart() {
 }
 
 // R4. A daily request on a chart that trades round the clock, type forex. The
-// session in progress at the first chart bar gives no requested bar, with the
-// key or without it, so the first requested close is 64 and never 40. Over
-// 64, 96, 32, 80:
+// session in progress at the first chart bar gives no requested bar, so the
+// first requested close is 64 and never 40. Over 64, 96, 32, 80:
 //   warm-up            na, na, 64, 72
 //   first-value seed   64, 80, 56, 68
 void test_round_the_clock_daily_request_warms_up() {
     const char* row = "R4 round-the-clock daily request";
     const int before = failures;
     RequestHost h("D", 3);
-    expect_success(run_chart_only(h, forex_shape_chart(), kForex, {{kRangeKey, 1.0}}), row);
+    expect_success(run_chart_only(h, forex_shape_chart(), kForex, {}), row);
     check_series(h, row, kDailyClose, kDailyWarmUp, 4, kWarmUp);
     std::printf("test_round_the_clock_daily_request_warms_up: %s\n",
                 failures > before ? "FAIL" : "ok");
 }
 
 // R5. Consistency: R1's and R2's requests on the same bars, run once with
-// series_origin_ms alone (equal to the first chart bar) and once with the
-// key R1 and R2 already use. Every requested value, every comparison and its
+// series_origin_ms alone (equal to the first chart bar) and once with nothing
+// declared, as R1 and R2 run. Every requested value, every comparison and its
 // negation, on every chart bar, must be equal between the two runs.
-void test_origin_matches_chart_only_key() {
+void test_origin_matches_no_declaration() {
     const char* row = "R5 origin consistency";
     const int before = failures;
     const auto chart = daily_shape_chart();
     RequestHost by_origin("D", 3);
-    RequestHost by_key("D", 3);
+    RequestHost undeclared("D", 3);
     expect_success(
         run_chart_only(by_origin, chart, kStock,
                        {{"series_origin_ms", static_cast<double>(chart.front().timestamp)}}),
         row);
-    expect_success(
-        run_chart_only(by_key, chart, kStock, {{kRangeKey, 1.0}}),
-        row);
+    expect_success(run_chart_only(undeclared, chart, kStock, {}), row);
 
     CHECK(!by_origin.closes.empty(), row, "requested bars complete");
-    CHECK(by_origin.opens.size() == by_key.opens.size(), row,
+    CHECK(by_origin.opens.size() == undeclared.opens.size(), row,
           "same count of completed requested bars");
-    CHECK(by_origin.closes.size() == by_key.closes.size(), row,
+    CHECK(by_origin.closes.size() == undeclared.closes.size(), row,
           "same count of requested closes");
-    CHECK(by_origin.emas.size() == by_key.emas.size(), row,
+    CHECK(by_origin.emas.size() == undeclared.emas.size(), row,
           "same count of requested EMAs");
     for (std::size_t i = 0; i < by_origin.opens.size()
-                            && i < by_key.opens.size()
+                            && i < undeclared.opens.size()
                             && i < by_origin.closes.size()
-                            && i < by_key.closes.size()
+                            && i < undeclared.closes.size()
                             && i < by_origin.emas.size()
-                            && i < by_key.emas.size(); ++i) {
-        CHECK(by_origin.opens[i] == by_key.opens[i], row,
-              "requested bar open matches between origin and key runs");
-        CHECK(same_value(by_origin.closes[i], by_key.closes[i]), row,
-              "requested close matches between origin and key runs");
-        CHECK(same_value(by_origin.emas[i], by_key.emas[i]), row,
-              "requested EMA matches between origin and key runs");
+                            && i < undeclared.emas.size(); ++i) {
+        CHECK(by_origin.opens[i] == undeclared.opens[i], row,
+              "requested bar open matches between the two runs");
+        CHECK(same_value(by_origin.closes[i], undeclared.closes[i]), row,
+              "requested close matches between the two runs");
+        CHECK(same_value(by_origin.emas[i], undeclared.emas[i]), row,
+              "requested EMA matches between the two runs");
         const bool origin_above =
             !is_na(by_origin.closes[i]) && !is_na(by_origin.emas[i])
             && by_origin.closes[i] > by_origin.emas[i];
-        const bool key_above =
-            !is_na(by_key.closes[i]) && !is_na(by_key.emas[i])
-            && by_key.closes[i] > by_key.emas[i];
-        CHECK(origin_above == key_above, row,
-              "requested comparison matches between origin and key runs");
-        CHECK((!origin_above) == (!key_above), row,
-              "negated requested comparison matches between origin and key runs");
+        const bool undeclared_above =
+            !is_na(undeclared.closes[i]) && !is_na(undeclared.emas[i])
+            && undeclared.closes[i] > undeclared.emas[i];
+        CHECK(origin_above == undeclared_above, row,
+              "requested comparison matches between the two runs");
+        CHECK((!origin_above) == (!undeclared_above), row,
+              "negated requested comparison matches between the two runs");
     }
 
     CHECK(by_origin.on_chart.size() == chart.size(), row,
           "origin run carries one EMA reading per chart bar");
-    CHECK(by_key.on_chart.size() == chart.size(), row,
-          "key run carries one EMA reading per chart bar");
+    CHECK(undeclared.on_chart.size() == chart.size(), row,
+          "undeclared run carries one EMA reading per chart bar");
     CHECK(by_origin.close_on_chart.size() == chart.size(), row,
           "origin run carries one close reading per chart bar");
-    CHECK(by_key.close_on_chart.size() == chart.size(), row,
-          "key run carries one close reading per chart bar");
+    CHECK(undeclared.close_on_chart.size() == chart.size(), row,
+          "undeclared run carries one close reading per chart bar");
     for (std::size_t k = 0; k < chart.size()
                             && k < by_origin.on_chart.size()
-                            && k < by_key.on_chart.size()
+                            && k < undeclared.on_chart.size()
                             && k < by_origin.close_on_chart.size()
-                            && k < by_key.close_on_chart.size(); ++k) {
-        CHECK(same_value(by_origin.close_on_chart[k], by_key.close_on_chart[k]), row,
+                            && k < undeclared.close_on_chart.size(); ++k) {
+        CHECK(same_value(by_origin.close_on_chart[k], undeclared.close_on_chart[k]), row,
               "carried daily close matches on every chart bar");
-        CHECK(same_value(by_origin.on_chart[k], by_key.on_chart[k]), row,
+        CHECK(same_value(by_origin.on_chart[k], undeclared.on_chart[k]), row,
               "carried daily EMA matches on every chart bar");
         const bool origin_above =
             !is_na(by_origin.close_on_chart[k]) && !is_na(by_origin.on_chart[k])
             && by_origin.close_on_chart[k] > by_origin.on_chart[k];
-        const bool key_above =
-            !is_na(by_key.close_on_chart[k]) && !is_na(by_key.on_chart[k])
-            && by_key.close_on_chart[k] > by_key.on_chart[k];
-        CHECK(origin_above == key_above, row,
+        const bool undeclared_above =
+            !is_na(undeclared.close_on_chart[k]) && !is_na(undeclared.on_chart[k])
+            && undeclared.close_on_chart[k] > undeclared.on_chart[k];
+        CHECK(origin_above == undeclared_above, row,
               "carried comparison matches on every chart bar");
-        CHECK((!origin_above) == (!key_above), row,
+        CHECK((!origin_above) == (!undeclared_above), row,
               "negated carried comparison matches on every chart bar");
     }
-    std::printf("test_origin_matches_chart_only_key: %s\n",
+    std::printf("test_origin_matches_no_declaration: %s\n",
                 failures > before ? "FAIL" : "ok");
 }
 
-// R6. Both declarations keep the same five-minute closes and EMA seed.
+// R6. With the origin declared and without it the five-minute closes and the
+// EMA seed are the same.
 void test_origin_finer_request_warms_up() {
     const char* row = "R6 origin finer request";
     const int before = failures;
@@ -445,18 +436,16 @@ void test_origin_finer_request_warms_up() {
         bars.push_back(Bar{px, px, px, px, 1.0, first + i * 5 * kMinute});
     }
     RequestHost by_origin("5", 3);
-    RequestHost by_key("5", 3);
+    RequestHost undeclared("5", 3);
     expect_success(
         run_chart_only(by_origin, bars, kStock,
                        {{"series_origin_ms", static_cast<double>(bars.front().timestamp)}},
                        "15", "5"),
         row);
-    expect_success(
-        run_chart_only(by_key, bars, kStock, {{kRangeKey, 1.0}}, "15", "5"),
-        row);
+    expect_success(run_chart_only(undeclared, bars, kStock, {}, "15", "5"), row);
     check_series(by_origin, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
     // expectation corrected: 64,80,56,68,58 -> na,na,64,72,60, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
-    check_series(by_key, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
+    check_series(undeclared, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
     std::printf("test_origin_finer_request_warms_up: %s\n",
                 failures > before ? "FAIL" : "ok");
 }
@@ -491,15 +480,13 @@ void test_origin_finer_request_keeps_same_date_bucket() {
         bars.push_back(Bar{px, px, px, px, 1.0, first + i * 5 * kMinute});
     }
     RequestHost by_origin("10", 3);
-    RequestHost by_key("10", 3);
+    RequestHost undeclared("10", 3);
     expect_success(
         run_chart_only(by_origin, bars, kCrypto,
                        {{"series_origin_ms", static_cast<double>(bars.front().timestamp)}},
                        "15", "5"),
         row);
-    expect_success(
-        run_chart_only(by_key, bars, kCrypto, {{kRangeKey, 1.0}}, "15", "5"),
-        row);
+    expect_success(run_chart_only(undeclared, bars, kCrypto, {}, "15", "5"), row);
 
     // Derived, not measured. expectation corrected: 5 -> 6 closes and
     // first open 00:20 -> 00:10, because the origin rounds to midnight.
@@ -508,49 +495,49 @@ void test_origin_finer_request_keeps_same_date_bucket() {
         const std::int64_t want_open = first + (static_cast<std::int64_t>(i) * 10 - 5) * kMinute;
         CHECK(by_origin.opens[i] == want_open, row, "ten-minute opens from 00:10");
     }
-    CHECK(by_origin.partial_closes == by_key.partial_closes, row, "same partial closes");
-    const double want_key_close[6] = {40.0, 64.0, 96.0, 32.0, 80.0, 48.0};
+    CHECK(by_origin.partial_closes == undeclared.partial_closes, row, "same partial closes");
+    const double want_close[6] = {40.0, 64.0, 96.0, 32.0, 80.0, 48.0};
     // (40+64+96)/3 seeds the third bar. Each later step averages that EMA and the next close.
     // expectation corrected: 40,52,74,53,66.5,57.25 -> na,na,200/3,148/3,194/3,169/3, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
-    const double want_key_ema[6] = {na<double>(), na<double>(), 200.0/3, 148.0/3, 194.0/3, 169.0/3};
+    const double want_ema[6] = {na<double>(), na<double>(), 200.0/3, 148.0/3, 194.0/3, 169.0/3};
     // expectation corrected: na,na,64,72,60 -> na,na,200/3,148/3,194/3,169/3,
     // because the first three closes are 40, 64 and 96.
-    check_series(by_origin, row, want_key_close, want_key_ema, 6, kWarmUp);
-    CHECK(by_key.closes.size() == 6u, row, "both declarations keep the same buckets");
-    check_series(by_key, row, want_key_close, want_key_ema, 6, kWarmUp);
+    check_series(by_origin, row, want_close, want_ema, 6, kWarmUp);
+    CHECK(undeclared.closes.size() == 6u, row, "both runs keep the same buckets");
+    check_series(undeclared, row, want_close, want_ema, 6, kWarmUp);
     std::printf("test_origin_finer_request_keeps_same_date_bucket: %s\n",
                 failures > before ? "FAIL" : "ok");
 }
 
-// Control. Clearing both range flags does not change the requested EMA seed.
-void test_cleared_range_flags_keep_warmup() {
-    const char* row = "control: origin declared, flag written 0, chart-only opt-out 0";
+// Control. A declared start of the requests, beside the origin, does not change
+// the requested EMA seed.
+void test_declared_request_start_keeps_warmup() {
+    const char* row = "control: origin and requests' start declared at the first bar";
     const int before = failures;
     const auto chart = daily_shape_chart();
+    const auto first = static_cast<double>(chart.front().timestamp);
     RequestHost h("D", 3);
     expect_success(run_chart_only(
         h, chart, kStock,
-        {{"series_origin_ms", static_cast<double>(chart.front().timestamp)},
-         {"security_range_start_na_warmup", 0.0},
-         {kRangeKey, 0.0}}), row);
+        {{"series_origin_ms", first}, {"security_range_start_ms", first}}), row);
     // expectation corrected: 64,80,56,68,58 -> na,na,64,72,60, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
     check_series(h, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
-    std::printf("test_cleared_range_flags_keep_warmup: %s\n",
+    std::printf("test_declared_request_start_keeps_warmup: %s\n",
                 failures > before ? "FAIL" : "ok");
 }
 
-// Control. A run with a request feed keeps its answer, with the key on and
-// off. A daily chart of five bars, 24x7, UTC, type crypto, closing at 64, 96,
-// 32, 80, 48 from Mon 2025-06-02. The 1-minute request feed starts on the
-// fourth chart bar, three days after the first: it holds the 1440 minutes of
-// each of the last two chart bars. Every minute but the day's last carries
-// the chart close plus 1 (81, then 49), a price the chart never holds; the
-// last minute carries the chart close.
+// Control. A run with a request feed keeps its answer. A daily chart of five
+// bars, 24x7, UTC, type crypto, closing at 64, 96, 32, 80, 48 from Mon
+// 2025-06-02. The 1-minute request feed starts on the fourth chart bar, three
+// days after the first: it holds the 1440 minutes of each of the last two
+// chart bars. Every minute but the day's last carries the chart close plus 1
+// (81, then 49), a price the chart never holds; the last minute carries the
+// chart close.
 // Expected: one requested close per chart bar; three closes seed the EMA.
 // A reading of 81 or 49 on a bar still in progress can only come out of the
 // request feed. When the run gives no such reading the row says NOT COMPARED
 // for that part and does not count it.
-void test_request_feed_ignores_key() {
+void test_late_request_feed_keeps_warmup() {
     const char* row = "control: late request feed";
     const int before = failures;
     const std::int64_t first = utc_ms(2025, 6, 2);
@@ -568,63 +555,32 @@ void test_request_feed_ignores_key() {
     }
     CHECK(request_feed.front().timestamp == chart.front().timestamp + 3 * kDay, row,
           "the request feed starts three days after the first chart bar");
-    for (const double key_value : {0.0, 1.0}) {
-        RequestHost h("1D", 3);
-        const auto s = static_cast<pf_strategy_t>(&h);
-        strategy_set_syminfo_timezone(s, kCrypto.timezone);
-        strategy_set_syminfo_session(s, kCrypto.session);
-        strategy_set_syminfo_type(s, kCrypto.type);
-        strategy_set_syminfo_metadata(s, kRangeKey, key_value);
-        CHECK(strategy_set_aux_security_feed(
-                  s, reinterpret_cast<const pf_bar_t*>(request_feed.data()),
-                  static_cast<int>(request_feed.size()), "1") == 0,
-              row, "the 1-minute request feed is attached");
-        h.run(chart.data(), static_cast<int>(chart.size()), "1D", "1D", false, 4,
-              MagnifierDistribution::ENDPOINTS);
-        expect_success(h.last_error(), row);
-        CHECK(h.closes.size() == chart.size(), row, "one requested bar per chart bar");
-        // Derived, not measured. expectation corrected: 64,80,56,68,58 ->
-        // na,na,64,72,60, because the fixed request waits for three closes.
-        check_series(h, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
-        std::size_t from_feed = 0;
-        for (const double reading : h.partial_closes) {
-            if (reading == 81.0 || reading == 49.0) ++from_feed;
-        }
-        if (from_feed == 0) {
-            std::printf("NOT COMPARED: %s (key %g): no reading in progress at the request "
-                        "feed's own price; readings in progress: %zu, at 81 or 49: %zu\n",
-                        row, key_value, h.partial_closes.size(), from_feed);
-        }
+    RequestHost h("1D", 3);
+    const auto s = static_cast<pf_strategy_t>(&h);
+    strategy_set_syminfo_timezone(s, kCrypto.timezone);
+    strategy_set_syminfo_session(s, kCrypto.session);
+    strategy_set_syminfo_type(s, kCrypto.type);
+    CHECK(strategy_set_aux_security_feed(
+              s, reinterpret_cast<const pf_bar_t*>(request_feed.data()),
+              static_cast<int>(request_feed.size()), "1") == 0,
+          row, "the 1-minute request feed is attached");
+    h.run(chart.data(), static_cast<int>(chart.size()), "1D", "1D", false, 4,
+          MagnifierDistribution::ENDPOINTS);
+    expect_success(h.last_error(), row);
+    CHECK(h.closes.size() == chart.size(), row, "one requested bar per chart bar");
+    // Derived, not measured. expectation corrected: 64,80,56,68,58 ->
+    // na,na,64,72,60, because the fixed request waits for three closes.
+    check_series(h, row, kDailyClose, kDailyWarmUp, 5, kWarmUp);
+    std::size_t from_feed = 0;
+    for (const double reading : h.partial_closes) {
+        if (reading == 81.0 || reading == 49.0) ++from_feed;
     }
-    std::printf("test_request_feed_ignores_key: %s\n", failures > before ? "FAIL" : "ok");
-}
-
-// Control. A request finer than the chart is independent of the key: with it on
-// it reads what it reads with the key off, error text included. When neither
-// run completes a requested bar the row says NOT COMPARED and counts nothing.
-void test_finer_request_unmoved() {
-    const char* row = "control: finer request";
-    const int before = failures;
-    const auto chart = daily_shape_chart();
-    RequestHost off("5", 3);
-    RequestHost on("5", 3);
-    const std::string off_error = run_chart_only(off, chart, kStock, {{kRangeKey, 0.0}});
-    const std::string on_error = run_chart_only(on, chart, kStock, {{kRangeKey, 1.0}});
-    CHECK(off_error == on_error, row, "the same error text with the key off and on");
-    CHECK(off.emas.size() == on.emas.size(), row, "the same number of requested bars");
-    if (off.emas.empty() && on.emas.empty()) {
-        std::printf("NOT COMPARED: %s: no requested bar completed; key off: %zu (error \"%s\"), "
-                    "key on: %zu (error \"%s\")\n", row, off.emas.size(), off_error.c_str(),
-                    on.emas.size(), on_error.c_str());
+    if (from_feed == 0) {
+        std::printf("NOT COMPARED: %s: no reading in progress at the request "
+                    "feed's own price; readings in progress: %zu, at 81 or 49: %zu\n",
+                    row, h.partial_closes.size(), from_feed);
     }
-    for (std::size_t i = 0; i < off.emas.size() && i < on.emas.size(); ++i) {
-        if (!same_value(off.emas[i], on.emas[i]) || !same_value(off.closes[i], on.closes[i])) {
-            std::printf("FAIL: %s: requested bar %zu: ta.ema reads %g with the key on, "
-                        "%g with it off\n", row, i + 1, on.emas[i], off.emas[i]);
-            ++failures;
-        }
-    }
-    std::printf("test_finer_request_unmoved: %s\n", failures > before ? "FAIL" : "ok");
+    std::printf("test_late_request_feed_keeps_warmup: %s\n", failures > before ? "FAIL" : "ok");
 }
 
 }  // namespace
@@ -634,12 +590,11 @@ int main() {
     test_daily_comparison_before_seed();
     test_hourly_request_warms_up();
     test_round_the_clock_daily_request_warms_up();
-    test_origin_matches_chart_only_key();
+    test_origin_matches_no_declaration();
     test_origin_finer_request_warms_up();
     test_origin_finer_request_keeps_same_date_bucket();
-    test_cleared_range_flags_keep_warmup();
-    test_request_feed_ignores_key();
-    test_finer_request_unmoved();
+    test_declared_request_start_keeps_warmup();
+    test_late_request_feed_keeps_warmup();
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;

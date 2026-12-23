@@ -130,6 +130,11 @@ class MustPass(RepoCase):
         code, out = run_guard(self.root)
         self.assertEqual(code, 0, out)
 
+    def test_time_zone_name(self) -> None:
+        self.track('src/x.hpp', '{"Asia/Taipei", "Taiwan Standard Time"}\n')
+        code, out = run_guard(self.root)
+        self.assertEqual(code, 0, out)
+
 
 class Scope(RepoCase):
     def test_every_public_root_and_retained_path(self) -> None:

@@ -66,13 +66,59 @@ typedef struct pf_report_sink_fd_v1 {
     const char* run_id;
 } pf_report_sink_fd_v1;
 
+/** Descriptor of a result file: the same rows in binary blocks, described in
+ *  docs/pages/result-file.md, instead of lines of JSON.
+ *  sink.struct_size is sizeof(pf_report_sink_blocks_v1), sink.version is 2;
+ *  the other members of sink mean what they mean above. Install it with
+ *  strategy_set_report_sink_v1(state, &blocks.sink). A library that only
+ *  knows the lines answers -1.
+ *  origin is a JSON object as text, at most 64 KiB, that says where the
+ *  strategy and its bars come from. It is copied into the head of the file and
+ *  not examined; NULL means {}. more is 1 when the caller itself adds a part
+ *  behind the rows, else 0: a file whose last end block says 1 is cut off.
+ *  reserved is 0.
+ *
+ *  Every double is kept bit for bit; one that is not finite is missing, as it
+ *  is null in the lines. Whole numbers have their full 64 bits here. A run
+ *  with more than 16,377 plotted values fails when it begins. Receipt,
+ *  summary and diagnostics are those of the lines; sha256_hex is the check
+ *  sum in the end block, and reserved[0] of the receipt says which tables the
+ *  file has. A run that fails or is stopped leaves a file without an end
+ *  block. */
+typedef struct pf_report_sink_blocks_v1 {
+    pf_report_sink_v1 sink;
+    const char* origin;
+    uint32_t    more;
+    uint32_t    reserved;
+} pf_report_sink_blocks_v1;
+
+/** The same for a borrowed stream: sink.struct_size is
+ *  sizeof(pf_report_sink_fd_blocks_v1), sink.version is 2. Install it with
+ *  strategy_set_report_sink_fd_v1(state, &blocks.sink). Ownership, waiting and
+ *  errors of the stream are those of pf_report_sink_fd_v1. */
+typedef struct pf_report_sink_fd_blocks_v1 {
+    pf_report_sink_fd_v1 sink;
+    const char* origin;
+    uint32_t    more;
+    uint32_t    reserved;
+} pf_report_sink_fd_blocks_v1;
+
+/** What reserved[0] of a receipt adds up for a result file (version 2): the
+ *  tables that the file has beside equity and trades, those without a row
+ *  among them. A caller that adds a part of its own needs them for its end
+ *  block. For the lines of version 1 it stays 0. */
+#define PF_REPORT_SINK_HAS_OUTPUTS 1 /**< series, events and constant */
+#define PF_REPORT_SINK_HAS_TRACE   2 /**< trace */
+#define PF_REPORT_SINK_HAS_HASHES  4 /**< hashes */
+
 /** Trailer receipt.
  *  The seven counts correspond to E, T, O, V, K, X, H in that order.
  *  sha256_hex is the trailer's lowercase SHA-256, NUL-terminated, and is ""
  *  until the trailer exists. complete becomes 1 once the trailer is written.
  *  trades_retained is 1 when closedtrades.* history stays script-readable.
  *  The explicit seven-byte reserved field gives a 144-byte layout with no
- *  implicit padding. PF_ABI_VERSION is 5; no existing report/trade grows.
+ *  implicit padding; its first byte is described above, the others are 0.
+ *  PF_ABI_VERSION is 5; no existing report/trade grows.
  *  The caller initializes struct_size and version before querying a receipt;
  *  the query returns 0 with a receipt or -1 for invalid arguments, as below. */
 typedef struct pf_report_sink_receipt_v1 {
@@ -98,8 +144,9 @@ PF_STATIC_ASSERT(offsetof(pf_report_sink_receipt_v1, trades_retained) == 140);
  *
  *  Rows enter in global T order, using the original report doubles. Wins
  *  and losses count strictly positive/negative closed P&L; either zero counts as
- *  neither. Best/worst start with the first P&L and retain the previous
- *  operand on ties (including signed zero). Empty extrema are +0.0.
+ *  neither. Best/worst start with the first closed P&L and retain the
+ *  previous operand on ties (including signed zero). In a complete summary
+ *  both are NaN if count_t == open_count. A break-even close counts as 0.
  *  Drawdown is the nonpositive minimum of cumulative trade P&L minus its
  *  running peak, both starting at +0.0; it is not equity-curve drawdown.
  *
@@ -245,6 +292,44 @@ PF_API int strategy_report_sink_receipt_v1(pf_strategy_t, pf_report_sink_receipt
  *  Queries never capture a report, read a sink, or advance the fold; repeated
  *  reads return the same value. Replacement/removal and new runs reset it. */
 PF_API int strategy_report_sink_summary_v1(pf_strategy_t, pf_report_sink_summary_v1*);
+
+/** Lines of a report file, and their rows as JSON text.
+ *  The caller hands over the lines behind the header, in pieces of any size.
+ *  An E line gives an object with time_ms, equity and open_profit. A T line
+ *  gives one with the header's names from n to entry_incarnation and with
+ *  entry_commission. Each object has a comma behind it.
+ *
+ *  The text of a value goes over as it stands. It isn't read, so it isn't
+ *  checked either: whether these are the lines that the engine wrote says the
+ *  digest over them, which the caller compares with the receipt.
+ *  Nothing is opened, nothing is kept between two calls, no strategy is needed.
+ *
+ *  struct_size is sizeof(pf_report_rows_v1), version is 1. Expected LP64 size
+ *  is 96, without implicit padding. */
+typedef struct pf_report_rows_v1 {
+    uint32_t    struct_size;
+    uint32_t    version;
+    const char* text;         /**< starts with a line */
+    uint64_t    text_size;
+    char*       equity;       /**< where the rows of E lines go */
+    uint64_t    equity_room;  /**< bytes that fit there */
+    char*       trades;       /**< where the rows of T lines go */
+    uint64_t    trades_room;
+    /* Results: */
+    uint64_t    text_used;    /**< bytes of the lines taken */
+    uint64_t    equity_size;  /**< bytes written */
+    uint64_t    equity_rows;
+    uint64_t    trades_size;
+    uint64_t    trades_rows;
+} pf_report_rows_v1;
+
+/* What pf_report_rows_take_v1 returns. */
+#define PF_REPORT_ROWS_TAKEN 0       /* every whole line is taken; what is left is the start of one */
+#define PF_REPORT_ROWS_OTHER_LINE 1  /* the next line is no E and no T line, or a trade without a quantity */
+#define PF_REPORT_ROWS_NO_ROOM 2     /* the next row may not fit; one always fits into 1024 bytes */
+#define PF_REPORT_ROWS_INVALID (-1)  /* the arguments make no sense; nothing is taken */
+
+PF_API int pf_report_rows_take_v1(pf_report_rows_v1*);
 
 #ifdef __cplusplus
 } /* extern "C" */

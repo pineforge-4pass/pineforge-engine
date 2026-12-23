@@ -740,16 +740,24 @@ void row_stream_start_refusals() {
               == "run_mode_unsupported");
     }
 
-    // 4. Monthly input refused at stream_begin.
+    // 4. Monthly input goes on from month to month; a missing one is a gap.
+    // expectation corrected: refused -> begun, because a stream takes every
+    // timeframe that a run over history takes.
     {
         BareHost host;
-        const Bar monthly{100.0, 102.0, 98.0, 101.0, 100.0, utc_ms(2025, 1, 1, 0, 0)};
-        CHECK(host.configure_native(base_spec("refuse-monthly", "1M", "1M")).status
+        const auto monthly = [](int month) {
+            return Bar{100.0, 102.0, 98.0, 101.0, 100.0, utc_ms(2025, month, 1)};
+        };
+        const Bar january = monthly(1);
+        CHECK(host.configure_native(base_spec("monthly", "1M", "1M")).status
               == NativeSetupStatus::Applied);
-        CHECK(!host.stream_begin(&monthly, 1, "", ""));
-        CHECK(host.last_error().find("native stream refuses monthly input") != std::string::npos);
-        CHECK(std::string(strategy_get_last_error_code(static_cast<pf_strategy_t>(&host)))
-              == "run_mode_unsupported");
+        CHECK(host.stream_begin(&january, 1, "", ""));
+        CHECK(host.last_error().empty());
+        CHECK(host.stream_push_bar(monthly(2)));
+        CHECK(!host.stream_push_bar(monthly(4)));
+        CHECK(host.last_error().find("in-session gap: the first missing bar opens at 2025-03-01 00:00")
+              != std::string::npos);
+        CHECK(host.stream_push_bar(monthly(3)));
     }
 }
 

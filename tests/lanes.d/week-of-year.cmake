@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_week_of_year)
+pineforge_add_unit_test(test_week_of_year)

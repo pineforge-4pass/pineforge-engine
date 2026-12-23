@@ -169,7 +169,7 @@ public:
         const auto entry = [&](const char* id, double qty, double limit) {
             strategy_entry(id, true, limit, kNaN, qty, "", "", 0, -1);
         };
-        const auto close_all = [&] { strategy_close("", "", kNaN, kNaN, false); };
+        const auto close_all = [&] { strategy_close_all(); };
         const auto cleanup = [&] {
             strategy_cancel_all();
             close_all();

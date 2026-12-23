@@ -262,6 +262,12 @@ double EMA::compute(double src) {
 }
 
 double EMA::compute(double src, bool input_ready) {
+    if (settled_) {
+        saved_output_val_ = output_val;
+        if (is_na(src)) return na<double>();
+        output_val = ema_step(alpha, src, output_val);
+        return output_val;
+    }
     save();
     // An instance that named no seeding latches the ambient default once, on
     // its first compute(), so a host that raises the default around one
@@ -271,6 +277,7 @@ double EMA::compute(double src, bool input_ready) {
         na_warmup_ = ema_na_warmup_flag();
         warmup_latched_ = true;
     }
+    settled_ = bar_count > 0 && (!na_warmup_ || bar_count >= length_) && ready_count_ >= length_;
     // Skip missing inputs before counting samples for either seed.
     if (is_na(src)) {
         // An na input neither updates nor resets the recursion: the output is
@@ -317,22 +324,31 @@ WMA::WMA(int length, WindowCacheCapacity cache)
     : length_(length), buffer_(static_cast<std::size_t>(length), cache) {}
 
 double WMA::compute(double src) {
-    if (is_na(src)) {
-        pushed_ = false;
-        return na<double>();
-    }
+    return sample(src, true);
+}
 
-    const auto capacity = buffer_.capacity();
-    const double leaving = capacity && buffer_.size() == capacity
-        ? buffer_[capacity - 1] : na<double>();
-    buffer_.push_front(src);
-    pushed_ = capacity != 0;
-    evicted_ = leaving;
-    return weighted_mean();
+double WMA::sample(double src, bool advance) {
+    const long long bars = bar_.step(advance);
+    if (bars) {
+        saved_numbers_ = numbers_;
+        saved_shown_ = shown_;
+        // Each bar that skipped the call takes the place of a bar.
+        if (!is_na(shown_))
+            for (auto skipped = std::min(bars, static_cast<long long>(length_)); skipped > 1; --skipped)
+                buffer_.push_front(shown_);
+    }
+    const bool number = !is_na(src);
+    numbers_ = std::min(saved_numbers_ + number, length_);
+    shown_ = number ? src : saved_shown_;
+    if (!is_na(shown_)) {
+        if (bars) buffer_.push_front(shown_);
+        else buffer_.update_front(shown_);
+    }
+    return number ? weighted_mean() : na<double>();
 }
 
 double WMA::weighted_mean() const {
-    if ((int)buffer_.size() < length_) {
+    if (numbers_ < length_) {
         return na<double>();
     }
 
@@ -342,9 +358,10 @@ double WMA::weighted_mean() const {
     // accumulation order — parity is ULP-sensitive (WMA feeds HMA).
     double weighted_sum = 0.0;
     double weight_total = 0.0;
-    for (int i = 0; i < length_; i++) {
+    auto value = buffer_.oldest();
+    for (int i = 0; i < length_; ++i, ++value) {
         double weight = i + 1;
-        weighted_sum += buffer_[static_cast<std::size_t>(length_ - 1 - i)] * weight;
+        weighted_sum += *value * weight;
         weight_total += weight;
     }
     return weighted_sum / weight_total;
@@ -363,8 +380,8 @@ HMA::HMA(int length)
 double HMA::compute(double src) {
     double half_val = wma_half_.compute(src);
     double full_val = wma_full_.compute(src);
-    // A missing input (including warmup) records a no-push bar in each
-    // stage, so a later replacement cannot rewind the preceding bar.
+    // The last stage is called on every call, also with a missing value while
+    // the first two warm up, so all three count the same bars.
     double diff = 2.0 * half_val - full_val;
     return wma_sqrt_.compute(diff);
 }
@@ -488,22 +505,27 @@ ALMA::ALMA(int length, double offset, double sigma, bool floor)
     for (int i = 0; i < length_; i++) {
         // Keep this expression in the same order as the former per-call
         // calculation; only its lifetime changes.
-        weights_.write(i, std::exp(-((i - m) * (i - m)) / (2.0 * s * s)));
+        const double weight = std::exp(-((i - m) * (i - m)) / (2.0 * s * s));
+        weights_.write(i, weight);
+        norm_ += weight;
     }
 }
 
+double ALMA::weighted_mean() const {
+    if ((int)buffer_.size() < length_) return na<double>();
+    double sum = 0;
+    auto value = buffer_.begin();
+    for (int i = 0; i < length_; ++i, ++value) sum += *value * weights_[i];
+    return sum / norm_;
+}
+
 double ALMA::compute(double src) {
-    buffer_.push_back(src);
-    if ((int)buffer_.size() > length_) buffer_.pop_front();
-    int sz = (int)buffer_.size();
-    if (sz < length_) return na<double>();
-    double norm = 0, sum = 0;
-    for (int i = 0; i < length_; i++) {
-        double w = weights_[i];
-        norm += w;
-        sum += buffer_[i] * w;
-    }
-    return sum / norm;
+    return sample(src, true);
+}
+
+double ALMA::sample(double src, bool advance) {
+    buffer_.give(src, length_ > 0 ? static_cast<std::size_t>(length_) : 0, advance);
+    return weighted_mean();
 }
 
 // ============================================================================
@@ -513,8 +535,11 @@ double ALMA::compute(double src) {
 SWMA::SWMA() {}
 
 double SWMA::compute(double src) {
-    buffer_.push_back(src);
-    if ((int)buffer_.size() > 4) buffer_.pop_front();
+    return sample(src, true);
+}
+
+double SWMA::sample(double src, bool advance) {
+    buffer_.give(src, 4, advance);
     if ((int)buffer_.size() < 4) return na<double>();
     // Weights: 1/6, 2/6, 2/6, 1/6
     return (buffer_[0] + 2.0 * buffer_[1] + 2.0 * buffer_[2] + buffer_[3]) / 6.0;
@@ -552,6 +577,7 @@ double RMA::recompute(double src) {
 // --- EMA ---
 void EMA::save() {
     saved_output_val_ = output_val;
+    if (settled_) return;
     saved_sum_ = sum;
     saved_bar_count_ = bar_count;
     saved_ready_count_ = ready_count_;
@@ -584,14 +610,7 @@ double SMA::recompute(double src) {
 
 // --- WMA ---
 double WMA::recompute(double src) {
-    if (pushed_) {
-        if (!is_na(src)) {
-            buffer_.update_front(src);
-            return weighted_mean();
-        }
-        buffer_.undo_push_front(is_na(evicted_) ? std::nullopt : std::optional<double>{evicted_});
-    }
-    return compute(src);
+    return sample(src, false);
 }
 
 // --- HMA ---
@@ -645,27 +664,12 @@ double VWMA::recompute(double src, double vol) {
 
 // --- ALMA ---
 double ALMA::recompute(double src) {
-    if (buffer_.empty()) return compute(src);
-    buffer_.replace_back(src);
-
-    int sz = (int)buffer_.size();
-    if (sz < length_) return na<double>();
-
-    double norm = 0, sum = 0;
-    for (int i = 0; i < length_; i++) {
-        double w = weights_[i];
-        norm += w;
-        sum += buffer_[i] * w;
-    }
-    return sum / norm;
+    return sample(src, false);
 }
 
 // --- SWMA ---
 double SWMA::recompute(double src) {
-    if (buffer_.empty()) return compute(src);
-    buffer_.back() = src;
-    if ((int)buffer_.size() < 4) return na<double>();
-    return (buffer_[0] + 2.0 * buffer_[1] + 2.0 * buffer_[2] + buffer_[3]) / 6.0;
+    return sample(src, false);
 }
 
 } // namespace ta

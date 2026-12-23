@@ -5,13 +5,15 @@ The run's warnings hold a list with a row for each chart bar then. The case "mem
 tenfold run no more than its bars need. The case "bytes" compares the list with the one from a
 library that gives the warnings only as a whole. The case "closed" compares it with the one from
 the closed profile, which creates no file. The case "descriptor" does so with such a run whose
-rows go to a descriptor. Its caller reads all of them before it reads the report.
+rows go to a descriptor. Its caller reads all of them before it reads the report. The case
+"result_file" sends a result file there, so the list is written twice, once in that file.
 """
 import ctypes
 import fcntl
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
@@ -21,6 +23,7 @@ from kept_pages import compares_memory
 from test_batch_aux_security import HEADER, MINUTE, START
 from test_batch_memory_limit import FIXED_CLOCK, RUN_JSON, VARIABLE, launch
 from test_batch_memory_peak import measured
+from test_batch_result_file import blocks
 
 sys.path.insert(0, str(RUN_JSON.parent))
 from pf_bars import convert_csv
@@ -102,10 +105,10 @@ def same_in_closed_profile(host, work, module):
     assert closed == ordinary, f"\n{closed[:3000]}\n{ordinary[:3000]}"
 
 
-def report_after_rows(command, settings):
-    """The report of a run whose caller first reads its rows from a descriptor, to their end."""
+def rows_and_report(command, settings, ends):
+    """The rows of a run, which its caller reads from a descriptor to their end, and then its report."""
     env = {key: value for key, value in os.environ.items() if not key.startswith(("PINEFORGE_", "PF_"))}
-    reader, end = os.pipe()
+    reader, end = ends
     writer = fcntl.fcntl(end, fcntl.F_DUPFD_CLOEXEC, 10)  # not 5, which is for the area
     os.close(end)
     with subprocess.Popen([*command, "--report-sink-fd", str(writer)], env={**env, **settings},
@@ -118,18 +121,36 @@ def report_after_rows(command, settings):
             rows = source.read()
         report, errors = run.communicate()
         stop.cancel()
-    assert run.returncode == 0 and b'["E",' in rows, \
+    assert run.returncode == 0, \
         f"exit {run.returncode}, rows {rows[:1000]}, report {report[:1000]}, errors {errors[-1000:]}"
-    return report
+    return rows, report
 
 
 def same_beside_a_descriptor(host, work, module):
     command = [*host, "--so", module, *chart(work, 200, SMALL, LARGE)]
     ordinary = warnings_text([*command, "--spill-dir", work], 200)
     assert len(ordinary) > 1 << 16, f"NOT COMPARED: a pipe holds all {len(ordinary)} bytes of the list"
-    beside = warnings_of(report_after_rows(
-        in_closed_profile(command), {**CLOSED_SETTINGS, VARIABLE: str(STORES)}), 200)
+    rows, report = rows_and_report(
+        in_closed_profile(command), {**CLOSED_SETTINGS, VARIABLE: str(STORES)}, os.pipe())
+    assert b'["E",' in rows, f"NOT COMPARED: {rows[:1000]}"
+    beside = warnings_of(report, 200)
     assert beside == ordinary, f"\n{beside[:3000]}\n{ordinary[:3000]}"
+
+
+def same_in_a_result_file(host, work, module):
+    command = [*host, "--so", module, *chart(work, 200, SMALL, LARGE)]
+    ordinary = warnings_text([*command, "--spill-dir", work], 200)
+    # This socket holds a few KiB and then refuses to take more. The program inherits both settings.
+    reader, end = socket.socketpair()
+    end.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+    end.setblocking(False)
+    data, report = rows_and_report(
+        [*in_closed_profile(command), "--report-sink-format", "2"],
+        {**CLOSED_SETTINGS, VARIABLE: str(STORES)}, (reader.detach(), end.detach()))
+    kind, _, copy, _ = blocks(data)[-2]
+    assert (kind, copy) == ("report", report), f"\n{kind} {copy[:3000]}\n{report[:3000]}"
+    told = warnings_of(report, 200)
+    assert told == ordinary, f"\n{told[:3000]}\n{ordinary[:3000]}"
 
 
 def same_memory(host, work, module):
@@ -148,4 +169,5 @@ if __name__ == "__main__":
     host = {"runner": [runner], "harness": [sys.executable, "-B", RUN_JSON]}[program]
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
         {"bytes": same_bytes, "closed": same_in_closed_profile, "descriptor": same_beside_a_descriptor,
-         "memory": same_memory}[case](host, Path(directory), *map(Path, modules))
+         "result_file": same_in_a_result_file, "memory": same_memory}[case](
+             host, Path(directory), *map(Path, modules))

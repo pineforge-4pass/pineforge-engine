@@ -33,7 +33,10 @@
 //      inside the warmup, once live -- and that calculation reads the series
 //      as its own session left them, before the new session's first bar
 //      reaches any of them (seal(k) -> deliver(i+1) -> calc(i+1)). A complete
-//      batch calculates its final clipped bar at its calendar close.
+//      batch calculates its final clipped bar at its calendar close;
+//  11. a series of days holds every bar handed over, also those outside the
+//      hours, unless the spec's word is "regular"; a stream's day ends at its
+//      close.
 
 #include <pineforge/native_host.hpp>
 
@@ -43,6 +46,7 @@
 #include <cstdio>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -716,7 +720,10 @@ void test_tick_input_is_refused_while_subscribed() {
     CHECK(host.native_state().kind == NativeLifecycleKind::Running);
     CHECK(host.stream_is_realtime());
 
-    CHECK(!host.stream_advance_time(bars[11].timestamp));
+    // Expectation corrected: refused -> taken, because a time without trades is no
+    // tick input (docs/pages/native-engine.md, "Stream limitations"). It names bar 10,
+    // the next one, and no longer bar 11: a bar before the time said is refused.
+    CHECK(host.stream_advance_time(bars[10].timestamp));
     CHECK(host.native_state().kind == NativeLifecycleKind::Running);
 
     // Confirmed bars still work afterwards, and the series still completes.
@@ -1020,6 +1027,91 @@ void test_lazy_seal_precedes_the_pump() {
     CHECK(stream.deliveries.size() == deliveries_before_end);
 }
 
+// ---- 11. bars outside the hours in a series of days -----------------------
+
+// Half hours from 04:00 to 20:00 on a Thursday, a Friday, the Monday and the
+// Tuesday; the hours are 09:30 to 16:00. Bar k opens at 100 + k, closes 0.25
+// higher and has a volume of 1. A day is {its first bar, its last bar}, and it
+// comes with the last one. A stream takes the first two dates as its warmup.
+//
+// Source: docs/pages/native-engine.md at version 1.16.0, "The kernel
+// aggregates the accepted input into the declared buckets": every bar counts,
+// and those before an opening end the day before. In a stream the day ends at
+// its close, and "a later bar of an already closed period merges into it
+// without completing it again". Version 1.16.0 gives the same days. The word
+// "regular" keeps the bars alone that open in the hours, in a week as in a day.
+void test_bars_outside_the_hours_in_a_day() {
+    scenario = "bars outside the hours in a series of days";
+    std::vector<Bar> bars;
+    for (const int date : {4, 5, 8, 9}) {
+        for (int half = 8; half < 40; ++half) {
+            const double open = 100.0 + static_cast<double>(bars.size());
+            bars.push_back({open, open + 0.25, open, open + 0.25, 1.0,
+                            utc_ms(2024, 1, date, half / 2, half % 2 * 30)});
+        }
+    }
+    const int n_warmup = 64;
+    using Days = std::vector<std::pair<int, int>>;
+    const Days batch{{0, 10}, {11, 42}, {43, 63}, {64, 74}, {75, 106}, {107, 127}};
+    const Days stream{{0, 10}, {11, 42}, {43, 63}, {64, 74}, {75, 87}, {107, 119}};
+    const Days in_hours{{11, 23}, {43, 55}, {75, 87}, {107, 119}};
+    const Days weeks{{11, 55}};  // the second one goes on after the feed
+    const struct {
+        const char* hours;
+        const char* word;
+        bool live;
+        const Days& want;
+        const char* tf = "D";
+    } rows[] = {
+        {"0930-1600", "", false, batch},
+        {"0930-1600:23456", "", false, batch},
+        {"0930-1200,1300-1600", "", false, batch},
+        {"0930-1600:23456", "", true, stream},
+        {"0930-1600", "extended", false, batch},
+        {"0930-1600:23456", "extended", true, stream},
+        {"0930-1600", "regular", false, in_hours},
+        {"0930-1600:23456", "regular", true, in_hours},
+        {"0930-1600", "regular", false, weeks, "W"},
+        {"0930-1600:23456", "regular", true, weeks, "W"},
+    };
+    for (const auto& row : rows) {
+        NativeRunSpec spec = base_spec("30", "30", "native-htf-stream-outside");
+        spec.session = row.hours;
+        spec.session_kind = row.word;
+        if (row.live) spec.slot_label_policy = NativeSlotLabelPolicy::FeedTolerant;
+        NativeTimeframeSubscription series;
+        series.tf = row.tf;
+        spec.subscriptions.push_back(series);
+
+        SeriesHost host;
+        const int before = failures;
+        CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+        if (row.live) {
+            CHECK(host.stream_begin(bars.data(), n_warmup, "30", "30"));
+            for (std::size_t i = n_warmup; i < bars.size(); ++i) CHECK(host.stream_push_bar(bars[i]));
+            CHECK(host.stream_end(false));
+        } else {
+            host.run(bars.data(), static_cast<int>(bars.size()));
+        }
+        CHECK(host.last_error().empty());
+        CHECK(host.deliveries.size() == row.want.size());
+        for (std::size_t k = 0; k < std::min(host.deliveries.size(), row.want.size()); ++k) {
+            const auto [first, last] = row.want[k];
+            double volume = 0.0;
+            for (int bar = first; bar <= last; ++bar)
+                if (*row.word != 'r' || (bar % 32 >= 11 && bar % 32 <= 23)) volume += 1.0;
+            const Delivery& got = host.deliveries[k];
+            CHECK(same(got.bar.open, 100.0 + first));
+            CHECK(same(got.bar.close, 100.25 + last));
+            CHECK(same(got.bar.volume, volume));
+            CHECK(got.context.delivered_at_ms == bars[static_cast<std::size_t>(last)].timestamp);
+        }
+        if (failures != before)
+            std::printf("  hours %s, word \"%s\", series %s, %s: %s\n", row.hours, row.word, row.tf,
+                        row.live ? "stream" : "batch", host.last_error().c_str());
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1036,6 +1128,7 @@ int main() {
     test_installed_feed_survives_a_second_begin();
     test_host_replaces_subscription_feed_between_runs();
     test_lazy_seal_precedes_the_pump();
+    test_bars_outside_the_hours_in_a_day();
     std::printf("native HTF subscriptions (stream): %d checks, %d failures\n",
                 checks, failures);
     return failures == 0 ? 0 : 1;

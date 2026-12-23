@@ -83,13 +83,13 @@ int main(int argc, char** argv) {
                         static_cast<long long>(end), static_cast<long long>(close));
         }
     }
-    // timeframe.change() keeps one zone offset per UTC date. Saturday 23:45Z reads 18:45 EST, and
-    // Sunday 00:00Z reads 20:00 on Sunday's noon offset: two 240-minute buckets. On the civil clock
-    // they read 18:45 and 19:00, one bucket.
+    // timeframe.change() counts from the local midnight, as the chart's bars and time() do. Saturday
+    // 23:45Z reads 18:45 EST and Sunday 00:00Z reads 19:00, both in the bar of 16:00.
+    // expectation corrected: a change -> none, because Sunday's offset cannot cut Saturday's bar.
     ++checks;
-    if (!pineforge::tf_change(sunday - hour / 4, sunday, "240", "America/New_York", "24x7")) {
+    if (pineforge::tf_change(sunday - hour / 4, sunday, "240", "America/New_York", "24x7")) {
         ++failures;
-        std::puts("FAIL NY 240 tf_change from 2025-03-08 23:45Z to 2025-03-09 00:00Z: 0 expected 1");
+        std::puts("FAIL NY 240 tf_change from 2025-03-08 23:45Z to 2025-03-09 00:00Z: 1 expected 0");
     }
     // A D/W/M period holds the instant asked about, also in the hour between a clock-change date's
     // two midnights: the civil one, and the one the date's noon offset gives. 04:30Z on the spring

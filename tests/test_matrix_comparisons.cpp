@@ -63,14 +63,15 @@ void boundaries() {
     expect("independent errors", many.is_identity(), true);
     expect("free diagonal", square(0.3, -1, 1, 0).is_antisymmetric(), true);
     expect("negative weight", square(-0.3, 1.3, 0.5, 0.5).is_stochastic(), true);
-    // Every weight counts, however small, so x and 1 - x always come to one.
-    for (const auto [x, expected] : {std::pair{-9e-11, true}, {-1e-10, true}, {-1.1e-10, true}})
+    // Recorded on TradingView: a first weight within 1e-10 of zero is dropped,
+    // so 1 - x alone has to be within 1e-10 of one.
+    for (const auto [x, expected] : {std::pair{-9e-11, true}, {-1e-10, false}, {-1.1e-10, true}})
         expect("small weight", square(x, 1.0 - x, 0.5, 0.5).is_stochastic(), expected, x);
 }
 
-// Missing and infinite weights add nothing. Every other weight counts, however
-// small, and every row must come to within 1e-10 of one; a weight below zero
-// counts like any other.
+// Every answer is recorded on TradingView. Missing and infinite weights add
+// nothing, a running sum within 1e-10 of zero is set to zero, and each row must
+// come to within 1e-10 of one. A weight below zero counts like any other.
 void weights() {
     constexpr double na = std::numeric_limits<double>::quiet_NaN();
     constexpr double inf = std::numeric_limits<double>::infinity();
@@ -86,13 +87,13 @@ void weights() {
         {"infinite alone", false, {{inf}}},
         {"negative infinite", true, {{-inf, 1}}},
         {"both infinite", true, {{inf, -inf, 1}}},
-        {"at the limit", false, {{1e-10, 1}}},
-        {"three below the limit", false, {{9e-11, 9e-11, 9e-11, 1}}},
+        {"at the limit", true, {{1e-10, 1}}},
+        {"three below the limit", true, {{9e-11, 9e-11, 9e-11, 1}}},
         {"three above the limit", false, {{1.1e-10, 1.1e-10, 1.1e-10, 1}}},
-        {"three negative below", false, {{-9e-11, -9e-11, -9e-11, 1}}},
-        {"full sum is one", true, {{-1e-10, 1 + 1e-10}}},
-        {"ten counted", true, {{9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11,
-                                1 - 9e-10}}},
+        {"three negative below", true, {{-9e-11, -9e-11, -9e-11, 1}}},
+        {"dropped before the one", false, {{-1e-10, 1 + 1e-10}}},
+        {"ten dropped", false, {{9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11, 9e-11,
+                                 1 - 9e-10}}},
         {"two parts", true, {{0.3, 0.7}}},
         {"two parts, short", false, {{0.3, 0.6}}},
         {"below zero", true, {{2, -1}}},
@@ -121,7 +122,7 @@ void boundary_rows() {
         {"s3", 1 + 1.05e-10, 0, false},
         {"s4", 1 - 9.5e-11, 0, true},
         {"s5", 1 - 1.05e-10, 0, false},
-        // z: a small q counts, so each row ends inside 1e-10 of one.
+        // z: after a larger p a small q counts, so each row ends inside 1e-10 of one.
         {"z1", 1 - 1.05e-10, 1e-11, true},
         {"z2", 1 - 1.1e-10, 2e-11, true},
         {"z3", 1 - 1.15e-10, 3e-11, true},

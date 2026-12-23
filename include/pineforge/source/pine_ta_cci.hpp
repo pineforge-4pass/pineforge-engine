@@ -15,20 +15,18 @@
 // ta.cci(1.0, 3) is 0 as well. PineCci therefore treats a mean deviation
 // inside the comparison band of <pineforge/ta_compare_band.hpp> (at most
 // 1e-10 from zero, the band TradingView's relational operators follow) as
-// zero and answers 0. Outside the band every value is ta::CCI's own, bit for
-// bit, and na stays na.
+// zero. Outside the band every value is ta::CCI's own, bit for bit, and na
+// stays na.
 //
-// The deviation is read from a ta::Dev that receives the same calls: ta::Dev
-// and ta::CCI keep the same window (the last `length` values that are not na)
-// and use the same arithmetic in the same order, so ta::Dev's value is the
-// deviation ta::CCI divides by.
+// The deviation is the one ta::CCI divided by. It is ta::Dev's value of the
+// same calls: both keep the same two windows (the last `length` values that
+// are not na for the mean, the last `length` bars for the distances from it)
+// and use the same arithmetic in the same order.
 //
-// Not reproduced: TradingView's ta.cci carries state from earlier bars. After
-// a history of much larger values the same three values of 0.1 read -50
-// there. That is the value an ordinary window gives when one of its three
-// members is higher than the other two, and no mean shared by three equal
-// members can give it. PineCci, like ta::CCI, computes each window from its
-// members alone and answers 0 in that case too.
+// A window without deviation repeats the value of the call before, and gives
+// 0 where that call had none. On TradingView the window {1, 0.1, 0.1} gives
+// -50, and so does every window of three 0.1 behind it; where the source was
+// 0.1 from its first value on, the same windows give 0.
 //
 // The members forwarded are those of ta::CCI: the length constructor,
 // compute, recompute and observe_owned_storage.
@@ -40,24 +38,25 @@ namespace source {
 
 class PineCci {
     ta::CCI cci_;
-    ta::Dev dev_;
+    double value_ = na<double>();
+    double value_before_ = na<double>();  // of the call before the last
 
-    static double flat_as_zero(double value, double deviation) {
-        return float_band_eq(deviation, 0.0) ? 0.0 : value;
+    double answer(double value) {
+        if (float_band_eq(cci_.mean_deviation(), 0.0))
+            value = is_na(value_before_) ? 0.0 : value_before_;
+        return value_ = value;
     }
 
 public:
-    explicit PineCci(int length) : cci_(length), dev_(length) {}
+    explicit PineCci(int length) : cci_(length) {}
     double compute(double src) {
-        const double deviation = dev_.compute(src);
-        return flat_as_zero(cci_.compute(src), deviation);
+        value_before_ = value_;
+        return answer(cci_.compute(src));
     }
-    double recompute(double src) {
-        const double deviation = dev_.recompute(src);
-        return flat_as_zero(cci_.recompute(src), deviation);
-    }
+    // The bar again: the call before it stays the same one.
+    double recompute(double src) { return answer(cci_.recompute(src)); }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        ::pineforge::observe_owned_members(out, cci_, dev_);
+        ::pineforge::observe_owned_members(out, cci_);
     }
 };
 

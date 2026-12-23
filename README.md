@@ -14,6 +14,37 @@ Use matching engine and codegen versions, including any prerelease suffix.
 Regenerate the C++ and relink the strategy when changing versions.
 A compiled strategy can run again on the same handle with new inputs, without recompiling.
 
+## See a backtest
+
+The quickest way needs only Docker, on Linux, a Mac or Windows. The page of our
+[ready image][image] starts with a block to copy that runs an example, and goes on
+with your own Pine script.
+
+From source, on Linux with git, CMake, a C++ compiler and Python 3
+([versions](#build-and-test-from-source)):
+
+```sh
+git clone https://github.com/pineforge-4pass/pineforge-engine.git
+cd pineforge-engine
+bash tutorial/run.sh
+```
+
+This builds the engine and our example strategy, and runs it on a week of
+15-minute Bitcoin prices. It prints the number of trades, the wins and losses, the
+net profit and the largest drawdown. The [tutorial](tutorial/README.md) goes on
+from there.
+
+## Validation scoreboard
+
+**Measured <!-- pf:scoreboard.date -->2026-12-10<!-- /pf -->** on engine <!-- pf:scoreboard.engineCommit|short-code -->`3c492b11`<!-- /pf --> with codegen <!-- pf:scoreboard.codegenCommit|short-code -->`b6561907`<!-- /pf -->: <!-- pf:scoreboard.excellent|int -->10,927<!-- /pf --> of <!-- pf:scoreboard.graded|int -->10,938<!-- /pf --> comparisons with TradingView are graded excellent and <!-- pf:scoreboard.strong|int -->7<!-- /pf --> strong; <!-- pf:scoreboard.belowStrong|int -->4<!-- /pf --> are below that. <!-- pf:scoreboard.anomaliesExcluded|int -->18<!-- /pf --> more are held out as anomalies on TradingView's side.
+
+One comparison is one strategy on one market and timeframe: the list of trades that
+TradingView exports, against the trades of the same script here on the same prices.
+Excellent means that no trade is missing and none is extra, and that in nine trades out
+of ten the entry and exit prices differ by less than 0.01% and the profit by less than 1%;
+a strategy with a trailing stop has 0.02% for its exits
+([the exact limits](docs/coverage.md#grading-profiles-and-sweep-limits)).
+
 ## Release and C ABI
 
 The current release is the version named in [`VERSION`](VERSION). See the [changelog](CHANGELOG.md)
@@ -24,8 +55,8 @@ This source tree defines **`PF_ABI_VERSION` 10** in
 strategy libraries against these headers: the old host-sized intent is rejected.
 Before running a compiled strategy, check that its `pf_abi_version()`
 matches the header used to build the calling program. This module version is
-separate from the native C host API version, `PF_NATIVE_API_VERSION`, which is 1
-in [`include/pineforge/native_c_api.h`](include/pineforge/native_c_api.h).
+separate from the native C host API version, `PF_NATIVE_API_VERSION` in
+[`include/pineforge/native_c_api.h`](include/pineforge/native_c_api.h).
 See [ABI stability](docs/pages/abi-stability.md) and the
 [public contract](docs/pages/public-contract.md) for compatibility rules.
 
@@ -65,6 +96,7 @@ example consumers.
 - [API reference](https://cdocs.pineforge.dev) and its
   [source pages](docs/pages/index.md) for the C and C++ interfaces and examples.
 - [Contributing](CONTRIBUTING.md) for development and reporting bugs.
+- A question, a wrong result or a wish: [write to us][questions].
 
 PineForge Engine is licensed under [Apache 2.0](LICENSE).
 See [NOTICE](NOTICE) for third party notices.
@@ -72,3 +104,5 @@ See [NOTICE](NOTICE) for third party notices.
 [codegen]: https://github.com/pineforge-4pass/pineforge-codegen-oss
 [releases]: https://github.com/pineforge-4pass/pineforge-engine/releases
 [ci]: .github/workflows/ci-post.yml
+[image]: https://github.com/pineforge-4pass/pineforge-release#see-a-backtest
+[questions]: https://github.com/pineforge-4pass/pineforge-engine/issues/new/choose

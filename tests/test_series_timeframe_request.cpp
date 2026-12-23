@@ -3,9 +3,8 @@
 // timeframes, while the fixed host provides the same requests written with
 // literal timeframes.
 // On TradingView a timeframe chosen per bar from "1D" and "240" reads the same request bar_index and ta.cum values as the fixed "1D" and "240" requests: measured on TradingView with owned scripts (2026-12-05).
-// series_timeframe_reached_finer_value_is_refused is an engine refusal guard with no TradingView side: a reachable "1" is finer than the 15-minute input and the engine refuses it by design; TradingView computes that request.
+// series_timeframe_reached_finer_value_reads_na: "1" is finer than the 15-minute bars, the only ones of the run, so the bar that chooses it reads na. Recorded on TradingView where it has no finer bars: request.security reads na, and the script runs on.
 #include <pineforge/na.hpp>
-#include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/ta.hpp>
 
@@ -232,23 +231,24 @@ void test_one_ternary_series_timeframe_matches_fixed_requests() {
         compare_selected(row, selected, fixed);
 }
 
-void test_series_timeframe_reached_finer_value_is_refused() {
-    constexpr const char* row = "series_timeframe_reached_finer_value_is_refused";
+// expectation corrected: request_timeframe_unsupported -> na on that bar, because
+// the run has no finer bars and goes on without them (see the note above).
+void test_series_timeframe_reached_finer_value_reads_na() {
+    constexpr const char* row = "series_timeframe_reached_finer_value_reads_na";
     const auto input = bars();
     SeriesTimeframeHost host(Plan::finer_reached);
     run(host, input);
-    const auto failure = run_failure_value_of(host);
-    check(failure.code == RunFailureCode::request_timeframe_unsupported, row,
-          "the finer selected value keeps request_timeframe_unsupported");
-    check(host.last_error().find("requested timeframe '1' is finer than input '15'")
-              != std::string::npos,
-          row, "the refusal names the finer selected value and input");
+    check(host.last_error().empty(), row, "the run goes on");
+    check(host.callbacks() == kBars, row, "every chart bar runs the script");
+    if (host.callbacks() != kBars) return;
+    check(std::isnan(host.selected()[1].a), row, "the bar that chooses \"1\" reads na");
+    check(!std::isnan(host.selected().back().a), row, "the last bar reads the day");
 }
 
 }  // namespace
 
 int main() {
     test_one_ternary_series_timeframe_matches_fixed_requests();
-    test_series_timeframe_reached_finer_value_is_refused();
+    test_series_timeframe_reached_finer_value_reads_na();
     return failures == 0 ? 0 : 1;
 }

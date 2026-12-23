@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // A margin on one side only. Recorded on TradingView: where the minimum move is
 // even, an order that opens on the side at 0 is refused whole, whatever its size
-// and price. Where it is odd, or with both margins at 0, the same order fills.
-// The prices and sizes below are our own.
+// and price. Where it is odd, with both margins at 0 or with no equity above zero,
+// the same order fills. The prices and sizes below are our own.
 #include <pineforge/bar.hpp>
 #include <pineforge/native_run_spec.hpp>
 #include <pineforge/order_money.hpp>
@@ -22,38 +22,47 @@ using namespace pineforge;
 constexpr double none = std::numeric_limits<double>::quiet_NaN();
 int failures = 0;
 
-// The price limit on the side at 0 is the greatest whole count of 64 bits,
-// 2^63 - 1, times the minimum move, over the price scale. The product keeps 64
-// bits and its sign, so 5 * 2^64 - 10 reads as -10.
+// A step that grows with the price: the tick below each edge, and the last tick from there on.
+struct Table {
+    std::vector<double> edges, ticks;
+};
+const Table from_1{{2000, 5000, 20000, 50000, 200000, 500000}, {1, 5, 10, 50, 100, 500, 1000}};
+const Table from_a_part{{1}, {0.0001, 0.01}};
+const Table from_10{{900}, {10, 25}};
+
 struct Symbol {
     const char* name;
     double move, scale;  // without a scale, move is the tick itself
     double other_margin; // in percent, on the other side
-    bool opens;          // the limit lies above the prices below
+    bool opens;          // the side at 0 opens with an equity above zero
+    const Table* table = nullptr;
 };
 
 constexpr Symbol symbols[] = {
-    // 10 * (2^63 - 1) = 5 * 2^64 - 10, so the limit is -10 / 1 = -10.
     {"move 10, scale 1", 10, 1, 100, false},
-    // 2 * (2^63 - 1) = 2^64 - 2, so the limit is -2 / 8 = -0.25.
-    {"move 2, scale 8", 2, 8, 100, false},
-    // The same product over 10 is -0.2.
-    {"move 2, scale 10", 2, 10, 100, false},
-    // 1 * (2^63 - 1) over 100 is above 9e16.
     {"move 1, scale 100", 1, 100, 100, true},
-    // 5 * (2^63 - 1) = 2 * 2^64 + 2^63 - 5. Over 10 the rest is above 9e17.
+    // Recorded with prices and with an equity below zero.
+    {"move 2, scale 8, a margin of 1", 2, 8, 1, false},
+    {"move 2, scale 8", 2, 8, 100, false},
+    {"move 2, scale 10", 2, 10, 100, false},
     {"move 5, scale 10", 5, 10, 100, true},
-    // 25 * (2^63 - 1) = 12 * 2^64 + 2^63 - 25. Over 100 the rest is above 9e16.
     {"move 25, scale 100", 25, 100, 100, true},
     // Without a margin on either side nothing is asked.
     {"move 10, scale 1, both sides at 0", 10, 1, 0, true},
     {"move 2, scale 8, both sides at 0", 2, 8, 0, true},
-    // docs/order-machine.md: "If the host supplies only a tick, use one step
-    // per tick in this product." The limit is 10 * (2^63 - 1).
+    // docs/order-machine.md: "If the host supplies only a tick, its `minmove` counts as one."
     {"a tick of 10 alone", 10, 0, 100, true},
+    // Recorded with these two tables. The lowest step decides, and in its own last decimal
+    // place it is 1. The declared move of 100 is even, and 0.0001 on a scale of 100 is 0.01.
+    {"move 100, scale 1, steps from 1", 100, 1, 100, true, &from_1},
+    {"move 1, scale 100, steps from 0.0001", 1, 100, 100, true, &from_a_part},
+    // Derived from docs/order-machine.md: "0.0001 counts as 1, 0.25 as 25 and 10 as 10".
+    {"move 25, scale 1, steps from 10", 25, 1, 100, false, &from_10},
+    // docs/order-machine.md: "Without a table the declared tick counts."
+    {"move 100, scale 1", 100, 1, 100, false},
 };
 
-enum class Call { Entry, Plain, Limit, PassedLimit, Stop, Close, CloseAll };
+enum class Call { Entry, Plain, Limit, PassedLimit, Stop, PassedStop, PlainLimit, PlainStop, Close, CloseAll };
 
 // One call of the script. Units above zero trade toward the side at 0.
 struct Step {
@@ -88,11 +97,14 @@ const Case cases[] = {
     {"plain order of 1", {{1, Call::Plain, "new", 1}}, {0, 0, 0}, {1, 0, 1}},
     {"entry of 5", {{1, Call::Entry, "new", 5}}, {0, 0, 0}, {5, 0, 1}},
     {"plain order of 5", {{1, Call::Plain, "new", 5}}, {0, 0, 0}, {5, 0, 1}},
-    // Recorded. Each price lies one tick away. The last one is passed already.
+    // Recorded. Each price lies one tick away. The last two are passed already.
     {"limit of 1", {{1, Call::Limit, "new", 1}}, {0, 0, 0}, {1, 0, 1}},
     {"limit of 5", {{1, Call::Limit, "new", 5}}, {0, 0, 0}, {5, 0, 1}},
     {"stop of 1", {{1, Call::Stop, "new", 1}}, {0, 0, 0}, {1, 0, 1}},
     {"passed limit of 1", {{1, Call::PassedLimit, "new", 1}}, {0, 0, 0}, {1, 0, 1}},
+    {"passed stop of 1", {{1, Call::PassedStop, "new", 1}}, {0, 0, 0}, {1, 0, 1}},
+    // Recorded: the side with a margin opens.
+    {"plain order of 1 on the other side", {{1, Call::Plain, "other", -1}}, {-1, 0, 1}, {-1, 0, 1}},
     // Recorded: an order that turns the position is refused whole, an entry too.
     // The 5 stay. Where it trades, 8 close the 5 and open 3.
     {"entry of 3 against 5", {held, three}, {-5, 0, 0}, {3, 5, 1}},
@@ -123,6 +135,24 @@ const Case cases[] = {
      {0, 8, 1}, {0, 8, 1}},
 };
 
+// Recorded: with an equity below zero nothing is asked of the side at 0. Its orders fill
+// where the minimum move is even, too, from flat and beside 3 units held there. The other
+// side opens nothing and cuts nothing. First what the same calls do with an equity above zero.
+// expectation corrected: {0, 5, 0} -> {1, 5, 1} for the entry from flat, because the old
+// answer was derived and this one is recorded.
+const Case below_zero[] = {
+    {"entry from flat", {held, closing, {2, Call::Entry, "more", 1}}, {0, 5, 0}, {1, 5, 1}},
+    {"plain order from flat", {held, closing, {2, Call::Plain, "more", 1}}, {0, 5, 0}, {1, 5, 1}},
+    {"plain limit from flat", {held, closing, {2, Call::PlainLimit, "more", 1}}, {0, 5, 0}, {1, 5, 1}},
+    {"plain stop from flat", {held, closing, {2, Call::PlainStop, "more", 1}}, {0, 5, 0}, {1, 5, 1}},
+    {"other side from flat", {held, closing, {2, Call::Plain, "other", -1}}, {-1, 5, 1}, {0, 5, 0}},
+    {"entry beside 3", {held, closing, three, {2, Call::Entry, "more", 1}}, {3, 5, 0}, {4, 5, 1}},
+    {"plain order beside 3", {held, closing, three, {2, Call::Plain, "more", 1}}, {3, 5, 0}, {4, 5, 1}},
+    {"plain limit beside 3", {held, closing, three, {2, Call::PlainLimit, "more", 1}}, {3, 5, 0}, {4, 5, 1}},
+    {"plain stop beside 3", {held, closing, three, {2, Call::PlainStop, "more", 1}}, {3, 5, 0}, {4, 5, 1}},
+    {"cut of 1 from 3", {held, closing, three, {2, Call::Plain, "cut", -1}}, {3, 5, 0}, {3, 5, 0}},
+};
+
 struct Script final : source::PineStrategyHost {
     Script(const Symbol& symbol, const Case& called, int free_side, double fee)
         : steps(called.steps), side(free_side),
@@ -134,9 +164,12 @@ struct Script final : source::PineStrategyHost {
             set_syminfo_metadata("pricescale", symbol.scale);
             set_syminfo_metadata("minmove", symbol.move);
         }
+        if (const auto* table = symbol.table)
+            set_price_tick_table(table->edges.data(), table->ticks.data(), static_cast<int>(table->edges.size()));
         set_syminfo_metadata("qty_step", 1);
         source::PineStrategyConfig config;
         config.initial_capital = 1'000'000;
+        config.pyramiding = 2; // for an entry beside another
         config.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
         config.commission_value = fee;
         config.margin_long = side > 0 ? 0 : symbol.other_margin;
@@ -157,6 +190,9 @@ struct Script final : source::PineStrategyHost {
             case Call::Limit: strategy_entry(step.id, buy, behind, none, units); break;
             case Call::PassedLimit: strategy_entry(step.id, buy, ahead, none, units); break;
             case Call::Stop: strategy_entry(step.id, buy, none, ahead, units); break;
+            case Call::PassedStop: strategy_entry(step.id, buy, none, behind, units); break;
+            case Call::PlainLimit: strategy_order(step.id, buy, units, behind); break;
+            case Call::PlainStop: strategy_order(step.id, buy, units, none, ahead); break;
             case Call::Close: strategy_close(step.id); break;
             case Call::CloseAll: strategy_close_all(); break;
             }
@@ -178,8 +214,8 @@ void check(const Symbol& symbol, const Case& called, int side, const Path& path,
     Script script(symbol, called, side, fee);
     std::vector<Bar> bars;
     std::int64_t time = 1'704'067'200'000;
-    for (const int ticks : path) {
-        const double price = ticks * script.tick;
+    for (const int count : path) {
+        const double price = count * script.tick;
         bars.push_back({price, price, price, price, 1, time});
         time += 60'000;
     }
@@ -192,10 +228,10 @@ void check(const Symbol& symbol, const Case& called, int side, const Path& path,
         && script.waiting == expected.waiting) return;
     ++failures;
     std::cerr << "FAIL " << (side > 0 ? "long" : "short") << " side at 0, " << symbol.name << ", "
-              << called.name << " at " << path[1] << " then " << path[2] << " ticks: expected position "
-              << expected.position << ", closed " << expected.closed << ", waiting " << expected.waiting
-              << "; got " << position << ", " << closed << ", " << script.waiting << ", error '"
-              << script.last_error() << "'\n";
+              << called.name << " at " << path[1] << " then " << path[2] << " ticks, fee " << fee
+              << ": expected position " << expected.position << ", closed " << expected.closed
+              << ", waiting " << expected.waiting << "; got " << position << ", " << closed << ", "
+              << script.waiting << ", error '" << script.last_error() << "'\n";
 }
 
 // include/pineforge/native_run_spec.hpp: "ZERO is the MAINTENANCE-ONLY spelling
@@ -219,27 +255,35 @@ void native_account(int side) {
 }
 
 void free_side(int side) {
-    const auto &even = symbols[0], &odd = symbols[3];
+    const auto &even = symbols[0], &odd = symbols[1], &recorded = symbols[2];
     // Orders at the market fill on the third bar. The fourth lies two ticks
     // away on the limit's side, the fifth on the stop's side.
-    const Path path{40, 40, 40, 40 - 2 * side, 40 + 2 * side};
-    for (const auto& symbol : symbols)
-        for (const auto& called : cases)
-            check(symbol, called, side, path, symbol.opens ? called.filled : called.refused);
+    const auto around = [side](int price) -> Path {
+        return {price, price, price, price - 2 * side, price + 2 * side};
+    };
+    // Recorded: a price far below zero changes no answer.
+    for (const int price : {40, -300})
+        for (const auto& symbol : symbols)
+            for (const auto& called : cases)
+                check(symbol, called, side, around(price), symbol.opens ? called.filled : called.refused);
 
-    // Derived: a price equal to the limit passes, here one tick below zero, and
-    // the fill asks the limit of the call again. One tick above zero is over it.
+    // One tick below zero, and from there to one above.
+    // expectation corrected: {1, 0, 1} and {0, 0, 1} -> {0, 0, 0}, because there is no price at
+    // which the side at 0 opens. The old answers were derived, the refusal at -300 is recorded.
     for (const int i : {0, 1}) {
-        check(even, cases[i], side, {-1, -1, -1, -1, -1}, {1, 0, 1});
-        check(even, cases[i], side, {-1, -1, 1, 1, 1}, {0, 0, 1});
+        check(even, cases[i], side, {-1, -1, -1, -1, -1}, cases[i].refused);
+        check(even, cases[i], side, {-1, -1, 1, 1, 1}, cases[i].refused);
     }
 
-    // An account below zero: two fees of 600000 leave 1000000 at -200000. The
-    // refusal is derived: this limit asks for no money. The fill is recorded.
-    const Case broke{"entry of 1 at an equity of -200000",
-                     {held, closing, {2, Call::Entry, "new", 1}}, {0, 5, 0}, {1, 5, 1}};
-    check(even, broke, side, path, broke.refused, 600'000);
-    check(odd, broke, side, path, broke.filled, 600'000);
+    // Two fees of 600000 leave the account of 1000000 at -200000, three at -800000.
+    for (const auto& called : below_zero) {
+        check(recorded, called, side, around(40), called.refused);
+        for (const auto* symbol : {&recorded, &even, &odd})
+            check(*symbol, called, side, around(40), called.filled, 600'000);
+    }
+    // Recorded: at exactly zero, here behind two fees of 500000, the order fills as well.
+    for (const auto* symbol : {&even, &odd})
+        check(*symbol, below_zero[0], side, around(40), below_zero[0].filled, 500'000);
 
     native_account(side);
 }

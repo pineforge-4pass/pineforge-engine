@@ -71,11 +71,14 @@ Bar own_hour(Millis time) {
 bool check(const char* tf, Millis start, Millis end, double last) {
     // A symbol feed takes bars at the requested resolution. Build its first
     // bar from the symbol's hours, including the stamp supplied by aggregation.
+    // A script's series dates each week and month by the day on which it opens.
     pineforge::TimeframeAggregator aggregate(tf, "60", "UTC", "24x7");
+    pineforge::NativeCloseConfirmation dated;
+    dated.dated_by_first_bar = false;
     std::optional<Bar> first;
     Millis completed = 0;
     for (auto t = listing; t < end; t += hour) {
-        const auto result = aggregate.feed(own_hour(t));
+        const auto result = aggregate.feed(own_hour(t), std::nullopt, std::nullopt, dated);
         if (!result.is_complete) continue;
         first = result.bar;
         completed = t + hour;

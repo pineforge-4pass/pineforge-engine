@@ -13,19 +13,17 @@
 
 namespace pineforge::live {
 
-void refuse_legacy_ledger(const std::string& path, const std::string& legacy_identity);
-
 inline constexpr std::uint64_t kDefaultReportCheckpointInterval = 1024;
 
 struct LedgerOptions {
     // First boundary; later boundaries double: K, 2K, 4K, ...
     std::uint64_t report_checkpoint_interval = kDefaultReportCheckpointInterval;
-    // When true, a report checkpoint payload above 1 MiB (folded past cursor
-    // 512) is written into its row in pieces and stored as a BLOB, so the
+    // When true, a report checkpoint payload above 1 MiB is written into
+    // its row in pieces and stored as a BLOB, so the
     // payload is never one string in memory. When false it is built as one
     // string and stored as TEXT, as in 1.13.0. Same bytes and hash either way.
-    // The report of cursor 0 does not follow this option: above 1 MiB every run
-    // writes it in pieces (verify_first_report).
+    // A first report above 1 MiB and large checkpoints built over it are
+    // always written in pieces.
     bool stream_large_checkpoints = false;
 };
 
@@ -149,6 +147,9 @@ public:
     std::uint64_t input_count() const;
     std::uint64_t report_cursor() const;
     std::optional<RecordedInput> input(std::uint64_t index) const;
+    // Keep the immutable row alive through verify_report so it can use the
+    // same bytes if the database still has the same version.
+    std::shared_ptr<const RecordedInput> replay_input(std::uint64_t index) const;
     // A repeated index is accepted only if input, state and ordered events all
     // match the existing transaction byte for byte. No new identity is adopted.
     void commit_input(std::uint64_t index, const std::string& canonical_json,
@@ -163,6 +164,7 @@ public:
                              const std::function<std::string()>& legacy_report = {});
     std::optional<std::uint64_t> verified_report_checkpoint(std::uint64_t target) const;
     void verify_report_checkpoint(std::uint64_t cursor, const std::string& report_json) const;
+    void verify_report_checkpoint(std::uint64_t cursor, const ReportPayloadSource& report) const;
     // Startup retry after replay has populated legacy reports or digests.
     void checkpoint_recovered_report(std::uint64_t cursor) noexcept;
     std::optional<CheckpointDiagnostic> checkpoint_diagnostic() const;

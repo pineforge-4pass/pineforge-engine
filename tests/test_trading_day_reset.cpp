@@ -5,17 +5,21 @@
 // at midnight. Where a calendar day holds the bar, ta.vwap's default anchor,
 // timeframe.change("D") and session.isfirstbar restart on the evening bar
 // together with time_tradingday, and not at midnight. A bar no calendar day
-// holds keeps the midnight boundary the session text gives it.
+// holds keeps the midnight boundary the session text gives it. So does one that
+// a shorter calendar day leaves out inside the hours of its date: ta.vwap and
+// timeframe.change("D") restart once on that date.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/ta.hpp>
 
 #include <cstdint>
 #include <cstdio>
+#include <string>
 #include <utility>
 #include <vector>
 
 namespace {
 using namespace pineforge;
+using Days = std::vector<std::pair<std::int64_t, std::int64_t>>;
 
 constexpr std::int64_t hour = 3'600'000;
 constexpr std::int64_t day = 24 * hour;
@@ -26,8 +30,8 @@ constexpr std::int64_t at(int d, int h) { return (day_zero + d) * day + h * hour
 
 // Trading days 1 to 3: each opens at 22:00 on the day before and closes at
 // 21:00 on its own date. No day is listed after the third.
-std::vector<std::pair<std::int64_t, std::int64_t>> made_up_calendar() {
-    std::vector<std::pair<std::int64_t, std::int64_t>> days;
+Days made_up_calendar() {
+    Days days;
     for (int k = 1; k <= 3; ++k) days.emplace_back(at(k - 1, 22), at(k, 21));
     return days;
 }
@@ -57,30 +61,43 @@ struct Chart final : source::PineStrategyHost {
 };
 
 // Hourly bars from 22:00 on day 0 to 20:00 on day 4, none in the 21:00 hour.
+std::vector<std::int64_t> round_the_clock() {
+    std::vector<std::int64_t> stamps;
+    for (std::int64_t t = at(0, 22); t <= at(4, 20); t += hour)
+        if ((t / hour) % 24 != 21) stamps.push_back(t);
+    return stamps;
+}
+
+// Hourly bars from 09:30 to 16:00 on days 1 to 4.
+std::vector<std::int64_t> stock_hours() {
+    std::vector<std::int64_t> stamps;
+    for (int d = 1; d <= 4; ++d)
+        for (int h = 9; h <= 15; ++h) stamps.push_back(at(d, h) + hour / 2);
+    return stamps;
+}
+
 // Each bar's typical price is above every earlier one, so the average equals
 // the bar's own typical price exactly on the bar where it restarts.
-bool check(bool with_calendar) {
-    const char* label = with_calendar ? "with the calendar" : "without a calendar";
-    const auto days = made_up_calendar();
+bool check(const char* label, const char* hours, const Days& days,
+           const std::vector<std::int64_t>& stamps, bool first_bars) {
     std::vector<Bar> bars;
     std::vector<std::int64_t> dates;
-    for (std::int64_t t = at(0, 22); t <= at(4, 20); t += hour) {
-        if ((t / hour) % 24 == 21) continue;
+    for (const std::int64_t t : stamps) {
         const double price = 100.0 + static_cast<double>(bars.size());
         bars.push_back({price, price + 1.0, price - 1.0, price, 1.0, t});
         // Midnight of the bar's date, or of the listed day's date when a
         // listed day holds the bar.
         std::int64_t date = t / day * day;
         for (const auto& listed : days) {
-            if (with_calendar && listed.first <= t && t < listed.second)
+            if (listed.first <= t && t < listed.second)
                 date = (listed.second - 1) / day * day;
         }
         dates.push_back(date);
     }
     Chart chart;
     chart.set_syminfo_timezone("UTC");
-    chart.set_syminfo_session("24x7");
-    if (with_calendar && !chart.set_symbol_calendar(days)) {
+    chart.set_syminfo_session(hours);
+    if (!days.empty() && !chart.set_symbol_calendar(days)) {
         std::fprintf(stderr, "NOT COMPARED %s: expected the calendar accepted, got rejected\n",
                      label);
         return false;
@@ -103,7 +120,7 @@ bool check(bool with_calendar) {
         const bool opens = i == 0 || dates[i] != dates[i - 1];
         const bool changes = i > 0 && opens;
         if (a.date != dates[i] || a.vwap_restarts != opens || a.day_changes != changes
-            || a.first_bar != opens) {
+            || (first_bars && a.first_bar != opens)) {
             std::fprintf(stderr, "FAIL %s at %lld: trading day/vwap restarts/day changes/"
                          "first bar expected %lld/%d/%d/%d got %lld/%d/%d/%d\n", label,
                          (long long)a.stamp, (long long)dates[i], opens, changes, opens,
@@ -113,13 +130,41 @@ bool check(bool with_calendar) {
     }
     return true;
 }
+
+// A daily chart in New York whose bars are stamped at midnight there (5:00 UTC) or in UTC. The
+// days go from 9:30 to 16:00. Day 2 is a day off that traded: it counts for day 3, and one bar
+// holds both. The stamp of that bar lies inside the listed day, each other one beside its day.
+// Every bar behind the first changes the day.
+bool check_daily_bars(int stamped) {
+    const auto opens = [](int d) { return at(d, 14) + hour / 2; };
+    const Days days{{opens(1), at(1, 21)}, {opens(2), at(3, 21)}, {opens(4), at(4, 21)}};
+    std::vector<Bar> bars;
+    for (const int d : {1, 3, 4}) bars.push_back({100.0, 100.0, 100.0, 100.0, 1.0, at(d, stamped)});
+    Chart chart;
+    chart.set_syminfo_timezone("America/New_York");
+    chart.set_syminfo_session("0930-1600:23456");
+    const bool told = chart.set_symbol_calendar(days);
+    chart.run(bars.data(), static_cast<int>(bars.size()), "1D", "1D");
+    std::string changes;
+    for (const auto& read : chart.reads) changes += read.day_changes ? '1' : '0';
+    if (told && chart.last_error().empty() && changes == "011") return true;
+    std::fprintf(stderr, "FAIL daily bars stamped at %d:00 UTC: day changes expected 011 got %s '%s'\n",
+                 stamped, changes.c_str(), chart.last_error().c_str());
+    return false;
+}
 }  // namespace
 
 int main() {
     // Listed days restart every value on the evening bar; the bars after the
     // last listed day restart at midnight.
-    const bool listed = check(true);
+    const bool listed = check("with the calendar", "24x7", made_up_calendar(), round_the_clock(), true);
     // No calendar: every value keeps the midnight boundary.
-    const bool plain = check(false);
-    return listed && plain ? 0 : 1;
+    const bool plain = check("without a calendar", "24x7", {}, round_the_clock(), true);
+    // The second day opens an hour later than usual and closes two and a half
+    // hours earlier. Its session begins with the listed opening, its date does not.
+    const Days shorter{{at(1, 9) + hour / 2, at(1, 16)}, {at(2, 10) + hour / 2, at(2, 13) + hour / 2},
+                       {at(3, 9) + hour / 2, at(3, 16)}};
+    const bool left_out = check("with bars beside a listed day", "0930-1600", shorter, stock_hours(), false);
+    const bool at_midnight = check_daily_bars(5), at_midnight_utc = check_daily_bars(0);
+    return listed && plain && left_out && at_midnight && at_midnight_utc ? 0 : 1;
 }

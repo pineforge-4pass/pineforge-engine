@@ -38,7 +38,6 @@ bool check(bool declared) {
     host.set_syminfo_timezone("UTC");
     host.set_syminfo_session("24x7");
     if (declared) host.set_syminfo_metadata("series_origin_ms", minute);
-    host.set_syminfo_metadata("chart_ema_na_warmup", declared ? 0.0 : 1.0);
     // The first 2-minute bucket opened at 0, before the first chart input.
     // Its sole close is 120. The three whole buckets close at 6, 12, 30.
     const double closes[] = {120, 4, 6, 10, 12, 20, 30};
@@ -51,7 +50,9 @@ bool check(bool declared) {
                      host.chart.size(), host.last_error().c_str());
         return false;
     }
-    if (declared ? host.chart.front() != 120 : !std::isnan(host.chart.front())) {
+    // expectation corrected: 120 -> na in the declared run, because every chart
+    // EMA is na until length inputs exist (docker/README.md, "chart EMA warmup").
+    if (!std::isnan(host.chart.front())) {
         std::fprintf(stderr, "wrong chart EMA after requested callback\n");
         return false;
     }

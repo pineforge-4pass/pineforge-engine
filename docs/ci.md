@@ -12,6 +12,7 @@ The current PR admission and post-merge trigger map is:
 | `ci-post.yml` proof jobs | Not triggered | Not triggered | Release and Debug smoke on amd64 and arm64, an ASan and UBSan smoke, the parity subset and the required x86 build; the full profiles run in the lab's verify (see "Where the full suites run") |
 | `corpus-parity.yml` | Not triggered | Not triggered | The post-merge subset; the full parity is the lab's `parity` step, and a manual dispatch can still run it |
 | `docs.yml` | Documentation build except `.github/**`-only changes | Skipped by its path filter | Documentation build on its own trigger |
+| `macos.yml` | Hosted macOS build of the library and the tutorial's strategies, when the build files, `include`, `src` or `tutorial` change | Skipped by its path filter unless `macos.yml` itself changes | Not triggered |
 | `gke-pr / build-arm` | Hosted arm64 Debug smoke (the PR smoke target and the `fast` label) when `arm_relevant=true` | Skipped | Not triggered |
 
 The admission workflow is defined on `main` and runs on hosted `ubuntu-24.04`
@@ -119,7 +120,8 @@ The smoke configures Release, builds `pineforge_pr_smoke` and directly runs
 `ctest --test-dir build -L '^fast$' --output-on-failure --no-tests=error`.
 `PINEFORGE_PR_FAST_TESTS` in `tests/CMakeLists.txt` names its twelve real
 executables, including `test_abi_layout_probe`, whose size and offset pins
-apply on Linux x86_64 with GNU libstdc++. Configure refuses missing, disabled,
+apply on Linux x86_64 with GNU libstdc++. Only that machine registers this row:
+the smoke of any other runs the other eleven. Configure refuses missing, disabled,
 skippable, private-fixture or `slow` rows. The target rebuilds those executables
 with their library. On a pull request, hosted x86 runs CTest only in the `build` and `build-debug` jobs of `gke-pr.yml`, and there only as `ctest --test-dir build -L '^fast$'` over the rows that `PINEFORGE_PR_FAST_TESTS` names, so a CTest row outside that list does not run on hosted x86; the maintainers' full `ci_verify.py` run on their x86-64 build hosts is the only full x86 test gate before merge, and the required `pineforge/verify` status carries it.
 PR proof legs build cold; trusted post workflows also build cold and contain
@@ -330,8 +332,9 @@ registry-name or exclusion-name fields; the default exclusion still adds
 selected discovery and strict `ctest-exclusion` checks.
 
 **Slow-label bound, 2026-11-08:** `PINNED_SLOW_TEST_ROWS` in
-`scripts/ci_verify.py` pins all 179 source-labelled names: 105 from the
-`PINEFORGE_PR_SLOW_TESTS` loop and 74 direct CMake `LABELS` names across 49 assignment sites. Release runs the script checks shared by Debug and sanitizers. Direct CTest selectors remain available in each build; the report, resident map and command-after covers remain outside the slow set.
+`scripts/ci_verify.py` pins all 202 source-labelled names: 105 from the
+`PINEFORGE_PR_SLOW_TESTS` loop and 97 direct CMake `LABELS` names. The workflow check in
+`scripts/ci_preflight.py` reads the labels of all CMake files and names a slow test that is missing here. Release runs the script checks shared by Debug and sanitizers. Direct CTest selectors remain available in each build; the report, resident map and command-after covers remain outside the slow set.
 Every name listed by `ctest -N -L slow` must belong to that set; conditional
 registration may omit names. An unpinned name fails `ctest-exclusion` on
 plain and 1/1 runs, or `ctest-shard-discovery` for multiple shards, with the
@@ -1151,12 +1154,13 @@ inside them. The baseline can.
 
 Measured end to end on a 16-core laptop: configure 3 s, runtime library 15 s,
 all 312 corpus strategies 90 s at `JOBS=8` — and then the run phase, which
-`scripts/run_corpus.sh` executes **serially**, one `run_strategy.py` ctypes
-process per probe over a 221 861-bar feed, took **1792 s** (about 5.7 s per
+`scripts/run_corpus.sh` executes **serially**, took **1792 s** with one
+`run_strategy.py --runner ctypes` process per probe over a 221 861-bar feed (about 5.7 s per
 probe, machine load average 100–160 from sibling builds). Judging the result
 (byte-identity plus the verifier) takes a further 94 s. That is ~32 min here,
 and the dominant term is single-core serial work, which a runner's extra cores
-do not shorten.
+do not shorten. By default `run_strategy.py` now uses an existing `pineforge-run`
+for requests it supports and ctypes for the rest.
 
 So the whole population cannot be held to the ~25 min pull-request CI target,
 and it runs nightly (01:30 UTC), on `workflow_dispatch`,
@@ -1545,9 +1549,9 @@ fewer of the 105 than Release does. `live-sanitizers`, `live-tsan` and the
 parity subset keep their existing selections.
 
 **The slow-label inventory also includes rows with direct labels:**
-The timing list contains 105 names, and 74 additional names are pinned for
-direct `LABELS` names across 49 assignment sites in `tests/CMakeLists.txt`,
-`runner/CMakeLists.txt` and `tests/lanes.d/*.cmake`, making 179 distinct pinned slow names.
+The timing list contains 105 names, and 97 additional names are pinned for
+direct `LABELS` names in `tests/CMakeLists.txt`,
+`runner/CMakeLists.txt` and `tests/lanes.d/*.cmake`, making 202 distinct pinned slow names.
 `PINNED_SLOW_TEST_ROWS` includes `test_cr559_map_capacity_cli` and bounds the discovered exclusion by those names,
 independent of the registered count; each profile may register a subset.
 
@@ -1778,6 +1782,7 @@ The native matrix is exactly `1..4` with `--ctest-shard I/4`; live sanitizers ar
 | `docs-post.yml` | Push to `main`, dispatch | `authz` and credentialed `build`: `ubuntu-24.04` |
 | `release.yml` | Dispatch from `main`; the toolchain caller additionally checks its ref | `release`, `prebuilt-x86`, `upload` and `notify-hub`: hosted `ubuntu-24.04`; `prebuilt-arm`: hosted `ubuntu-22.04-arm` |
 | `prebuilt-hosted-diagnostic.yml` | Same-repository PRs to `main` | `observe`: hosted `ubuntu-24.04`, read-only host observations |
+| `macos.yml` | Same-repository PRs to `main` that change the build files, `include`, `src` or `tutorial` | `build`: hosted `macos-26`; builds the library, links the tutorial's strategies and runs them |
 | `promote-baseline.yml` | Push to `main`, dispatch from `main` | `promote-guard` and `promote`: `ubuntu-24.04` |
 | `release-ruleset-probe.yml` | Dispatch from `main` | `authz` and `probe`: `ubuntu-24.04` |
 
@@ -1789,7 +1794,10 @@ the exact hosted image of each pinned job or the exact native profile runner mat
 Fork PRs on hosted runners run without our secrets, so the VM-only fork-refusal hook is not needed.
 Pinned verification jobs carry no deployment secrets, effective id-token permissions or environment and declare no job container or services; pull_request workflows cannot name `gke-*` or `gkp-*` routing. All current workflow jobs use hosted images and need no runner-group entry. The exact legacy isolated and hosted-matrix release forms remain admitted for rollback; restoring a protected route also requires its live group membership and committed mirror entry.
 Retired GCP main/post labels and paid larger-runner labels remain refused.
-The contract also admits the job `build` of `macos.yml` on `macos-26`, without a credential. The workflow follows in a change of its own, because the rules of `main` judge the workflows of a pull request.
+The contract admits `macos-26` for five jobs only, none with a credential: `build` of `macos.yml`; `play`, `mac-archive` and `guide` of `macos-parity.yml`; and `prebuilt-macos` of `release.yml`. `build` of `macos.yml` links the tutorial's strategies with every object of the library loaded, because Apple's linker refuses names that a Linux link leaves open. It runs no test suite.
+`macos-parity.yml` is the one workflow that both a pull request and a manual dispatch may start. It may only read the repository and use no secret, and only its job `play` may take its image from a matrix, of both systems and four parts.
+`release.yml` may have two further sets of jobs, each whole or not at all: `prebuilt-macos` and `upload-macos` with the input `mac_build_fails`, and `prebuilt-live-x86` (`ubuntu-22.04`), `prebuilt-live-arm` (`ubuntu-22.04-arm`) and `upload-live` with the input `live_build_fails`. The contract pins each of their steps, and no other job may wait for them.
+It may also have the box `counted`, whole or not at all: the input, its variable in the build step of `prebuilt-x86`, and the last argument of `scripts/build_prebuilt_bookworm.sh`.
 
 The four post build checks are `build (ubuntu-24.04, Release)`,
 `build (ubuntu-24.04, Debug)`, `build (ubuntu-24.04-arm, Release)` and

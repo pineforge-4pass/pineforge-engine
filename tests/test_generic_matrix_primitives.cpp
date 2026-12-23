@@ -56,6 +56,33 @@ static void test_sort_int() {
     assert(m.get(2, 0) == 3);
 }
 
+static void test_sort_int_missing_and_ties() {
+    // TradingView puts a missing key after every number in ascending order.
+    const int missing = pineforge::na<int>();
+    for (bool ascending : {true, false}) {
+        auto m = PineGenericMatrix<int>::new_(3, 1);
+        m.set(0, 0, 3);
+        m.set(2, 0, 5);
+        m.sort(0, ascending);
+        assert(m.get(0, 0) == (ascending ? 3 : missing));
+        assert(m.get(1, 0) == 5);
+        assert(m.get(2, 0) == (ascending ? missing : 3));
+
+        // Recorded on TradingView: 0, 1, 2 and a missing key in turn. Rows with equal
+        // keys keep their order, and descending order is that list read backwards.
+        auto tied = PineGenericMatrix<int>::new_(40, 2);
+        for (int i = 0; i < 40; ++i) {
+            tied.set(i, 0, i % 4 == 3 ? missing : i % 4);
+            tied.set(i, 1, i);
+        }
+        tied.sort(0, ascending);
+        for (int i = 0; i < 40; ++i) {
+            const int place = ascending ? i : 39 - i;
+            assert(tied.get(i, 1) == place / 10 + place % 10 * 4);
+        }
+    }
+}
+
 static void test_sort_string() {
     auto m = PineGenericMatrix<std::string>::new_(2, 1, std::string(""));
     m.set(0, 0, std::string("b"));
@@ -359,6 +386,7 @@ int main() {
     test_remove_swap_int();
     test_elements_count_and_empty();
     test_sort_int();
+    test_sort_int_missing_and_ties();
     test_sort_string();
     test_reshape_reverse();
     test_reshape_overflow_throws();

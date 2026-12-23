@@ -4,12 +4,16 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#if defined(__x86_64__) && defined(__GNUC__)
+#include <cpuid.h>
+#include <immintrin.h>
+#endif
 
 namespace pineforge {
 namespace report_sink {
 namespace {
 
-constexpr std::uint32_t round_constants[] = {
+alignas(16) constexpr std::uint32_t round_constants[] = {
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
     0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
@@ -24,13 +28,7 @@ std::uint32_t rotate_right(std::uint32_t value, unsigned shift) noexcept {
     return (value >> shift) | (value << (32 - shift));
 }
 
-} // namespace
-
-Sha256::Sha256() noexcept
-    : words_{{0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-              0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19}} {}
-
-void Sha256::compress(const std::uint8_t* block) noexcept {
+void compress_plain(std::uint32_t* words, const std::uint8_t* block) noexcept {
     std::uint32_t schedule[64];
     for (unsigned i = 0; i < 16; ++i) {
         const unsigned offset = 4 * i;
@@ -46,14 +44,14 @@ void Sha256::compress(const std::uint8_t* block) noexcept {
         const auto small1 = rotate_right(y, 17) ^ rotate_right(y, 19) ^ (y >> 10);
         schedule[i] = schedule[i - 16] + small0 + schedule[i - 7] + small1;
     }
-    auto a = words_[0];
-    auto b = words_[1];
-    auto c = words_[2];
-    auto d = words_[3];
-    auto e = words_[4];
-    auto f = words_[5];
-    auto g = words_[6];
-    auto h = words_[7];
+    auto a = words[0];
+    auto b = words[1];
+    auto c = words[2];
+    auto d = words[3];
+    auto e = words[4];
+    auto f = words[5];
+    auto g = words[6];
+    auto h = words[7];
     for (unsigned i = 0; i < 64; ++i) {
         const auto big1 = rotate_right(e, 6) ^ rotate_right(e, 11) ^ rotate_right(e, 25);
         const auto choose = (e & f) ^ (~e & g);
@@ -70,14 +68,74 @@ void Sha256::compress(const std::uint8_t* block) noexcept {
         b = a;
         a = first + second;
     }
-    words_[0] += a;
-    words_[1] += b;
-    words_[2] += c;
-    words_[3] += d;
-    words_[4] += e;
-    words_[5] += f;
-    words_[6] += g;
-    words_[7] += h;
+    words[0] += a;
+    words[1] += b;
+    words[2] += c;
+    words[3] += d;
+    words[4] += e;
+    words[5] += f;
+    words[6] += g;
+    words[7] += h;
+}
+
+#if defined(__x86_64__) && defined(__GNUC__)
+#define PINEFORGE_SHA256_INSTRUCTIONS 1
+
+// Whether the processor has the SHA instructions, and the SSE4.1 that carries the words to them.
+bool has_sha_instructions() noexcept {
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & bit_SSE4_1)) return false;
+    return __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b >> 29 & 1);
+}
+
+// The same rounds, four at a time. The instructions keep the words as (a,b,e,f) and (c,d,g,h).
+__attribute__((target("sha,sse4.1")))
+void compress_instructions(std::uint32_t* words, const std::uint8_t* data, std::size_t blocks) noexcept {
+    const auto load = [](const void* at) { return _mm_loadu_si128(static_cast<const __m128i*>(at)); };
+    const __m128i big_endian = _mm_set_epi8(12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3);
+    const __m128i cdab = _mm_shuffle_epi32(load(words), 0xB1);
+    const __m128i efgh = _mm_shuffle_epi32(load(words + 4), 0x1B);
+    __m128i abef = _mm_alignr_epi8(cdab, efgh, 8);
+    __m128i cdgh = _mm_blend_epi16(efgh, cdab, 0xF0);
+    for (; blocks; --blocks, data += 64) {
+        const __m128i abef_before = abef, cdgh_before = cdgh;
+        __m128i w0 = _mm_shuffle_epi8(load(data), big_endian);
+        __m128i w1 = _mm_shuffle_epi8(load(data + 16), big_endian);
+        __m128i w2 = _mm_shuffle_epi8(load(data + 32), big_endian);
+        __m128i w3 = _mm_shuffle_epi8(load(data + 48), big_endian);
+        for (unsigned i = 0; i < 64; i += 4) {
+            const __m128i sum = _mm_add_epi32(w0, load(round_constants + i));
+            cdgh = _mm_sha256rnds2_epu32(cdgh, abef, sum);
+            abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(sum, 0x0E));
+            const __m128i next = _mm_sha256msg2_epu32(
+                _mm_add_epi32(_mm_sha256msg1_epu32(w0, w1), _mm_alignr_epi8(w3, w2, 4)), w3);
+            w0 = w1;
+            w1 = w2;
+            w2 = w3;
+            w3 = next;
+        }
+        abef = _mm_add_epi32(abef, abef_before);
+        cdgh = _mm_add_epi32(cdgh, cdgh_before);
+    }
+    const __m128i feba = _mm_shuffle_epi32(abef, 0x1B);
+    const __m128i dchg = _mm_shuffle_epi32(cdgh, 0xB1);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(words), _mm_blend_epi16(feba, dchg, 0xF0));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(words + 4), _mm_alignr_epi8(dchg, feba, 8));
+}
+#endif
+
+} // namespace
+
+Sha256::Sha256() noexcept
+    : words_{{0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+              0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19}} {}
+
+void Sha256::compress(const std::uint8_t* data, std::size_t blocks) noexcept {
+#ifdef PINEFORGE_SHA256_INSTRUCTIONS
+    static const bool instructions = has_sha_instructions();
+    if (instructions) return compress_instructions(words_.data(), data, blocks);
+#endif
+    for (; blocks; --blocks, data += block_.size()) compress_plain(words_.data(), data);
 }
 
 void Sha256::update(std::string_view bytes) {
@@ -91,13 +149,13 @@ void Sha256::update(std::string_view bytes) {
         used_ += take;
         bytes.remove_prefix(take);
         if (used_ == block_.size()) {
-            compress(block_.data());
+            compress(block_.data(), 1);
             used_ = 0;
         }
     }
-    while (bytes.size() >= block_.size()) {
-        compress(reinterpret_cast<const std::uint8_t*>(bytes.data()));
-        bytes.remove_prefix(block_.size());
+    if (const auto blocks = bytes.size() / block_.size()) {
+        compress(reinterpret_cast<const std::uint8_t*>(bytes.data()), blocks);
+        bytes.remove_prefix(blocks * block_.size());
     }
     if (!bytes.empty()) {
         std::memcpy(block_.data(), bytes.data(), bytes.size());
@@ -111,13 +169,13 @@ std::array<std::uint8_t, 32> Sha256::digest() const noexcept {
     copy.block_[copy.used_++] = 0x80;
     if (copy.used_ > 56) {
         std::fill(copy.block_.begin() + copy.used_, copy.block_.end(), 0);
-        copy.compress(copy.block_.data());
+        copy.compress(copy.block_.data(), 1);
         copy.used_ = 0;
     }
     std::fill(copy.block_.begin() + copy.used_, copy.block_.begin() + 56, 0);
     for (unsigned i = 0; i < 8; ++i)
         copy.block_[63 - i] = static_cast<std::uint8_t>(bits >> (8 * i));
-    copy.compress(copy.block_.data());
+    copy.compress(copy.block_.data(), 1);
     std::array<std::uint8_t, 32> result{};
     for (unsigned i = 0; i < 8; ++i)
         for (unsigned j = 0; j < 4; ++j)

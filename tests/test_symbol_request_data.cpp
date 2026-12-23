@@ -2,7 +2,8 @@
 // strategy_set_symbol_feed, strategy_set_symbol_feed_column,
 // strategy_set_symbol_facts and strategy_set_recorded_series, each behind its
 // own PINEFORGE_HAS_..._V1 probe, and the recorded-series store the Pine
-// source host keeps.
+// source host keeps. The refusals of strategy_set_chart_bars, the door of the
+// chart's own bars, stand beside theirs (3 to 5).
 //
 //   1. the recorded series: a chart bar whose open has a row reads that row's
 //      value exactly; every other chart bar reads na; a key nobody installed
@@ -24,7 +25,10 @@
 //      written for that word, with the holidays and early closes of the
 //      symbol, on a chart with either hours; a request reads its own symbol's
 //      hours, never the chart's. Without written hours both words read as
-//      they did before.
+//      they did before;
+//   8. every text and number of a symbol's record reads back by its name: a
+//      request reads its own symbol's record, and na where that has none,
+//      never the chart's.
 //
 // Synthetic values only: no TradingView bar enters the repository.
 
@@ -49,7 +53,8 @@
 #include <vector>
 
 #if !defined(PINEFORGE_HAS_SYMBOL_FEED_V1) || !defined(PINEFORGE_HAS_SYMBOL_FEED_COLUMN_V1) \
-    || !defined(PINEFORGE_HAS_SYMBOL_FACTS_V1) || !defined(PINEFORGE_HAS_RECORDED_SERIES_V1)
+    || !defined(PINEFORGE_HAS_SYMBOL_FACTS_V1) || !defined(PINEFORGE_HAS_RECORDED_SERIES_V1) \
+    || !defined(PINEFORGE_HAS_CHART_BARS_V1)
 #error "the symbol-data C ABI probes are missing"
 #endif
 #if PINEFORGE_HAS_SESSION_KIND_V1 != 1
@@ -176,15 +181,16 @@ void supplied_symbol_metadata() {
         Reader reader;
         const auto s = handle(reader);
         CHECK(strategy_set_syminfo_string(s, "country", country) == 0);
+        // The Friday before the chart: the hash holds a listed day once a later one has come.
         if (correction)
-            CHECK(strategy_add_syminfo_session_correction(s, 20300102, "0930-1300") == 0);
+            CHECK(strategy_add_syminfo_session_correction(s, 20250404, "0930-1300") == 0);
         CHECK(strategy_add_syminfo_session_holiday(s, 20300103) == 0);
         const auto hash = run(reader);
         CHECK(reader.chart_info.country == country);
         const auto& rows = reader.chart_info.session_corrections;
         CHECK(rows.size() == (correction ? 1u : 0u));
         if (correction && !rows.empty()) {
-            CHECK(rows.front().first == 20300102);
+            CHECK(rows.front().first == 20250404);
             CHECK(rows.front().second == "0930-1300");
         }
         CHECK(reader.chart_info.session_holidays == std::vector<std::int32_t>{20300103});
@@ -367,34 +373,38 @@ void setters_install_a_foreign_site() {
 void session_fact_hashes() {
     scenario = "optional session facts and run identity";
     const auto chart = daily_chart(2);
-    const auto hash = [&](const char* kind, const char* hours) {
+    const auto hash = [&](const char* kind, const char* hours, const char* requested_kind = nullptr) {
         Reader reader;
         prime(reader);
         reader.read_series = false;
         const auto s = handle(reader);
         if (kind) CHECK(strategy_set_syminfo_string(s, "session_kind", kind) == 0);
-        CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", "regular") == 0);
-        if (hours) CHECK(strategy_set_symbol_facts(s, "SYN:A", "trading_hours", hours) == 0);
+        CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", hours) == 0);
+        if (requested_kind)
+            CHECK(strategy_set_symbol_facts(s, "SYN:A", "session_kind", requested_kind) == 0);
         reader.run(chart.data(), static_cast<int>(chart.size()), "D", "D", false, 4,
                    MagnifierDistribution::ENDPOINTS);
         CHECK(reader.last_error().empty());
-        if (!hours) {
+        if (!requested_kind) {
             // The original request digest for one session fact, no feeds or recordings.
             BrokerStateHashSink legacy;
             legacy.u(0); legacy.u(1);
             legacy.s("SYN:A"); legacy.s(""); legacy.b(false);
-            legacy.s(""); legacy.s(""); legacy.s("regular"); legacy.s("");
+            legacy.s(""); legacy.s(""); legacy.s(hours); legacy.s("");
             legacy.d(na<double>()); legacy.u(0);
             CHECK(reader.data_digest() == legacy.h);
         }
         return reader.broker_state_hash();
     };
-    const auto original = hash(nullptr, nullptr);
-    CHECK(original == hash("regular", nullptr));
-    CHECK(original != hash("extended", nullptr));
+    const auto original = hash(nullptr, "0930-1600");
+    CHECK(original == hash("regular", "0930-1600"));
+    CHECK(original != hash("extended", "0930-1600"));
     const auto evening = hash(nullptr, "1700-1600");
     CHECK(original != evening);
     CHECK(evening != hash(nullptr, "24x7"));
+    const auto named = hash(nullptr, "0930-1600", "regular");
+    CHECK(original != named);
+    CHECK(named != hash(nullptr, "0930-1600", "extended"));
 }
 
 struct SessionReader final : source::PineStrategyHost {
@@ -440,18 +450,25 @@ void requested_trading_hours() {
         const auto s = handle(reader);
         reader.chart_hours = chart_hours;
         reader.requested_kind = kind ? kind : "";
-        reader.requested_hours = hours ? hours : reader.requested_kind;
+        // expectation corrected: the kind -> no hours, for a record that names a kind alone,
+        // because a kind is no hours ("Missing string facts read empty", docker/README.md).
+        reader.requested_hours = hours ? hours : "";
         strategy_set_syminfo_session(s, chart_hours);
         CHECK(strategy_set_syminfo_string(s, "session_kind", "extended") == 0);
         CHECK(strategy_set_syminfo_string(s, "session_kind", "overnight") == -1);
         if (zone) CHECK(strategy_set_symbol_facts(s, "SYN:A", "timezone", zone) == 0);
-        if (kind) CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", kind) == 0);
+        if (kind) CHECK(strategy_set_symbol_facts(s, "SYN:A", "session_kind", kind) == 0);
         if (hours) {
-            CHECK(strategy_set_symbol_facts(s, "SYN:A", "trading_hours", hours) == 0);
-            CHECK(strategy_set_symbol_facts(s, "SYN:A", "trading_hours", "2500-1600") == -1);
-            CHECK(std::string(strategy_get_last_error(s)) ==
-                  "strategy_set_symbol_facts: invalid trading_hours '2500-1600'");
-            CHECK(std::string(strategy_get_last_error_code(s)) == "symbol_metadata_rejected");
+            CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", hours) == 0);
+            // Neither of these is hours. Both leave the hours above in place.
+            for (const std::string text : {"2500-1600", "regular"}) {
+                CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", text.c_str()) == -1);
+                CHECK(std::string(strategy_get_last_error(s)) ==
+                      "strategy_set_symbol_facts: invalid session '" + text
+                          + "': write hours such as 0930-1600 or 24x7, and the kind in session_kind");
+                CHECK(std::string(strategy_get_last_error_code(s)) == "symbol_metadata_rejected");
+                CHECK(std::string(strategy_get_last_error_args(s)) == R"({"field":"session"})");
+            }
         }
 
         std::vector<pf_bar_t> bars;
@@ -632,6 +649,84 @@ void requested_point_values() {
     for (const auto& site : reader.sites) CHECK(site.read);
 }
 
+// The chart and one requested symbol, each with a record of its own.
+struct RecordReader final : source::PineStrategyHost {
+    struct Fields {
+        std::string tickerid, sector, industry, basecurrency, session_kind;
+        double mincontract = 0.0, employees = 0.0, shareholders = 0.0;  // 0 is no expected answer.
+    } chart, requested;
+
+    Fields fields() const {
+        return {syminfo_.tickerid, get_syminfo_text("sector"), get_syminfo_text("industry"),
+                syminfo_.basecurrency, syminfo_.session_kind, get_syminfo_metadata("mincontract"),
+                get_syminfo_metadata("employees"), get_syminfo_metadata("shareholders")};
+    }
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        register_security_eval(0, "SYN:A", "D", input_tf_, false, false, false);
+    }
+    void evaluate_security(int, const Bar&, bool) override { requested = fields(); }
+    void on_source_bar(const Bar&) override { chart = fields(); }
+};
+
+void every_field_of_a_record() {
+    scenario = "every field of a symbol's record";
+    const auto chart = daily_chart(4);
+    std::vector<pf_bar_t> bars;
+    std::vector<std::int64_t> closes;
+    for (auto t = kFirstOpen; t <= chart.back().timestamp; t += kDay) {
+        bars.push_back(pf_bar_t{3.0, 4.0, 2.0, 3.5, 9.0, t - kDay});
+        closes.push_back(t);
+    }
+    const auto run = [&](const char* sector) {
+        RecordReader reader;
+        prime(reader);
+        const pf_strategy_t s = handle(reader);
+        CHECK(strategy_set_syminfo_string(s, "sector", "Glass") == 0);
+        CHECK(strategy_set_syminfo_string(s, "industry", "Lamps") == 0);
+        CHECK(strategy_set_syminfo_string(s, "basecurrency", "EUR") == 0);
+        strategy_set_syminfo_metadata(s, "mincontract", 2.0);
+        strategy_set_syminfo_metadata(s, "employees", 40.0);
+        const std::pair<const char*, const char*> record[] = {
+            {"tickerid", "MAIN:A"}, {"sector", sector}, {"basecurrency", "JPY"},
+            {"session_kind", "extended"}, {"mincontract", "0.5"}, {"shareholders", "7"}};
+        for (const auto& [field, value] : record)
+            CHECK(strategy_set_symbol_facts(s, "SYN:A", field, value) == 0);
+        // Neither of these leaves anything behind.
+        CHECK(strategy_set_symbol_facts(s, "SYN:A", "", "x") == -1);
+        CHECK(strategy_set_symbol_facts(s, "SYN:A", "session_kind", "night") == -1);
+        CHECK(std::string(strategy_get_last_error_code(s)) == "symbol_metadata_rejected");
+        CHECK(std::string(strategy_get_last_error_args(s)) == R"({"field":"session"})");
+        CHECK(strategy_set_symbol_feed(s, "SYN:A", "1D", bars.data(), closes.data(),
+                                       static_cast<int>(bars.size())) == 0);
+        reader.run(chart.data(), static_cast<int>(chart.size()), "D", "D", false, 4,
+                   MagnifierDistribution::ENDPOINTS);
+        CHECK(reader.last_error().empty());
+
+        const auto& inside = reader.requested;
+        CHECK(inside.tickerid == "SYN:A");  // The requested name, whatever the record says.
+        CHECK(inside.sector == sector);
+        CHECK(is_na(inside.industry));
+        CHECK(inside.basecurrency == "JPY");
+        CHECK(inside.session_kind == "extended");
+        CHECK(inside.mincontract == 0.5);
+        CHECK(std::isnan(inside.employees));
+        CHECK(inside.shareholders == 7.0);
+
+        const auto& outside = reader.chart;
+        CHECK(outside.tickerid == "TEST:F");
+        CHECK(outside.sector == "Glass");
+        CHECK(outside.industry == "Lamps");
+        CHECK(outside.basecurrency == "EUR");
+        CHECK(outside.session_kind == "regular");
+        CHECK(outside.mincontract == 2.0);
+        CHECK(outside.employees == 40.0);
+        CHECK(std::isnan(outside.shareholders));
+        return reader.broker_state_hash();
+    };
+    CHECK(run("Paper") != run("Wood"));
+}
+
 // ---- 3. argument refusals ------------------------------------------------
 
 void argument_refusals() {
@@ -683,6 +778,17 @@ void argument_refusals() {
     CHECK(strategy_set_recorded_series(s, kEarnings, nullptr, &value, 1) == -1);
     CHECK(strategy_set_recorded_series(s, kEarnings, &close, nullptr, 1) == -1);
     CHECK(strategy_set_recorded_series(s, kEarnings, &close, &value, -1) == -1);
+    CHECK(strategy_set_chart_bars(nullptr, &bar, 1) == -1);
+    CHECK(strategy_set_chart_bars(s, nullptr, 1) == -1);
+    CHECK(strategy_set_chart_bars(s, &bar, -1) == -1);
+    // The chart's own bars are judged as the bars of a run are.
+    const pf_bar_t twice[] = {bar, bar};
+    CHECK(strategy_set_chart_bars(s, twice, 2) == -1);
+    CHECK(std::string(strategy_get_last_error(s))
+          == "strategy_set_chart_bars: bar[1].timestamp must be strictly increasing");
+    CHECK(std::string(strategy_get_last_error_code(s)) == "chart_bars_rejected");
+    CHECK(std::string(strategy_get_last_error_args(s))
+          == R"({"field":"timestamp","index":1,"reason":"not_increasing"})");
     // Nothing above installed anything: a run reading the key fails closed.
     const std::vector<Bar> chart = daily_chart(3);
     prime(reader);
@@ -709,6 +815,7 @@ void bare_host_answers_minus_one() {
     CHECK(strategy_set_symbol_feed_column(s, "K", "60", "c", &value, 1) == -1);
     CHECK(strategy_set_symbol_facts(s, "K", "type", "index") == -1);
     CHECK(strategy_set_recorded_series(s, kEarnings, &close, &value, 1) == -1);
+    CHECK(strategy_set_chart_bars(s, &bar, 1) == -1);
 }
 
 // ---- 5. streams refuse installed request data ---------------------------
@@ -744,12 +851,26 @@ void streams_refuse_request_data() {
         CHECK(std::string(strategy_get_last_error(handle(reader))) == refusal);
     }
     {
+        Reader reader;
+        prime(reader);
+        reader.read_series = false;
+        const pf_strategy_t s = handle(reader);
+        CHECK(strategy_set_chart_bars(s, warmup.data(), static_cast<int>(warmup.size())) == 0);
+        CHECK(strategy_stream_begin(s, warmup.data(), static_cast<int>(warmup.size()),
+                                    "D", "D") != 0);
+        CHECK(std::string(strategy_get_last_error(s))
+              == "the chart's own bars support historical runs only");
+    }
+    {
         // With nothing installed the same stream begins; while it runs, every
         // setter answers -1, naming the run, and installs nothing.
         Reader reader;
         prime(reader);
         reader.read_series = false;
         const pf_strategy_t s = handle(reader);
+        // Cleared bars are not installed.
+        CHECK(strategy_set_chart_bars(s, warmup.data(), static_cast<int>(warmup.size())) == 0);
+        CHECK(strategy_set_chart_bars(s, nullptr, 0) == 0);
         CHECK(strategy_stream_begin(s, warmup.data(), static_cast<int>(warmup.size()),
                                     "D", "D") == 0);
         CHECK(reader.native_state().kind == NativeLifecycleKind::Running);
@@ -769,6 +890,10 @@ void streams_refuse_request_data() {
         CHECK(strategy_set_recorded_series(s, kEarnings, &open, &value, 1) == -1);
         CHECK(std::string(strategy_get_last_error(s))
               == "strategy_set_recorded_series: " + running);
+        CHECK(strategy_set_chart_bars(s, warmup.data(), static_cast<int>(warmup.size())) == -1);
+        CHECK(std::string(strategy_get_last_error(s))
+              == "strategy_set_chart_bars: a run is in progress; "
+                 "the chart's bars are installed before a run begins");
     }
 }
 
@@ -879,8 +1004,8 @@ void read_bars(WordReader& reader, const Hours& hours, const Hours* other = null
     std::vector<std::int64_t> closes;
     if (other) {
         CHECK(strategy_set_symbol_facts(s, "SYN:A", "timezone", "America/New_York") == 0);
-        CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", other->kind) == 0);
-        CHECK(strategy_set_symbol_facts(s, "SYN:A", "trading_hours", other->traded) == 0);
+        CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", other->traded) == 0);
+        CHECK(strategy_set_symbol_facts(s, "SYN:A", "session_kind", other->kind) == 0);
         if (other->regular) strategy_set_symbol_facts(s, "SYN:A", "regular_hours", other->regular);
         if (other->extended) strategy_set_symbol_facts(s, "SYN:A", "extended_hours", other->extended);
         for (const int date : other->holidays)
@@ -1037,7 +1162,8 @@ bool holds(const std::vector<WordReader::Read>& reads, const Reading& reading) {
     return std::find(reads.begin(), reads.end(), want) != reads.end();
 }
 
-// The two words know the holidays and the early closes of the symbol; the
+// The two words know the holidays and the early closes of the symbol, whether
+// the texts name an early close or the symbol has hours for its date; the
 // same hours written in the call do not. Recorded on TradingView, from a US
 // stock around Monday 1 September 2025, a holiday, and Friday 28 November
 // 2025, which closes at 13:00: the opens of "regular" and of "0930-1600", and
@@ -1058,8 +1184,9 @@ void session_words_on_the_symbol_calendar() {
     const Hours regular{"regular", regular_hours, regular_hours, extended_hours, bars, holidays};
     // A chart that knows neither the holidays nor the early close.
     const Hours unaware{"extended", "0400-2000", "0930-1600", "0400-2000", bars, {}};
-    // A chart whose hours give the early close as a session correction.
+    // Symbols whose early close is a session correction.
     const Hours corrected{"extended", "0400-2000", "0930-1600", "0400-2000", bars, holidays};
+    const Hours corrected_regular{"regular", "0930-1600", "0930-1600", "0400-2000", bars, holidays};
     const struct {
         const char* name;
         const Hours& chart;
@@ -1070,6 +1197,8 @@ void session_words_on_the_symbol_calendar() {
         {"regular chart", regular, nullptr, nullptr},
         {"request", unaware, &extended, nullptr},
         {"extended chart with a session correction", corrected, nullptr, "0400-1700"},
+        {"regular chart with a session correction", corrected_regular, nullptr, "0930-1300"},
+        {"request with a session correction", unaware, &corrected, "0400-1700"},
     };
     const struct {
         const char* timeframe;
@@ -1170,14 +1299,17 @@ void session_words_on_the_symbol_calendar() {
     };
     for (const auto& run : runs) {
         for (const auto& call : calls) {
-            // A correction changes the chart's own hours, not a written text.
-            if (run.early && std::string(call.session) != "extended") continue;
             scenario = run.name;
             WordReader reader;
             reader.timeframe = call.timeframe;
             reader.word = call.session;
-            if (run.early)
+            if (run.early && run.requested) {
+                const std::string date = std::string("20251128=") + run.early;
+                CHECK(strategy_set_symbol_facts(handle(reader), "SYN:A", "session_corrections",
+                                                date.c_str()) == 0);
+            } else if (run.early) {
                 CHECK(strategy_add_syminfo_session_correction(handle(reader), 20251128, run.early) == 0);
+            }
             read_bars(reader, run.chart, run.requested);
             const auto& reads = run.requested ? reader.requested : reader.chart;
             for (const auto& reading : call.readings) {
@@ -1188,6 +1320,36 @@ void session_words_on_the_symbol_calendar() {
                 CHECK(holds(reads, reading));
             }
         }
+    }
+
+    // The list of all trading days gives a date its hours, too.
+    std::vector<int> inside;
+    std::vector<std::pair<std::int64_t, std::int64_t>> days;
+    for (const int date : {20251126, 20251128, 20251201}) {
+        const int open = new_york(date, 930);
+        const int close = new_york(date, date == 20251128 ? 1300 : 1600);
+        const auto day = quarters(open, close);
+        inside.insert(inside.end(), day.begin(), day.end());
+        days.emplace_back(kMidnight + open * kMinute, kMidnight + close * kMinute);
+    }
+    const Hours counted{"regular", "0930-1600", "0930-1600", "0400-2000", inside, {20251127}};
+    const struct {
+        const char* timeframe;
+        const char* word;
+        Reading reading;
+    } on_the_list[] = {
+        {"60", "regular", {20251128, 1245, 20251128, 1230, 20251128, 1300}},
+        {"D", "regular", {20251128, 1245, 20251128, 930, 20251128, 1300}},
+        {"D", "extended", {20251128, 1245, 20251128, 400, 20251128, 1700}},
+    };
+    for (const auto& row : on_the_list) {
+        scenario = "regular chart with a list of its trading days";
+        WordReader reader;
+        reader.timeframe = row.timeframe;
+        reader.word = row.word;
+        CHECK(reader.set_symbol_calendar(days));
+        read_bars(reader, counted);
+        CHECK(holds(reader.chart, row.reading));
     }
 
     // A session the symbol lists for a Saturday takes place. This one opens
@@ -1291,7 +1453,9 @@ void session_hour_texts() {
         CHECK(std::string(strategy_get_last_error_code(s)) == "symbol_metadata_rejected");
         CHECK(std::string(strategy_get_last_error_args(s)) == R"({"field":"session"})");
     }
-    CHECK(strategy_set_syminfo_string(s, "evening_hours", "0930-1600") == -1);
+    // expectation corrected: -1 -> 0, because "Any other name, such as "sector",
+    // is a text for the script alone" (strategy_set_syminfo_string, pineforge.h).
+    CHECK(strategy_set_syminfo_string(s, "evening_hours", "0930-1600") == 0);
 
     scenario = "hour texts and run identity";
     const auto chart = daily_chart(2);
@@ -1300,7 +1464,7 @@ void session_hour_texts() {
         prime(run);
         run.read_series = false;
         const auto h = handle(run);
-        CHECK(strategy_set_symbol_facts(h, "SYN:A", "session", "regular") == 0);
+        CHECK(strategy_set_symbol_facts(h, "SYN:A", "session_kind", "regular") == 0);
         if (key && requested) strategy_set_symbol_facts(h, "SYN:A", key, text);
         if (key && !requested) strategy_set_syminfo_string(h, key, text);
         run.run(chart.data(), static_cast<int>(chart.size()), "D", "D", false, 4,
@@ -1329,6 +1493,7 @@ int main() {
     requested_trading_hours();
     requested_day_changes();
     requested_point_values();
+    every_field_of_a_record();
     argument_refusals();
     bare_host_answers_minus_one();
     streams_refuse_request_data();

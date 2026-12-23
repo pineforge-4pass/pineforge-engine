@@ -99,7 +99,7 @@ struct Repeated final : source::PineStrategyHost {
     // Units times price over all fills, sold units below zero.
     double paid() const {
         double sum = 0;
-        for (int i = 0; !std::isnan(open_trade_size(i)); ++i)
+        for (int i = 0; i < static_cast<int>(physical_position().lot_count); ++i)
             sum += open_trade_size(i) * open_trade_entry_price(i);
         for (int i = 0; i < trade_count(); ++i)
             sum += closed_trade_size(i)

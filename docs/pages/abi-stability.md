@@ -44,6 +44,15 @@ appended `pf_trade_t::open_at_end`, and the ABI v4 fields of `pf_report_t`
 were appended between v0.13.1 and v1.0.0. Each growth bumped `PF_ABI_VERSION`, so a consumer checks
 `pf_abi_version() == PF_ABI_VERSION` before it runs a strategy.
 
+`pf_plan_selected_primary_v1` answers differently from 2.0.0 on. Up to 1.16.0 it
+refused a start, an end or a fed start inside a chart bar with status 3 and
+named the chart openings around it. It takes all of them now, with status 0, and
+the last bar of the range is whole. A program that learned the openings from
+status 3 reads `bound` at status 0 instead: 1 says that no chart bar opens at
+the end, 2 the same of the fed start. `value_ms`, `previous_boundary_ms` and
+`next_boundary_ms` then hold that time and the openings before and behind it.
+With both at openings `bound` is -1. The start is not named.
+
 ## What this means in practice
 
 A strategy `.so` contains its own statically linked runtime (`libpineforge.a`).
@@ -52,19 +61,19 @@ need to know the script host's layout.
 
 | Scenario | Outcome |
 | --- | --- |
-| A consumer uses only the C ABI of a strategy library, including one built with older headers. | If `pf_abi_version()` matches the consumer's `PF_ABI_VERSION`, use the functions the library provides. The C loader checks the version before binding those functions (`docker/run_json.py:3186`); probe a newer symbol with `dlsym` first. |
-| A consumer built for ABI 8 loads a strategy library stamped 7. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
+| A consumer uses only the C ABI of a strategy library, including one built with older headers. | If `pf_abi_version()` matches the consumer's `PF_ABI_VERSION`, use the functions the library provides. The C loader checks the version before binding those functions (`docker/run_json.py:1827`); probe a newer symbol with `dlsym` first. |
+| A 2.0.0 consumer loads a strategy library stamped 7, the stamp of 1.16.0. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | A 1.15.0 consumer loads a strategy library stamped 5. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | A 1.8.0 consumer loads a strategy library stamped 4. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | Consumer and library from different majors, or from different 0.x minors. | **No guarantee.** Check `pf_abi_version()` and rebuild. |
 | A generated strategy or native host is compiled with headers from one release and linked with the archive from another. | **Not supported.** The host's private layout can change between releases. Rebuild the C++ object with the headers that match the archive. |
 
-`pineforge-live` opens the module (`runner/main.cpp:738`), checks the C ABI,
-and requires `strategy_stream_api_version()` to return 1 (`runner/main.cpp:744-749`).
+`pineforge-live` opens the module (`runner/main.cpp:757`), checks the C ABI,
+and requires `strategy_stream_api_version()` to return 1 (`runner/main.cpp:761-766`).
 Before creating a strategy, it compares the module's optional layout stamp
-with `PF_STREAM_ENGINE_LAYOUT_VERSION` (`runner/main.cpp:754-758`).
+with `PF_STREAM_ENGINE_LAYOUT_VERSION` (`runner/main.cpp:773-777`).
 A different nonzero stamp is refused. If the stamp is absent or zero, the
-runner uses the module's C report function (`runner/main.cpp:1165`).
+runner uses the module's C report function (`runner/main.cpp:1332`).
 A matching stamp lets the runner read the engine base and its execution
 consumer directly. Build the module and runner from the same release for
 that path: the runner trusts the module's declaration of its layout.
@@ -192,18 +201,31 @@ the mark and returns -1, as do a NULL handle and a call made once
 `strategy_set_syminfo_metadata` installs through the same rule, and
 `strategy_set_account_currency_fx_series` remains the timestamped curve.
 
-The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`
-and `request_currency_rate` share the `currency_conversion` lookup
-(`src/source/pine_strategy_host.cpp:5359`). For a supported pair of different
-currencies, they use the supplied scalar or the curve point in effect at the
-chart bar's open. The lookup never substitutes the ledger's 1.0 fallback for a
-missing rate. If the lookup fails, the direct conversion helpers stop the run
+`strategy_set_currency_rate_series(s, from, to, times, rates, count)` is an
+additive runtime setter; feature-probe the symbol in older modules. It installs
+the rates of one pair of currencies, `to` units for one unit of `from`, each from
+its time on. The same pair again replaces its rates and `count == 0` takes it
+out. It returns -1, and changes nothing, for a NULL handle, an invalid code, the
+same code twice, invalid arrays, a call during a run and a host with no source
+layer. The two setters above are its short form for the pair from the chart
+symbol's currency to the account's, and go before the same pair handed in by
+name.
+
+The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`,
+`request_currency_rate` and `request_bar_in_currency` share the
+`currency_conversion` lookup (`src/source/pine_strategy_host.cpp:6103`). For two
+different currencies it reads the pair as the call names it, else the pair
+turned round, whose rate it divides by, at the chart bar's open; a request with
+`currency =` reads at the open of the requested bar. The lookup never makes a
+rate out of two pairs, and never substitutes the ledger's 1.0 fallback for a
+missing one. If the lookup fails, the direct conversion helpers stop the run
 with `currency_conversion_rate_unavailable`, as does a required
 `request.currency_rate` ([run-failure codes](@ref run_failure_codes)). A request with
 `ignore_invalid_currency` returns `na` and warns instead. Generated
 `strategy.convert_to_account` and `strategy.convert_to_symbol` calls that use
-`strategy_convert_identity_or_warn` return the input value, or `na` on a bar
-before the first point of a supplied curve; the helper warns
+`strategy_convert_identity_or_warn` return the converted amount where the lookup
+has an answer, else the input value, or `na` on a bar
+before the first rate of the pair; the helper warns
 once per call site when it cannot read a required rate. The same currency on
 both sides needs no rate.
 
@@ -213,14 +235,17 @@ the chart has a valid quote code and the host supplied either a scalar other tha
 uses the chart's quote currency. If the resolved account and quote codes
 match, the broker leaves both the scalar and the curve unused. The broker
 still uses the supplied FX for a different account code or for a module
-that does not advertise v1 capabilities.
+that does not advertise v1 capabilities. Without either of the two, the broker
+takes the rates of the pair that joins the chart's quote currency and the account
+code of the receipt.
 
 The handle retains the supplied FX for reuse. The broker-state hash
 distinguishes a supplied scalar from the default and, when the broker leaves
 FX unused in `account_fx_identity_` mode (`src/engine_state_hash.cpp:150`),
-includes the mode and the retained scalar and curve.
+includes the mode and the retained scalar and curve. It also distinguishes the
+pairs that were handed in by name.
 
-The setter adds no C struct and changes neither existing C layouts nor the
+The scalar setter adds no C struct and changes neither existing C layouts nor the
 size of an installed host class; the public ABI and the 1.14.0 stream layout
 both remained at 5.
 
@@ -228,8 +253,8 @@ both remained at 5.
 
 The counts below describe the current API, including recorded outputs and the report sink; recorded outputs are not part of 1.4.0.
 
-The stable inventory contains 141 compiled-strategy `PF_API` declarations
-(121 implementations in `src/c_abi.cpp` plus twenty generated declarations)
+The stable inventory contains 145 compiled-strategy `PF_API` declarations
+(125 implementations in `src/c_abi.cpp` plus twenty generated declarations)
 and 43 native-host declarations. A module supplies the generated symbols it
 supports; a script that declares
 `use_bar_magnifier = true` also exports `strategy_declares_bar_magnifier`, and a
@@ -271,7 +296,9 @@ not the complete inventory:
 | `strategy_set_syminfo_metadata` | @ref pf_config |
 | `strategy_set_account_currency_fx_series` | @ref pf_config |
 | `strategy_set_account_currency_fx_scalar` | @ref pf_config |
+| `strategy_set_currency_rate_series` | @ref pf_config |
 | `strategy_set_aux_security_feed`, `strategy_set_aux_security_feed_borrowed_v1` | Finer bars for `request.security` on the chart's symbol, copied or lent |
+| `strategy_set_chart_bars` | The chart's own bars, for a run whose input is finer than the chart |
 | `pf_ta_lookback_limit_set_checked`, `pf_array_elements_limit_set_checked`, `pf_matrix_elements_limit_set_checked`, `pf_map_pairs_limit_set_checked` | Set the series-length TA lookback policy, or where each array, matrix or map of a program ends, before creating a strategy |
 | `strategy_configure_native_fx_curve_v1` | @ref pf_lifecycle |
 | `strategy_get_last_error` | Diagnostics |
@@ -303,7 +330,9 @@ not the complete inventory:
 | `strategy_report_pointvalue` | Effective replay pointvalue |
 | `strategy_set_report_replay_v1` | Separate opt-in replay companion configuration |
 | `strategy_set_trade_totals_fd_v1` | Trade totals in report order |
+| `pf_report_rows_take_v1` | Rows of a report file as JSON text (`report_sink.h`) |
 | `strategy_memory_plan_v1` | Bytes a run needs, read before it starts (`memory_plan.h`, @ref memory_before) |
+| `pf_bar_csv_read_v1` | Bars out of CSV text (`bar_csv.h`) |
 
 The optional metrics group is separate from those stable inventory counts.
 `strategy_set_metrics_streaming_v1` and `strategy_metrics_extent_receipt_v1`
@@ -354,7 +383,7 @@ are unchanged. Uncertified hosts and Off requests do not call admission or
 preparation.
 
 Sixteen per-strategy exports include the five create/run/free lifecycle
-functions. The 121 runtime implementations, including the
+functions. The 125 runtime implementations, including the
 closed-trade incarnation accessor, are force-linked into each strategy library,
 so consumers resolve the same complete ABI from the strategy `.so`. All
 additions remain covered by the minor-version append-only guarantee.
@@ -409,6 +438,13 @@ Sockets use `send(..., MSG_NOSIGNAL)`. A FIFO host must ignore SIGPIPE
 (Python does by default; a C host calls `signal(SIGPIPE, SIG_IGN)`) so a
 closed reader becomes `report_sink_failed`. The library does not change
 process-wide SIGPIPE handling. A successful new inherited-arena attach sets SIGXFSZ to `SIG_IGN` process-wide; detach does not restore it. Hosts relying on their SIGXFSZ handler or default termination must account for this before attaching an arena.
+
+For a [result file](@ref result_file) `report_sink.h` has two larger descriptors,
+`pf_report_sink_blocks_v1` for a path and `pf_report_sink_fd_blocks_v1` for a
+stream. The first member, `sink`, is the descriptor of the text form, with the
+size of the whole in `struct_size` and 2 in `version`. Its address goes to the same
+two setters. The receipt keeps its layout; its `reserved[0]`, which stays 0 for the
+text form, says which tables the file has. A library from before 2.0.0 answers -1.
 
 ## Report sink summary receipt
 
@@ -477,9 +513,11 @@ I/O, never capture a report and never advance state.
 After capture, require `complete == 1` in both receipts and require
 `count_t` to equal the trailer's T count and the report's `total_trades`.
 The summary folds the original T P&Ls in report order. Wins and losses
-use strict positive/negative comparisons. Best and worst start at the first
-P&L and keep the earlier value on ties, preserving the first zero's sign.
-Empty best/worst are +0.0. Cumulative P&L, its running peak and drawdown
+use strict positive/negative comparisons on closed trades. Best and worst
+start at the first closed P&L and keep the earlier value on ties, preserving
+the first zero's sign. With `complete == 1` and `count_t == open_count`,
+both extrema are NaN. A single break-even close gives zero for both.
+Cumulative P&L, its running peak and drawdown
 start at +0.0; each row adds its P&L, updates the peak, then takes the
 minimum of prior drawdown and cumulative minus peak. This nonpositive
 trade-sequence drawdown is independent of the equity metrics.
@@ -658,10 +696,8 @@ declarations although no measured size or offset moves: the pins for 18
 differ from those for 17 only in their stamp row.
 
 Stream layout 25 also stores `session_kind` in `SymInfo` and `NativeRunSpec`.
-Rebuild C++ callers and the live runner with matching headers for
-`PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V22` and layout 25. The C structures
-and setter signatures are unchanged.
-2.0.0 uses ABI 10 and stream layout 33, which adds the regular and extended hours of a symbol to `SymInfo` and `NativeRunSpec` and keeps the bounds on a program's own lists behind one pointer of `NativeExecutionConsumer`. Layout 27 came with the order machine and native margin call notice. The preceding layout 26 added the `BacktestEngine` virtual `set_host_symbol_string`, changing its virtual table without moving any measured size or offset. Both `BacktestEngine::run` overloads with timeframes take the bar magnifier switch as `int`, and `NativeBeginArgs` ends with `bar_magnifier_not_given`; `PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1` announces that a negative number means "not given".
+No release has this layout; 1.16.0 has 20.
+2.0.0 uses ABI 10 and stream layout 34. It keeps up to 1,024 values of a series or of an indicator's window in one block of memory and stores in `NativeExecutionConsumer` how far a run has come on its calendar, and `BacktestEngine` loses a member that no run set: the class is 8 bytes smaller, and the members behind it sit 8 bytes earlier. The preceding layout 33 added the regular and extended hours of a symbol to `SymInfo` and `NativeRunSpec` and put the bounds on a program's own lists behind one pointer of `NativeExecutionConsumer`. It also holds the `BacktestEngine` virtual `set_chart_bars`, which moves no measured size or offset. Layout 27 came with the order machine and native margin call notice. The preceding layout 26 added the `BacktestEngine` virtual `set_host_symbol_string`, changing its virtual table without moving any measured size or offset. Both `BacktestEngine::run` overloads with timeframes take the bar magnifier switch as `int`, and `NativeBeginArgs` ends with `bar_magnifier_not_given`; `PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1` announces that a negative number means "not given".
 
 Stream layout 26 also introduced the unfilled order cap.
 `NativeRunSpec` gains `max_unfilled_orders`, a 64-bit word after
@@ -676,6 +712,12 @@ the `max_unfilled_orders` tail read under `PF_NATIVE_SPEC_EXT_MAX_UNFILLED_ORDER
 and `PF_NATIVE_RUN_SPEC_EXT_V1_TOLERANCE_SIZE` names the sixth. A C caller
 built before the tail keeps the default cap. Rebuild native hosts and the live
 runner against the 2.0.0 headers.
+
+Layout 33 also gives `NativeRunSpec` the `bool` `restart_periods_each_year` behind
+`exact_waypoint_execution`, and `native_calendar::SessionCalendar` one of its
+own. Both lie in former padding: no size and no offset moves. The spec digest
+folds the field only when it is `true`. `SelectedPlanRequest` and
+`SelectedRetainedRequest` have it behind `feed_tolerant`, in former padding too.
 
 In 2.0.0 `native_order::ActivationGrid` gains `move`, `scale` and `unit` at
 its end. Its namespace is `native_order_v9`. The host's move to
@@ -932,6 +974,16 @@ the ABI boundary alone is not a claim that every execution path is unchanged.
 If you find yourself reaching for any of these from outside the PineForge
 transpiler (`pineforge-codegen`), you're holding it wrong — file an issue and we'll
 lift the missing surface into the public ABI.
+
+## The header that reads a result file
+
+`<pineforge/result_file.h>` has no `PF_API` declaration. The whole reader is in the header, as `static inline`
+functions for C99 and C++17: a program that uses it needs no library, and none of its structs crosses the border of a
+strategy module. A newer reader is taken by compiling the program again.
+
+[The file](@ref result_file) has versions of its own, one for each kind of block. A reader passes over kinds that it
+doesn't know and refuses a later version of a kind that it knows. So an older program either reads the file of a newer
+engine or says that it can't; it never takes a value for something else.
 
 ## Version macros
 

@@ -45,6 +45,10 @@ public:
         bool final_input = false);
     const report::LiveReportWork& work() const noexcept;
     std::uint64_t ratios_as_of_input() const noexcept;
+    // The next read, of `input_index`, presents these ratios and computes none.
+    // They stand as the last read left them; a replay writes in what the
+    // committed report of that input changed.
+    pf_equity_stats_t& committed_ratios(std::uint64_t input_index) noexcept;
 
 private:
     friend class NativeExecutionConsumer;

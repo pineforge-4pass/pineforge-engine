@@ -459,9 +459,10 @@ def main(root: Path = ROOT) -> int:
 
         # The broker hash includes position peaks. Only a new lot can raise
         # them, and another fill can reduce the book before a report mark.
+        # The call itself leaves out a run whose host marks its own report.
         orders = executable_hash_text((root / "src/engine_orders.cpp").read_text())
         push = "pyramid_entries_.push_back(std::move(lot));"
-        read = "update_equity_extremes();"
+        read = "count_filled_position();"
         for opener in ("open_quoted_position", "append_quoted_lot"):
             body = _function_body(orders, rf"void\s+BacktestEngine::{opener}\s*\(", opener)
             require_once(body, push, opener + " lot insertion")

@@ -77,7 +77,7 @@ cd pineforge-engine
 git submodule update --init corpus benchmarks/assets
 
 cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
+cmake --build build -j 4
 ctest --test-dir build --output-on-failure
 ```
 
@@ -162,7 +162,7 @@ What each gate refuses:
 
 `ci_verify.py` counts the CTest rows that actually **ran** and fails below a
 floor. The floors' numbers live in one place, the
-`PRIVATE_FIXTURE_PROFILE_FLOORS` ci_verify.py:825 table: per profile, `full`
+`PRIVATE_FIXTURE_PROFILE_FLOORS` ci_verify.py:826 table: per profile, `full`
 is its overlay-present registered population and `pinned` is how many rows of
 `tests/private_fixture_rows.txt` that registry registers, so with the private
 fixtures absent the floor is `full` minus `pinned`; every other profile
@@ -329,7 +329,9 @@ regression, or when the change moves no engine behaviour.
 
 The most valuable thing you can send is a reproduction: the Pine script, the
 OHLCV slice, and TradingView's own trade list exported at full precision. That
-is exactly how every rule in this engine was found.
+is exactly how every rule in this engine was found. Send it
+[through the form](https://github.com/pineforge-4pass/pineforge-engine/issues/new/choose);
+everything you write there is public.
 
 ## License
 

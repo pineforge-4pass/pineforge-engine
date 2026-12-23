@@ -99,15 +99,16 @@ bool check_unbacked_period() {
     const auto a = agg.feed(first);
     const auto b = agg.feed(chart);
     const auto c = agg.feed(last);
-    // expectation corrected: first.timestamp -> week_open, because a continuous
-    // calendar labels the group at its opening Monday even when prices start later.
+    // expectation corrected: week_open -> first.timestamp, because the header says at
+    // bar_label_ms what feed() stamps on every bucket: a week is dated by its first
+    // traded day. Version 1.16.0 gives that date here, too.
     const bool match = !a.is_complete && !b.is_complete && c.is_complete && c.sub_bar_count == 3
-        && c.bar.timestamp == week_open && c.bar.open == 10 && c.bar.close == 23
+        && c.bar.timestamp == first.timestamp && c.bar.open == 10 && c.bar.close == 23
         && c.bar.volume == 6;
     std::printf("%s unbacked / 3551W: expected completed=001 count=3 time=%lld "
                 "open=10 close=23 volume=6, got completed=%d%d%d count=%d time=%lld "
                 "open=%.17g close=%.17g volume=%.17g\n",
-                match ? "PASS" : "FAIL", static_cast<long long>(week_open), a.is_complete, b.is_complete,
+                match ? "PASS" : "FAIL", static_cast<long long>(first.timestamp), a.is_complete, b.is_complete,
                 c.is_complete, c.sub_bar_count, static_cast<long long>(c.bar.timestamp),
                 c.bar.open, c.bar.close, c.bar.volume);
     return match;

@@ -5,6 +5,7 @@
 #include <pineforge/order_machine.hpp>
 #include "native_feed_period.hpp"
 #include "native_price_grid.hpp"
+#include "native_run_spec_views.hpp"
 
 #include <cmath>
 #include <cstring>
@@ -332,17 +333,20 @@ Result subscription_shapes(const std::vector<NativeTimeframeSubscription>& subsc
 }
 
 // The declared auxiliary feed, judged without a calendar: the detected
-// timeframe it must be finer than, its literal, and the bars themselves.
+// timeframe it must be finer than, its literal, and the bars themselves. The
+// run's tolerance can free the sign of their prices and let a volume be missing.
 Result auxiliary_feed_shapes(const std::optional<NativeAuxiliaryFeed>& feed,
-                             bool timeframe_undetected) noexcept {
+                             bool timeframe_undetected, NativeFeedTolerance tolerance) noexcept {
     if (!feed) return {};
     if (timeframe_undetected) {
         return {Error::AuxiliaryFeedWithoutTimeframe, Field::AuxiliaryFeedTimeframe};
     }
     const auto tf = validate_string(feed->tf, Field::AuxiliaryFeedTimeframe, true);
     if (!tf) return tf;
+    const auto valid = native_feed_accepts_signed_prices(tolerance)
+        ? native_signed_bar_structurally_valid : native_bar_structurally_valid;
     for (std::size_t i = 0; i < feed->bars.size(); ++i) {
-        if (!native_bar_structurally_valid(feed->bars[i])) {
+        if (!valid(feed->bars[i])) {
             return {Error::InvalidAuxiliaryFeedBar, Field::AuxiliaryFeedBars};
         }
         if (i > 0 && feed->bars[i].timestamp <= feed->bars[i - 1].timestamp) {
@@ -443,7 +447,8 @@ Result subscription_pairings(const std::vector<NativeTimeframeSubscription>& sub
                 const auto period = native_calendar::parse_timeframe(other.tf);
                 if (!period || internal::native_feed_period(*period) != key) continue;
                 for (const auto& bar : other.authoritative_bars) {
-                    if (!native_bar_structurally_valid(bar))
+                    // Nothing trades on these bars: the sign is free, and a volume can be missing.
+                    if (!native_signed_bar_structurally_valid(bar))
                         return {Error::NotFinitePositive, Field::SubscriptionBars};
                 }
                 supplied = true;
@@ -691,8 +696,8 @@ Result validate_values(const NativeRunSpec& spec, const NativeBarViews& views) n
         return {Error::UnknownOpenBarView, Field::OpenBarView};
     if (!valid_event_retention(spec.event_retention))
         return {Error::UnknownEventRetention, Field::EventRetention};
-    if (const auto feed =
-            auxiliary_feed_shapes(spec.auxiliary_feed, spec.timeframe_undetected);
+    if (const auto feed = auxiliary_feed_shapes(spec.auxiliary_feed, spec.timeframe_undetected,
+                                                spec.legacy_tolerance);
         !feed) {
         return feed;
     }
@@ -788,7 +793,7 @@ NativeRunSpecValidation validate_run_spec_views(const NativeRunSpec& spec,
                     return {Error::InvalidIntrabarPath, active_field};
             }
             // Configure admits the complete batch contract, including monthly.
-            // The host must apply stream_compatibility separately at stream begin.
+            // A stream takes the same pairings.
             if (!fits_chart(*input))
                 return {Error::IncompatibleTimeframes, active_field};
             std::optional<native_calendar::Timeframe> auxiliary;
@@ -969,16 +974,36 @@ NativeRunSpecValidation validate_native_instrument_feeds(
 }
 
 namespace {
+NativeRunSpecValidation judge_auxiliary_feed(
+        const std::optional<NativeAuxiliaryFeed>& auxiliary_feed,
+        const std::string& input_tf, bool timeframe_undetected,
+        NativeFeedTolerance tolerance) noexcept {
+    const auto shapes = auxiliary_feed_shapes(auxiliary_feed, timeframe_undetected, tolerance);
+    if (!shapes) return shapes;
+    if (!auxiliary_feed) return {};
+    try {
+        const auto input = native_calendar::parse_timeframe(input_tf);
+        if (!input) return {Error::InvalidTimeframe, Field::InputTimeframe};
+        std::optional<native_calendar::Timeframe> parsed;
+        return auxiliary_feed_pairing(*auxiliary_feed, *input, parsed);
+    } catch (const std::bad_alloc&) {
+        return {Error::AllocationFailure, Field::AuxiliaryFeedTimeframe};
+    } catch (...) {
+        return {Error::CalendarFailure, Field::AuxiliaryFeedTimeframe};
+    }
+}
+} // namespace
+
 NativeRunSpecValidation validate_subscription_views(
         const std::vector<NativeTimeframeSubscription>& subscriptions,
         const std::string& input_tf, bool timeframe_undetected,
         const std::optional<NativeAuxiliaryFeed>& auxiliary_feed,
         const std::vector<NativeInstrumentFeed>& instrument_feeds,
-        const NativeBarViews& views) noexcept {
+        const NativeBarViews& views, NativeFeedTolerance tolerance) noexcept {
     const auto instruments = native_bar_views_v1::validate_native_instrument_feeds(instrument_feeds, views);
     if (!instruments) return instruments;
-    const auto feed = validate_native_auxiliary_feed(auxiliary_feed, input_tf,
-                                                     timeframe_undetected);
+    const auto feed = judge_auxiliary_feed(auxiliary_feed, input_tf,
+                                           timeframe_undetected, tolerance);
     if (!feed) return feed;
     try {
         const auto shapes = subscription_shapes(subscriptions, timeframe_undetected,
@@ -1004,8 +1029,6 @@ NativeRunSpecValidation validate_subscription_views(
     }
 }
 
-} // namespace
-
 NativeRunSpecValidation validate_native_timeframe_subscriptions(
         const std::vector<NativeTimeframeSubscription>& subscriptions,
         const std::string& input_tf, bool timeframe_undetected,
@@ -1018,19 +1041,8 @@ NativeRunSpecValidation validate_native_timeframe_subscriptions(
 NativeRunSpecValidation validate_native_auxiliary_feed(
         const std::optional<NativeAuxiliaryFeed>& auxiliary_feed,
         const std::string& input_tf, bool timeframe_undetected) noexcept {
-    const auto shapes = auxiliary_feed_shapes(auxiliary_feed, timeframe_undetected);
-    if (!shapes) return shapes;
-    if (!auxiliary_feed) return {};
-    try {
-        const auto input = native_calendar::parse_timeframe(input_tf);
-        if (!input) return {Error::InvalidTimeframe, Field::InputTimeframe};
-        std::optional<native_calendar::Timeframe> parsed;
-        return auxiliary_feed_pairing(*auxiliary_feed, *input, parsed);
-    } catch (const std::bad_alloc&) {
-        return {Error::AllocationFailure, Field::AuxiliaryFeedTimeframe};
-    } catch (...) {
-        return {Error::CalendarFailure, Field::AuxiliaryFeedTimeframe};
-    }
+    return judge_auxiliary_feed(auxiliary_feed, input_tf, timeframe_undetected,
+                                NativeFeedTolerance::None);
 }
 
 std::uint64_t native_timeframe_subscriptions_digest(

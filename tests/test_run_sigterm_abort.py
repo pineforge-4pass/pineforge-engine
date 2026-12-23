@@ -28,10 +28,11 @@ MODULE = None
 T0 = 1735776000000
 
 
+# Prices of two decimals: about finer ones a run without a price step says a line.
 def csv_text():
     return "timestamp,open,high,low,close,volume\n" + "".join(
-        f"{T0 + i * 60000},{100 + i / 8},{101 + i / 8},"
-        f"{99 + i / 8},{100 + i / 8},1\n" for i in range(60))
+        f"{T0 + i * 60000},{100 + i / 4},{101 + i / 4},"
+        f"{99 + i / 4},{100 + i / 4},1\n" for i in range(60))
 
 
 class RecordingStream:

@@ -76,21 +76,24 @@ inline std::atomic<std::uint64_t>& report_spool_fallbacks() noexcept {
     static std::atomic<std::uint64_t> count{0};
     return count;
 }
-// A test seam, 0 (off) by default: the largest number of bytes one spool file
-// may hold, on top of the process's own per-file size limit (see below).
+#ifdef PINEFORGE_TEST_PROGRAM
+// The largest number of bytes one spool file may hold in a test, 0 (off) by
+// default, on top of the process's own per-file size limit (see below).
 inline std::atomic<std::uint64_t>& report_spool_file_limit() noexcept {
     static std::atomic<std::uint64_t> limit{0};
     return limit;
 }
-// The largest size, in bytes, a spool file may reach: the smaller of the test
-// seam's cap (when non-zero) and the process's soft RLIMIT_FSIZE (when not
-// infinite; a soft limit of 0 is a limit of 0). The maximum value means no
-// limit. A spool never writes past it, so it never raises SIGXFSZ: the write
-// lands up to the limit and then fails with EFBIG.
+#endif
+// The largest size, in bytes, a spool file may reach: the process's soft
+// RLIMIT_FSIZE (when not infinite; a soft limit of 0 is a limit of 0). The
+// maximum value means no limit. A spool never writes past it, so it never
+// raises SIGXFSZ: the write lands up to the limit and then fails with EFBIG.
 inline std::uint64_t report_spool_write_limit() noexcept {
     auto result = std::numeric_limits<std::uint64_t>::max();
-    const auto seam = report_spool_file_limit().load();
-    if (seam != 0) result = seam;
+#ifdef PINEFORGE_TEST_PROGRAM
+    const auto test = report_spool_file_limit().load();
+    if (test != 0) result = test;
+#endif
 #if defined(RLIMIT_FSIZE)
     struct rlimit limit {};
     if (::getrlimit(RLIMIT_FSIZE, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY)
@@ -115,8 +118,8 @@ inline void report_spool_failed(const std::string& cause) {
 // live in an anonymous file there and the process keeps one fixed write
 // buffer; with no directory they stay in a string, for a reader that holds a
 // small report in memory.
-// A spool never writes past the process's per-file size limit or the test
-// seam's cap (report_spool_write_limit); the refusal is reported as EFBIG.
+// A spool never writes past the process's per-file size limit
+// (report_spool_write_limit); the refusal is reported as EFBIG.
 // A write that fails (a full disk, a file-size limit) loses nothing: the
 // bytes from the first one that did not land stay in memory from then on,
 // behind the file's bytes at the same offsets, and report_spool_failed is

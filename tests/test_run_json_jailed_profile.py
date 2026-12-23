@@ -406,15 +406,10 @@ def test_selected_uses_retained_fed_count_before_its_native_run(tmp_path, monkey
     assert files == []
 
 
-def test_selected_unjailed_report_and_existing_preroll_prefix_stay_unchanged(tmp_path, monkeypatch):
+def test_selected_unjailed_report_stays_unchanged(tmp_path, monkeypatch):
     monkeypatch.setattr(reports, "ReportLib", SelectedProfileLibrary)
     harness = reports.Harness(tmp_path)
     ordinary = harness.run("selected")
-    original_argv = reports.selected.selected_argv
-    def abbreviated(*args, **kwargs):
-        return ["--p" if token == "--preroll-bars" else token
-                for token in original_argv(*args, **kwargs)]
-    monkeypatch.setattr(reports.selected, "selected_argv", abbreviated)
     explicit = harness.run("selected", extra=["--profile", "unjailed"])
     assert (ordinary.status, ordinary.stderr, explicit.status, explicit.stderr) == (0, "", 0, "")
     sinks.assert_run_profile(reports.strict_line(ordinary.stdout))

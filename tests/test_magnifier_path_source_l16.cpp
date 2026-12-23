@@ -350,6 +350,48 @@ void bounded_heap() {
     const auto large = path_heap(150000);
     CHECK(large <= small + 64 * 1024);
 }
+
+// Times and volumes where minutes are missing, reckoned by hand from the
+// sentences in magnifier_intrabars.hpp. A minute's volume is its number.
+void missing_minutes() {
+    struct Want { int minute, late_ms; double volume; };
+    const auto check = [](const std::vector<int>& numbers, const char* hours, const std::vector<Want>& want) {
+        std::vector<Bar> feed;
+        for (const int m : numbers) feed.push_back({100, 101, 99, 100, static_cast<double>(m), T + m * 60000LL});
+        const auto path = tradingview_magnifier_bars(feed.data(), static_cast<int>(feed.size()),
+                                                     "1", "15", hours, "UTC");
+        REQUIRE(path.size() == want.size());
+        for (std::size_t i = 0; i < want.size(); ++i) {
+            CHECK(path[i].timestamp == T + want[i].minute * 60000LL + want[i].late_ms);
+            CHECK(path[i].volume == want[i].volume);
+        }
+    };
+    // [14,16) belongs to the chart bar of :15, whose first minute is :16. The
+    // next one, [16,18), is a millisecond later. From :30 to :45 nothing trades.
+    check({14, 16, 17, 29, 45, 46}, "24x7", {{16, 0, 14}, {16, 1, 33}, {29, 0, 29}, {45, 0, 45}, {46, 0, 46}});
+    // [14,16) again, but its chart bar has no minute of its own.
+    check({14, 31}, "24x7", {{31, 0, 31}});
+    // 11:59, 12:30 and 13:00: the one in the break belongs to nothing.
+    check({719, 750, 780}, "0930-1200,1300-1600", {{719, 0, 719}, {780, 0, 780}});
+}
+
+// The calendar is asked when the source is made. A walk after that asks it
+// nothing, so it has no days of its own to keep and takes no memory.
+void walks_take_no_memory() {
+    const auto feed = minutes(1440);
+    const auto source = make_magnifier_path_source(feed.data(), 1440, "1", "15", "24x7", "UTC");
+    std::size_t bars = 0;
+    bool whole = false;
+    global_allocation::refusing = true;
+    try {
+        whole = source->for_each([](void* seen, const Bar&) noexcept {
+            ++*static_cast<std::size_t*>(seen);
+            return true;
+        }, &bars);
+    } catch (const std::bad_alloc&) {}
+    global_allocation::refusing = false;
+    CHECK(whole && bars == source->count());
+}
 } // namespace
 
 int main() {
@@ -358,6 +400,8 @@ int main() {
     test("L16 preflight overlap boundaries", preflight_chunk_boundaries);
     test("L16 source projection wiring", source_host_uses_provider);
     test("L16 bounded provider heap", bounded_heap);
+    test("L16 missing minutes", missing_minutes);
+    test("L16 walks without memory", walks_take_no_memory);
     std::printf("test_magnifier_path_source_l16: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

@@ -71,6 +71,12 @@ std::vector<uint64_t> source_opening_membership(
 }
 } // namespace
 
+void BacktestEngine::count_filled_position() {
+    const auto* consumer = execution_consumer_slot_.ptr.get();
+    if (!consumer || as_native_consumer(*consumer).fills_raise_position_peaks())
+        update_equity_extremes();
+}
+
 void BacktestEngine::append_quoted_lot(PyramidEntry lot, double total_qty,
                                       double average_price) {
     if (position_entry_count_ == std::numeric_limits<int>::max())
@@ -80,7 +86,7 @@ void BacktestEngine::append_quoted_lot(PyramidEntry lot, double total_qty,
     ++position_entry_count_;
     lot.closes_before_entry = trades_.size();
     pyramid_entries_.push_back(std::move(lot));
-    update_equity_extremes();
+    count_filled_position();
     open_entry_fee_total_ += open_entry_commission(pyramid_entries_.back());
     if (stream_observe_actions_) stream_observe_entry(pyramid_entries_.back());
 }
@@ -286,7 +292,7 @@ void BacktestEngine::open_quoted_position(
     pyramid_entries_.clear();
     lot.closes_before_entry = trades_.size();
     pyramid_entries_.push_back(std::move(lot));
-    update_equity_extremes();
+    count_filled_position();
     open_entry_fee_total_ = open_entry_commission(pyramid_entries_.back());
     if (position_cycle_seq_ == 1) record_first_fill(pyramid_entries_.back().price, fx);
     if (stream_observe_actions_) stream_observe_entry(pyramid_entries_.back());
@@ -1968,6 +1974,11 @@ Trade TradeLedger::at(size_type global) const {
     state_->check(global);
     return read(global);
 }
+Trade TradeLedger::read_once(size_type global) const {
+    if (!state_->retiring) return at(global);
+    state_->check(global);
+    return state_->decode(state_->descriptor(global)).row;
+}
 
 Trade TradeLedger::back() const {
     state_->check_not_released();
@@ -2191,6 +2202,8 @@ void TradeLedger::push_back(const Trade& trade, double outstanding) {
     if (state_->count == kResidentRows) {
         const auto& oldest = state_->window[0].rows[state_->head];
         state_->before_resident_percent.add(oldest.pnl, oldest.pnl_pct);
+        // The report has yet to read this row. It must not come back from the file for that.
+        if (state_->retiring) state_->remember(state_->resident_first, oldest);
         state_->evict();
     }
     state_->window[0].rows[(state_->head + state_->count) % kResidentRows] = record;
@@ -2198,7 +2211,9 @@ void TradeLedger::push_back(const Trade& trade, double outstanding) {
     ++state_->end;
     state_->total_percent.add(record.pnl, record.pnl_pct);
     state_->sync_cache_mode();
-    if (state_->cache) state_->remember(state_->end - 1, record, &trade);
+    // The window holds the new row. Where rows are given up, the next of them would take
+    // a second copy along, with its whole page.
+    if (state_->cache && !state_->retiring) state_->remember(state_->end - 1, record, &trade);
 }
 
 void TradeLedger::push_back(Trade&& trade) { push_back(static_cast<const Trade&>(trade)); }

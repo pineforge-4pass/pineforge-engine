@@ -215,7 +215,7 @@ public:
                                    {10, 45}, {13, 45}, {15, 45}}) {
             if (t == at(h, m)) {
                 strategy_cancel_all();
-                strategy_close("", "cleanup", kNaN, kNaN, false);
+                strategy_close_all("cleanup");
             }
         }
     }

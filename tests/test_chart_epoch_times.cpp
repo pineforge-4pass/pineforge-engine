@@ -41,10 +41,12 @@ int main() {
                      host.days.size(), host.last_error().c_str());
         return 1;
     }
-    // The next open identifies the last print of the short day before the chart reads it.
+    // expectation corrected: one finished day on the first bar -> none there and one from
+    // the second bar on, because "1440" goes the way of "1D": the day before instant 0,
+    // whose last minute is missing, comes with the bar that opens at instant 0.
     if (host.days != std::vector<bool>{false, true, false}
         || host.minutes != std::vector<bool>{false, true, true}
-        || host.publications.front() != 1) {
+        || host.publications != std::vector<int>{0, 1, 1}) {
         std::fprintf(stderr, "FAIL chart boundaries or publication at zero\n");
         return 1;
     }

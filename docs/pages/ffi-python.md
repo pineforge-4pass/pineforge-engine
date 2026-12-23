@@ -275,6 +275,12 @@ lib.strategy_set_override.argtypes = [ctypes.c_void_p,
 lib.strategy_set_override.restype  = None
 ```
 
+`scripts/run_strategy.py` defaults to an existing `pineforge-run` when it
+supports the request. Otherwise the driver uses ctypes and explains why on
+stderr. Set `--runner ctypes` or `PINEFORGE_STRATEGY_RUNNER=ctypes` to run
+in process, or `--runner program` to require the C++ runner. See
+[Choosing a backtest runner](../../runner/README.md#choosing-a-backtest-runner).
+
 With `scripts/run_strategy.py`, you can use JSON booleans in the
 `strategy_overrides` object of `inputs.json`. For example,
 `{"strategy_overrides": {"process_orders_on_close": true}}` enables order

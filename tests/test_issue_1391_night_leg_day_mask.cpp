@@ -141,8 +141,8 @@ bool single_overnight() {
         const auto ordinal = fri_ord + (days_later == 3 ? 3 : 1);
         const auto open = fri + (days_later == 3 ? 2 : 0) * day + 17 * 60 * minute;
         const auto interval = native_calendar::interval_containing(*calendar, *daily, at);
-        // Friday 17:00 and Saturday 08:00 are closed: derived, not measured.
-        // Their nominal Saturday advances to the next listed day, Monday.
+        // Friday 17:00 and Saturday 08:00 are closed. Their nominal Saturday
+        // isn't a listed day: TradingView names the next listed one, Monday.
         const auto trading_day = friday_utc + 3 * day;
         if (native_calendar::session_day_ordinal(*calendar, at) != ordinal ||
             native_calendar::period_key(*calendar, *weekly, at) != (ordinal + 3) / 7 ||
@@ -153,6 +153,17 @@ bool single_overnight() {
                          static_cast<long long>(open));
             ok = false;
         }
+    }
+    // TradingView names Monday on every bar of the weekend, from Friday's
+    // evening up to the opening on Sunday, and gives 00:00 UTC of that date.
+    for (int hours : {17, 29, 32, 41, 49, 56}) {
+        const auto at = fri + hours * 60 * minute;
+        const auto got = pine_time_tradingday(at, session, zone);
+        if (got == friday_utc + 3 * day) continue;
+        std::fprintf(stderr, "%s FAIL trading day %d hours into Friday: got %lld, want %lld\n",
+                     session, hours, static_cast<long long>(got),
+                     static_cast<long long>(friday_utc + 3 * day));
+        ok = false;
     }
     return ok;
 }

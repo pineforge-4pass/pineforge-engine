@@ -64,20 +64,43 @@ Or, to detect the timeframe and run the bar magnifier as the script declares:
 run_backtest(s, bars, n, &r);
 ```
 
-### Final calendar chart bar in historical runs {#lifecycle_historical_calendar_tail}
+### The last chart bar of a historical run {#lifecycle_historical_calendar_tail}
 
-An ordinary historical Pine run that aggregates input into calendar chart
-bars calculates its last available chart aggregate when the supplied input
-ends, even when that calendar period has not ended. One confirmed input bar
-is enough to contribute a final chart bar; the calculation uses only the
-confirmed inputs supplied to that run.
+A chart bar is calculated when it is over, and so is the last one. An unfinished
+bar is not calculated, on every timeframe, with and without a range. So a run
+that joins the chart's bars from smaller ones needs all rows of the last bar.
+Where they stop inside it, the run ends with the bar before: the script does not
+run on the unfinished one, and no order fills in its rows.
 
-This final chart calculation does not manufacture missing input bars or
-complete a still-open requested-series period. An earlier chart callback
-still observes its own last contributing child before the next period's
-retained input becomes visible. Continuing streams and their warmup keep
-their pending aggregate under the stream lifecycle. Explicit chart
-partitions, selected windows and live-tail runs retain their own end rules.
+The last bar is over in each of these cases:
+
+- Its rows reach the end of its trading by the market's hours. A print exactly at
+  the close is such a row. Hours that name no days mean Monday to Friday, so a
+  week of a stock ends with Friday's close. Without hours the market never
+  closes, and the week ends on Sunday at midnight.
+- The days that the run was given leave no trading in it behind the last row. A
+  week ends on Thursday when Friday is a holiday, and a bar of 60 minutes ends
+  with a day that closes early. `strategy_add_syminfo_session_holiday`,
+  `strategy_add_syminfo_session_correction` and a calendar of the trading days
+  give them.
+- The chart's own bar was handed in with `strategy_set_chart_bars`, or a later
+  one was.
+- The rows go on behind it, and the run ends there by `series_end_ms`.
+
+To end a run before its rows do, set `series_end_ms` with
+`strategy_set_syminfo_metadata`, in epoch milliseconds. The last bar is then the
+one that opens last at or before that time, as the chart shows its opens, and it
+is whole, as the last bar of a range is on TradingView. Its rows count also after
+that time, so hand in all of them and at least the row that follows. What comes
+behind the bar is not part of the run. Where a script asks for the chart's last
+bars alone, with `calc_bars_count`, the last bar is the one that opens last before
+that time. A live run and a [range](@ref selected_windows_walk_forward) end in
+their own way and do not read this setting.
+
+Input of the chart's own timeframe is whole. A last bar that is not calculated
+makes no input, and a requested period that is still open stays open. A live run
+keeps the unfinished bar of its warm-up and goes on with it. The two settings for
+a bar that is still forming have [rules of their own](@ref live_surface).
 
 ### Continue from historical bars into realtime trades
 
@@ -117,8 +140,9 @@ reduces FFI overhead without changing tick semantics.
 
 The warmup's last bar must be confirmed. Begin normalized trades at or after
 the next input-bar open. Call `strategy_stream_advance_time()` at confirmed boundaries;
-it closes elapsed bars. Quiet time makes no bar, inside the configured session
-or outside it: only a trade opens one. Normally
+it closes elapsed bars. A bar of a day, a week or a month stays open after the
+day's close until the next one opens or the run ends. Quiet time makes no bar,
+inside the configured session or outside it: only a trade opens one. Normally
 end with `finalize_partial_input_bar = 0` to avoid treating an open bar as confirmed.
 
 See [Historical to realtime streaming](@ref streaming) for the complete tick

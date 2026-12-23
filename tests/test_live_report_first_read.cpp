@@ -359,8 +359,7 @@ void text_held_by_sqlite() {
     }
 }
 
-// No checkpoint can be folded over a first report above 1 MiB. The attempt at a
-// boundary input says so without reading that report back.
+// A large first report and its checkpoint both fit through the fixed buffers.
 void checkpoint_attempt_held() {
     Directory directory;
     Warmed host(60);
@@ -368,14 +367,24 @@ void checkpoint_attempt_held() {
     pieces.begin(host);
     LedgerOptions options;
     options.report_checkpoint_interval = 1;
-    Ledger ledger(directory.path + "/ledger.sqlite3", deployment, options);
-    ledger.verify_first_report([&](ReportByteSink& sink) { pieces.deltas.write_first(sink); });
-    host.next_input();
-    const auto delta = pieces.update(host, 1);
-    CHECK(held([&] { ledger.commit_input(0, "{}", 1, {}, delta); }) < allowance);
-    const auto diagnostic = ledger.checkpoint_diagnostic();
-    REQUIRE(diagnostic.has_value());
-    CHECK(diagnostic->cursor == 1 && diagnostic->build_count == 1);
+    const auto path = directory.path + "/ledger.sqlite3";
+    {
+        Ledger ledger(path, deployment, options);
+        ledger.verify_first_report([&](ReportByteSink& sink) { pieces.deltas.write_first(sink); });
+        REQUIRE(stored_type(path) == "blob");
+        host.next_input();
+        const auto delta = pieces.update(host, 1);
+        CHECK(held([&] { ledger.commit_input(0, "{}", 1, {}, delta); }) < allowance);
+        // expectation corrected: one build failure -> none, because the fold streams cursor 0.
+        CHECK(!ledger.checkpoint_diagnostic());
+    }
+    Ledger reopened(path, deployment, options);
+    const auto expected = pieces.deltas.full_json();
+    REQUIRE(expected.size() > allowance);
+    CHECK(held([&] {
+        REQUIRE(reopened.verified_report_checkpoint(1) == 1);
+        reopened.verify_report_checkpoint(1, expected);
+    }) < allowance);
 }
 }  // namespace
 

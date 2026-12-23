@@ -12,7 +12,7 @@ constexpr std::int64_t start = 4 * 86'400'000LL;
 
 struct Requests final : source::PineStrategyHost {
     struct Reading {
-        Bar published{}, selected{}, last{};
+        Bar published{}, last{};
         std::size_t count = 0;
         std::vector<std::int64_t> direct;
     } current;
@@ -21,7 +21,6 @@ struct Requests final : source::PineStrategyHost {
     void evaluate_security(int id, const Bar& bar, bool publish) override {
         if (id == 0) {
             if (publish) current.published = bar;
-            if (current_request_delivery(id).eligible) current.selected = bar;
         } else if (publish) {
             current.last = bar;
             if (id == 1) current.count = security_lower_tf_sub_bar_index(id) + 1;
@@ -58,14 +57,19 @@ struct Requests final : source::PineStrategyHost {
     }
 };
 
+// With lookahead the script reads the first finer bar of its chart bar. The
+// recorded daily chart in test_ltf_lookahead_first_bucket.cpp shows it, and
+// TradingView doesn't know how the bars came in.
+// expectation corrected: 00:40/140 -> 00:30/135 here and 00:50/155 -> 00:30/135
+// below, because one feed of finer bars gave the chart bar's last one.
 bool clipped_endpoint(bool magnify) {
     Requests run;
     run.set_syminfo_session("0000-0045:1234567");
     run.tuple();
     if (!run.collect(magnify, 45)) return false;
     const auto& tail = run.chart.back().published;
-    if (tail.timestamp == start + 40 * minute && tail.close == 140) return true;
-    std::cerr << "FAIL clipped endpoint: expected 00:40/140, got "
+    if (tail.timestamp == start + 30 * minute && tail.close == 135) return true;
+    std::cerr << "FAIL clipped endpoint: expected 00:30/135, got "
               << (tail.timestamp - start) / minute << "/" << tail.close
               << " magnifier=" << magnify << '\n';
     return false;
@@ -76,8 +80,8 @@ bool full_endpoint(bool magnify) {
     run.tuple();
     if (!run.collect(magnify, 60)) return false;
     const auto& tail = run.chart.back().published;
-    if (tail.timestamp == start + 50 * minute && tail.close == 155) return true;
-    std::cerr << "FAIL full endpoint: expected 00:50/155, got "
+    if (tail.timestamp == start + 30 * minute && tail.close == 135) return true;
+    std::cerr << "FAIL full endpoint: expected 00:30/135, got "
               << (tail.timestamp - start) / minute << "/" << tail.close
               << " magnifier=" << magnify << '\n';
     return false;
@@ -140,8 +144,8 @@ bool prior_candle_at_break() {
         void on_source_bar(const Bar&) override { reads.push_back(latest); }
     } host;
     host.set_syminfo_timezone("America/New_York");
-    host.set_syminfo_session("1800-1700");
-    constexpr std::int64_t stamp = 1704751200000; // Monday at the 17:00 break.
+    host.set_syminfo_session("1700-1700");
+    constexpr std::int64_t stamp = 1704751200000; // Monday at 17:00, an hour before the first trade.
     constexpr auto day = 1440 * minute;
     constexpr auto open = stamp + 60 * minute;
     const Bar chart[] = {{100, 112, 96, 108, 10, stamp},
@@ -170,17 +174,17 @@ bool prior_candle_at_break() {
 }
 
 bool independent_array(bool magnify) {
-    for (bool gated : {false, true}) {
+    for (bool both : {false, true}) {
         Requests run;
         run.array();
-        if (gated) run.tuple();
+        if (both) run.tuple();
         if (!run.collect(magnify, 60)) return false;
         const auto& first = run.chart.front();
         if (first.count != 6 || first.last.timestamp != start + 25 * minute
             || first.last.close != 125) {
             std::cerr << "FAIL first array: expected 6/00:25/125, got " << first.count
                       << "/" << (first.last.timestamp - start) / minute << "/" << first.last.close
-                      << " gated=" << gated << " magnifier=" << magnify << '\n';
+                      << " both=" << both << " magnifier=" << magnify << '\n';
             return false;
         }
     }
@@ -196,11 +200,12 @@ bool successor_wait(bool magnify) {
     const auto& after = run.chart.back();
     if (before.direct == std::vector<std::int64_t>{0, 5, 10, 15, 20}
         && after.direct == std::vector<std::int64_t>{30, 35, 40, 45, 50, 55}
-        && before.selected.timestamp == start) return true;
-    std::cerr << "FAIL successor wait: expected 0..20 then 30..55 by 5, first selection 0; got";
+        && before.published.timestamp == start
+        && after.published.timestamp == start + 30 * minute) return true;
+    std::cerr << "FAIL successor wait: expected 0..20 (reads 0) then 30..55 by 5 (reads 30); got";
     for (const auto& row : run.chart) {
         for (auto m : row.direct) std::cerr << ' ' << m;
-        std::cerr << " (selected " << (row.selected.timestamp - start) / minute << ")";
+        std::cerr << " (reads " << (row.published.timestamp - start) / minute << ")";
     }
     std::cerr << " magnifier=" << magnify << '\n';
     return false;
@@ -249,7 +254,3 @@ int main() {
     }
     return failed != 0;
 }
-
-// waits for the repeated-slot recording (S29)
-// Successor selection in successor_wait(), for both magnifier settings:
-//     && after.selected.timestamp == start + 30 * minute

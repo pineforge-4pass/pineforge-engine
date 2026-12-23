@@ -1,0 +1,6 @@
+if(UNIX)
+    list(APPEND TEST_SOURCES test_report_sink_blocks)
+    pineforge_add_unit_test(test_report_sink_blocks)
+    list(APPEND TEST_SOURCES test_report_sink_blocks_run)
+    pineforge_add_unit_test(test_report_sink_blocks_run)
+endif()

@@ -190,7 +190,7 @@ public:
         }
         if (t == at(1, 0) || t == at(2, 15) || t == at(4, 0)) {
             strategy_cancel_all();
-            strategy_close("", "cleanup", kNaN, kNaN, false);
+            strategy_close_all("cleanup");
         }
     }
 

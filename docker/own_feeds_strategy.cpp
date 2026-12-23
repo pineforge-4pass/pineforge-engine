@@ -1,5 +1,5 @@
-// Same-instrument request through the real strategy ABI. Publish its five
-// values on the chart bar that completes the requested period.
+// Publish the five requested values when a period completes. For a named
+// column or recorded series, publish its value in the close slot on each bar.
 #include <pineforge/checked_settings.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/pineforge.h>
@@ -16,6 +16,7 @@ using namespace pineforge;
 class FeedRequest final : public source::PineStrategyHost {
 public:
     std::string period = "1D";
+    std::string other_symbol, column_name, recorded_key;
 
     FeedRequest() {
         set_syminfo_timezone("UTC");
@@ -25,7 +26,9 @@ public:
 
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        register_security_eval(0, period, input_tf_, false, false);
+        if (!recorded_key.empty()) return;
+        if (other_symbol.empty()) register_security_eval(0, period, input_tf_, false, false);
+        else register_security_eval(0, other_symbol, period, input_tf_, false, false, false);
     }
 
     void evaluate_security(int, const Bar& bar, bool complete) override {
@@ -39,6 +42,11 @@ public:
         if (!outputs_enabled_) return;
         if (bar_index_ == 0) output_run_begin();
         output_bar(bar.timestamp, chart_time_close());
+        if (!recorded_key.empty() || !column_name.empty()) {
+            output_value(3, recorded_key.empty() ? security_column_value(0, column_name)
+                                                 : recorded_series_value(recorded_key));
+            return;
+        }
         if (!ready_) return;
         output_value(0, requested_.open);
         output_value(1, requested_.high);
@@ -74,6 +82,9 @@ void strategy_free(pf_strategy_t state) { delete host(state); }
 
 void strategy_set_input(pf_strategy_t state, const char* key, const char* value) {
     if (std::strcmp(key, "period") == 0) host(state)->period = value;
+    else if (std::strcmp(key, "symbol") == 0) host(state)->other_symbol = value;
+    else if (std::strcmp(key, "column") == 0) host(state)->column_name = value;
+    else if (std::strcmp(key, "recorded") == 0) host(state)->recorded_key = value;
 }
 
 void strategy_set_override(pf_strategy_t, const char*, const char*) {}

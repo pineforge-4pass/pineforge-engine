@@ -129,6 +129,7 @@ INPUT                  = groups.dox \
                          pages/streaming.md \
                          pages/live-surface.md \
                          pages/report-schema.md \
+                         pages/result-file.md \
                          pages/report-replay-rq.md \
                          pages/sink-vectors.md \
                          pages/run-failure-codes.md \

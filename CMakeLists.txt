@@ -167,7 +167,10 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/timezone.cpp
     src/native_calendar.cpp
     src/report_sink_writer.cpp
+    src/report_sink_blocks.cpp
+    src/report_sink_output.cpp
     src/sha256.cpp
+    src/bar_csv.cpp
     src/native_run_spec.cpp
     src/native_fx_curve.cpp
     src/native_bar_views.cpp
@@ -315,11 +318,11 @@ endforeach()
 # the C bridge over pineforge::plan_selected_primary and nothing else. Its one
 # source is deliberately NOT in PINEFORGE_KERNEL_SOURCES, so neither
 # libpineforge.a nor PineForge::kernel gains a source or a symbol. It links the
-# kernel archive PRIVATE (the planner and the native calendar it stands on), so
-# no source layer, strategy or compiled-strategy export is part of it. PF_API
-# symbols are exported through the same hidden-visibility rule the runtime
-# uses. C++ callers keep linking PineForge::kernel and call the C++ planner
-# directly. Test registration is not here (tests/CMakeLists.txt).
+# kernel archive PRIVATE (the planner and the native calendar it stands on) and
+# includes one header of the source layer, so no source-layer object, strategy or
+# compiled-strategy export is part of it. PF_API symbols are exported through the
+# same hidden-visibility rule the runtime uses. C++ callers keep linking
+# PineForge::kernel. Test registration is not here (tests/CMakeLists.txt).
 add_library(pineforge_window_plan SHARED src/selected_window_plan_c.cpp)
 add_library(PineForge::window_plan ALIAS pineforge_window_plan)
 set_target_properties(pineforge_window_plan PROPERTIES
@@ -680,3 +683,15 @@ if(PINEFORGE_BUILD_CORPUS_STRATEGIES AND PINEFORGE_CORPUS_PARITY_SUBSET_TARGETS)
     add_dependencies(pineforge_corpus_parity_subset
         ${PINEFORGE_CORPUS_PARITY_SUBSET_TARGETS})
 endif()
+
+# === Libraries compiled from counts ====================================
+# Only with PINEFORGE_PROFILE (cmake/PineForgeProfile.cmake). Behind each library stand
+# the sources of the program that it is counted with. They lie in this repository and
+# make their own bars.
+include(PineForgeProfile)
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    pineforge_profile(pineforge tools/usual_orders.cpp tutorial/macd/generated.cpp)
+else()
+    pineforge_profile(pineforge tools/usual_orders.cpp)
+endif()
+pineforge_profile(pineforge_kernel tools/usual_orders.cpp)

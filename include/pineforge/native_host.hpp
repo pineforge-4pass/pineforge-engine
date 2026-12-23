@@ -438,7 +438,7 @@ enum class NativeAuxiliaryAppendError : std::uint8_t {
     /// A null array with a non-zero count. A null array of zero bars is
     /// accepted and is a no-op.
     InvalidBarArray = 5,
-    /// `index` is a bar native_bar_structurally_valid refuses.
+    /// `index` is a bar native_live_bar_structurally_valid refuses.
     InvalidBar = 6,
     /// `index` is a bar that is not strictly after its predecessor — the one
     /// before it in this call, or the feed's last bar for index 0.
@@ -1020,7 +1020,9 @@ public:
     std::optional<NativeCurrentRefusal> activate_current_stop_limit(
         const native_order::RequestHandle& target);
 
-    /// Append one kernel-owned equity point at this host's report mark.
+    /// Append one kernel-owned equity point at this host's report mark, and
+    /// let the position held now count for the largest position: in such a run
+    /// the marks alone do, and a size held only between two of them does not.
     /// Returns true only in a running KernelRecordedAtHostMarks run; false
     /// changes nothing. Call at the desired mark inside a native callback.
     /// This is reporting only: it does not book cash or place an order. A
@@ -1253,7 +1255,7 @@ public:
     /// from its input bars -- native_calendar::pairing_aggregates of the
     /// pairing it resolved for the spec's input and script timeframes -- rather
     /// than the input bars themselves. False for a chart-timeframe run
-    /// (byte-identical literals), an undetected timeframe, or no configured spec.
+    /// (the same timeframe twice), an undetected timeframe, or no configured spec.
     bool native_aggregates_input_bars() const;
     /// The run's generic risk ledger. Every field is its zero for a run that
     /// declares no NativeRunSpec::risk; observation only, it moves nothing.

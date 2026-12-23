@@ -1247,9 +1247,9 @@ BINANCE:ETHUSDT.P 15m. They cover re-issued and first-issue exits,
 pre-fill size. The re-issued exit, on its stop and on its limit leg, also
 keeps the pre-fill average. The test compares each tape's stream trades
 with the backtest and checks that the broker stored the exit bar's hash.
-The reference `job-2947` probe on BINANCE:ETHUSDT.P 15 lost its 2026-01-08
-23:30 UTC short and every later trade: a late exit observer behind a
-cooldown fired one bar early.
+As recorded on TradingView, a short on a 15-minute chart opened at
+23:30 UTC. If the exit check after the cooldown sees the flat position
+one bar early, it misses that entry and every later trade.
 
 Two tapes of the fixture are known divergences that TradingView pins and the
 rule leaves open:

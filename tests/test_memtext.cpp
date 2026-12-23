@@ -162,14 +162,15 @@ void calendar_format_window() {
     std::string pattern, reference;
     for (int i = 0; i < 10000; ++i) {
         pattern += "yyyy:MMmm Z %s 'Z' ";
-        // The month replacement feeds the minute pass; quoted Z stays literal.
-        reference += "1970:%Mm +0000 0 Z ";
+        // expectation corrected: "1970:%Mm +0000 0 Z " -> two fields for MMmm and
+        // the second for s, because each run of a letter is a field and a percent
+        // is an ordinary sign, as recorded on TradingView, 23 December 2026.
+        reference += "1970:0100 +0000 %0 Z ";
     }
-#if defined(__GLIBC__)
-    pattern += "%080000Y";
-    // The field width exceeds both transfer and render windows.
-    reference += std::string(79996, '0') + "1970";
-#endif
+    // A quoted text longer than both transfer and render windows.
+    const std::string quoted(80000, 'a');
+    pattern += "'" + quoted + "'";
+    reference += quoted;
     std::string output;
     output.reserve(reference.size());
     std::size_t high = 0;

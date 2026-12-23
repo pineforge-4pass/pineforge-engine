@@ -86,7 +86,7 @@ inline void run(SealedPrefixHost& host, const std::vector<Bar>& bars) {
 }
 
 // The existing L8c fixture: two pyramided entries and a partial close leave
-// two terminal lots; the quote re-marks them only with magnifier and 1/15.
+// two terminal lots, and the quote re-marks them.
 class QuoteHost final : public source::PineStrategyHost {
 public:
     explicit QuoteHost(bool long_side) : long_side_(long_side) {

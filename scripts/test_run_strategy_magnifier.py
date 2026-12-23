@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
+import program_route
 import run_strategy
 from run_strategy import (
     MAGNIFIER_FEED_ENV,
@@ -78,10 +79,12 @@ EARLY = ENTRY - 10 * MIN
 class TfSecondsTests(unittest.TestCase):
     def test_matches_tf_to_seconds(self) -> None:
         # Feed scheduling follows tf_to_clock_seconds in src/timeframe.cpp.
+        # expectation corrected: "S" 0 -> 1, because a letter without a number means one of
+        # its unit (Pine's manual, "Timeframe string specifications").
         for tf, seconds in (("", 0), ("1", 60), ("15", 900), ("240", 14400),
                             ("D", 86400), ("1D", 86400), ("3D", 259200),
                             ("W", 604800), ("1W", 604800), ("M", -1), ("12M", -1),
-                            ("15S", 15), ("S", 0), ("x", 0)):
+                            ("15S", 15), ("S", 1), ("x", 0)):
             with self.subTest(tf=tf):
                 self.assertEqual(_tf_seconds(tf), seconds)
 
@@ -103,26 +106,6 @@ class PlanTests(unittest.TestCase):
     def env(self, **extra: str) -> dict:
         return {MAGNIFIER_FEED_ENV: str(self.finer), **extra}
 
-    def corpus_feeds(self) -> tuple[Path, Path, Path]:
-        """A corpus root of the test's own, installed as the module's corpus
-        feed paths until the test ends: the committed 1m feed and the two 15m
-        chart feeds derived from it (full history and comparison window)."""
-        data = Path(self.tmp.name) / "corpus" / "data"
-        (data / "derived").mkdir(parents=True)
-        source = data / "ohlcv_ETH-USDT-USDT_1m.csv"
-        full = data / "derived" / "ohlcv_ETH-USDT-USDT_15m.csv"
-        window = data / "derived" / "ohlcv_ETH-USDT-USDT_15m_window.csv"
-        _write_feed(source, list(range(RANGE_START, RANGE_END + MIN15, MIN)))
-        for chart in (full, window):
-            _write_feed(chart, list(range(RANGE_START, RANGE_END + 1, MIN15)))
-        for owner, name, path in ((run_strategy, "DERIVED_15M", full),
-                                  (run_strategy, "DERIVED_15M_WINDOW", window),
-                                  (run_strategy._derive_corpus_feeds, "SOURCE_1M", source)):
-            patcher = mock.patch.object(owner, name, path)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        return source, full, window
-
     def test_intraday_chart_runs_on_the_1m_feed(self) -> None:
         plan = _declared_magnifier_plan({"script_tf": "15"}, self.chart, self.kwargs,
                                         self.env(**{MAGNIFIER_FEED_SHA256_ENV: _sha(self.finer)}))
@@ -140,6 +123,14 @@ class PlanTests(unittest.TestCase):
         # The caller's kwargs are not touched.
         self.assertEqual(self.kwargs["input_tf"], "15")
         self.assertEqual(self.kwargs["ohlcv_end_ms"], RANGE_END)
+
+    def test_the_program_takes_every_setting_of_the_1m_run(self) -> None:
+        plan = _declared_magnifier_plan({"script_tf": "15"}, self.chart, self.kwargs, self.env())
+        used = {name for name, value in plan.run_kwargs.items()
+                if program_route._in_use(name, value)}
+        self.assertIn("bar_magnifier", used)
+        self.assertEqual(
+            sorted(used - program_route.CARRIED - program_route.SETS_NOTHING), [])
 
     def test_the_1m_run_reads_the_chart_feeds_span(self) -> None:
         # A 1m feed that starts a day earlier warms nothing the chart run does
@@ -182,11 +173,12 @@ class PlanTests(unittest.TestCase):
         report = {"trades": [{"open_at_end": True, "exit_time": RANGE_END}],
                   "equity_curve_time_ms": [RANGE_END], "bar_magnifier_enabled": 1}
         quote = (RANGE_END, 112.0)
-        self.assertTrue(run_strategy._report_terminal_quote_applied(report, quote, "15"))
-        self.assertFalse(run_strategy._report_terminal_quote_applied(report, quote, "1D"))
-        self.assertFalse(run_strategy._report_terminal_quote_applied(report, (RANGE_END + 1, 112.0), "15"))
-        self.assertFalse(run_strategy._report_terminal_quote_applied({**report, "trades": []}, quote, "15"))
-        self.assertFalse(run_strategy._report_terminal_quote_applied({**report, "bar_magnifier_enabled": 0}, quote, "15"))
+        self.assertTrue(run_strategy._report_terminal_quote_applied(report, quote))
+        self.assertFalse(run_strategy._report_terminal_quote_applied(report, (RANGE_END + 1, 112.0)))
+        self.assertFalse(run_strategy._report_terminal_quote_applied({**report, "trades": []}, quote))
+        # expectation corrected: false -> true, because every run may give the
+        # quote, with or without finer bars (docs/report-terminal-quote.md).
+        self.assertTrue(run_strategy._report_terminal_quote_applied({**report, "bar_magnifier_enabled": 0}, quote))
 
     def test_report_quote_refuses_unpinned_or_different_chart_bytes(self) -> None:
         for supplied in (
@@ -208,16 +200,13 @@ class PlanTests(unittest.TestCase):
 
     def test_not_run(self) -> None:
         cases = (
-            ({"script_tf": "2D"}, self.kwargs, self.env(), "chart 2D is coarser than one day"),
-            ({"script_tf": "W"}, self.kwargs, self.env(), "chart W is coarser than one day"),
-            ({"script_tf": "M"}, self.kwargs, self.env(), "chart M is coarser than one day"),
+            ({"script_tf": "10080"}, self.kwargs, self.env(),
+             "a chart of 10080 minutes needs a script_tf in days, weeks or months"),
             ({"script_tf": "1"}, self.kwargs, self.env(),
              "chart 1 is not coarser than the 1m feed"),
             ({"script_tf": "15"}, self.kwargs, {}, f"no magnifier feed ({MAGNIFIER_FEED_ENV} unset)"),
             ({"script_tf": "15", "runtime_overrides": {"bar_magnifier": False}}, self.kwargs,
              self.env(), "runtime_overrides.bar_magnifier is false"),
-            ({"script_tf": "15"}, {**self.kwargs, "aux_security_ohlcv_csv": self.finer},
-             self.env(), "the run reads an auxiliary request.security feed"),
         )
         for params, kwargs, env, why in cases:
             with self.subTest(why=why):
@@ -234,70 +223,6 @@ class PlanTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             _declared_magnifier_plan({"script_tf": "15"}, self.chart, self.kwargs,
                                      {MAGNIFIER_FEED_ENV: str(self.finer) + ".missing"})
-
-    def test_a_corpus_parity_run_magnifies_on_the_committed_1m_feed(self) -> None:
-        # The corpus driver names no magnifier feed. A corpus parity run whose
-        # chart is a 15m feed derived from the committed 1m feed, of a case
-        # that pins no magnifier sampler setting, runs on that 1m feed exactly
-        # as if the key had named it. runtime_overrides.bar_magnifier true
-        # alone pins none: it says only that the magnifier is on.
-        source, full, window = self.corpus_feeds()
-        unpinned = ({"script_tf": "15"},
-                    {"script_tf": "15", "runtime_overrides": {"bar_magnifier": True}})
-        for params in unpinned:
-            for chart in (full, window):
-                with self.subTest(chart=chart.name, params=params):
-                    plan = _declared_magnifier_plan(params, chart, self.kwargs,
-                                                    {"PINEFORGE_CORPUS_PARITY": "1"})
-                    self.assertEqual(plan.status, "declared", plan.detail)
-                    self.assertEqual(plan.ohlcv_path, source.resolve())
-                    self.assertEqual(plan.run_kwargs["input_tf"], "1")
-                    self.assertEqual(plan.run_kwargs["script_tf"], "15")
-                    self.assertIs(plan.run_kwargs["bar_magnifier"], True)
-                    named = _declared_magnifier_plan(params, chart, self.kwargs,
-                                                     {MAGNIFIER_FEED_ENV: str(source)})
-                    self.assertEqual(plan, named)
-
-    def test_a_corpus_parity_run_on_another_chart_feed_names_no_feed(self) -> None:
-        # Only a chart feed derived from the committed 1m feed has that feed
-        # as its finer feed; any other chart still needs the key.
-        self.corpus_feeds()
-        plan = _declared_magnifier_plan({"script_tf": "15"}, self.chart, self.kwargs,
-                                        {"PINEFORGE_CORPUS_PARITY": "1"})
-        self.assertEqual((plan.status, plan.detail),
-                         ("declared-not-run", f"no magnifier feed ({MAGNIFIER_FEED_ENV} unset)"))
-        self.assertIs(plan.run_kwargs, self.kwargs)
-
-    def test_a_derived_feed_outside_corpus_parity_names_no_feed(self) -> None:
-        _, full, _ = self.corpus_feeds()
-        for env in ({}, {"PINEFORGE_CORPUS_PARITY": "0"}):
-            with self.subTest(env=env):
-                plan = _declared_magnifier_plan({"script_tf": "15"}, full, self.kwargs, env)
-                self.assertEqual((plan.status, plan.detail),
-                                 ("declared-not-run",
-                                  f"no magnifier feed ({MAGNIFIER_FEED_ENV} unset)"))
-                self.assertIs(plan.run_kwargs, self.kwargs)
-
-    def test_a_named_feed_wins_over_the_committed_1m_feed(self) -> None:
-        _, full, _ = self.corpus_feeds()
-        plan = _declared_magnifier_plan({"script_tf": "15"}, full, self.kwargs,
-                                        self.env(PINEFORGE_CORPUS_PARITY="1"))
-        self.assertEqual(plan.status, "declared")
-        self.assertEqual(plan.ohlcv_path, self.finer.resolve())
-
-    def test_a_corpus_parity_case_pinning_its_sampler_keeps_its_run(self) -> None:
-        # A case whose runtime_overrides pin a magnifier sampler setting keeps
-        # its own run, as a named feed does: no default feed, its chart feed
-        # and its kwargs, exactly as without corpus parity.
-        _, full, _ = self.corpus_feeds()
-        params = {"script_tf": "15", "runtime_overrides": {
-            "bar_magnifier": True, "magnifier_distribution": "ENDPOINTS"}}
-        kwargs = {**self.kwargs, "bar_magnifier": True, "magnifier_distribution": "ENDPOINTS"}
-        plan = _declared_magnifier_plan(params, full, kwargs, {"PINEFORGE_CORPUS_PARITY": "1"})
-        self.assertEqual((plan.status, plan.detail),
-                         ("declared-not-run", f"no magnifier feed ({MAGNIFIER_FEED_ENV} unset)"))
-        self.assertEqual(plan.ohlcv_path, full)
-        self.assertIs(plan.run_kwargs, kwargs)
 
 
 class _Lib:
@@ -355,7 +280,6 @@ class MainTests(unittest.TestCase):
                 mock.patch.object(run_strategy, "find_strategy_lib",
                                   lambda d, so_name="strategy.so": d / so_name), \
                 mock.patch.object(run_strategy, "Strategy", _FakeStrategy), \
-                mock.patch.object(run_strategy, "REFERENCE_OHLCV", chart), \
                 mock.patch.dict(run_strategy.os.environ, env, clear=False), \
                 mock.patch.object(sys, "argv", argv), \
                 contextlib.redirect_stdout(buf):
@@ -375,7 +299,10 @@ class MainTests(unittest.TestCase):
             self.assertEqual((call["input_tf"], call["script_tf"], call["bar_magnifier"]),
                              ("1", "15", True))
             self.assertEqual(call["ohlcv_start_ms"], RANGE_START)
-            self.assertEqual(call["ohlcv_end_ms"], RANGE_END + MIN15 - 1)
+            # expectation corrected: RANGE_END + MIN15 - 1 -> None, because the engine ends
+            # the run with the chart's last bar, whole as TradingView records it.
+            self.assertIsNone(call["ohlcv_end_ms"])
+            self.assertEqual(call["syminfo_metadata"]["series_end_ms"], RANGE_END)
             self.assertIn(f"  magnifier: declared: run on the 1m feed finer.csv (sha256 "
                           f"{_sha(finer)}), input_tf=1 script_tf=15, magnifier on", printed)
             # TradingView's window is the chart feed's, exactly as for the
@@ -418,17 +345,17 @@ class MainTests(unittest.TestCase):
             # The runner reports coverage instead of declining the other days.
             self.assertRegex(printed, r"  magnifier: declared: .*; 1 of \d+ daily bars have finer prices")
 
-    def test_a_weekly_chart_reports_declared_not_run(self) -> None:
+    def test_a_weekly_chart_runs_the_declared_magnifier(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             finer = d / "finer.csv"
             _write_feed(finer, [RANGE_START])
             printed = self._run(d, True, {MAGNIFIER_FEED_ENV: str(finer)}, script_tf="W")
             call = _FakeStrategy.calls[0]
-            # expectation corrected: False -> None, because nobody gave the switch
-            # and False now turns a declared magnifier off, as in 1.16.0.
-            self.assertIsNone(call["bar_magnifier"])
-            self.assertIn("  magnifier: declared-not-run: chart W is coarser than one day", printed)
+            # expectation corrected: None -> True, because a declared magnifier
+            # fills on the finer bars on every chart, not only up to one day.
+            self.assertIs(call["bar_magnifier"], True)
+            self.assertRegex(printed, r"  magnifier: declared: .*; 1 of \d+ W bars have finer prices")
 
 
 if __name__ == "__main__":

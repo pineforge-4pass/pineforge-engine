@@ -125,8 +125,12 @@ void check_warmup(const Row& row) {
     host.configure_native(spec_for(row, NativeSlotLabelPolicy::Canonical));
     const bool begun = host.stream_begin(bars.data(), static_cast<int>(bars.size()), "", "");
     const std::string text = begun ? "" : host.last_error();
+    // expectation corrected: this clause alone -> the missing bar behind it, because the
+    // refusal of a warmup names the first one too. A sentence about the run's lists follows.
     const std::string gap = "bar[" + std::to_string(row.refused) + "].timestamp follows an in-session gap";
-    expect(row.refused < 0 ? begun : !begun && text == gap, row, "warmup",
+    const std::string named = gap + ": the first missing bar opens at " + row.missing + " (UTC). ";
+    const bool right = *row.missing ? text.rfind(named, 0) == 0 : text == gap;
+    expect(row.refused < 0 ? begun : !begun && right, row, "warmup",
            begun ? "all taken" : "'" + text + "'");
 }
 

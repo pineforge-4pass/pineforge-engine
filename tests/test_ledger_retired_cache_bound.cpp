@@ -175,6 +175,20 @@ void retirement_releases_every_page_and_reads_allocate_again() {
         CHECK(ledger.cache_resident_bytes() == fixed + table_bytes(cap));
     }
 }
+
+void rows_that_leave_the_window_unread_stay_in_memory() {
+    // More trades close at once than the window of descriptors holds, so the first of them
+    // leave it before the report comes to them. None may be read back from the file.
+    TradeLedger ledger;
+    ledger.set_scratch_directory(".");
+    pineforge::detail::TradeLedgerStorageProbe::retire_history(ledger);
+    constexpr Size closes = 2 * TradeLedger::kResidentRows;
+    for (Size i = 0; i < closes; ++i) ledger.push_back(row(static_cast<int>(i)));
+    CHECK(ledger.resident_base() == closes - TradeLedger::kResidentRows);
+    for (Size i = 0; i < closes; ++i)
+        CHECK(same_bits(ledger.numeric_at(i).entry_price, row(static_cast<int>(i)).entry_price));
+    CHECK(ledger.read_cache_stats().descriptor_read_count == 0);
+}
 } // namespace
 
 int main() {
@@ -185,6 +199,8 @@ int main() {
     test("retiring rewind releases every page", retiring_rewind_releases_every_page);
     test("retirement releases every page and reads allocate again",
          retirement_releases_every_page_and_reads_allocate_again);
+    test("rows that leave the window unread stay in memory",
+         rows_that_leave_the_window_unread_stay_in_memory);
     std::printf("test_ledger_retired_cache_bound: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

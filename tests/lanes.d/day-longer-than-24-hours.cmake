@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_day_longer_than_24_hours)
+pineforge_add_unit_test(test_day_longer_than_24_hours)

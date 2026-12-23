@@ -17,6 +17,8 @@ constexpr Millis morning = (10 * 60 + 45) * minute, evening = (19 * 60 + 45) * m
 constexpr char daytime[] = "1045-1245:23456";
 constexpr char continuous[] = "1945-1945:23456";
 constexpr char with_break[] = "1945-1815:23456";
+// Every kind of symbol. The last one isn't given.
+constexpr const char* kinds[]{"stock", "futures", "index", "fund", "forex", "cfd", "crypto", ""};
 using Bars = std::vector<Bar>;
 using Days = std::vector<std::pair<Millis, Millis>>;
 
@@ -64,7 +66,8 @@ bool first_close(const std::string& row, const char* type, const char* session, 
                   << " dated days, actual calendar refused\n";
         std::exit(2);
     }
-    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    const char* const chart = bars[1].timestamp - bars[0].timestamp < day ? "15" : "D";
+    host.run(bars.data(), static_cast<int>(bars.size()), chart, chart);
     if (host.last_run_status() != 0 || !host.last_error().empty() || host.reads.size() != bars.size()) {
         std::cerr << row << " NOT COMPARED: expected status=0 error='' chart bars=" << bars.size()
                   << ", actual status=" << host.last_run_status() << " error='" << host.last_error()
@@ -130,7 +133,7 @@ int same_chart_closes() {
     int failures = 0;
     struct Cell { const char* tf; int next; };
     const Cell cells[] = {{"D", per_day}, {"60", hour}, {"W", week}, {"M", month}};
-    for (const auto type : {"stock", "forex", "cfd", "futures", "crypto"}) {
+    for (const auto type : kinds) {
         for (const auto& cell : cells) {
             const auto name = std::string(type) + " " + cell.tf;
             failures += !window_close(name + " at open", type, daytime, cell.tf, bars, 0, cell.next);
@@ -145,6 +148,27 @@ int same_chart_closes() {
                                   "W", bars, per_day, 2 * week);
         failures += !window_close(std::string(type) + " month from Tuesday", type, daytime,
                                   "M", bars, per_day, month + 23 * per_day);
+    }
+    return failures;
+}
+
+// A day a bar, from a Thursday on that is the second date of its month.
+int daily_chart_closes() {
+    constexpr std::size_t second_monday = 7, second_month = 42;  // from the first bar
+    int failures = 0;
+    for (const bool nights : {false, true}) {
+        Bars bars;
+        for (int d = 1; d < 62; ++d)
+            if ((2 + d) % 7 < 5) append(bars, month_open + d * day + (nights ? evening - day : morning), 1);
+        const char* const hours = nights ? continuous : daytime;
+        for (const auto type : kinds) {
+            const auto name = "'" + std::string(type) + (nights ? "' by night" : "' by day");
+            // Measured on TradingView (2026-12-11): the week that the first bar lies in is absent up
+            // to its own last bar. The first close comes with the last bar of the week after it. The
+            // month follows the same rule, and so does every kind.
+            failures += !window_close(name + " week, daily chart", type, hours, "W", bars, 0, second_monday);
+            failures += !window_close(name + " month, daily chart", type, hours, "M", bars, 0, second_month);
+        }
     }
     return failures;
 }
@@ -234,6 +258,7 @@ int main() {
     failures += !first_close("daytime month", "stock", daytime, "M", month, 22 * 8 - 1);
     failures += midweek_closes();
     failures += same_chart_closes();
+    failures += daily_chart_closes();
     failures += evening_closes();
     return failures != 0;
 }

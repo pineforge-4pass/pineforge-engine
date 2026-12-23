@@ -212,7 +212,7 @@ public:
 private:
     void cleanup() {
         strategy_cancel_all();
-        strategy_close("", "", kNaN, kNaN, false);
+        strategy_close_all();
     }
     int calls() const { return reissue_ ? 2 : 1; }
 
@@ -344,7 +344,7 @@ public:
         if (t == at(9, 0, 15)) flip(2);
         if (t == at(8, 2, 0) || t == at(9, 2, 0)) {
             strategy_cancel_all();
-            strategy_close("", "cleanup", kNaN, kNaN, false);
+            strategy_close_all("cleanup");
         }
     }
 

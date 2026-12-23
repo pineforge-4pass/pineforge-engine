@@ -1,25 +1,19 @@
-// test_chart_ema_batch_security_policy -- the chart EMA seeding and the
-// warm-up of a request.security series are two policies, and neither moves
-// the other: the chart's default (na, then the simple average) holds whatever
-// the requested range is, and a fixed request warms up regardless of chart seeding.
+// test_chart_ema_batch_security_policy -- the chart EMA and the EMA of a fixed
+// request.security series each warm up for their full length (na, then the
+// simple average), whatever range the run declares.
 //
 // SecurityStrategy holds a chart ta.ema (the generated shape of
 // test_chart_ema_generated_cache_seed, cached in a batch run) and the EMA of a
-// request.security("60", ta.ema(close, 3)) on a 15-minute chart. Seven
+// request.security("60", ta.ema(close, 3)) on a 15-minute chart. Four
 // declarations are run on the batch path and on the per-bar path:
 //
-//   security_chart_only_range = 0            chart SMA seed,    security SMA seed
-//   the same, then chart_ema_na_warmup = 1   chart SMA seed,    security as in the first row
-//   the same, then chart_ema_na_warmup = 0   chart first value, security as in the first row
-//   series_origin_ms, then
-//     security_range_start_na_warmup = 0     chart SMA seed,    security as in the first row
-//   series_origin_ms                         chart SMA seed,    security SMA seed
-//   security_range_start_na_warmup           chart SMA seed,    security SMA seed
-//   security_range_start_na_warmup, then
-//     chart_ema_na_warmup = 0                chart first value, security SMA seed
+//   none
+//   series_origin_ms, then security_range_start_ms
+//   series_origin_ms
+//   security_range_start_ms
 //
-// The fourth clears the range cut after setting the origin. In every row
-// the requested closes are the same; their EMA follows the warm-up of #1192.
+// In every row the requested closes are the same; their EMA follows the
+// warm-up of #1192.
 // The rows read the seeding default inside the security evaluation and inside
 // the chart callback, the completed hourly bars, and the security EMA over
 // them, and the chart EMA on the cache and per bar.
@@ -108,22 +102,19 @@ int count_of(const std::vector<int>& flags, int value) {
     return count;
 }
 
-// Definition only. sma_seed: na for length - 1 inputs, then the simple average
-// of the first `length` inputs, then the recursion. Otherwise the first input
-// seeds the recursion.
-std::vector<double> oracle_ema(const std::vector<double>& inputs, int length, bool sma_seed) {
+// Definition only: na for length - 1 inputs, then the simple average of the
+// first `length` inputs, then the recursion.
+std::vector<double> oracle_ema(const std::vector<double>& inputs, int length) {
     std::vector<double> values(inputs.size(), na<double>());
     const double alpha = 2.0 / (static_cast<double>(length) + 1.0);
     double previous = na<double>();
     double sum = 0.0;
     for (std::size_t i = 0; i < inputs.size(); ++i) {
         const double input = inputs[i];
-        if (sma_seed && i < static_cast<std::size_t>(length)) {
+        if (i < static_cast<std::size_t>(length)) {
             sum += input;
             if (i + 1 == static_cast<std::size_t>(length))
                 previous = sum / static_cast<double>(length);
-        } else if (!sma_seed && i == 0) {
-            previous = input;
         } else {
             previous = previous + alpha * (input - previous);
         }
@@ -324,13 +315,11 @@ void print_observed(const char* leg, const Observed& o) {
 struct Policy {
     const char* name;
     Metadata metadata;
-    bool chart_sma;
 };
 
 // One leg of a policy: the run, the seeding defaults it saw, the hourly bars
 // and the security EMA over them.
-void check_leg(const char* leg, const Observed& o, const std::vector<Bar>& bars,
-               const Policy& policy, bool batch) {
+void check_leg(const char* leg, const Observed& o, const std::vector<Bar>& bars, bool batch) {
     const std::string name(leg);
     const long long n = static_cast<long long>(bars.size());
     if (!o.error.empty())
@@ -344,7 +333,7 @@ void check_leg(const char* leg, const Observed& o, const std::vector<Bar>& bars,
     expect(!o.ambient_after, name + ": the ambient seeding default is restored");
     expect_int(o.other_evaluations, 0, name + ": evaluations of another request");
     // The chart callback runs under the chart policy on every bar.
-    expect_int(count_of(o.chart_flags, policy.chart_sma ? 1 : 0), n,
+    expect_int(count_of(o.chart_flags, 1), n,
                name + ": chart callbacks under the chart policy");
     // The security evaluation runs under the security policy on every hourly bar.
     const long long hourly = static_cast<long long>(o.security_opens.size());
@@ -367,7 +356,7 @@ void check_leg(const char* leg, const Observed& o, const std::vector<Bar>& bars,
                    name + ": hourly close is the close of its last 15-minute bar");
     }
     // expectation corrected: first close -> first three-close mean, because #1380: the requested ta.ema warm-up measured on TradingView with owned scripts (2026-12-07, 15-minute and 5-minute charts).
-    expect_series(o.security_values, oracle_ema(o.security_closes, kLength, true),
+    expect_series(o.security_values, oracle_ema(o.security_closes, kLength),
                   false, name + ": security EMA against the definition over the hourly closes");
     // expectation corrected: first finite slot 0 -> 2, because #1380: an instance of the same measurement (see test_finer_request_ema_series_origin).
     if (hourly >= kLength)
@@ -396,17 +385,11 @@ int main() {
     // row expects is an instance of the requested ta.ema warm-up measured on TradingView with
     // owned scripts (2026-12-07) on 15-minute and 5-minute charts; this chart is 15-minute.
     const std::vector<Policy> policies{
-        {"security_chart_only_range=0", {{"security_chart_only_range", 0.0}}, true},
-        {"security_chart_only_range=0, chart_ema_na_warmup=1",
-         {{"security_chart_only_range", 0.0}, {"chart_ema_na_warmup", 1.0}}, true},
-        {"security_chart_only_range=0, chart_ema_na_warmup=0",
-         {{"security_chart_only_range", 0.0}, {"chart_ema_na_warmup", 0.0}}, false},
-        {"series_origin_ms, then security_range_start_na_warmup=0",
-         {{"series_origin_ms", origin}, {"security_range_start_na_warmup", 0.0}}, true},
-        {"series_origin_ms", {{"series_origin_ms", origin}}, true},
-        {"security_range_start_na_warmup", {{"security_range_start_na_warmup", origin}}, true},
-        {"security_range_start_na_warmup, chart_ema_na_warmup=0",
-         {{"security_range_start_na_warmup", origin}, {"chart_ema_na_warmup", 0.0}}, false},
+        {"no declaration", {}},
+        {"series_origin_ms, then security_range_start_ms",
+         {{"series_origin_ms", origin}, {"security_range_start_ms", origin}}},
+        {"series_origin_ms", {{"series_origin_ms", origin}}},
+        {"security_range_start_ms", {{"security_range_start_ms", origin}}},
     };
     std::vector<double> closes;
     for (const Bar& bar : bars) closes.push_back(bar.close);
@@ -421,24 +404,22 @@ int main() {
         const Observed per_bar = run_script(policy.metadata, bars, /*batch=*/false);
         print_observed("batch", batch);
         print_observed("per-bar", per_bar);
-        check_leg("batch", batch, bars, policy, /*batch=*/true);
-        check_leg("per-bar", per_bar, bars, policy, /*batch=*/false);
-        // The chart EMA follows the chart policy on both paths, and only it.
-        const std::vector<double> chart = oracle_ema(closes, kLength, policy.chart_sma);
+        check_leg("batch", batch, bars, /*batch=*/true);
+        check_leg("per-bar", per_bar, bars, /*batch=*/false);
+        // The chart EMA is the same on both paths under every declaration.
+        const std::vector<double> chart = oracle_ema(closes, kLength);
         expect_series(per_bar.chart_seen, chart, false, "per-bar: chart EMA against the definition");
         expect_series(batch.chart_seen, chart, false, "batch: cached chart EMA against the definition");
         expect_series(batch.chart_seen, per_bar.chart_seen, true,
                       "batch: cached chart EMA against the per-bar series");
-        expect_int(first_finite(batch.chart_seen), policy.chart_sma ? kLength - 1 : 0,
+        expect_int(first_finite(batch.chart_seen), kLength - 1,
                    "batch: cached chart EMA first finite bar");
         if (index == 0) {
             first_row_batch = batch;
             first_row_per_bar = per_bar;
         } else {
-            expect_same_security(batch, first_row_batch,
-                                 "batch against security_chart_only_range=0 alone");
-            expect_same_security(per_bar, first_row_per_bar,
-                                 "per-bar against security_chart_only_range=0 alone");
+            expect_same_security(batch, first_row_batch, "batch against no declaration");
+            expect_same_security(per_bar, first_row_per_bar, "per-bar against no declaration");
         }
         finish_row(before);
     }

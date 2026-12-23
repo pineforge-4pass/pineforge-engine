@@ -692,18 +692,26 @@ public:
 
     void sort(int column, bool ascending = true) {
         static_assert(!std::is_same_v<T, bool>, "matrix.sort: not supported on bool element type");
-        static_assert(std::is_same_v<T, int> || std::is_same_v<T, bool> ||
-                      std::is_same_v<T, std::string>,
-                      "matrix.sort: requires int, bool, or std::string element type");
+        static_assert(std::is_same_v<T, int> || std::is_same_v<T, std::int64_t> ||
+                      std::is_same_v<T, bool> || std::is_same_v<T, std::string>,
+                      "matrix.sort: requires int, int64_t, bool, or std::string element type");
         auto& s = require_storage();
         detail::MatrixBuffer<size_t> indices(s.height, s.budget->policy.matrix_rows, s.budget);
         for (size_t i = 0; i < s.height; ++i) indices.append(i);
         detail::matrix_sort(indices, [&](size_t a, size_t b) {
+            // Descending order is the whole ascending order read backwards.
             if (!ascending) std::swap(a, b);
             const auto lhs = s.cells.get(a * s.width + column);
             const auto rhs = s.cells.get(b * s.width + column);
-            if constexpr (Storage::text) return s.strings->less(lhs, rhs);
-            else return lhs < rhs;
+            if constexpr (Storage::text) {
+                if (s.strings->less(lhs, rhs)) return true;
+                if (s.strings->less(rhs, lhs)) return false;
+            } else if (lhs != rhs) {
+                if (pineforge::is_na(lhs)) return false;
+                if (pineforge::is_na(rhs)) return true;
+                return lhs < rhs;
+            }
+            return a < b;
         });
         s.reorder(s.remap(s.height, s.width, [&](size_t r, size_t c) {
             return indices.get(r) * s.width + c;

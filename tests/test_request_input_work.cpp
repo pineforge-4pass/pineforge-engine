@@ -9,7 +9,8 @@
 
 // What a bar costs that feeds a request on a symbol with a list of trading
 // days: the day is looked up once, and no time frame is read from its text
-// again. The dates and the prices are made up.
+// again. A request over several days reads none again without a list either.
+// The dates and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -40,12 +41,20 @@ SessionDates listed(int weeks) {
     return days;
 }
 
-Work feed(const std::string& target, int weeks) {
-    const std::string input = "1", zone = "UTC", session = "0900-1500:23456";
+struct Request {
+    const char* timeframe;
+    int completed;       // in a week
+    std::uint64_t read;  // texts read for the first bar; one in days or weeks has read them before
+    bool listed = true;  // the symbol has a list of its days
+};
+
+Work feed(const Request& asked, int weeks) {
+    const std::string target = asked.timeframe, input = "1", zone = "UTC", session = "0900-1500:23456";
     const auto days = listed(weeks);
     Host host;
     const Scope call;  // as within a run
     TimeframeAggregator request(target, input, zone, session);
+    const auto list = asked.listed ? days : SessionDates{};
     const auto texts = Scope::timeframes_read_for_test, searches = Scope::days_searched_for_test;
     Work work;
     for (std::size_t i = 0; i < days.size(); ++i) {
@@ -54,7 +63,7 @@ Work feed(const std::string& target, int weeks) {
             if (at + minute < days[i].second) next = at + minute;
             else if (i + 1 < days.size()) next = days[i + 1].first;
             const auto got = host.aggregate_request_input(request, {10, 11, 9, 10, 1, at}, input, target, next,
-                                                          std::nullopt, true, days, zone, session);
+                                                          std::nullopt, true, list, zone, session);
             ++work.bars;
             work.completed += got.is_complete;
         }
@@ -63,29 +72,26 @@ Work feed(const std::string& target, int weeks) {
     work.searches = Scope::days_searched_for_test - searches;
     return work;
 }
-
-struct Request {
-    const char* timeframe;
-    int completed;       // in a week
-    std::uint64_t read;  // texts read for the first bar; one in days or weeks has read them before
-};
 }  // namespace
 
 int main() {
     bool ok = true;
-    for (const auto& request : {Request{"60", 30, 2}, Request{"D", 5, 0}, Request{"W", 1, 0}}) {
+    // Seven days counted from 1 January 2030 end on a Monday in these weeks.
+    for (const auto& request : {Request{"60", 30, 2}, Request{"D", 5, 0}, Request{"W", 1, 0},
+                                Request{"7D", 1, 0, false}}) {
         for (const int weeks : {1, 4}) {
-            const auto work = feed(request.timeframe, weeks);
+            const auto work = feed(request, weeks);
             const int bars = weeks * 5 * bars_a_day;
+            const auto searches = static_cast<std::uint64_t>(request.listed ? bars : 0);
             std::cout << request.timeframe << ": " << work.bars << " bars, " << work.completed << " completed, "
                       << work.texts << " texts read, " << work.searches << " searches\n";
             if (work.bars != bars || work.completed != weeks * request.completed) {
                 std::cerr << "NOT COMPARED " << request.timeframe << ": expected " << bars << " bars and "
                           << weeks * request.completed << " completed\n";
                 ok = false;
-            } else if (work.texts != request.read || work.searches != static_cast<std::uint64_t>(bars)) {
+            } else if (work.texts != request.read || work.searches != searches) {
                 std::cerr << "FAIL " << request.timeframe << ": expected " << request.read
-                          << " texts read and one search a bar\n";
+                          << " texts read and " << searches << " searches\n";
                 ok = false;
             }
         }

@@ -91,8 +91,8 @@ whole chart interval with no input between chart bars remains a gap.
 Each intrabar is the symbol's regular bar of that timeframe. Fixed intrabars count
 from the session open on a 24x7 UTC symbol (00:00), NSE (09:15) and NYSE (09:30).
 On `0930-1200A0900U1300-1600` they count from 09:00, with the first bar opening at 09:30. A comma starts a new count at its window's open.
-On `1800-1700` they count from 17:00: the first 4-hour cell holds the traded
-minutes from 18:00 through 20:59. Each intrabar is cut at the session close
+On `1700-1700` they count from 17:00, also where nothing trades before 18:00: the first
+4-hour cell then holds the minutes from 18:00 through 20:59. Each intrabar is cut at the session close
 and belongs to the chart bar that holds its
 **last traded instant**. On a 15-minute chart the 2-minute intrabar from 10:14 to 10:16
 belongs to the 10:15 bar, so a chart bar's path is its own open, the intrabars
@@ -122,7 +122,12 @@ an intrabar finer than the input (a 1- or 5-minute
 chart on 1-minute bars), or a session it cannot resolve. A daily chart of an
 exchange-listed stock is built from the minutes, but TradingView prices that
 chart bar's open and close from its daily feed (the official open and close),
-which a 1-minute feed does not carry.
+which a 1-minute feed does not carry. Hand the chart's own bars over with
+`strategy_set_chart_bars`: each chart bar then has its own prices and volume,
+and the minutes give only the path inside it. That holds for a chart of any
+length. A bar handed over that has no minutes is a chart bar too and walks its
+own four prices. The last bar handed over is complete even if the minutes end
+inside it.
 
 ## Distribution modes
 

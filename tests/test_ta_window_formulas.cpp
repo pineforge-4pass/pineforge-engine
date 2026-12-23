@@ -8,8 +8,10 @@ int main() {
         ta_na_cases::expect(name, "formula", "result", got, want);
     };
     ta::Linreg line(1);
-    check("one-point fit", line.compute(4, 2), 4);
-    check("one-point replacement", line.recompute(7, 2), 7);
+    // expectation corrected: 4 and 7 -> na, because a single point gives
+    // no slope (recorded on TradingView).
+    check("one-point fit", line.compute(4, 2), gap);
+    check("one-point replacement", line.recompute(7, 2), gap);
     ta::Correlation corr(2);
     corr.compute(2, 5);
     check("constant abscissa", corr.compute(2, 9), 0);
@@ -24,16 +26,19 @@ int main() {
     rsi.compute(2);
     rsi.compute(4);
     rsi.compute(gap);
-    check("two price changes", rsi.compute(3), 100 - 100 / 3.0);
+    // expectation corrected: 100 - 100/3 -> na, because only 2 to 4 is a change.
+    check("one price change", rsi.compute(3), gap);
     ta::MFI money(2);
     money.compute(10, 1);
     money.compute(gap, 2);
     money.compute(8, 3);
-    check("money direction", money.compute(6, 1), 0);
+    // expectation corrected: 0 -> 100*24/54, because 8*3 enters both sums after a gap.
+    check("money direction", money.compute(6, 1), 100.0 * 24 / (24 + 24 + 6));
     ta::CMO momentum(2);
     momentum.compute(gap);
     momentum.compute(4);
-    check("momentum difference", momentum.compute(6), 100);
+    // expectation corrected: 100 -> na, because 4 to 6 is only the first change.
+    check("momentum difference", momentum.compute(6), gap);
 
     ta::Rising rise(2);
     ta::Falling fall(2);
@@ -46,19 +51,22 @@ int main() {
     check("empty rising span", ta::Rising(-1).compute(2), 1);
     check("empty falling span", ta::Falling(-1).compute(2), 1);
 
-    // The right neighbour must confirm the turn. A provisional value
-    // withdrawn on this bar must give the same answer as a missing one.
+    // A missing right neighbour takes no place, so it doesn't undo the turn. A
+    // provisional value withdrawn on this bar gives the same answer.
+    // expectation corrected: na -> 3 for the high and na -> 1 for the low, both
+    // times, because the window is the last three numbers given (measured on
+    // TradingView with owned scripts, 2026-12-22).
     ta::PivotHigh high(1, 1);
     ta::PivotLow low(1, 1);
     high.compute(1);
     low.compute(3);
     high.compute(3);
     low.compute(1);
-    check("missing high confirmation", high.compute(gap), gap);
-    check("missing low confirmation", low.compute(gap), gap);
+    check("missing high confirmation", high.compute(gap), 3);
+    check("missing low confirmation", low.compute(gap), 1);
     check("provisional high", high.recompute(2), 3);
     check("provisional low", low.recompute(2), 1);
-    check("withdraw high confirmation", high.recompute(gap), gap);
-    check("withdraw low confirmation", low.recompute(gap), gap);
+    check("withdraw high confirmation", high.recompute(gap), 3);
+    check("withdraw low confirmation", low.recompute(gap), 1);
     return ta_na_cases::failures != 0;
 }

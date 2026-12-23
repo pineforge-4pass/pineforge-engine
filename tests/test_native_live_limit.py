@@ -3,6 +3,7 @@
 
 usage: test_native_live_limit.py CASE native|pine pineforge-live STRATEGY [OTHER_PROGRAM]
 
+full_disk takes pineforge-live-test as its program.
 By hand: resumed and without take a pineforge-live of another version as OTHER_PROGRAM,
 numbers_million has a history of 1,000,000 bars, and growth prints what a run without a limit gains
 while it runs. TMPDIR, or else the working directory, has to lie on a disk.

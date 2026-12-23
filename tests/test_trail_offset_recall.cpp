@@ -26,9 +26,10 @@ struct TrailHost final : source::PineStrategyHost {
     const TrailCall before;
     const TrailCall after;
     const bool cancel_first;
+    const bool close_part;
 
-    TrailHost(bool long_side, TrailCall first, TrailCall next, bool cancel)
-        : is_long(long_side), before(first), after(next), cancel_first(cancel) {
+    TrailHost(bool long_side, TrailCall first, TrailCall next, bool cancel, bool part)
+        : is_long(long_side), before(first), after(next), cancel_first(cancel), close_part(part) {
         set_syminfo_string("tickerid", "paper:spindle");
         set_syminfo_mintick(0.01);
         source::PineStrategyConfig config;
@@ -46,6 +47,8 @@ struct TrailHost final : source::PineStrategyHost {
             strategy_entry("entry", is_long, kAbsent, kAbsent, kUnits);
         if (bar_index_ == kChangeBar && cancel_first)
             strategy_cancel("trail");
+        if (bar_index_ == kChangeBar && close_part)
+            strategy_close("entry", "", 1);
         const auto& call = bar_index_ < kChangeBar ? before : after;
         strategy_exit("trail", "entry", kAbsent, kAbsent, call.points, call.offset, call.price);
     }
@@ -97,7 +100,7 @@ constexpr RecallBars kChangedActivation{
 
 void expect_exit(const char* name, bool is_long, TrailCall first, TrailCall next,
                  const RecallBars& recall, int exit_bar, double exit_price,
-                 bool cancel_first = false) {
+                 bool cancel_first = false, bool close_part = false) {
     Bar bars[] = {
         {80.00, 80.50, 79.75, 80.00, 1000,  60000},
         {80.00, 83.00, 79.75, 82.50, 1000, 120000},
@@ -115,16 +118,17 @@ void expect_exit(const char* name, bool is_long, TrailCall first, TrailCall next
         }
     }
 
-    TrailHost host(is_long, first, next, cancel_first);
+    TrailHost host(is_long, first, next, cancel_first, close_part);
     host.run(bars, static_cast<int>(std::size(bars)));
-    if (!host.last_error().empty() || host.trade_count() != 1) {
-        std::cerr << name << ": FAIL, exit NOT COMPARED: expected one closed trade"
-                  << " and no error, got " << host.trade_count() << " trades, error: "
-                  << host.last_error() << '\n';
+    const int part = close_part ? 1 : 0;  // the trade ahead of the trail's
+    if (!host.last_error().empty() || host.trade_count() != 1 + part) {
+        std::cerr << name << ": FAIL, exit NOT COMPARED: expected " << 1 + part
+                  << " closed trades and no error, got " << host.trade_count()
+                  << " trades, error: " << host.last_error() << '\n';
         ++failures;
         return;
     }
-    const Trade trade = host.get_trade(0);
+    const Trade trade = host.get_trade(part);
     const auto check = [name](const char* field, const auto& actual, const auto& expected) {
         if (actual != expected) {
             std::cerr << name << ": FAIL " << field << ": expected " << expected
@@ -138,8 +142,13 @@ void expect_exit(const char* name, bool is_long, TrailCall first, TrailCall next
     check("exit id", trade.exit_id, "trail");
     check("exit bar", trade.exit_bar_index, exit_bar);
     check("exit price", trade.exit_price, exit_price);
-    check("exit quantity", trade.qty, kUnits);
+    check("exit quantity", trade.qty, kUnits - part);
     check("remaining position", host.live_position_size(), 0.0);
+    if (!close_part) return;
+    const Trade closed = host.get_trade(0);
+    check("part's exit bar", closed.exit_bar_index, kChangeBar + 1);
+    check("part's exit price", closed.exit_price, bars[kChangeBar + 1].open);
+    check("part's quantity", closed.qty, 1.0);
 }
 
 void expect_exit(const char* name, bool is_long, int first, int next,
@@ -155,6 +164,19 @@ void test_larger_offset_long() {
 // The prices here are our own.
 void test_larger_offset_short() {
     expect_exit(__func__, false, 400, 500, kInsideBand, 5, 79.00);
+}
+
+// The prices here are our own. A close of a part in the same calculation
+// keeps the best price too.
+void test_larger_offset_after_part_close_long() {
+    expect_exit(__func__, true, {525, 400}, {525, 500}, kInsideBand, 5, 81.00,
+                /*cancel_first=*/false, /*close_part=*/true);
+}
+
+// The prices here are our own.
+void test_larger_offset_after_part_close_short() {
+    expect_exit(__func__, false, {525, 400}, {525, 500}, kInsideBand, 5, 79.00,
+                /*cancel_first=*/false, /*close_part=*/true);
 }
 
 // The prices here are our own.
@@ -226,6 +248,8 @@ void test_changed_activation_short() {
 int main() {
     test_larger_offset_long();
     test_larger_offset_short();
+    test_larger_offset_after_part_close_long();
+    test_larger_offset_after_part_close_short();
     test_smaller_offset_long();
     test_smaller_offset_short();
     test_smaller_offset_open_through_long();

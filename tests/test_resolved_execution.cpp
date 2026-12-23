@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <vector>
 
+namespace pineforge::internal { void set_fused_settlement(bool) noexcept; }
 using namespace pineforge;
 namespace {
 int checks = 0, failures = 0;
@@ -37,8 +38,6 @@ public:
         execution::PhysicalExecutionContext context;
         context.effective_time_ms = current_bar_.timestamp;
         context.interval_index = bar_index_;
-        if (!std::isnan(fold_exit_trail_peak_))
-            context.preceding_exit_trail_peak = fold_exit_trail_peak_;
         return settle_native_execution_at(
             action, execution::Fill{price,id,"native",incarnation,commission_account},
             context);
@@ -732,6 +731,29 @@ void exhausted_counters_throw_before_effects() {
     CHECK(entries.rows().empty() && entries.actions().empty());
 }
 
+// A counter at its end is named as a fault of the engine, by a quote as by a fill.
+void exhausted_counters_name_the_engine() {
+    const auto named = [](const auto& act) {
+        try {
+            act();
+        } catch (const std::exception& error) {
+            return classify_run_failure(error).code == RunFailureCode::engine_invariant;
+        }
+        return false;
+    };
+    Book cycle;
+    cycle.exhaust_cycles();
+    CHECK(named([&] { cycle.settle(order_action::Transact{1}); }));
+    for (bool fused : {false, true}) {
+        internal::set_fused_settlement(fused);
+        CHECK(named([&] { cycle.project_opening(1, 120); }));
+    }
+    Book entries;
+    entries.seed({1});
+    entries.exhaust_entries();
+    CHECK(named([&] { entries.settle(order_action::Transact{1}); }));
+}
+
 void physical_book_owns_projection() {
     for (bool short_side : {false, true}) {
         Book b;
@@ -762,6 +784,7 @@ int main() {
     quoted_no_effect_and_nonfinite_are_refused();
     finite_zero_and_negative_prices();
     exhausted_counters_throw_before_effects();
+    exhausted_counters_name_the_engine();
     physical_book_owns_projection();
     std::printf("resolved execution: %d checks, %d failures\n",checks,failures);
     return failures?1:0;

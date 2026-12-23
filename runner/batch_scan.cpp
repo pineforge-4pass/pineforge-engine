@@ -5,7 +5,7 @@
 
 namespace pineforge::batch {
 Wire scan(const string& path, const string& schema, const string& identity,
-          const std::function<void(char, Value&&)>& consume) {
+          const std::function<void(char, Value&&)>& consume, const TakeLines& take) {
     std::ifstream stream(path, std::ios::binary);
     Wire result;
     Sha256 hash;
@@ -46,6 +46,24 @@ Wire scan(const string& path, const string& schema, const string& identity,
               names.items.size() == descriptor.at("types").items.size() &&
               names.items.size() == descriptor.at("units").items.size(), "invalid sink columns");
         fields[static_cast<unsigned char>(tag[0])] = &names;
+    }
+    if (take) {
+        string window(64*1024, '\0');
+        std::size_t have = 0, used = 1;
+        auto at = stream.tellg();
+        // A line that is longer than the window makes it grow. A line that stays ends this.
+        while (stream && (used || (have == window.size() && have < 1024*1024))) {
+            if (!used) window.resize(2*have);
+            stream.read(window.data()+have, window.size()-have);
+            have += stream.gcount();
+            used = take({window.data(),have}, result.counts);
+            hash.update({window.data(),used});
+            at += used;
+            have -= used;
+            std::memmove(window.data(), window.data()+used, have);
+        }
+        stream.clear();
+        stream.seekg(at);
     }
     for (;;) {
         next();

@@ -2,6 +2,7 @@
 import argparse
 from datetime import date, datetime, time, timedelta
 import hashlib
+from itertools import islice
 import json
 from pathlib import Path
 import re
@@ -14,7 +15,7 @@ from zoneinfo import ZoneInfo
 MIN = 60_000
 ENGINE = ("batch", "api-bars", "api-ticks")
 CLI = ("cli-bars", "cli-ticks")
-PINE = ("pine-ticks", "pine-bars-refusal")
+PINE = ("pine-ticks", "pine-bars")
 ROUTES = ENGINE + CLI + PINE
 
 # Handwritten local opens and traded minute counts. The input is generated
@@ -119,6 +120,12 @@ def fixture(case, stale=False):
     return timezone, session, width, warm, live, span, expected
 
 
+def fed(route, live, chart):
+    # The runner takes closed bars of a converted script at the chart's width.
+    # Every other route gets the minutes.
+    return chart if route == "pine-bars" else live
+
+
 def warm_csv(rows):
     return "timestamp,open,high,low,close,volume\n" + "".join(
         ",".join(map(str, bar)) + "\n" for bar in rows)
@@ -219,6 +226,7 @@ def artifacts(args, route):
 def observe(args, root, route, case, stale=False):
     paths, build = artifacts(args, route)
     tz, session, width, warm, live, span, oracle = fixture(case, stale)
+    live = fed(route, live, oracle)
     pending = {}
 
     def stage(name, content):
@@ -234,14 +242,16 @@ def observe(args, root, route, case, stale=False):
         stage("stdin", "".join(" ".join(map(str, b)) + "\n" for b in rows))
         command = [paths["probe"], mode, tz, session, str(width), str(warm_count)]
     else:
-        mode = "bars" if route.endswith("bars") or route == "pine-bars-refusal" else "ticks"
+        mode = "bars" if route.endswith("bars") else "ticks"
         pine = route in PINE
-        # The Pine CLI requires chart-width warmup; the first eligible open
-        # is a legal label on both grids. It lies a whole session before the
-        # comparison. Quiet bars synthesized there stay in the raw log.
-        first_count = CASES[case][3][1][0]
-        warm_path = stage("warmup.csv", warm_csv(
-            [fold(warm[0][0], warm[:first_count])] if pine else warm))
+        if pine:
+            # The Pine CLI requires chart-width warmup. Closed bars go on right
+            # behind the whole day. For prints its first bar will do, a whole
+            # session before the comparison.
+            minutes = iter(warm)
+            cells = [list(islice(minutes, size)) for size in CASES[case][3][1]]
+            warm = [fold(cell[0][0], cell) for cell in cells][:None if mode == "bars" else 1]
+        warm_path = stage("warmup.csv", warm_csv(warm))
         frames = frames_for(live, mode)
         feed = stage("feed.jsonl", "".join(json.dumps(v) + "\n" for v in frames))
         ledger = root / "ledger.sqlite"
@@ -259,19 +269,8 @@ def observe(args, root, route, case, stale=False):
     rc, stdout, stderr = run_child(root, command, pending)
     artifact_after = {name: digest_file(path) for name, path in paths.items()}
     gate("artifacts after process exit", artifact_after, build)
-    if route != "pine-bars-refusal":
-        gate("process exit", rc, 0)
+    gate("process exit", rc, 0)
     check_create(stderr, args.tag, route in PINE)
-    if route == "pine-bars-refusal":
-        errors = [line for line in stderr.splitlines() if line.startswith("pineforge-live: ")
-                  and not line.startswith("pineforge-live: warning: ")]
-        wanted = (f"pineforge-live: chart delivery for a {width} chart on this session calendar "
-                  "is not supported yet: its bars do not tile the calendar's trading days.")
-        gate("Pine bars startup rc/diagnostic/artifact",
-             (rc, [line.split(". Keep", 1)[0] for line in errors], [p.name for p in root.glob("ledger.sqlite*")],
-              read_bars(stderr, "history") + read_bars(stderr, "live")),
-             (1, [wanted.rstrip(".")], [], []))
-        return {"refusal": errors[0], "rc": rc}
 
     input_tf = width if route in PINE else 1
     gate("engine run input/script clocks and session",
@@ -357,12 +356,9 @@ def exercise(args, root, route, case, variant):
         target.mkdir(exist_ok=False)
         observed = observe(args, target, route, case)
         write_json(target / "observed.json", observed)
-        if route == "pine-bars-refusal":
-            print(f"{name} PASS rc={observed['rc']} {observed['refusal']}", flush=True)
-            return 0
         *_, live, span, expected = fixture(case)
         write_json(target / "expected.json", expected)
-        identity = dict(route=route, case=case, count=len(live), span=span,
+        identity = dict(route=route, case=case, count=len(fed(route, live, expected)), span=span,
                         inputs=observed["inputs"], build=observed["build"])
         if variant == "empty":
             observed = {**observed, "bars": []}
@@ -396,8 +392,6 @@ def main():
     args = parser.parse_args()
     if args.variant and not (args.route != "all" and args.case):
         parser.error("--variant requires an individual --route and --case")
-    if args.variant in ("empty", "stale") and args.route == "pine-bars-refusal":
-        parser.error("negative controls require a chart-producing row")
     if args.tag != "ctest" and not args.receipt:
         parser.error("a fixed build tag requires --receipt")
     if args.raw is None:

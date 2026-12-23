@@ -50,7 +50,10 @@ void check_windows(int length) {
     expect(length, "move after flat", rci.compute(2.0), edge);
     for (int i = 1; i < length - 1; ++i) rci.compute(1.0);
     expect(length, "missing input", rci.compute(missing), missing);
-    expect(length, "oldest outlier after missing input", rci.compute(1.0), -edge);
+    // expectation corrected: -edge -> na, because the bar of the missing input
+    // takes its turn and shows the 1 from length + 1 bars before, so the
+    // outlier has left (measured on TradingView with owned scripts, 2026-12-22).
+    expect(length, "outlier gone after missing input", rci.compute(1.0), missing);
     expect(length, "flat after move", rci.compute(1.0), missing);
 
     expect(length, "move before recompute", rci.compute(0.0), -edge);

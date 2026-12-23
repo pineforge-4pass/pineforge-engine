@@ -24,6 +24,7 @@ inline namespace engine_script_run_v23 { class BrokerStateHashSink; }
 namespace pineforge::source {
 
 class PineStrategyHost;
+struct ExitAlertTexts;
 struct PineCancellationReceipt;
 struct PineExitLevels;
 enum class PineOrderFamily : std::uint8_t;
@@ -74,8 +75,6 @@ public:
         std::string group;
         std::string comment;
         std::optional<std::string> comment_profit, comment_loss, comment_trailing;
-        // Shown nowhere. They only tell an order from the last one made.
-        std::string alert_message{}, alert_profit{}, alert_loss{}, alert_trailing{};
     };
     // An exit without prices still claims units but has no working orders.
     void exit(const Exit& call);
@@ -116,8 +115,26 @@ public:
         std::size_t piece_count = 1; // smaller bars inside; a live bar is one
     };
     // Runs the whole script once, on the prices reached so far. The last
-    // calculation of a bar is the one at its close.
-    using Calculate = std::function<void(const Piece& so_far, bool closing)>;
+    // calculation of a bar is the one at its close. This borrows the caller's
+    // function, which has to outlive the step it is given to.
+    class Calculate {
+    public:
+        Calculate() noexcept : function_(nullptr), call_(nullptr) {}
+        template<class F, std::enable_if_t<!std::is_same_v<std::decay_t<F>, Calculate>, int> = 0>
+        Calculate(F&& run) noexcept
+            : function_(const_cast<void*>(static_cast<const void*>(std::addressof(run)))),
+              call_([](void* function, const Piece& so_far, bool closing) {
+                  (*static_cast<std::remove_reference_t<F>*>(function))(so_far, closing);
+              }) {}
+        void operator()(const Piece& so_far, bool closing) const {
+            if (!call_) throw std::bad_function_call();
+            call_(function_, so_far, closing);
+        }
+
+    private:
+        void* function_;
+        void (*call_)(void*, const Piece&, bool);
+    };
     bool started() const;
     void start(double open, Stamp stamp);
     // Supply the calculation on each step that can call the script.
@@ -159,7 +176,7 @@ public:
         std::uint64_t place = 0;
         const PineCancellationReceipt* cancellation = nullptr;
         std::uint64_t exit_number = 0; // Only an exit attached to a lot has a number.
-        const order_machine::storage::Slice<order_machine::Leg>* definition = nullptr;
+        const order_machine::storage::Held<order_machine::Leg>* definition = nullptr;
         std::uint64_t cover_number = 0;
         std::int32_t created_bar = -1;
         std::int32_t created_position_side = 0;
@@ -193,7 +210,7 @@ private:
     void close(const std::string& entry_id, const std::string& comment, double qty,
                double percent, bool immediately);
     bool has_exit_target(const std::string& from_entry) const;
-    void exit_on_target(const Exit& call);
+    void exit_on_target(const Exit& call, const ExitAlertTexts* alerts = nullptr);
     PineCancellationReceipt* mutable_cancellation(std::uint64_t place);
 
     static int losing_day_count(double days);

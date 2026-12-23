@@ -31,6 +31,7 @@
 // S12 checks strict-feed hourly buckets.
 // S13 checks strict-feed buckets with equal input and script timeframes.
 // S14 checks typed refusal of a Primary row without a script bucket and unchanged State.
+// S15 counts bars of two weeks anew in each year when the request says so.
 // Each counting scenario admits its opened count, refuses one below it, accepts an absent bound and
 // admits a larger finite bound. S3 and S10 also refuse at the planner's smaller fed count.
 //
@@ -760,6 +761,22 @@ void s14_primary_row_without_a_script_bucket_is_refused() {
     }
 }
 
+void s15_bars_of_two_weeks_begin_anew_in_each_year() {
+    scenario = "S15 bars of two weeks from the first Monday of 2025";
+    // Six weeks of days from 6 January 2025. A count from 1969 opens the bars a week later, so that
+    // the same days touch four of them.
+    const std::int64_t first_monday = kBase + 371 * kDay;
+    const Stamps rows = span(first_monday, first_monday + 42 * kDay, kDay);
+    seam::Request request = utc_request(first_monday + 14 * kDay, first_monday + 42 * kDay, first_monday, 5,
+                                        "1D", "2W");
+    request.restart_periods_each_year = true;
+    const Grid two_weeks{first_monday, 14 * kDay};
+    const Case c = make_case(rows, two_weeks, request);
+    CHECK(opened_buckets(rows, two_weeks) == 3);
+    CHECK(plan_of(rows, request).status == pineforge::SelectedPlanStatus::Ok);
+    ladder(c);
+}
+
 }  // namespace
 
 int main() {
@@ -777,6 +794,7 @@ int main() {
     s12_strict_feed_hourly();
     s13_strict_feed_equal_timeframes();
     s14_primary_row_without_a_script_bucket_is_refused();
+    s15_bars_of_two_weeks_begin_anew_in_each_year();
     if (setup_failures != 0) {
         std::fprintf(stderr, "NEEDS setup %d NotAdmitted answer(s)\n", setup_failures);
         return 2;

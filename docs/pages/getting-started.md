@@ -18,7 +18,7 @@ A minimal end-to-end build, install, and link.
 git clone https://github.com/pineforge-4pass/pineforge-engine.git
 cd pineforge-engine
 cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
+cmake --build build -j 4
 ctest --test-dir build --output-on-failure
 ```
 

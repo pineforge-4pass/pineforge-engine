@@ -2281,8 +2281,8 @@ def _write_named_feed(path, name):
             file.write(b"open,high,low,close,volume,timestamp\n")
             file.write(b"100.0,102.0,99.0,101.0,10.0,1700000000000\n")
         elif name == "F3-missing":
-            file.write(b"timestamp,open,high,low,close\n")
-            file.write(b"1700000000000,100.0,102.0,99.0,101.0\n")
+            file.write(b"timestamp,open,high,low,volume\n")
+            file.write(b"1700000000000,100.0,102.0,99.0,10.0\n")
         elif name == "F3-header-case":
             file.write(b"Timestamp,open,high,low,close,volume\n")
             file.write(b"1700000000000,100.0,102.0,99.0,101.0,10.0\n")

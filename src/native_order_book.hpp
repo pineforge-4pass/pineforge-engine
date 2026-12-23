@@ -43,7 +43,7 @@ struct BookSlot {
     uint64_t incarnation = 0;
     uint64_t state = 0;
     uint64_t stamp = 0;
-    uint64_t dormancy = 0;  // bit 0: dormant; bit 1: Other rather than Limit
+    uint64_t dormancy = 0;  // bit 0: dormant; bit 1: Other rather than Limit; 2, 3: found_alone
 };
 
 // The priority of a spilled row whose handle was re-priced, filed under its
@@ -138,7 +138,9 @@ struct WorkingRequestCore::BookSpill {
     std::vector<ResidentMeta> resident;
     std::array<SweepRegister, 2> reg{};
     detail::CommandScratchStore* level_index = nullptr;  // borrowed run workspace
-    uint64_t active_spilled = 0;
+    uint64_t active_spilled = 0;  // rows in the file for which a price reads the whole book
+    uint64_t alone_spilled = 0;   // awake rows in the file that a price finds by themselves
+    uint64_t first_alone = 0;     // none of them stands before this place
     uint64_t spilled_book_closes = 0;
     uint64_t resident_dormant = 0;
     bool middle_spill = false;  // only in an explicit candidate-free consumer scope
@@ -163,6 +165,9 @@ struct WorkingRequestCore::BookSpill {
         meta.priority = priority;
         return meta;
     }
+    uint64_t sleeping() const noexcept {
+        return resident_dormant + reg[0].spilled_dormant + reg[1].spilled_dormant;
+    }
     void assert_index_complete() const noexcept {
 #ifndef NDEBUG
         if (poison || !level_index) return;
@@ -170,8 +175,7 @@ struct WorkingRequestCore::BookSpill {
         // closes the membership induction and catches a tolerated stale key
         // after promotion as well as a missing or duplicate admission.
         assert(!level_index->transaction_active());
-        assert(level_index->record_count()
-               == resident_dormant + reg[0].spilled_dormant + reg[1].spilled_dormant);
+        assert(level_index->record_count() == sleeping());
 #endif
     }
     void assert_aligned(const WorkingRequestCore& core) const noexcept {
@@ -251,7 +255,9 @@ struct WorkingRequestCore::BookSpill {
     bool fast_path_ok(const WorkingRequestCore& core,
                       const EvaluationContext& context) const noexcept {
         assert_aligned(core);
-        if (poison || !level_index || active_spilled != 0
+        // A store made for the rows of a large book gets its index with the
+        // first row that falls asleep. Until then nobody has to be woken.
+        if (poison || (!level_index && sleeping() != 0) || active_spilled != 0
             || resident.size() != core.live_.size()) return false;
         if (failure) return false;
         return class_guards_ok(core, context);
@@ -478,7 +484,7 @@ struct WorkingRequestCore::BookSpill {
     }
     uint64_t wake_by_price(WorkingRequestCore& core, const EvaluationContext& context,
                           const Reach& reachable, const native_matching::GridThreshold& grid) {
-        if (!fast_path_ok(core, context)) return 0;
+        if (!level_index || !fast_path_ok(core, context)) return 0;
         uint64_t woken = 0;
         for (unsigned list = 0; list != first_levels.size(); ++list) {
             if (!class_permitted(core, context, list / 2)) continue;
@@ -615,12 +621,34 @@ struct WorkingRequestCore::BookSpill {
                 if (resident[i - 1].dormant) return i - 1;
         return core.live_.size() - 1;
     }
+    // An awake row in the file that a walk at a price finds by itself. The order machine
+    // has the price of a plain order, so the walk needs its number alone and puts it to
+    // sleep. A market order asks for its place there: that one row is read.
+    static constexpr uint64_t kPlain = 4, kMarket = 8;
+    static uint64_t found_alone(const LiveRequest& row) noexcept {
+        const auto& trigger = row.request().trigger;
+        if (std::holds_alternative<Market>(trigger)) return kMarket;
+        return std::holds_alternative<BookTransaction>(row.authority)
+            && std::holds_alternative<NoGroup>(row.request().group)
+            && !std::holds_alternative<Trail>(trigger) ? kPlain : 0;
+    }
+    // Does a walk at a price have a question that takes the whole book? The order machine
+    // has the price of a child that waits for its parent, and of a close of one opening.
+    // Only a trail still asks for its best price there.
+    static bool asked_at_a_price(const LiveRequest& row) noexcept {
+        return found_alone(row) == 0
+            && (std::holds_alternative<Trail>(row.request().trigger)
+                || !(std::holds_alternative<Wait>(row.authority)
+                     || std::holds_alternative<OpeningClose>(row.authority)));
+    }
     void drop_spilled(WorkingRequestCore& core, std::size_t at) noexcept {
         const ResidentMeta meta = resident[at];
+        if (!meta.dormant && found_alone(core.live_[at]) != 0)
+            first_alone = alone_spilled++ ? std::min(first_alone, meta.priority) : meta.priority;
         if (meta.dormant) {
             --resident_dormant;
             ++reg[meta.cls].spilled_dormant;
-        } else ++active_spilled;
+        } else active_spilled += asked_at_a_price(core.live_[at]);
         if (std::holds_alternative<BookClose>(core.live_[at].authority))
             ++spilled_book_closes;
         if (at + 1 == core.live_.size()) {
@@ -636,12 +664,13 @@ struct WorkingRequestCore::BookSpill {
         assert_aligned(core);
     }
     void promoted(WorkingRequestCore& core, const BookSlot& slot, std::size_t at) noexcept {
+        if ((slot.dormancy & (kPlain | kMarket)) != 0) --alone_spilled;
         const auto& row = core.live_[at];
         if (std::holds_alternative<BookClose>(row.authority)) --spilled_book_closes;
         if ((slot.dormancy & 1u) != 0) {
             erase_index(core, row);
             --reg[(slot.dormancy >> 1) & 1u].spilled_dormant;
-        } else --active_spilled;
+        } else active_spilled -= asked_at_a_price(row);
         resident.insert(resident.begin() + static_cast<std::ptrdiff_t>(at),
                         active_meta(row.priority()));
         assert_aligned(core);
@@ -774,7 +803,7 @@ struct WorkingRequestCore::BookSpill {
             if (r.in_progress && priority >= r.W && r.seq != 0) {
                 slot.stamp = r.seq - 1;
             }
-        }
+        } else slot.dormancy = found_alone(row);
         // Finish the record and its reverse link before publishing the slot.
         const auto write_slot = [&](uint64_t offset) {
             slot.offset = offset;
@@ -810,6 +839,7 @@ struct WorkingRequestCore::BookSpill {
     LiveRequest read(const WorkingRequestCore& core, uint64_t at, BookSlot& slot) {
         auto& peak = core.instance_->peaks.book_transfer;
         peak = std::max(peak, static_cast<std::size_t>(std::min<uint64_t>(slot.length, transfer_bytes)));
+        ++core.instance_->links->read_back;
         BlobInput source{*this, 0, 0, {}};
         auto in = source.reader(slot);
         LoadAr ar{in};

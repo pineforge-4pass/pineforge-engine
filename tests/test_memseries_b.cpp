@@ -100,11 +100,13 @@ bool vector_export() {
         return values && values->size() == expected.size() &&
                std::memcmp(values->data(), expected.begin(), expected.size() * sizeof(double)) == 0;
     };
+    // expectation corrected: separated zeros -> adjacent zeros, because the
+    // first equal rank puts the arriving zero on the near side of the gap.
     if (ranks.repush(-0.0) || ranks.push(missing) || ranks.push(0.0) ||
-        !matches(ranks.push(1), {-0.0, missing, 0.0, 1}) ||
-        !matches(ranks.push(-1), {missing, -1, 0.0, 1}) ||
-        !matches(ranks.repush(infinity), {missing, 0.0, 1, infinity}) ||
-        !matches(ranks.repush(-infinity), {missing, -infinity, 0.0, 1})) {
+        !matches(ranks.push(1), {-0.0, 0.0, missing, 1}) ||
+        !matches(ranks.push(-1), {-1, 0.0, missing, 1}) ||
+        !matches(ranks.repush(infinity), {0.0, missing, 1, infinity}) ||
+        !matches(ranks.repush(-infinity), {-infinity, 0.0, missing, 1})) {
         std::fprintf(stderr, "FAIL percentile vector: warmup or replacement order\n");
         return false;
     }
@@ -164,8 +166,10 @@ int main() {
         });
     // 601: the preceding values and the current one share one ring.
     ok &= compare("percent_rank", 1, fixed<ta::PercentRank>, unary);
-    // 601, 624: replay history and the rebuilt rank window.
-    ok &= compare("series_percent_rank", 2, series<source::SeriesPercentrank>,
+    // 601, 624: the history of the source alone.
+    // expectation corrected: 2 -> 1, because the class ranks that history itself
+    // and rebuilds no fixed window beside it.
+    ok &= compare("series_percent_rank", 1, series<source::SeriesPercentrank>,
         [](auto& site, double x, int i, bool again, int n) {
             return call(site, again, x, requested(i, again, n));
         });

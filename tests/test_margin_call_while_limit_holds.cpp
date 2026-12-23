@@ -79,6 +79,8 @@ constexpr Row rows[] = {
      {{"Margin call 0", 4, 100}, {"Margin call 1", 1, 89}, {close_all, 25, 110}}},
     // Under FIFO the account makes no call while the limit holds, so nothing is kept for one.
     {"three orders a day, FIFO", false, Limit::FillsPerDay, 0, {{close_all, 30, 110}}},
+    {"loss of the day, FIFO", false, Limit::LossPerDay, 0, {{source::kIntradayLossComment, 30, 109}}},
+    {"drawdown, FIFO", false, Limit::Drawdown, 30, {}},
 };
 
 struct Book final : source::PineStrategyHost {

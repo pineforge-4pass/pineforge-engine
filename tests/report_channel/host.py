@@ -1,8 +1,9 @@
 """TEST host for real-process report-channel contract rows.
 
 This fixture deliberately does not install the deployed OS isolation policy.
-Its explicitly named test-only attestation exercises the channel core, never
-certifies an image/launcher pairing. No product module is imported here.
+attested_start.py vouches for the run in the host's place and so exercises the
+channel core, never certifies an image/launcher pairing. No product module is
+imported here.
 """
 from __future__ import annotations
 
@@ -31,6 +32,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 SUPERVISOR = ROOT / "docker/pineforge_report_supervise.py"
+ATTESTED_START = Path(__file__).with_name("attested_start.py")
 PRODUCER = Path(__file__).with_name("producer.py")
 PROCESS_EXIT_POLL_SECONDS = 0.005
 
@@ -68,7 +70,7 @@ def supervisor_fixture(directory, *, main_finalizer=False, main_catalog=False, t
     destination = Path(directory) / "docker"
     destination.mkdir()
     for name in ("pineforge_report_supervise.py", "pineforge_report_deadlines.py",
-                 "pineforge_sink_finalize.py", "pf_sink.py", "run_failure_codes.json"):
+                 "pineforge_sink_finalize.py", "pf_sink.py", "pineforge_result_file.py", "run_failure_codes.json"):
         source = ROOT / "docker" / name
         data = (main_blob("docker/" + name)
                 if (main_finalizer and name in ("pineforge_sink_finalize.py", "pf_sink.py"))
@@ -466,31 +468,14 @@ def launch(request=None, *, options=(), environment=None, status="valid",
                 stack.callback(os.close, sink_write)
             inherited.append(sink_write)
 
-        policy_read = policy_write = None
-        if attested:
-            policy_read, policy_write = pipe()
-            policy = {
-                "schema": "pf-report-test-only-host-attestation",
-                "version": 1,
-                "attempt_id": attempt,
-                "test_only_unisolated_process_fixture": True,
-                "grants": {} if grants is None else grants,
-            }
-            if planned_sink_bytes is not None:
-                policy["planned_sink_bytes"] = planned_sink_bytes
-            data = json.dumps(policy, separators=(",", ":")).encode() + b"\n"
-            if os.write(policy_write, data) != len(data):
-                raise AssertionError("short TEST attestation write")
-            inherited.append(policy_read)
-
         argv = [sys.executable, "-B", str(supervisor_path or SUPERVISOR)]
         if direct:
             argv = [sys.executable, "-B", str(ROOT / "docker/run_json.py")]
+        if attested:
+            argv.insert(2, str(ATTESTED_START))
         if status != "absent":
             argv += ["--terminal-status-fd", str(terminal_fd)]
         argv += ["--attempt-id", attempt]
-        if attested:
-            argv += ["--test-only-host-attestation-fd", str(policy_read)]
         if sink_write is not None:
             argv += ["--report-sink-fd", str(sink_write)]
         argv += list(options)
@@ -506,6 +491,11 @@ def launch(request=None, *, options=(), environment=None, status="valid",
         else:
             argv += ["--", *producer_command]
         env = clean_environment()
+        if attested:
+            attestation = {"grants": grants or {}}
+            if planned_sink_bytes is not None:
+                attestation["planned_sink_bytes"] = planned_sink_bytes
+            env["PF_REPORT_TEST_ATTESTATION"] = json.dumps(attestation)
         env.update(environment or {})
         trace = None
         if observer is not None:

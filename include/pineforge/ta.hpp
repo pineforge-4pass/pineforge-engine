@@ -3,6 +3,7 @@
 #include "series.hpp"
 #include "detail/memseries_b.hpp"
 #include "window_sum.hpp"
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -11,13 +12,8 @@
 #include <string>
 #include <optional>
 #include <type_traits>
-#include <variant>
 
 namespace pineforge {
-
-namespace ta {
-enum class ExtremeWindow { BarRing, CallWindow };
-}
 
 namespace detail {
 
@@ -31,6 +27,40 @@ ExtremeIntegerResult<I> extreme_number(I src) noexcept {
     return is_na(src) ? na<double>() : static_cast<double>(src);
 }
 
+// Position modulo size. Positions come one after the other, so the division
+// is made once a lap of the ring and not at each of them.
+class RingLap {
+    long long start_ = 0; // the position that lies in slot 0
+
+public:
+    std::size_t slot(long long position, std::size_t size) noexcept {
+        const auto ahead = static_cast<std::uint64_t>(position - start_);
+        if (ahead < size) return static_cast<std::size_t>(ahead);
+        auto rest = position % static_cast<long long>(size);
+        if (rest < 0) rest += static_cast<long long>(size);
+        start_ = position - rest;
+        return static_cast<std::size_t>(rest);
+    }
+};
+
+// Correlation uses three independent histories. A bounded history keeps
+// one spare observation so withdrawing its latest input can reveal a full
+// window again. Zero capacity here means unlimited history.
+class CorrelationWindow {
+    std::size_t keep_;
+    TaSamples x_, y_, products_;
+    bool pushed_x_ = false, pushed_y_ = false;
+
+public:
+    CorrelationWindow(std::size_t keep, WindowCacheCapacity cache)
+        : keep_(keep), x_(ta_share(3, 0, cache)), y_(ta_share(3, 1, cache)),
+          products_(ta_share(3, 2, cache)) {}
+    double sample(double x, double y, std::uint64_t length, bool replace);
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        observe_owned_members(out, x_, y_, products_);
+    }
+};
+
 // Store every sample in call order and remember the chart bar of each one.
 class ExtremeCallWindow {
 public:
@@ -40,6 +70,10 @@ public:
     };
     ExtremeCallWindow(std::size_t keep, WindowCacheCapacity cache);
     Result sample(double src, long long length, long long minimum, bool advance, bool want_max);
+    std::size_t size() const noexcept {
+        const auto count = static_cast<std::size_t>(state_.count);
+        return keep_ && count > keep_ ? keep_ : count;
+    }
     WindowCacheStats cache_stats() const;
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         observe_owned_members(out, values_, bars_);
@@ -58,8 +92,9 @@ private:
     State state_, before_;
     long long current_bar_ = -1;
     bool has_bar_ = false;
+    RingLap lap_;
     void store(long long position, double value, long long bar);
-    std::size_t slot(long long position) const;
+    std::size_t slot(long long position) { return lap_.slot(position, values_.size()); }
 };
 
 // The present-sample store of the series-length windows (source layer): the
@@ -96,8 +131,9 @@ private:
     State state_, before_;
     long long current_bar_ = -1;
     bool has_bar_ = false;
+    RingLap lap_;
     void store(long long position, double value, long long bar);
-    std::size_t slot(long long position) const;
+    std::size_t slot(long long position) { return lap_.slot(position, values_.size()); }
 };
 
 template <bool Maximum, bool Offset>
@@ -126,26 +162,30 @@ public:
     }
 };
 
-// Construct only the selected history; copying the indicator copies that history.
-template <class Bars, class Calls>
-class ExtremeWindowStorage {
-    using State = std::variant<Bars, Calls>;
-    State state_;
+// A pivot: the extreme of the last left + right + 1 numbers a site was given
+// stands exactly `right` bars back. Of equal values the newest wins, so a flat
+// top or bottom gives its last bar. A count below zero describes no window:
+// nothing is kept, and the answer is na.
+template <bool Maximum>
+class PivotCore {
+    int left_, right_;
+    ExtremeCallWindow history_;
+
+    long long width() const { return static_cast<long long>(left_) + right_ + 1; }
+    double sample(double src, bool advance) {
+        if (left_ < 0 || right_ < 0) return na<double>();
+        const auto extreme = history_.sample(src, width(), 1, advance, Maximum);
+        return extreme.bars_back == right_ ? extreme.value : na<double>();
+    }
 
 public:
-    ExtremeWindowStorage(int length, ta::ExtremeWindow window)
-        : state_(window == ta::ExtremeWindow::CallWindow
-                     ? State(std::in_place_type<Calls>, length)
-                     : State(std::in_place_type<Bars>, length)) {}
-    Calls* calls() { return std::get_if<Calls>(&state_); }
-    Bars& bars() { return std::get<Bars>(state_); }
-    std::optional<int> unused_bar_length() const noexcept {
-        if (const auto* bars = std::get_if<Bars>(&state_)) return bars->unused_bar_length();
-        return std::nullopt;
-    }
+    PivotCore(int left, int right, WindowCacheCapacity cache = WindowCacheScope::current())
+        : left_(left), right_(right),
+          history_(left < 0 || right < 0 ? 0 : static_cast<std::size_t>(width()), cache) {}
+    double compute(double src) { return sample(src, true); }
+    double recompute(double src) { return sample(src, false); }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        if (const auto* bars = std::get_if<Bars>(&state_)) bars->observe_owned_storage(out);
-        else if (const auto* calls = std::get_if<Calls>(&state_)) calls->observe_owned_storage(out);
+        history_.observe_owned_storage(out);
     }
 };
 
@@ -180,105 +220,46 @@ enum class EmaSeeding : unsigned char {
 // recursion, byte-identical to the behaviour before the option existed.
 bool& ema_na_warmup_flag();
 
-// CallWindow keeps ExtremeRing's rules (documented below) on another clock:
-// the slot address and cache ageing count the present executions of the call
-// site, not chart bars. An na input takes no slot and leaves the existing
-// history and cached extreme unchanged; an equal present value selects the
-// newest holder. The answer is na while bar_index - origin < length - 1 or
-// while no present value is available; an offset is the winning call's chart
-// bar minus the current chart bar. A site that runs on every bar gives the
-// same answers when its inputs are present. Range always waits for length
-// present samples.
+// The bar a calculation runs on, per thread. The engine sets it around every
+// calculation: the chart's bar index around the script's bar, a request's own
+// around each of its bars. `origin` is the first bar the context has data
+// for; a warm-up counted in bars starts there. With no context every
+// compute() is its own bar.
 //
-// The following historical notes describe the default BarRing policy.
-// Per-context bar index for bar-addressed window state (thread-local).
+// A call site can skip bars, so an indicator has two clocks. What it
+// accumulates itself (a sum, an average, the last values it was given) moves
+// when it is called. The history of its source moves with the bars, and a
+// skipped bar shows the value given last.
 //
-// TradingView keeps the source history of a window call site (``ta.highest``,
-// ``ta.lowest``, ``ta.highestbars``, ``ta.lowestbars``) in a ring of
-// ``K = length + 1`` slots addressed by ``bar_index % K``. A call on bar ``b``
-// writes ``slot[b % K] = src`` and returns the extremum over the WRITTEN slots
-// ``(b - k) % K``, ``k in [0, length)``. For a call that executes every bar
-// that is the plain positional window. For a call that executes
-// CONDITIONALLY (inside an ``if`` block that does not run every bar) the slots
-// not rewritten keep their stale values from earlier executions, never-written
-// slots are skipped, and the result is na iff ``bar_index < length - 1`` — NOT
-// until ``length`` executions have accumulated. Pinned 2026-09-03 with
-// ``lab tv`` on NYSE:US_EQ_B 1D (``if bar_index % 7 == 3: v = ta.highest(high, 5)``
-// 39/39 entry sizes exact, cadence 9 30/30; a third-party SMA strategy on
-// US_EQ_B@1D 31/31 only with K = 6). ``ta.sma`` inside ``if`` is NOT ring-addressed
-// (per-execution buffer, pinned separately) and is untouched.
-//
-// The engine installs the executing context's bar index around every dispatch
-// of generated code: the chart's Pine ``bar_index`` around ``on_bar`` and the
-// requested context's evaluated-bar index around each ``evaluate_security``
-// (HTF / lower-tf / auxiliary feeds). ``origin`` is the first bar index the
-// context has data for — the warmup reference — so a feed that starts after
-// TradingView's hidden first chart bar (``bar_index_offset``) still warms up
-// over its own first ``length`` bars, exactly as before. With no context
-// installed (the default — unit tests, standalone use) every ``compute()`` is
-// its own bar and the objects are byte-identical to the previous positional
-// deque.
-//
-// The ring is read through a cached extremum with an implied bar. Each call
-// site keeps ``{value, bar}``: the first call caches ``(src, b)``; a call on
-// bar ``b`` with ``b - bar < length`` only compares ``src`` against the cache
-// (strict — ties never displace the cached member); the new-extremum test
-// comes FIRST, so a bar whose ``src`` beats the cache takes it without
-// reading the slots even when the cache has aged out; otherwise, once the
-// cached extremum has aged out (``b - bar >= length`` — by bars, not calls)
-// the slots are rescanned, oldest first, and the cache becomes
-// ``(best, b - k_best)``; otherwise the cache is kept. The output is the
-// cached value (the *Bars offset is ``b - bar``). Pinned 2026-09-04 with 8
-// ``lab tv`` tapes on NYSE:US_EQ_B 1D (696/696 entries), the BINANCE:ETHUSDT.P
-// geometry pin (82/82) and a third-party BBWP ETH replay (593/593):
-// ``m = bar_index % 49; if m < 4 or 37 <= m < 47 or m == 48: v =
-// ta.lowest(low, 10)`` can answer synthetic 25.00 from bar 42 on bars 48..51
-// although bar 3's stale 24.00 sits one slot behind bar 48 — the plain ring
-// would say 24.00 — and rescans to 24.00 on bar 52 once the cache has aged;
-// a synthetic ETH run-start low of 2000.00 below an expired cache of 2010.00
-// answers its own low and never reads the aliased slot the plain ring
-// returned. For an every-bar caller the cache is exactly the positional
-// window, so nothing changes there.
-//
-// Never-written slots read 0 in a rescan, for every source kind (pinned
-// 2026-09-04 on BINANCE:BTCUSDT 1D and OANDA:XAUUSD 1D, cadence 13 / length
-// 10: ``low``, ``close - 2000``, ``sma(close, 5)``, ``low[1]``, ``hl2`` and
-// the sign-mixed ``sma(close, 5) - close`` each 13/13). A slot WRITTEN with
-// na POISONS the ring (pinned 2026-09-04 on OANDA:XAUUSD 1D, scratchpad
-// r6/pins/ringkind: leading-na sites 7 x 13/13, the market-logic replica
-// 32/32; and the every-bar NYSE:US_EQ_B 1D gap tape pin-lowest-na-everybar, 20/20;
-// ledger log-20260904t112527z-ea13dfcd): the rescan walks oldest first and a
-// written-na slot resets the running extremum, so the answer is the extremum
-// over the slots NEWER than the newest na slot in the window (never-written
-// 0 slots among them included) and na when the newest slot is itself na; the
-// na write also poisons the cache to ``(na, b)``, so the next valid call
-// restarts from its own src without reading the slots. ``ta.lowest(
-// sma(close, 14), 10)`` at cadence 13 can answer na (bar 5 writes na), then 2000
-// (bar 18: restart on src, the never-written slot behind it unread), 0, 0,
-// 0, 0 (rescans: never-written slots newer than the na slot), 2200 (bar
-// 83: the na slot re-entered at k = 1, src is the only live member), 2100
-// (new minimum), 2000, 2000, 2000, 2000 (the stale first valid write, once
-// newer than the na slot), 2050. Every-bar ``x = bar_index % 4 == 0 ? na :
-// low``: ``ta.lowest(x, 5) == ta.highest(x, 5)`` on the bar after every na
-// bar — a single live member — where the old "skip the gap" reading kept
-// the pre-gap extremum (synthetic bar 9: 25.00, the untouched cache 24.00).
+// Highest, Lowest, HighestBars, LowestBars, Stoch, WPR and Range read the
+// last `length` numbers the site was given, each with its bar. A missing
+// input takes no place. Of equal values the newest wins, and an offset is its
+// bar minus the current one, so after skipped bars it can reach further back
+// than the length. The answer is na while bar_index - origin < length - 1 and
+// before the first number; Range also waits for `length` numbers.
 struct BarContext {
     bool installed = false;
-    long long bar_index = 0;   // ring address: the context's current bar index
-    long long origin = 0;      // warmup reference: the context's first bar index
+    long long bar_index = 0;   // the context's current bar
+    long long origin = 0;      // the context's first bar
     // All retained fields are inline scalars (or scalar-only aggregates).
     void observe_owned_storage(OwnedStorage&) const noexcept {}
 };
 BarContext& bar_context();
+
+// The close of the bar before the current one, whether or not that bar reached
+// the call site. na without a context, on a context's first bar, and where the
+// scope was given none.
+double previous_bar_close();
 
 // RAII installer: sets the thread-local BarContext for the enclosed dispatch
 // and restores the previous one on exit (also during stack unwinding), so
 // chart and request.security evaluation never see each other's index.
 class BarContextScope {
     BarContext previous_;
+    double before_;
 
 public:
-    BarContextScope(long long bar_index, long long origin);
+    BarContextScope(long long bar_index, long long origin, double previous_close = na<double>());
     ~BarContextScope();
     BarContextScope(const BarContextScope&) = delete;
     BarContextScope& operator=(const BarContextScope&) = delete;
@@ -287,53 +268,198 @@ public:
     void observe_owned_storage(OwnedStorage&) const noexcept {}
 };
 
-// Bar-addressed extremum ring shared by Highest / Lowest / HighestBars /
-// LowestBars — the TradingView rule documented at bar_context() above.
-class ExtremeRing {
+}  // namespace ta
+
+namespace detail {
+
+// The bar of a call site's latest call.
+class CallBar {
+    long long bar_ = 0;
+    bool called_ = false;
+
 public:
-    struct Result {
-        double value;   // na: window not formed yet, or no written non-na member
-        int bars_back;  // k of the extremum slot (0 = the current bar)
-    };
-    explicit ExtremeRing(int length, WindowCacheCapacity cache = WindowCacheScope::current());
-    // advance = true  -> compute():   records src for the context's current bar
-    // advance = false -> recompute(): rewrites the current bar's slot
-    // An na src is WRITTEN: it answers na, poisons the cache and, in every
-    // later rescan, resets the running extremum (the poison rule documented
-    // at bar_context()). The composites (Stoch, WPR, Range) share the ring
-    // and the rule: their only oracle (finding 331, a stochRSI whose RSI is
-    // na for its warmup only) is a leading-na series, on which the poison
-    // answers exactly what "live over the non-na members" did.
-    // Ties resolve to the OLDEST member (strict comparison, oldest slot first).
-    Result update(double src, bool advance, bool want_max);
-    int first_window_bars_back(const Result& r) const;
-    WindowCacheStats cache_stats() const { return values_.cache_stats(); }
-    std::optional<int> unused_bar_length() const noexcept {
-        if (has_written_) return std::nullopt;
-        return length_;
+    // How many bars the site moved on since the call before: 0 for another
+    // call on the same bar, whose sample takes that one's place, and 1 for the
+    // first call. Anything above 1 means that the bars between skipped it.
+    long long step(bool advance) {
+        const ta::BarContext& context = ta::bar_context();
+        const long long bar = context.installed ? context.bar_index
+                                                : bar_ + (advance || !called_);
+        const long long bars = called_ ? bar - bar_ : 1;
+        bar_ = bar;
+        called_ = true;
+        return bars < 0 ? 1 : bars;
     }
-private:
-    int length_;
-    // Unwritten slots read zero; writing na stores that poison explicitly.
-    ::pineforge::detail::WindowValues<double> values_;
-    long long own_bar_ = -1;   // cadence when no context is installed
-    bool has_written_ = false;
-    // TradingView's cached extremum with an implied bar (bar_context() docs):
-    // the value the site last answered and the bar it is attributed to.
-    bool cached_ = false;
-    double cval_ = 0.0;
-    long long cbar_ = 0;
-    // The cache as it stood BEFORE the current bar's first tick, so a
-    // recompute() (same bar, advance=false) restores it and re-applies.
-    long long cache_seen_bar_ = -1, run_first_bar_ = 0;  // run: first bar of consecutive calls
-    bool saved_cached_ = false;
-    double saved_cval_ = 0.0;
-    long long saved_cbar_ = 0;
-public:
-    void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, values_);
+    // How many bars the chart has, the latest call's included.
+    long long bars() const {
+        const ta::BarContext& context = ta::bar_context();
+        return context.installed ? bar_ - context.origin + 1 : bar_;
     }
 };
+
+// The close one bar back, as a call site reads it: the one it was given with
+// the call before, or the context's where the bars between skipped the site or
+// it has none yet. A context that knows no close leaves the site its own.
+class PreviousClose {
+    CallBar bar_;
+    double given_ = na<double>();
+    double value_ = na<double>();
+
+public:
+    // Whether the call opens a bar. Another call on the same bar takes the
+    // place of the one before and reads the same close.
+    bool step(bool advance) {
+        const long long bars = bar_.step(advance);
+        if (!bars) {
+            given_ = value_;
+            return false;
+        }
+        value_ = given_;
+        if (bars > 1 || is_na(given_)) {
+            const double close = ta::previous_bar_close();
+            if (!is_na(close)) value_ = close;
+        }
+        return true;
+    }
+    double value() const noexcept { return value_; }
+    void give(double close) noexcept { given_ = close; }
+    long long bars() const { return bar_.bars(); }
+};
+
+// The history of a call site's source, oldest first: one sample a bar, the
+// last call's. A bar that skipped the call holds the sample before it, so a
+// gap costs at most `limit` samples, however long it is.
+class HeldSamples {
+    TaSamples samples_;
+    CallBar bar_;
+
+public:
+    explicit HeldSamples(WindowCacheCapacity cache = WindowCacheScope::current())
+        : samples_(cache) {}
+    // Oldest first.
+    auto begin() const { return samples_.begin(); }
+    std::size_t size() const noexcept { return samples_.size(); }
+    double operator[](std::size_t i) const { return samples_[i]; }
+    double front() const { return samples_.front(); }
+    double back() const { return samples_.back(); }
+    void give(double value, std::size_t limit, bool advance) {
+        if (!limit) return;
+        auto bars = std::min(bar_.step(advance), static_cast<long long>(limit));
+        if (!bars) {
+            samples_.replace_back(value);
+            return;
+        }
+        while (--bars) append_window_sample(samples_, samples_.back(), limit);
+        append_window_sample(samples_, value, limit);
+    }
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        samples_.observe_owned_storage(out);
+    }
+};
+
+// The source of Linreg and RCI in length + 1 places, one for each bar in turn.
+// A bar that skipped the call writes nothing: its place shows what an older
+// round left there, and 0 before the first. The newest `length` places are
+// read, oldest first.
+class RingSamples {
+    std::size_t length_;
+    TaSamples samples_;
+    CallBar bar_;
+    double stood_ = 0.0;   // what the latest bar's place showed before its call
+
+    // The place of the next bar comes up and shows what stands there.
+    double turn() {
+        if (samples_.size() <= length_) return 0.0;
+        const double stood = samples_.front();
+        samples_.pop_front();
+        return stood;
+    }
+    void skip(long long bars) {
+        for (; bars > 0 && samples_.size() <= length_; --bars) samples_.push_back(0.0);
+        // After length + 1 bars every place shows the same again.
+        for (bars %= static_cast<long long>(length_) + 1; bars > 0; --bars) samples_.push_back(turn());
+    }
+
+public:
+    explicit RingSamples(int length, WindowCacheCapacity cache = WindowCacheScope::current())
+        : length_(length > 0 ? static_cast<std::size_t>(length) : 0), samples_(cache) {}
+    std::size_t size() const noexcept { return std::min(samples_.size(), length_); }
+    double operator[](std::size_t i) const { return samples_[i + (samples_.size() > length_)]; }
+    void give(double value, bool advance) {
+        const bool first = !samples_.size();
+        const long long bars = bar_.step(advance);
+        if (!bars) {
+            samples_.replace_back(value);
+            return;
+        }
+        const long long skipped = (first ? bar_.bars() : bars) - 1;
+        if (skipped > 0) skip(skipped);
+        stood_ = turn();
+        samples_.push_back(value);
+    }
+    // The latest call leaves the place of its bar as it stood.
+    void take_back() { samples_.replace_back(stood_); }
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        samples_.observe_owned_storage(out);
+    }
+};
+
+// The two windows of a site whose mean moves with the calls and whose other sum
+// moves with the bars: the last `length` numbers it was given, and what its
+// source showed on the last `length` bars, a missing value included, both
+// oldest first. While every bar gives a number the two are one. A bar that
+// skips the call or gives no number opens the second window, and it is given
+// up once the two are one again.
+class TwoClockSamples {
+    std::size_t length_;
+    TaSamples numbers_{ta_share(2, 0)}, bars_{ta_share(2, 1)};
+    CallBar bar_;
+    std::size_t before_ = 0;       // bars in a row that gave a number, without the latest
+    std::size_t in_a_row_ = 0;     // and with it
+    bool numbered_ = false;        // whether the latest call gave a number
+    double left_ = na<double>();   // the number that left the window for it
+
+public:
+    explicit TwoClockSamples(int length)
+        : length_(length > 0 ? static_cast<std::size_t>(length) : 0) {}
+    // Whether `length` numbers were given; then both windows have that many.
+    bool full() const noexcept { return length_ && numbers_.size() == length_; }
+    const TaSamples& numbers() const noexcept { return numbers_; }
+    const TaSamples& bars() const noexcept { return bars_.empty() ? numbers_ : bars_; }
+    void give(double value, bool advance) {
+        if (!length_) return;
+        long long bars = bar_.step(advance);
+        if (bars) {
+            before_ = bars == 1 ? in_a_row_ : 0;
+        } else if (numbered_) {
+            // Another call on the same bar takes the place of the one before.
+            numbers_.pop_back();
+            if (!is_na(left_)) numbers_.push_front(left_);
+        }
+        numbered_ = !is_na(value);
+        in_a_row_ = numbered_ ? before_ + 1 : 0;
+        if (in_a_row_ >= std::min(numbers_.size() + numbered_, length_)) {
+            if (!bars_.empty()) bars_.release();
+        } else if (bars || bars_.empty()) {
+            if (bars_.empty()) for (const double number : numbers_) bars_.push_back(number);
+            for (bars = std::min(bars, static_cast<long long>(length_)); bars > 1; --bars)
+                append_window_sample(bars_, bars_.back(), length_);
+            append_window_sample(bars_, value, length_);
+        } else {
+            bars_.replace_back(value);
+        }
+        if (!numbered_) return;
+        left_ = full() ? numbers_.front() : na<double>();
+        append_window_sample(numbers_, value, length_);
+    }
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        observe_owned_members(out, numbers_, bars_);
+    }
+};
+
+}  // namespace detail
+
+namespace ta {
 
 class RMA {
     double output_val;
@@ -457,6 +583,9 @@ class EMA {
     // mid-series. Deliberately NOT part of save()/restore().
     bool na_warmup_ = false;
     bool warmup_latched_ = false;
+    // The seed is made and length_ ready inputs are counted, also in the saved
+    // state. From there on a bar changes output_val and nothing else.
+    bool settled_ = false;
 
     // Only SimpleAverage retains sources, through the last replayable seed
     // bar. Each warm-up observation adds one source after save().
@@ -471,6 +600,8 @@ public:
     // availability clock. The one-argument form counts every finite input.
     double compute(double src, bool input_ready);
     bool ready() const noexcept { return ready_count_ >= length_; }
+    // Whether a bar takes the step alone, with no question about the seed.
+    bool settled() const noexcept { return settled_; }
     void save();
     void restore();
     double recompute(double src);
@@ -510,14 +641,10 @@ public:
 // --- Highest ---
 
 class Highest {
-    ::pineforge::detail::ExtremeWindowStorage<ExtremeRing,
-        ::pineforge::detail::FixedExtremeCore<true, false>> core_;
-    friend std::optional<int> initial_extreme_length(const Highest& value) noexcept {
-        return value.core_.unused_bar_length();
-    }
+    ::pineforge::detail::FixedExtremeCore<true, false> core_;
 
 public:
-    explicit Highest(int length, ExtremeWindow window = ExtremeWindow::BarRing);
+    explicit Highest(int length);
     double compute(double src);
     double recompute(double src);
     template<class I> ::pineforge::detail::ExtremeIntegerResult<I> compute(I src) {
@@ -535,14 +662,10 @@ public:
 // --- Lowest ---
 
 class Lowest {
-    ::pineforge::detail::ExtremeWindowStorage<ExtremeRing,
-        ::pineforge::detail::FixedExtremeCore<false, false>> core_;
-    friend std::optional<int> initial_extreme_length(const Lowest& value) noexcept {
-        return value.core_.unused_bar_length();
-    }
+    ::pineforge::detail::FixedExtremeCore<false, false> core_;
 
 public:
-    explicit Lowest(int length, ExtremeWindow window = ExtremeWindow::BarRing);
+    explicit Lowest(int length);
     double compute(double src);
     double recompute(double src);
     template<class I> ::pineforge::detail::ExtremeIntegerResult<I> compute(I src) {
@@ -558,27 +681,22 @@ public:
 };
 
 // --- ATR ---
-
+//
+// The average moves with the calls. The true range reads the close one bar
+// back, never that of the last call: skipped bars move it too.
 class ATR {
     RMA rma;
-    double prev_close;
     int bar_count;
-
-    double saved_prev_close_;
     int saved_bar_count_;
+    detail::PreviousClose close_;
+
+    double sample(double high, double low, double close, bool advance);
 
 public:
     explicit ATR(int length);
     double compute(double high, double low, double close);
     double recompute(double high, double low, double close);
-    // issue #178 (pinned 2026-09-06, lab tv i178-sparse-atr-sense,
-    // BINANCE:BTCUSDT 60, 398/398 executions): TradingView's ta.atr called
-    // inside a block that does not execute every bar advances its RMA on
-    // the EXECUTIONS only, but the true range always reads the previous
-    // CHART bar's close (close[1]), never the close of the previous
-    // execution. The 3-arg path keeps the per-call prev_close for callers
-    // that run every bar (identical there); a sparse call site must pass
-    // the chart's previous close (BacktestEngine::prev_chart_close()).
+    // The same with that close handed in, na where there is none.
     double compute(double high, double low, double close, double prev_chart_close);
     double recompute(double high, double low, double close, double prev_chart_close);
 public:
@@ -622,14 +740,10 @@ class Stoch {
     Lowest lowest;
     StochResultHistory result_;
     double sample(double src, double high, double low, bool advance);
-    friend std::optional<int> initial_extreme_length(const Stoch& value) noexcept {
-        return initial_extreme_length(value.lowest) ? initial_extreme_length(value.highest) : std::nullopt;
-    }
 
 public:
-    // The default stochastic window counts present highs and lows independently.
+    // The window counts present highs and lows independently.
     explicit Stoch(int length);
-    Stoch(int length, ExtremeWindow window) : highest(length, window), lowest(length, window) {}
     double compute(double src, double high, double low);
     double recompute(double src, double high, double low);
 public:
@@ -641,18 +755,21 @@ public:
 // --- Change ---
 
 class Change {
-    // Newest first, in one independently owned checkpoint buffer. Grow only
+    // Newest first, in one independently owned checkpoint buffer: one slot a
+    // bar, and a skipped bar holds the value given last. Grow only
     // as calls require history; a smaller requested length still trims it.
     detail::TaSlots<double> history_;
     std::size_t head_ = 0;
     std::size_t size_ = 0;
     int max_length_;
+    detail::CallBar bar_;
 
     std::size_t index(std::size_t offset) const noexcept {
         const auto position = head_ + offset;
         return position < history_.size() ? position : position - history_.size();
     }
     void ensure_room(std::size_t keep);
+    double sample(double src, int length, bool advance);
 
 public:
     explicit Change(int max_length = 1);
@@ -690,18 +807,24 @@ public:
 };
 
 // --- WMA (Weighted Moving Average) ---
-
+//
+// The weights go over the last `length` bars. A bar that skipped the call or gave
+// no number shows the last number given, and a call without a number answers na.
+// The first value waits for `length` numbers.
 class WMA {
     int length_;
-    bool pushed_ = false;
     // Ring buffer (capacity == length_) instead of std::deque to avoid
     // per-bar node allocation. Newest sample at offset 0, oldest at
     // offset length_-1. The per-bar O(length) weighted-sum recompute is
-    // unchanged — see WMA::compute for the oldest→newest weight 1..length
+    // unchanged — see WMA::weighted_mean for the oldest→newest weight 1..length
     // accumulation order that parity depends on.
     DynamicRingBuffer<double> buffer_;
-    double evicted_ = na<double>();
+    detail::CallBar bar_;
+    int numbers_ = 0, saved_numbers_ = 0;     // numbers given, at most length_
+    // The number that stands on the latest bar, and on the one before it.
+    double shown_ = na<double>(), saved_shown_ = na<double>();
 
+    double sample(double src, bool advance);
     double weighted_mean() const;
 
 public:
@@ -744,16 +867,16 @@ public:
 // when those sums were the compensated running sums of that month. Since
 // 2026-11 they are the exact sum of the window, rounded once; this form over
 // the exact sums has NOT been measured against TradingView again. The
-// unbiased variant (biased = false) is unpinned and keeps the two-pass
-// window arithmetic.
+// unbiased variant (biased = false) divides the same sum of squares by n - 1
+// instead of n; its last digits have NOT been measured either.
 class StdDev {
     int length_;
     bool biased_;
-    // Unbiased path: what the current bar's compute() did to buffer_, so that
-    // recompute() can undo it before running the bar again.
+    // What the current bar's compute() did to buffer_, so that recompute()
+    // can undo it before running the bar again.
     bool pushed_ = false;
     bool evicted_ = false;
-    std::optional<detail::TaSamples> buffer_; // materialized only for the unbiased path
+    std::optional<detail::TaSamples> buffer_; // squares too large for sum_xx_, from the first one on
     // The later November captures checked these compensated sums separately, not the final deviation.
     KahanWindowSum sum_x_;           // src
     KahanWindowSum sum_xx_;          // src * src
@@ -763,10 +886,12 @@ public:
     explicit StdDev(int length, bool biased = true);
     double compute(double src);
     double recompute(double src);
+    // ta.sma of the same source and length: the deviation keeps exactly
+    // that sum. na before the window is full.
+    double mean() const;
 
 private:
-    double held_stdev() const;
-    double biased_value() const;
+    double value() const;
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         observe_owned_members(out, buffer_, sum_x_, sum_xx_);
@@ -782,26 +907,27 @@ struct SupertrendResult {
     void observe_owned_storage(OwnedStorage&) const noexcept {}
 };
 
+// The bands and the line before are those of the last call. The close they are
+// held against and the true range's are the one a bar back.
 class Supertrend {
     double factor_;
+    int atr_period_;
     ATR atr_;
+    detail::PreviousClose close_;
     double prev_upper_, prev_lower_, prev_st_;
-    double prev_direction_;
-    double prev_close_;
-    bool initialized_;
+    int missing_ = 0;            // calls without a value
+    bool initialized_ = false;   // whether the direction follows the bands
 
     // saved state
     double saved_prev_upper_, saved_prev_lower_, saved_prev_st_;
-    double saved_prev_direction_, saved_prev_close_;
-    bool saved_initialized_;
+    int saved_missing_ = 0;
+
+    SupertrendResult sample(double high, double low, double close, bool advance);
 
 public:
     Supertrend(double factor, int atr_period);
     SupertrendResult compute(double high, double low, double close);
     SupertrendResult recompute(double high, double low, double close);
-
-private:
-    SupertrendResult step(double high, double low, double close, bool again);
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         observe_owned_members(out, atr_);
@@ -818,15 +944,18 @@ struct DMIResult {
     void observe_owned_storage(OwnedStorage&) const noexcept {}
 };
 
+// The movements are from the high and low of the last call, the averages move
+// with the calls. The true range reads the close one bar back.
 class DMI {
     RMA rma_plus_, rma_minus_, rma_tr_;
     RMA rma_adx_;
-    double prev_high_, prev_low_, prev_close_;
-    bool first_bar_;
+    detail::PreviousClose close_;
+    double prev_high_, prev_low_;
 
     // saved state
-    double saved_prev_high_, saved_prev_low_, saved_prev_close_;
-    bool saved_first_bar_;
+    double saved_prev_high_, saved_prev_low_;
+
+    DMIResult sample(double high, double low, double close, bool advance);
 
 public:
     DMI(int di_length, int adx_smoothing);
@@ -875,8 +1004,9 @@ struct BBResult {
 
 class BB {
     double mult_;
-    SMA sma_;
-    StdDev stdev_;
+    StdDev stdev_; // and its mean, the middle band
+
+    BBResult bands(double sd) const;
 
 public:
     BB(int length, double mult);
@@ -884,7 +1014,7 @@ public:
     BBResult recompute(double src);
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, sma_, stdev_);
+        observe_owned_members(out, stdev_);
     }
 };
 
@@ -899,9 +1029,9 @@ struct KCResult {
 };
 
 // middle = EMA(src); the bands are middle +/- mult * EMA(range), where the
-// range is the true range against the previous bar's close (na where that
-// close is) or, with use_true_range = false, high - low. Omitting the flag is
-// the true range, value for value.
+// range is the true range against the close one bar back (na where that close
+// is) or, with use_true_range = false, high - low. Omitting the flag is the
+// true range, value for value. Both averages move with the calls.
 class KC {
     friend class KCW;
 
@@ -909,11 +1039,11 @@ class KC {
     bool use_true_range_;
     EMA ema_;
     EMA range_ema_;
-    double prev_close_ = na<double>();
-    double saved_prev_close_ = na<double>();
+    detail::PreviousClose close_;
 
     KC(int length, double mult, bool use_true_range, const char* function);
     double range_of(double high, double low) const;
+    KCResult sample(double src, double high, double low, double close, bool advance);
 
     template <class Int>
     using EnableIntMultiplier = std::enable_if_t<
@@ -943,8 +1073,7 @@ public:
 // --- PivotHigh ---
 
 class PivotHigh {
-    int left_bars_, right_bars_;
-    detail::TaSamples buffer_;
+    ::pineforge::detail::PivotCore<true> core_;
 
 public:
     PivotHigh(int left_bars, int right_bars);
@@ -952,15 +1081,14 @@ public:
     double recompute(double src);
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, buffer_);
+        observe_owned_members(out, core_);
     }
 };
 
 // --- PivotLow ---
 
 class PivotLow {
-    int left_bars_, right_bars_;
-    detail::TaSamples buffer_;
+    ::pineforge::detail::PivotCore<false> core_;
 
 public:
     PivotLow(int left_bars, int right_bars);
@@ -968,7 +1096,7 @@ public:
     double recompute(double src);
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, buffer_);
+        observe_owned_members(out, core_);
     }
 };
 
@@ -976,7 +1104,9 @@ public:
 
 class Linreg {
     int length_;
-    detail::TaSamples buffer_;
+    detail::RingSamples buffer_;
+
+    double sample(double src, double offset, bool advance);
 
 public:
     explicit Linreg(int length);
@@ -992,7 +1122,7 @@ public:
 
 class PercentRank {
     int length_;
-    detail::TaSamples buffer_;
+    detail::HeldSamples buffer_;
 
 public:
     explicit PercentRank(int length);
@@ -1163,19 +1293,25 @@ public:
 };
 
 // --- CCI (Commodity Channel Index) ---
-
+//
+// The mean is that of the last `length` numbers, the deviation from it that of
+// the last `length` bars.
 class CCI {
     int length_;
-    detail::TaSamples buffer_;
-    ValidWindowBar bar_;
+    detail::TwoClockSamples samples_;
+    double mean_deviation_ = na<double>();
+
+    double sample(double src, bool advance);
 
 public:
     explicit CCI(int length);
     double compute(double src);
     double recompute(double src);
+    // ta.dev of the same calls: what the last value was divided by.
+    double mean_deviation() const { return mean_deviation_; }
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, buffer_);
+        observe_owned_members(out, samples_);
     }
 };
 
@@ -1236,13 +1372,13 @@ class RCI {
     friend struct detail::read_counters::Probe;
 #endif
     int length_;
-    detail::TaSamples buffer_{detail::ta_share(3, 0)};
+    detail::RingSamples buffer_;
     std::vector<double> prices_;
     detail::TaSlots<int> order_;
     detail::TaSlots<double> price_rank_;
-    ValidWindowBar bar_;
 
     double calculate();
+    double sample(double src, bool advance);
 
 public:
     explicit RCI(int length);
@@ -1280,15 +1416,38 @@ class Median {
 #endif
     int length_;
     detail::TaSamples buffer_{detail::ta_share(2, 0)};
+    // The window in ascending order once `ordered_`. In one block it is kept
+    // from bar to bar, elsewhere each bar sorts it anew.
     detail::TaSlots<double> scratch_;
     ValidWindowBar bar_;
+    bool ordered_ = false;
+    std::uint64_t sorts_ = 0;
 
-    double calculate();
+    double middle() const;
+    double calculate(double leaving, double entering);
 
 public:
     explicit Median(int length);
+    Median(const Median&) = default;
+    Median(Median&&) = default;
+    Median& operator=(Median&&) = default;
+    // Without memory for one of its parts a copy stops half-way. The next bar
+    // then sorts the window anew.
+    Median& operator=(const Median& other) {
+        const bool ordered = other.ordered_;
+        ordered_ = false;
+        length_ = other.length_;
+        buffer_ = other.buffer_;
+        scratch_ = other.scratch_;
+        bar_ = other.bar_;
+        sorts_ = other.sorts_;
+        ordered_ = ordered;
+        return *this;
+    }
     double compute(double src);
     double recompute(double src);
+    // How often the whole window was sorted.
+    std::uint64_t sorts() const { return sorts_; }
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         observe_owned_members(out, buffer_, scratch_);
@@ -1298,14 +1457,10 @@ public:
 // --- HighestBars ---
 
 class HighestBars {
-    ::pineforge::detail::ExtremeWindowStorage<ExtremeRing,
-        ::pineforge::detail::FixedExtremeCore<true, true>> core_;
-    friend std::optional<int> initial_extreme_length(const HighestBars& value) noexcept {
-        return value.core_.unused_bar_length();
-    }
+    ::pineforge::detail::FixedExtremeCore<true, true> core_;
 
 public:
-    explicit HighestBars(int length, ExtremeWindow window = ExtremeWindow::BarRing);
+    explicit HighestBars(int length);
     double compute(double src);
     double recompute(double src);
 public:
@@ -1317,14 +1472,10 @@ public:
 // --- LowestBars ---
 
 class LowestBars {
-    ::pineforge::detail::ExtremeWindowStorage<ExtremeRing,
-        ::pineforge::detail::FixedExtremeCore<false, true>> core_;
-    friend std::optional<int> initial_extreme_length(const LowestBars& value) noexcept {
-        return value.core_.unused_bar_length();
-    }
+    ::pineforge::detail::FixedExtremeCore<false, true> core_;
 
 public:
-    explicit LowestBars(int length, ExtremeWindow window = ExtremeWindow::BarRing);
+    explicit LowestBars(int length);
     double compute(double src);
     double recompute(double src);
 public:
@@ -1342,8 +1493,13 @@ class ALMA {
     int length_;
     double offset_, sigma_;
     bool floor_;
-    detail::TaSamples buffer_{detail::ta_share(2, 0)};
+    detail::HeldSamples buffer_{detail::ta_share(2, 0)};
     detail::TaSlots<double> weights_{0, detail::ta_share(2, 1)};
+    double norm_ = 0.0; // the weights added up in their order
+
+    double weighted_mean() const;
+
+    double sample(double src, bool advance);
 
 public:
     ALMA(int length, double offset = 0.85, double sigma = 6.0, bool floor = false);
@@ -1361,7 +1517,9 @@ public:
 // --- SWMA (Symmetrically Weighted Moving Average, period=4) ---
 
 class SWMA {
-    OwnedDeque<double> buffer_;
+    detail::HeldSamples buffer_;
+
+    double sample(double src, bool advance);
 
 public:
     SWMA();
@@ -1450,13 +1608,9 @@ public:
 class WPR {
     Highest highest_;
     Lowest lowest_;
-    friend std::optional<int> initial_extreme_length(const WPR& value) noexcept {
-        return initial_extreme_length(value.lowest_) ? initial_extreme_length(value.highest_) : std::nullopt;
-    }
 
 public:
     explicit WPR(int length);
-    WPR(int length, ExtremeWindow window) : highest_(length, window), lowest_(length, window) {}
     double compute(double close, double high, double low);
     double recompute(double close, double high, double low);
 public:
@@ -1466,10 +1620,14 @@ public:
 };
 
 // --- COG (Center of Gravity) ---
-
+//
+// The weights go over the last `length` bars, the sum they are divided by over
+// the last `length` numbers.
 class COG {
     int length_;
-    detail::TaSamples buffer_;
+    detail::TwoClockSamples samples_;
+
+    double sample(double src, bool advance);
 
 public:
     explicit COG(int length);
@@ -1477,7 +1635,7 @@ public:
     double recompute(double src);
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, buffer_);
+        observe_owned_members(out, samples_);
     }
 };
 
@@ -1543,7 +1701,9 @@ class ValueWhen {
     OwnedDeque<double> values_;
     long long max_occurrence_; // occurrences kept: max_occurrence + 1, at least 1
 
-    OwnedDeque<double> saved_values_;
+    // What the current bar did to values_, for recompute().
+    double evicted_value_ = 0.0;
+    bool pushed_ = false, evicted_ = false;
 
 public:
     explicit ValueWhen(int max_occurrence = 1);
@@ -1551,16 +1711,15 @@ public:
     double recompute(bool condition, double source, int occurrence);
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, values_, saved_values_);
+        observe_owned_members(out, values_);
     }
 };
 
 // --- Correlation ---
 
 class Correlation {
-    int length_;
-    detail::TaSamples x_buffer_{detail::ta_share(2, 0)};
-    detail::TaSamples y_buffer_{detail::ta_share(2, 1)};
+    std::size_t length_;
+    detail::CorrelationWindow window_;
 
 public:
     explicit Correlation(int length);
@@ -1568,26 +1727,27 @@ public:
     double recompute(double src1, double src2);
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, x_buffer_, y_buffer_);
+        window_.observe_owned_storage(out);
     }
 };
 
 // --- TR (True Range as function) ---
-
+//
+// The range reads the close one bar back, never that of the last call. Where
+// there is none, handle_na decides between high - low and na.
 class TR {
-    double prev_close_;
     int bar_count_;
     bool handle_na_;
-
-    double saved_prev_close_;
     int saved_bar_count_;
+    detail::PreviousClose close_;
+
+    double sample(double high, double low, double close, bool advance);
 
 public:
     explicit TR(bool handle_na = false);
     double compute(double high, double low, double close);
     double recompute(double high, double low, double close);
-    // issue #178: the sparse-call form — true range against the previous
-    // CHART bar's close (na on the first chart bar: handle_na decides).
+    // The same with that close handed in.
     double compute(double high, double low, double close, double prev_chart_close);
     double recompute(double high, double low, double close, double prev_chart_close);
 public:
@@ -1596,13 +1756,10 @@ public:
 };
 
 // --- PercentileWindow ---
-// The window TradingView ranks its nearest-rank and linear-interpolation
-// percentiles over: one array kept across bars
-// (tests/fixtures/percentile_window). Once `length` values are held, the value
-// `length` bars back leaves at its first occurrence (na matching na) and the
-// new value enters before the first held element greater than it: the held
-// non-na values stay ascending, and na, greater than nothing and with nothing
-// greater than it, enters last.
+// Both percentiles keep one ranked array across calls. The first held
+// value >= the incoming number determines its rank before the oldest
+// input leaves at its first match. A missing input enters last and matches
+// the first missing rank on the way out.
 class PercentileWindow {
     std::size_t length_;
     detail::TaSamples history_{detail::ta_share(2, 0)};
@@ -1610,7 +1767,11 @@ class PercentileWindow {
     // vector exists only for callers requesting the entire result.
     std::vector<double> ranked_;
     std::optional<detail::TaSlots<double>> paged_;
-    std::size_t entered_at_ = 0;
+    // Undo one interval shift. A missing value can itself be evicted.
+    struct RankChange {
+        std::size_t entered_at = 0, removed_at = 0;
+        std::optional<double> evicted;
+    } last_;
     void update(double src, bool replace);
     const std::vector<double>* export_ranked();
 
@@ -1916,10 +2077,10 @@ public:
 // VWAP's -- running sums of src * volume, src * src * volume and volume, the
 // bands mean +/- stdev_mult * sqrt(max(0, sum(src*src*volume) / sum(volume) -
 // mean * mean)) -- so an anchor raised on the bars where VWAP's session day
-// changes, and on the first bar, reproduces VWAP bit for bit. An na src or
-// volume answers na and adds nothing; an anchor on such a bar still resets the
-// sums. A zero summed volume answers na. recompute() re-runs the current bar
-// from the state its first compute() found, anchor included.
+// changes, and on the first bar, reproduces VWAP bit for bit. A missing price
+// makes the weighted sums missing until the next anchor. Missing volume skips
+// the bar after any reset. A zero summed volume answers na. recompute()
+// re-runs the current bar from the state its first compute() found, anchor included.
 class AnchoredVWAP {
     double cum_pv_ = 0.0;
     double cum_vol_ = 0.0;
@@ -2003,10 +2164,8 @@ class Range {
     ::pineforge::detail::ExtremeCallWindow highest_, lowest_;
     double sample(double src, bool advance);
 
-    // Both constructor forms already use present samples; no conversion is needed.
-    friend std::optional<int> initial_extreme_length(const Range&) noexcept { return std::nullopt; }
 public:
-    explicit Range(int length, ExtremeWindow = ExtremeWindow::BarRing)
+    explicit Range(int length)
         : length_(length > 0 ? length : 0),
           highest_(static_cast<std::size_t>(length_), WindowCacheScope::current()),
           lowest_(static_cast<std::size_t>(length_), WindowCacheScope::current()) {}
@@ -2017,17 +2176,19 @@ public:
     }
 };
 
+// The mean is that of the last `length` numbers, the distances from it are those
+// of the last `length` bars.
 class Dev {
     int length_;
-    detail::TaSamples buffer_;
-    ValidWindowBar bar_;
+    detail::TwoClockSamples samples_;
+    double sample(double src, bool advance);
 public:
-    explicit Dev(int length) : length_(length) {}
+    explicit Dev(int length) : length_(length), samples_(length) {}
     double compute(double src);
     double recompute(double src);
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        observe_owned_members(out, buffer_);
+        observe_owned_members(out, samples_);
     }
 };
 

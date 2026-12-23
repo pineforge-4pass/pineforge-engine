@@ -349,6 +349,38 @@ bool special_day_after_the_last_hours() {
     return true;
 }
 
+// Trading on a day off belongs to the next trading date, also when that one is
+// two years away: behind a list of days off, on the first date of a later entry,
+// or on a date with hours of its own.
+bool trading_resumes_after_two_years() {
+    constexpr auto closes = native_calendar::native_civil_days(2030, 1, 7);
+    constexpr auto resumes = native_calendar::native_civil_days(2032, 1, 5);  // Mondays both
+    auto listed = symbol_with("0930-1600:23456");
+    for (auto date = closes; date < resumes; ++date) {
+        const auto off = native_calendar::native_civil_date(date);
+        listed.session_holidays.push_back(static_cast<std::int32_t>(off.year * 10000 + off.month * 100 + off.day));
+    }
+    auto entry = symbol_with("0930-1600:23456#20300105/x#20320105/0930-1600:23456");
+    entry.session_holidays.push_back(20300107);
+    auto special = symbol_with("0930-1600:23456#20300105/x");
+    special.session_holidays.push_back(20300107);
+    special.session_corrections.emplace_back(20320105, "1015-1200");
+
+    using Scope = internal::TradingCalendarScope;
+    const Stamp at = stamp("UTC", {2030, 1, 7, 11, 0});
+    bool ok = true;
+    for (const auto& [name, symbol] : {std::pair{"days off", &listed}, std::pair{"a later entry", &entry},
+                                       std::pair{"hours of its own", &special}}) {
+        const Scope scope(nullptr, nullptr, symbol);
+        const auto day = Scope::corrected_day(at, symbol->timezone, symbol->session);
+        if (day && day->date == resumes) continue;
+        std::cerr << name << ": expected the trading date " << resumes << ", got "
+                  << (day ? std::to_string(day->date) : "none") << '\n';
+        ok = false;
+    }
+    return ok;
+}
+
 // Before the first date with hours every civil date is a day of its own, also in
 // a run, which keeps the answers it has found.
 bool days_before_the_first_hours() {
@@ -381,6 +413,7 @@ int main() {
     ok &= passes("a holiday on a Monday", holiday_on_a_monday);
     ok &= passes("a special Tuesday", special_tuesday);
     ok &= passes("a special day after the last hours", special_day_after_the_last_hours);
+    ok &= passes("two years without trading", trading_resumes_after_two_years);
     ok &= passes("days before the first hours", days_before_the_first_hours);
     ok &= passes("a special Monday, one entry", special_monday_in_one_entry);
     return ok ? 0 : 1;

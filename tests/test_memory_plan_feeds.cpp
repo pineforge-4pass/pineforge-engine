@@ -100,7 +100,7 @@ bool openings() {
                     "NOT COMPARED fact refused: " + handle.last_error());
         };
         set("timezone", "UTC");
-        set("trading_hours", hours);
+        set("session", hours);
         for (int day = 1; day <= holidays; ++day) set("session_holidays", std::to_string(20300100 + day));
         return feed_bytes(handle);
     };

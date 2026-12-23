@@ -4,40 +4,53 @@ from pathlib import Path
 import sys
 import tempfile
 
+# The chart period on which a live run takes the library, by docs/strategy-capabilities.md,
+# "Confirmed-bar extension": every request.security of the chart's own symbol whose period isn't
+# below the chart's, with any expression, any gaps and any number of them, on closed bars, and a
+# varip on every chart period, both in every market.
+TAKEN = {"refused_clock_5D": "1", "refused_clock_7": "1", "refused_clock_M": "1", "refused_clock_W": "1",
+         "refused_expression": "1", "refused_gaps": "1", "refused_two_requests": "1",
+         "varip": "5", "htf60_close": "60"}
+
+# Two scripts stop by themselves on their first bar, as they do on TradingView: an entry needs an id,
+# and an id that has an order in one direction can't take the other. The live run says so in its words.
+STOPPED = {"refused_pooc_empty_entry_id": "The 'strategy.entry' call requires a non-empty 'id'.",
+           "refused_pooc_mixed_bracket": "The 'strategy.entry' call already generated an order with the 'S' ID"
+                                         " in the 'short' direction, which cannot be changed to 'long'."}
+# With a tick of slippage the second script's short order for all of the equity costs more than there
+# is, so it isn't placed and the long one stands alone (docs/order-machine.md, "Sizing from money" and
+# "Funds at the call").
+RUNS = ("refused_pooc_mixed_bracket", ["--override", "slippage=1"])
+
 
 def main():
     runner, *libraries = sys.argv[1:]
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         warmup = root / "warmup.csv"
-        warmup.write_text("timestamp,open,high,low,close,volume\n1577836800000,100,101,99,100,10\n")
+        # One bar at 10:00 UTC on a Thursday, when each market below is open.
+        warmup.write_text("timestamp,open,high,low,close,volume\n1577959200000,100,101,99,100,10\n")
         feed = root / "feed.jsonl"
         feed.write_text("")
         for index, argument in enumerate(libraries):
             name, library = argument.split("=", 1)
             pooc = name.startswith(("pooc_", "refused_pooc_")) or name == "htf15_sma_pooc"
-            declaration = "process_orders_on_close" if pooc else "request.security"
-            contexts = [("bars", "1", [])] if name.startswith("refused_") or pooc else [("ticks", "1", [])]
-            if not name.startswith("refused_"):
-                if pooc:
-                    contexts.append(("ticks", "1", []))
-                contexts.extend(("bars", "1", options) for options in (
+            declaration = ("process_orders_on_close" if pooc else
+                           "intrabar_persistence" if name == "varip" else "request.security")
+            taken = [("bars", TAKEN[name], [])] if name in TAKEN else []
+            if pooc:
+                # Orders on the close are taken on closed bars, whatever the order and the override.
+                taken = [("bars", "1", [])] + [("bars", "1", ["--override", setting]) for setting in (
+                    "slippage=1", "process_orders_on_close=false", "process_orders_on_close=true")]
+                if name == "pooc_dual_stop":
+                    taken.append(("bars", "5", []))
+            refused = name.startswith("refused_") and not taken
+            contexts = [("bars", "1", [])] if refused else [("ticks", "1", [])]
+            if not refused and not pooc:
+                taken.extend(("bars", "1", options) for options in (
                     ["--timezone", "Asia/Taipei"], ["--chart-timezone", "America/New_York"],
                     ["--session", "0930-1600"]))
-            if pooc:
-                contexts.extend(("bars", "1", ["--override", setting]) for setting in (
-                    "slippage=1", "process_orders_on_close=false", "process_orders_on_close=true"))
-            if name == "pooc_dual_stop":
-                contexts.append(("bars", "5", []))
-            if name == "varip":
-                contexts.append(("bars", "5", []))
-            if name == "htf60_close":
-                contexts.append(("bars", "60", []))
-            for context_index, (mode, timeframe, options) in enumerate(contexts):
-                if name == "varip":
-                    declaration = "intrabar_persistence"
-                elif not name.startswith("refused_"):
-                    declaration = "process_orders_on_close" if pooc else "request.security"
+            for context_index, (mode, timeframe, options) in enumerate(contexts + taken):
                 ledger = root / f"{index}-{context_index}.sqlite"
                 controls = root / f"{index}-{context_index}.control"
                 health = root / f"{index}-{context_index}.status"
@@ -46,6 +59,14 @@ def main():
                     "--script-tf", timeframe, "--symbol", "BINANCE:ETHUSDT.P",
                     "--control-dir", str(controls), "--status-file", str(health)] + options,
                     capture_output=True, text=True)
+                if (mode, timeframe, options) in taken and name in STOPPED and (name, options) != RUNS:
+                    assert result.returncode == 1 and STOPPED[name] in result.stderr, (name, result)
+                    print(f"confirmed stop {name} script={timeframe} options={options}: the script's own error PASS", flush=True)
+                    continue
+                if (mode, timeframe, options) in taken:
+                    assert result.returncode == 0 and ledger.exists(), (name, result)
+                    print(f"confirmed admission {name} script={timeframe} options={options}: ledger PASS", flush=True)
+                    continue
                 assert result.returncode == 1 and declaration in result.stderr, (name, result)
                 assert not ledger.exists() and not list(root.glob(ledger.name + "*"))
                 assert not controls.exists() and not health.exists()

@@ -27,10 +27,7 @@ bool check(bool origin) {
     Host host;
     host.set_syminfo_timezone("UTC");
     host.set_syminfo_session("24x7");
-    if (origin) {
-        host.set_syminfo_metadata("series_origin_ms", minute);
-        host.set_syminfo_metadata("chart_ema_na_warmup", 0);
-    }
+    if (origin) host.set_syminfo_metadata("series_origin_ms", minute);
     const Bar chart[] = {{1,1,1,1,1,minute}, {1,1,1,1,1,2*minute},
                          {1,1,1,1,1,3*minute}, {1,1,1,1,1,4*minute}};
     const Bar feed[] = {{6,6,6,6,1,minute}, {12,12,12,12,1,2*minute},

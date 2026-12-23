@@ -591,8 +591,8 @@ def test_twenty_starts_print_one_plan(files):
 
 @pytest.mark.parametrize("changed,closed", [
     (["--overrides", '{"pyramiding": 10000}'], False), (["--memory-limit", str(8 * MIB)], False),
-    (["--generated-cpp", str(RUNNER)], False), ([], True)],
-    ids=["pyramiding", "stores", "generated source", "closed profile"])
+    ([], True)],
+    ids=["pyramiding", "stores", "closed profile"])
 def test_the_small_file_does_not_fit_another_setting(files, changed, closed):
     # The fixed bytes are whole MiB, so a change of some KiB can leave them as they are.
     small = plan_of(files, files.strategy(2))

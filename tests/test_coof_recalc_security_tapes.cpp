@@ -262,7 +262,7 @@ public:
         case Probe::Sites:
             if (t == at(0, 15)) strategy_entry("RA", true, kNaN, kNaN, kNaN, "RA");
             if (t == at(2, 15)) strategy_entry("RB", false, kNaN, kNaN, kNaN, "RB");
-            if (size != 0.0) strategy_close("", "read-out", kNaN, kNaN, false);
+            if (size != 0.0) strategy_close_all("read-out");
             break;
         case Probe::MidBar:
             if (t == at(0, 15)) strategy_entry("RA", true, kNaN, kNaN, kNaN, "RA");
@@ -273,10 +273,10 @@ public:
             if (size == -2.0)
                 strategy_exit("RB-TP", "RB", position_entry_price_ - 1, kNaN, kNaN, kNaN, kNaN,
                               50.0, "RB tp");
-            if (std::fabs(size) == 1.0) strategy_close("", "read-out", kNaN, kNaN, false);
+            if (std::fabs(size) == 1.0) strategy_close_all("read-out");
             if (t == at(1, 0) || t == at(3, 0)) {
                 strategy_cancel_all();
-                strategy_close("", "cleanup", kNaN, kNaN, false);
+                strategy_close_all("cleanup");
             }
             break;
         case Probe::LateClose:
@@ -284,9 +284,9 @@ public:
             // nothing before it, immediately: no recalculation follows that
             // fill (lane TAIL-E). The second is the run's last bar.
             if (t == at(0, 15)) strategy_entry("LA", true, kNaN, kNaN, kNaN, "LA");
-            if (t == at(1, 0) && size > 0.0) strategy_close("", "late", kNaN, kNaN, true);
+            if (t == at(1, 0) && size > 0.0) strategy_close_all("late", true);
             if (t == at(2, 30)) strategy_entry("LB", false, kNaN, kNaN, kNaN, "LB");
-            if (t == at(3, 0) && size < 0.0) strategy_close("", "late", kNaN, kNaN, true);
+            if (t == at(3, 0) && size < 0.0) strategy_close_all("late", true);
             break;
         }
     }

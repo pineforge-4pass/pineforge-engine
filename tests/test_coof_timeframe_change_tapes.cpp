@@ -162,7 +162,7 @@ public:
             strategy_exit("XA", "A", kNaN, bar.close - 1.0);
             ++day_count_;
         }
-        if (!flat && minute_of_day == 11 * 60 + 45) strategy_close("", "noon", kNaN, kNaN, false);
+        if (!flat && minute_of_day == 11 * 60 + 45) strategy_close_all("noon");
         if (flat && minute_of_day == 12 * 60 && day_count_ == 0) strategy_entry("B", true);
         if (units > 0.0 && open_trade_entry_id(0) == "B" && k - open_trade_entry_bar_index(0) >= 2)
             strategy_close("B", "B done");

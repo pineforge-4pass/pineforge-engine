@@ -1,20 +1,11 @@
 /*
- * test_engine_trade_accessors.cpp — exercise BacktestEngine's
- * `strategy.opentrades.*` accessors. These all live in
- * src/engine_trade_accessors.cpp and were under-tested (5% line cov)
- * because the corpus strategies tend to read aggregate state instead of
- * per-pyramid-entry stats. Each accessor has the same three branches:
- *   1. position FLAT → empty entry text, 0 for cumulative metrics, otherwise na
- *   2. idx out of range → the same defaults as FLAT
- *   3. valid open entry → real value
- *
- * We drive a single strategy that pyramids two long entries on bars 1
- * and 3, then verify all 13 accessors return the right thing for both
- * the FLAT pre-entry state and the two open pyramid entries.
+ * Pine trade reads before entry, while adding lots and after closing.
+ * A missing lot and a lot with no entry cost have different returns.
  */
 
 #include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -53,6 +44,90 @@ static bool near(double a, double b, double tol = 1e-6) {
 }
 
 namespace {
+
+struct TradeIndices final : source::PineStrategyHost {
+    TradeIndices() {
+        source::PineStrategyConfig config;
+        config.pyramiding = 3;
+        configure_pine_strategy(config);
+    }
+
+    int snapshots = 0;
+
+    void check_open(int i, bool first) const {
+        // TradingView reads an na index as zero, even when the list is empty.
+        CHECK(open_trade_size(i) == (first ? 2.0 : 0.0));
+        CHECK(open_trade_commission(i) == (first ? open_trade_commission(0) : 0.0));
+        CHECK(open_trade_profit_percent(i) == (first ? open_trade_profit_percent(0) : 0.0));
+        CHECK(open_trade_max_runup(i) == (first ? open_trade_max_runup(0) : 0.0));
+        CHECK(open_trade_max_runup_percent(i) == (first ? open_trade_max_runup_percent(0) : 0.0));
+        CHECK(open_trade_max_drawdown(i) == (first ? open_trade_max_drawdown(0) : 0.0));
+        CHECK(open_trade_max_drawdown_percent(i) == (first ? open_trade_max_drawdown_percent(0) : 0.0));
+        CHECK(open_trade_entry_id(i) == (first ? "A" : ""));
+        CHECK(open_trade_entry_comment(i) == (first ? "first" : ""));
+        CHECK(open_trade_entry_time(i) == (first ? 120'000 : na<std::int64_t>()));
+        CHECK(open_trade_entry_bar_index(i) == (first ? 1 : na<int>()));
+    }
+
+    void check_closed(int i, bool first) const {
+        CHECK(closed_trade_size(i) == (first ? 2.0 : 0.0));
+        CHECK(closed_trade_profit_percent(i) == (first ? closed_trade_profit_percent(0) : 0.0));
+        CHECK(closed_trade_max_runup(i) == (first ? closed_trade_max_runup(0) : 0.0));
+        CHECK(closed_trade_max_runup_percent(i) == (first ? closed_trade_max_runup_percent(0) : 0.0));
+        CHECK(closed_trade_max_drawdown(i) == (first ? closed_trade_max_drawdown(0) : 0.0));
+        CHECK(closed_trade_max_drawdown_percent(i) == (first ? closed_trade_max_drawdown_percent(0) : 0.0));
+        CHECK(closed_trade_entry_id(i) == (first ? "A" : ""));
+        CHECK(closed_trade_entry_comment(i) == (first ? "first" : ""));
+        CHECK(closed_trade_entry_time(i) == (first ? 120'000 : na<std::int64_t>()));
+        CHECK(closed_trade_entry_bar_index(i) == (first ? 1 : na<int>()));
+        CHECK(closed_trade_exit_time(i) == (first ? 300'000 : na<std::int64_t>()));
+    }
+
+    void snapshot(int open, int closed) {
+        if (position_entry_count_ != open || trade_count() != closed) {
+            std::fprintf(stderr, "NOT COMPARED bar %d: open %d/%d, closed %d/%d\n",
+                         pine_bar_index(), position_entry_count_, open, trade_count(), closed);
+            ++tests_failed;
+            return;
+        }
+        ++snapshots;
+        for (int i : {-1, open, na<int>()}) check_open(i, is_na(i) && open != 0);
+        for (int i : {-1, closed, na<int>()}) check_closed(i, is_na(i) && closed != 0);
+        // A buys two at 100, marks at 104 and exits at 105, with no fees.
+        if (open) CHECK(near(open_trade_profit_percent(0), 4.0));
+        if (closed) CHECK(near(closed_trade_profit_percent(0), 5.0));
+    }
+
+    void on_source_bar(const Bar&) override {
+        switch (pine_bar_index()) {
+        case 0:
+            snapshot(0, 0);
+            strategy_entry("A", true, na<double>(), na<double>(), 2, "first");
+            break;
+        case 1: strategy_entry("B", true); break;
+        case 2: strategy_entry("C", true); break;
+        case 3:
+            snapshot(3, 0);
+            strategy_close_all();
+            break;
+        case 4: snapshot(0, 3); break;
+        }
+    }
+};
+
+void test_trade_indices_across_fills() {
+    TradeIndices host;
+    const Bar bars[] = {
+        {100, 100, 100, 100, 1,  60'000},
+        {100, 102,  98, 101, 1, 120'000},
+        {101, 103, 100, 102, 1, 180'000},
+        {102, 106, 101, 104, 1, 240'000},
+        {105, 105, 105, 105, 1, 300'000},
+    };
+    host.run(bars, 5, "1", "1");
+    CHECK(host.last_error().empty());
+    CHECK(host.snapshots == 3);
+}
 
 // Pyramid two long entries, capture every accessor at each bar so we can
 // inspect the FLAT pre-entry, partially-open, and fully-open snapshots.
@@ -163,8 +238,10 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         const auto& s = strat.snaps[0];
         CHECK(strat.open_count_at[0] == 0);
         CHECK(is_na(s.profit_0));
-        CHECK(is_na(s.profit_pct_0));
-        CHECK(is_na(s.commission_0));
+        // expectation corrected: na -> 0, because TradingView gives zero before the first fill.
+        CHECK(s.profit_pct_0 == 0.0);
+        // expectation corrected: na -> 0, because TradingView gives zero while no trade is open.
+        CHECK(s.commission_0 == 0.0);
         CHECK(is_na(s.entry_bar_idx_0));
         // With no open trades, the entry id and comment are empty.
         CHECK(s.entry_comment_0.empty());
@@ -172,7 +249,8 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(is_na(s.entry_price_0));
         // The entry time at index zero with no open trades is na.
         CHECK(is_na(s.entry_time_0));
-        CHECK(is_na(s.size_0));
+        // expectation corrected: na -> 0, because TradingView gives zero while no trade is open.
+        CHECK(s.size_0 == 0.0);
         // Cumulative metrics return 0.0 (not na) when FLAT — the documented
         // semantics; verifies the early-out branches in
         // open_trade_max_drawdown / _runup / their _percent siblings.
@@ -194,12 +272,14 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(s.entry_comment_0 == "first");
         CHECK(s.entry_time_0 == 180'000);       // bar 2 timestamp
 
-        // open profit: (close - entry_price) * qty - commission.
-        // close=108, entry=105, qty=1, commission = 105 * 1 * 0.1 / 100 = 0.105
-        CHECK(near(s.profit_0, (108.0 - 105.0) * 1.0 - 0.105));
+        // open profit: (close - entry_price) * qty, less the fee paid at the entry and the fee of
+        // closing at this price, as recorded on TradingView.
+        // close=108, entry=105, qty=1, fees 105 * 0.1 / 100 = 0.105 and 108 * 0.1 / 100 = 0.108
+        // expectation corrected: 2.895 -> 2.787, because the closing fee is taken off too.
+        CHECK(near(s.profit_0, (108.0 - 105.0) * 1.0 - 0.105 - 0.108));
         // The return uses the share price plus its opening commission as the cost.
-        // Here the gain is 2.895 on 105.105.
-        CHECK(near(s.profit_pct_0, (3.0 - 0.105) / (105.0 + 0.105) * 100.0));
+        // Here the gain is 2.787 on 105.105.
+        CHECK(near(s.profit_pct_0, (3.0 - 0.105 - 0.108) / (105.0 + 0.105) * 100.0));
         CHECK(near(s.commission_0, 0.105));
     }
 
@@ -209,8 +289,10 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(strat.open_count_at[4] == 2);
         // Index 99 is past the last open trade.
         CHECK(is_na(s.profit_99));
-        CHECK(is_na(s.profit_pct_99));
-        CHECK(is_na(s.commission_99));
+        // expectation corrected: na -> 0, because TradingView gives zero past the last lot.
+        CHECK(s.profit_pct_99 == 0.0);
+        // expectation corrected: na -> 0, derived from the reading without an open trade.
+        CHECK(s.commission_99 == 0.0);
         CHECK(is_na(s.entry_bar_idx_99));
         // The entry id and comment are empty past the last open trade.
         CHECK(s.entry_comment_99.empty());
@@ -218,7 +300,8 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(is_na(s.entry_price_99));
         // The entry time one past the last open trade is na.
         CHECK(is_na(s.entry_time_99));
-        CHECK(is_na(s.size_99));
+        // expectation corrected: na -> 0, derived from the reading without an open trade.
+        CHECK(s.size_99 == 0.0);
         CHECK(near(s.max_dd_99, 0.0));   // cumulative metric → 0, not na
     }
 
@@ -538,7 +621,7 @@ static void test_chart_time_close_intraday_session_grid() {
 // (lane W12-ENG-TIME; W11-ENG-TIME-COLOR's reviewer): its time_close is its
 // own stamp, as the kernel reads a raw label (the calendar interval that
 // holds it), not the next session's close. A stamp that is also where a
-// session day opens (17:00 ET for a full day starting then, or
+// session day opens (17:00 ET on 1700-1700, or
 // 17:00 CT) opens that session, and one past the close, in the break, is the
 // next session's (test_chart_time_close_gap_stamps). TradingView stamps its
 // own bars at the open, so no tape reaches this.
@@ -560,15 +643,22 @@ static void test_chart_time_close_close_stamps() {
         {"1D", "1700-1600", "America/Chicago", 1741039200000LL, 1741039200000LL},
         // Controls: Mon 17:00 CT opens Tuesday's CME session.
         {"1D", "1700-1600", "America/Chicago", 1741042800000LL, 1741125600000LL},
-        // The day starts at 17:00 ET, under 1800-1700 an hour before the
-        // session opens: a 17:00 stamp opens the next session.
-        {"1D", "1800-1700", "America/New_York", 1741039200000LL, 1741125600000LL},
+        // expectation corrected: Tue 17:00 ET -> the stamp itself, because the
+        // day of 1800-1700 begins at 18:00, so the session that ends at 17:00
+        // holds the stamp.
+        {"1D", "1800-1700", "America/New_York", 1741039200000LL, 1741039200000LL},
+        // The day of 1700-1700 starts at 17:00 ET: the stamp opens it.
         {"1D", "1700-1700", "America/New_York", 1741039200000LL, 1741125600000LL},
         // 17:00 ET on an equity, past the close: the next session's.
         {"1D", "0930-1600", "America/New_York", 1741039200000LL, 1741122000000LL},
-        // The same for a week: a Friday 17:00 ET stamp opens the next week.
-        {"1W", "1800-1700", "America/New_York", 1741384800000LL, 1741986000000LL},
+        // The same for a week, stamped Friday 17:00 ET. expectation corrected
+        // for 1800-1700: the next Friday 17:00 -> the stamp itself.
+        {"1W", "1800-1700", "America/New_York", 1741384800000LL, 1741384800000LL},
         {"1W", "1700-1700", "America/New_York", 1741384800000LL, 1741986000000LL},
+        // Stamped at 18:00, where the hours 1800-1700 begin, a day and a week
+        // end as they always did: Tue 17:00 ET and Fri 17:00 ET.
+        {"1D", "1800-1700", "America/New_York", 1741042800000LL, 1741125600000LL},
+        {"1W", "1800-1700", "America/New_York", 1740956400000LL, 1741384800000LL},
     };
     ZeroPriceProbe p;
     int wrong = 0;
@@ -668,6 +758,7 @@ static void test_chart_time_close_dst_tapes() {
 }
 
 int main() {
+    test_trade_indices_across_fills();
     test_open_trade_accessors_flat_then_pyramid();
     test_open_trade_short_path();
     test_open_trade_zero_price_guard();

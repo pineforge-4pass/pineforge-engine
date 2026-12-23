@@ -3,6 +3,8 @@
 // the hour that changes the chart's own period.
 // Measured on TradingView (2026-12-12): the timing on an overnight
 // hourly chart across a holiday-closed Friday. The bars here are synthetic.
+// The run has no list that names the Friday, so the Friday's usual close is
+// still to come after Thursday's last hour.
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/series.hpp>
 #include <pineforge/session_time.hpp>
@@ -96,11 +98,13 @@ struct Host final : source::PineStrategyHost {
     std::array<Request, 2> requests;
     std::vector<Reading> reads;
 
-    Host() {
+    // The holiday lies after the feed.
+    explicit Host(bool another_date_listed = true) {
         set_syminfo_timezone(zone);
         set_syminfo_session(session);
         set_syminfo_type("cfd");
         set_chart_timezone("Etc/UTC");
+        if (another_date_listed) add_session_holiday(20240704);
     }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
@@ -247,6 +251,11 @@ int main() {
     ok &= check(reads, "(b)", M, holiday, jan, feb);
     ok &= check(reads, "(c)", W, friday, week11, week11);
     ok &= check(reads, "(d)", M, feb_end, jan, jan);
+    // The same readings hold without any list.
+    Host unlisted(false);
+    ok &= run_feed(unlisted, feed, 67) && native_periods(unlisted, feed)
+        && check(unlisted.reads, "no list", W, holiday, week11, week18)
+        && check(unlisted.reads, "no list", M, holiday, jan, feb);
     ok &= starts_inside_month();
     return ok ? 0 : 1;
 }

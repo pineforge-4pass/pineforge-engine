@@ -385,6 +385,9 @@ void financial_values_and_options() {
 
 void complete_clock_contract() {
     const std::pair<const char*, const char*> allowed[] = {
+        // expectation corrected: "S" refused -> accepted, because a letter without a number
+        // means one of its unit (Pine's manual, "Timeframe string specifications").
+        {"S", "1S"}, {"1S", "S"},
         {"1S", "1S"}, {"15S", "1"}, {"1", "60S"}, {"1", "5"},
         {"1", "D"}, {"1", "W"}, {"1", "3M"},
         {"D", "D"}, {"D", "1D"}, {"1D", "D"}, {"2D", "2D"},
@@ -396,7 +399,7 @@ void complete_clock_contract() {
         auto spec = complete_spec(); spec.input_tf = pair.first; spec.script_tf = pair.second;
         expect_acceptance(spec); // Monthly is batch-valid; no stream guard here.
     }
-    for (const char* literal : {"", "0", "01", "01D", "S", "0S", "1H", "1m",
+    for (const char* literal : {"", "0", "01", "01D", "0S", "1H", "1m",
             " 1", "1 ", "1\t", "1.0", "+1", "-1", "1DD", "2147483648",
             "999999999999999999999999999999999999999999999999999999999999999"}) {
         auto spec = complete_spec(); spec.input_tf = literal;

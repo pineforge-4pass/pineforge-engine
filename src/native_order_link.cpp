@@ -5,6 +5,7 @@
 #include "engine_value_invalid.hpp"
 #include "native_execution_consumer.hpp"
 #include "native_opening_membership.hpp"
+#include "native_order_links.hpp"
 #include "order_account_turn.hpp"
 #include "native_matching.hpp"
 
@@ -626,7 +627,7 @@ void NativeOrderLink::cancellation_targets(Ticket incarnation, om::storage::Inde
     for (const auto& cover : machine_.cover()) {
         if (cover.legs.size() <= 1 || !has_leg(cover, incarnation)) continue;
         auto next = cover;
-        next.legs = om::storage::Slice<om::Leg>(machine_.order_pool());
+        next.legs = {};
         for (const auto& leg : cover.legs)
             if (leg.client_terms != incarnation) next.legs.push_back(leg);
         reserve(std::move(next));
@@ -777,9 +778,8 @@ void NativeOrderLink::protect(const Live& live, om::Instruction terms, Ticket pr
             }
         }
     }
-    // The machine copies the normalized leg into the order pool at admission.
-    om::Cover next{std::move(terms), scope, wish(live),
-                   om::storage::Slice<om::Leg>(machine_.match_pool())};
+    // The machine normalizes the leg at admission.
+    om::Cover next{std::move(terms), scope, wish(live), {}};
     if (covers_opening(r)) {
         if (previous) cancel(previous, next.terms.group, withdrawn);
         leg.client_terms = live.handle().incarnation;
@@ -990,9 +990,24 @@ void NativeOrderLink::sleep_prices(const om::storage::Index<>& spent) {
     // Use the live authority to find its lots without freezing its quantity.
     const auto* requests = access_().journal;
     if (!requests) return;
+    // The book lists the closes that can stand on these lots. Nobody else is asked.
+    using Links = detail::BookLinks;
+    auto& links = requests->book_links();
+    om::storage::Index<> closes(machine_.match_pool());
+    links.all(Links::Kind::Position, Links::Kind::Roster, [&](Ticket close) { closes.insert(close); });
+    auto left = spent.size();
+    for (auto lot = machine_.lots().begin(); left && lot != machine_.lots().end(); ++lot) {
+        if (!spent.count(lot->number)) continue;
+        --left;
+        links.each(Links::Kind::Opening, openings_.at(lot->number), [&](const Links::Link& close) {
+            closes.insert(close.order);
+            return true;
+        });
+    }
+    if (closes.empty()) return;
     machine_.sleep_prices(spent, [&](const std::string& key, const om::Lot& lot) {
         const auto incarnation = key_incarnation(key);
-        if (!incarnation) return false;
+        if (!incarnation || !closes.count(*incarnation)) return false;
         const auto row = requests->hold_live({requests->identity(), *incarnation});
         return row && !opening(row->request()) && covers_lot(*row, openings_.at(lot.number), requests);
     });
@@ -1233,7 +1248,7 @@ auto NativeOrderLink::receiver(Activations& due, const Receive& receive, std::op
         quote.fill.steps = order.steps;
         quote.fill.margin = order.margin;
         // Keep sibling handles before the fill can retire the whole opening.
-        om::storage::Slice<om::Leg> legs;
+        om::storage::Held<om::Leg> legs;
         if (recipient && order.close && order.team) {
             for (const auto& lot : machine_.lots()) {
                 for (const auto& exit : lot.exits) {
@@ -1277,8 +1292,7 @@ auto NativeOrderLink::receiver(Activations& due, const Receive& receive, std::op
                         exit.number = machine_.reserve_ticket();
                         exit.sender = quote.incarnation;
                         exit.plan = std::min(left, std::abs(lot.steps));
-                        exit.legs = om::storage::Slice<om::Leg>(machine_.order_pool());
-                        exit.legs.push_back({price.kind, price.level});
+                        exit.legs = {om::Leg{price.kind, price.level}};
                     };
                     machine_.retire_price(order.terms.key, std::cref(retain));
                 }

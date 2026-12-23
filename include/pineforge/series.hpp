@@ -1,8 +1,10 @@
 #pragma once
 #include <pineforge/detail/element_store.hpp>
+#include <pineforge/detail/live_memory.hpp>
 #include <pineforge/owned_storage.hpp>
 #include <pineforge/detail/read_through_cache.hpp>
 #include <pineforge/detail/scratch_file.hpp>
+#include <pineforge/detail/store_memory.hpp>
 #include <pineforge/run_failure.hpp>
 #include <array>
 #include <atomic>
@@ -11,6 +13,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <limits>
 #include <memory>
@@ -89,9 +92,109 @@ struct WindowCacheStats {
     std::uint64_t backing_bytes = 0, logical_payload_bytes = 0;
     bool storage_complete = true;
     bool scratch_backed = false;
+    // Reads and writes that went through the page table: none while a window
+    // lies flat. Values copied so that two windows each have their own.
+    std::uint64_t page_looks = 0, copied_values = 0;
 };
 
 namespace detail {
+
+// A window of up to one page lies flat, in one block with a place for every
+// value, when the run has room for it. The block counts as held from the
+// moment it is made until it is given back.
+template<class T>
+class FlatBlock {
+    T* data_ = nullptr;
+    std::size_t count_ = 0;
+    StoreLease lease_;
+public:
+    // What a flat window of so many values holds, the head of its block among
+    // it. The one place to ask, also for a plan of the run's memory.
+    static constexpr std::size_t bytes(std::size_t count) noexcept {
+        return LiveMemory::head_bytes + count * sizeof(T);
+    }
+
+    FlatBlock() = default;
+    FlatBlock(FlatBlock&& other) noexcept
+        : data_(std::exchange(other.data_, nullptr)), count_(std::exchange(other.count_, 0)),
+          lease_(std::move(other.lease_)) {}
+    FlatBlock& operator=(FlatBlock&& other) noexcept {
+        if (this != &other) {
+            release();
+            data_ = std::exchange(other.data_, nullptr);
+            count_ = std::exchange(other.count_, 0);
+            lease_ = std::move(other.lease_);
+        }
+        return *this;
+    }
+    ~FlatBlock() { release(); }
+    // Null when the run has no room for so many values. The places are not
+    // filled yet.
+    T* make(std::size_t count) {
+        release();
+        StoreLease lease;
+        if (lease.resize(Store::history, bytes(count), false) != bytes(count)) return nullptr;
+        data_ = Live<T>{}.allocate(count);
+        count_ = count;
+        lease_ = std::move(lease);
+        return data_;
+    }
+    void release() noexcept {
+        if (data_) Live<T>{}.deallocate(data_, count_);
+        data_ = nullptr;
+        count_ = 0;
+        lease_.reset();
+    }
+};
+
+// The places a window has written since it was equal to another one. If both
+// kept their lists since, they can differ at those places only, and the way
+// back from one to the other costs those places and not the window.
+struct WindowNotes {
+    static constexpr std::size_t kPlaces = 8;
+    // Drawn when another window first has to know whose places these are.
+    mutable std::atomic<std::uint64_t> name{0};
+    // All changes so far, and how many there were at the last moment of
+    // equality. More than kPlaces between them: the list says nothing.
+    std::uint64_t changes = 0;
+    mutable std::atomic<std::uint64_t> equal{0};
+    std::array<std::size_t, kPlaces> places{};
+    // The window this one was made equal to, and the changes of both then.
+    std::uint64_t source = 0, source_changes = 0, own_changes = 0;
+
+    static constexpr auto relaxed = std::memory_order_relaxed;
+    std::uint64_t named() const noexcept {
+        auto known = name.load(relaxed);
+        if (known) return known;
+        static std::atomic<std::uint64_t> drawn{0};
+        const auto next = 1 + drawn.fetch_add(1, relaxed);
+        return name.compare_exchange_strong(known, next, relaxed) ? next : known;
+    }
+    bool holds(std::uint64_t since) const noexcept { return changes - since <= kPlaces; }
+    // False when more places changed than the list holds.
+    bool add(std::size_t index) noexcept {
+        const auto since = equal.load(relaxed);
+        if (!holds(since)) return false;
+        for (auto i = since; i != changes; ++i)
+            if (places[i % kPlaces] == index) return true;
+        if (changes - since == kPlaces) return false;
+        places[changes++ % kPlaces] = index;
+        return true;
+    }
+    void all_changed() noexcept { changes += kPlaces + 1; }
+    void take(WindowNotes& other) noexcept {
+        name.store(other.name.load(relaxed), relaxed);
+        changes = other.changes;
+        equal.store(other.equal.load(relaxed), relaxed);
+        places = other.places;
+        source = other.source;
+        source_changes = other.source_changes;
+        own_changes = other.own_changes;
+        other.name.store(0, relaxed);
+        other.source = 0;
+        other.all_changed();
+    }
+};
 
 // A host type without an encoding stays owning. Charge its page once even
 // when checkpoints share it; each directory has its own, smaller charge.
@@ -139,12 +242,21 @@ public:
         : capacity_(capacity) { reset(size, std::move(initial)); }
     WindowValues(const WindowValues& other)
         : WindowPin<T>(other), capacity_(other.capacity_), size_(other.size_), initial_(other.initial_),
-          spilled_(other.spilled_), pages_(other.pages_), backing_(other.backing_) { charge_directory(); }
-    WindowValues& operator=(const WindowValues& other) {
-        if (this != &other) {
-            WindowValues copy(other);
-            *this = std::move(copy);
+          spilled_(other.spilled_), pages_(other.pages_), backing_(other.backing_) {
+        charge_directory();
+        if constexpr (can_spill) {
+            undecided_ = other.undecided_;
+            if (other.flat_) copy_flat(other);
+            made_equal_to(other);
         }
+    }
+    WindowValues& operator=(const WindowValues& other) {
+        if (this == &other) return *this;
+        if constexpr (can_spill) {
+            if (go_back_to(other)) return *this;
+        }
+        WindowValues copy(other);
+        *this = std::move(copy);
         return *this;
     }
     WindowValues(WindowValues&& other) noexcept(std::is_nothrow_move_constructible_v<T>)
@@ -152,6 +264,7 @@ public:
           initial_(std::move(other.initial_)),
           spilled_(other.spilled_), pages_(std::move(other.pages_)),
           backing_(std::move(other.backing_)), stats_(other.stats_) {
+        take_flat(other);
         absorb_cache_stats(other.read_cache_stats());
         other.clear_moved_from();
     }
@@ -169,6 +282,7 @@ public:
             pages_ = std::move(other.pages_);
             WindowPin<T>::operator=(std::move(other));
             backing_ = std::move(other.backing_);
+            take_flat(other);
             stats_ = other.stats_;
             absorb_cache_stats(other.read_cache_stats());
             other.clear_moved_from();
@@ -217,7 +331,7 @@ public:
         if (keep) {
             // A cold old backing can fill a cache on the very first read.
             const auto limit = can_spill ? owning_slots() : capacity_.private_pages();
-            auto occupied = spilled_ ? limit : pages_.size();
+            auto occupied = spilled_ ? limit : flat_ ? page_count() : pages_.size();
             if constexpr (text_slot) {
                 if (!spilled_) {
                     // No observer allocation or string copies during sizing.
@@ -289,8 +403,17 @@ private:
         cache_.reset();
         cache_failure_ = nullptr;
         stats_ = {};
+        page_looks_.store(0, std::memory_order_relaxed);
+        if constexpr (can_spill) {
+            leave_block();
+            notes_.all_changed();
+            // The first write asks for a block: a window that is declared
+            // and never written holds nothing. A longer window keeps to
+            // pages, holds only the written ones and shares them with copies.
+            undecided_ = !spilled_ && size_ && size_ <= kChunk;
+        }
         if (!spilled_) {
-            pages_.resize(page_count());
+            if (!undecided_) pages_.resize(page_count());
         } else if (can_spill && !occupied && capacity_.pages == WindowCacheCapacity{}.pages) {
             // A large declaration alone is not a large run. Forward writers
             // start at zero; a newest-first ring writes zero and then wraps
@@ -310,11 +433,155 @@ private:
         }
     }
 
+    // The one question whether this window lies flat, asked at its first write.
+    void decide() {
+        T* const block = block_.make(size_);
+        if (block) std::uninitialized_fill_n(block, size_, initial_);
+        else pages_.resize(page_count());
+        flat_ = block;
+        undecided_ = false;
+#ifdef PINEFORGE_READ_COUNTERS
+        if (block) report_resident();
+#endif
+    }
+    void leave_block() noexcept {
+        flat_ = nullptr;
+        open_.store(nullptr, std::memory_order_relaxed);
+        block_.release();
+    }
+    // A write that can't go straight to its place: the first one, one that a
+    // copy may have to hear of, one in pages.
+    [[gnu::noinline]] void write_slowly(std::size_t index, T value) {
+        const bool heard = notes_.add(index);
+        if (!heard) notes_.all_changed();
+        put(index, value);
+        if (!heard) open_.store(flat_, std::memory_order_relaxed);
+    }
+    void put(std::size_t index, T value) {
+        if (undecided_) decide();
+        if (flat_) flat_[index] = value;
+        else write_page(index, value);
+    }
+    // Without room for a second block the copy takes the way of a write.
+    void copy_flat(const WindowValues& other) {
+        add_counter(stats_.copied_values, size_);
+        if (T* const block = block_.make(size_)) {
+            std::uninitialized_copy_n(other.flat_, size_, block);
+            flat_ = block;
+            return;
+        }
+        pages_.resize(page_count());
+        for (std::size_t i = 0; i < size_; ++i)
+            if (std::memcmp(other.flat_ + i, &initial_, sizeof(T)) != 0)
+                write_page(i, other.flat_[i]);
+    }
+    void take_flat(WindowValues& other) noexcept {
+        if constexpr (can_spill) {
+            block_ = std::move(other.block_);
+            flat_ = other.flat_;
+            open_.store(other.open_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            undecided_ = other.undecided_;
+            notes_.take(other.notes_);
+            other.leave_block();
+            other.undecided_ = false;
+        }
+        page_looks_.store(other.page_looks_.load(std::memory_order_relaxed),
+                          std::memory_order_relaxed);
+    }
+    // Both windows hold the same values now. From here on each notes what it
+    // writes, until there are more places than its list holds.
+    void made_equal_to(const WindowValues& other) noexcept {
+        notes_.all_changed();
+        notes_.source = other.notes_.named();
+        notes_.source_changes = other.notes_.changes;
+        notes_.own_changes = notes_.changes;
+        note_writes();
+        other.note_writes();
+    }
+    void note_writes() const noexcept {
+        notes_.equal.store(notes_.changes, std::memory_order_relaxed);
+        open_.store(nullptr, std::memory_order_relaxed);
+    }
+    // Several threads may copy one window at a time. Its read lines have one
+    // owner, so a value on the work file is read past them.
+    T read_for_copy(std::size_t index) const {
+        if (!spilled_ || !backing_) return read(index);
+        T value;
+        std::lock_guard<std::mutex> lock(backing_->io_mutex);
+        backing_->file.read(index * sizeof(T), &value, sizeof(T));
+        return value;
+    }
+    // Takes the values of `other` in the memory this window has: the places
+    // that can differ when both have listed them since they were equal, else
+    // all of a block of the same length. False: neither is possible.
+    bool go_back_to(const WindowValues& other) {
+        const auto& theirs = other.notes_;
+        std::uint64_t own = 0, others = 0;
+        if (notes_.source && notes_.source == theirs.name.load(std::memory_order_relaxed)
+            && notes_.holds(notes_.own_changes) && theirs.holds(notes_.source_changes)) {
+            own = notes_.own_changes;
+            others = notes_.source_changes;
+        } else if (theirs.source && theirs.source == notes_.name.load(std::memory_order_relaxed)
+                   && notes_.holds(theirs.source_changes) && theirs.holds(theirs.own_changes)) {
+            own = theirs.source_changes;
+            others = theirs.own_changes;
+        } else if (flat_ && other.flat_ && size_ == other.size_) {
+            std::copy_n(other.flat_, size_, flat_);
+            capacity_ = other.capacity_;
+            initial_ = other.initial_;
+            add_counter(stats_.copied_values, size_);
+            made_equal_to(other);
+            return true;
+        } else {
+            return false;
+        }
+        const auto bring = [&](std::size_t index) {
+            put(index, other.read_for_copy(index));
+            add_counter(stats_.copied_values, 1);
+        };
+        // Should one of them fail to come, this window equals no other.
+        const auto last = notes_.changes;
+        notes_.all_changed();
+        for (; own != last; ++own) bring(notes_.places[own % WindowNotes::kPlaces]);
+        for (; others != theirs.changes; ++others)
+            bring(theirs.places[others % WindowNotes::kPlaces]);
+        made_equal_to(other);
+        return true;
+    }
+
 public:
     T read(std::size_t index) const {
 #ifdef PINEFORGE_READ_COUNTERS
         const read_counters::Access reading(this, index * sizeof(T), false);
 #endif
+        if constexpr (can_spill) {
+            if (flat_) return flat_[index];
+        }
+        return read_page(index);
+    }
+
+    void write(std::size_t index, T value) {
+#ifdef PINEFORGE_READ_COUNTERS
+        const read_counters::Access writing(this, index * sizeof(T), true);
+#endif
+        if constexpr (can_spill) {
+            if (T* const block = open_.load(std::memory_order_relaxed)) block[index] = value;
+            else write_slowly(index, value);
+        } else {
+            write_page(index, std::move(value));
+        }
+    }
+
+private:
+    void look_at_page() const noexcept {
+        page_looks_.store(page_looks_.load(std::memory_order_relaxed) + 1,
+                          std::memory_order_relaxed);
+    }
+    [[gnu::noinline]] T read_page(std::size_t index) const {
+        if constexpr (can_spill) {
+            if (undecided_) return initial_;
+        }
+        look_at_page();
         const std::size_t page = index / kChunk, offset = index % kChunk;
         if (!spilled_) {
             const auto slot = resident_slot(page);
@@ -363,10 +630,8 @@ public:
         } else return initial_;
     }
 
-    void write(std::size_t index, T value) {
-#ifdef PINEFORGE_READ_COUNTERS
-        const read_counters::Access writing(this, index * sizeof(T), true);
-#endif
+    [[gnu::noinline]] void write_page(std::size_t index, T value) {
+        look_at_page();
         const std::size_t page = index / kChunk, offset = index % kChunk;
         const auto slot = spilled_ ? pages_.size() : resident_slot(page);
         if constexpr (text_slot) {
@@ -408,20 +673,13 @@ public:
                                                     static_cast<const WindowPin<T>&>(*this));
                 stored->lease = std::move(lease);
 #ifdef PINEFORGE_READ_COUNTERS
-                if constexpr (can_spill) {
-                    if (read_counters::observer) {
-                        OwnedStorage out;
-                        observe_owned_storage(out);
-                        const auto usage = out.usage();
-                        if (!usage.complete()) throw std::runtime_error("incomplete window observation");
-                        read_counters::observer->resident(this, usage.resident_bytes());
-                    }
-                }
+                if constexpr (can_spill) report_resident();
 #endif
             } else if (!stored.unique()) {
                 OwnedAllocator<Page> allocation;
                 stored = std::allocate_shared<Page>(allocation, allocation, *stored);
                 stored->lease = std::move(lease);
+                add_counter(stats_.copied_values, page_size(page));
             }
             if constexpr (host_slot) {
                 stored->values[offset] = resident_record(value);
@@ -434,10 +692,29 @@ public:
             }
         }
     }
+#ifdef PINEFORGE_READ_COUNTERS
+    void report_resident() const {
+        if (!read_counters::observer) return;
+        OwnedStorage out;
+        observe_owned_storage(out);
+        const auto usage = out.usage();
+        if (!usage.complete()) throw std::runtime_error("incomplete window observation");
+        read_counters::observer->resident(this, usage.resident_bytes());
+    }
+#endif
 
+public:
     // The owner has semantically retired this entire page. Copies retain
     // their own ownership; ordinary cache eviction never calls this method.
     void retire_page(std::size_t page) {
+        if constexpr (can_spill) {
+            // A flat window is one page: every place holds `initial_` again.
+            if (flat_) {
+                leave_block();
+                undecided_ = true;
+            }
+            notes_.all_changed();
+        }
         if (!spilled_) {
             const auto slot = resident_slot(page);
             if (slot < pages_.size()) pages_[slot].reset();
@@ -446,6 +723,14 @@ public:
     }
 
     std::size_t size() const { return size_; }
+    // All places in one block, for a loop that asks once where they lie. Null
+    // when they lie elsewhere or when each read has to be told to an observer.
+    const T* flat() const noexcept {
+#ifdef PINEFORGE_READ_COUNTERS
+        if (read_counters::observer) return nullptr;
+#endif
+        return flat_;
+    }
     WindowCacheCapacity cache_capacity() const { return capacity_; }
     ReadThroughCachePolicy read_cache_policy() const noexcept {
         const auto bytes = sizeof(T) * kChunk;
@@ -465,6 +750,10 @@ public:
         if (!out.visit(*this)) return;
         out.logical(out.product(size_, sizeof(T)));
         ::pineforge::observe_owned_storage(out, initial_);
+        if (out.claim(flat_)) {
+            out.payload(size_ * sizeof(T));
+            out.metadata(LiveMemory::head_bytes);
+        }
         // The pointer directory has its own capacity, including after clear().
         if (out.claim(pages_.data()))
             out.metadata(out.product(pages_.capacity(), sizeof(std::shared_ptr<Page>)));
@@ -496,6 +785,7 @@ public:
         add_counter(result.bypass_reads, shared.bypass_reads);
         add_counter(result.allocation_bypasses, shared.allocation_bypass_count);
         result.scratch_backed = spilled_;
+        result.page_looks = page_looks_.load(std::memory_order_relaxed);
         OwnedStorage observation;
         observation.metadata(sizeof(*this));
         observe_owned_storage(observation);
@@ -623,6 +913,7 @@ private:
         size_ = 0;
         spilled_ = false;
         stats_ = {};
+        page_looks_.store(0, std::memory_order_relaxed);
     }
     void read_backing(std::size_t index, void* values, std::size_t count) const {
         read_bytes(index * sizeof(T), values, count * sizeof(T));
@@ -763,6 +1054,7 @@ private:
             }
             write_backing(*replacement, page * kChunk, transfer.data(), count);
         }
+        if (backing_) add_counter(stats_.copied_values, size_);
         // Copies/checkpoints share immutable bytes until a successful clone.
         backing_ = std::move(replacement);
     }
@@ -772,11 +1064,20 @@ private:
     // Finite host windows keep even the uniform initial record on backing.
     ResidentValue initial_ = na<ResidentValue>();
     bool spilled_ = false;
+    // Neither block nor pages yet: every place still holds `initial_`.
+    bool undecided_ = false;
     std::vector<std::shared_ptr<Page>> pages_;
     std::shared_ptr<Backing> backing_;
     mutable std::optional<ReadThroughCache> cache_;
     mutable std::exception_ptr cache_failure_;
     mutable WindowCacheStats stats_;
+    mutable std::atomic<std::uint64_t> page_looks_{0};
+    WindowNotes notes_;
+    FlatBlock<T> block_;
+    // The values of a flat window, else null. `open_` is the same block while
+    // nobody has to hear of a write. Last, beside the head of the ring.
+    T* flat_ = nullptr;
+    mutable std::atomic<T*> open_{nullptr};
 };
 
 // A history containing references is itself a rooted edge table. Its Store
@@ -925,9 +1226,12 @@ public:
         : buffer_(cache), capacity_(capacity) {}
 
     void push_front(T val) {
-        if (capacity_ == 0) return;
-        // Many declared Series never execute. Materialize on first write.
-        if (buffer_.size() == 0) buffer_.reset(capacity_, na<T>());
+        if (buffer_.size() == 0) {
+            if (capacity_ == 0) return;
+            // Many declared Series never execute. Materialize on first write,
+            // and again when a move took the window along.
+            buffer_.reset(capacity_, na<T>());
+        }
         if (size_ == 0) {
             buffer_.write(0, std::move_if_noexcept(val));
             size_ = 1;
@@ -960,7 +1264,7 @@ public:
     }
 
     T operator[](std::size_t offset) const {
-        if (offset >= size_ || capacity_ == 0) {
+        if (offset >= size_) {
             return na<T>();
         }
         // offset < size_ <= capacity_ and head_ < capacity_, so
@@ -970,6 +1274,27 @@ public:
         if (idx >= capacity_) idx -= capacity_;
         return buffer_.read(idx);
     }
+
+    // Oldest first. Where the values lie is asked once, not at each of them.
+    class Oldest {
+        const DynamicRingBuffer* ring_;
+        const T* values_;
+        std::size_t slots_, left_, slot_;
+
+    public:
+        explicit Oldest(const DynamicRingBuffer& ring)
+            : ring_(&ring), values_(ring.buffer_.flat()), slots_(ring.capacity_),
+              left_(ring.size_), slot_(ring.head_ + left_ - 1) {
+            if (slot_ >= slots_) slot_ -= slots_;
+        }
+        T operator*() const { return values_ ? values_[slot_] : (*ring_)[left_ - 1]; }
+        Oldest& operator++() {
+            --left_;
+            slot_ = slot_ ? slot_ - 1 : slots_ - 1;
+            return *this;
+        }
+    };
+    Oldest oldest() const { return Oldest(*this); }
 
     std::size_t size() const { return size_; }
     std::size_t capacity() const { return capacity_; }
@@ -1029,9 +1354,7 @@ public:
     }
 
     T operator[](int offset) const {
-        if (offset < 0) {
-            return na<T>();
-        }
+        // An offset below zero becomes one past any size, so it reads na too.
         return buf[static_cast<std::size_t>(offset)];
     }
 

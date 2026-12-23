@@ -1,0 +1,13 @@
+name: A question or a wish
+description: Something these pages leave open, or something you miss.
+labels: [question]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question or your wish
+      description: >-
+        What do you want to do, and what have you tried? Everything you write here is
+        public.
+    validations:
+      required: true

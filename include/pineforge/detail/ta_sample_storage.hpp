@@ -121,6 +121,15 @@ public:
 #endif
         return backed_ ? backed_->read(i) : flat_[i];
     }
+    // All slots in one block, for a loop that asks once where they lie. Null
+    // when they lie elsewhere or when each read has to be told to an observer.
+    const T* flat() const noexcept {
+#ifdef PINEFORGE_READ_COUNTERS
+        if (read_counters::observer) return nullptr;
+#endif
+        return backed_ ? nullptr : flat_.data();
+    }
+    T* flat() noexcept { return const_cast<T*>(static_cast<const TaSlots&>(*this).flat()); }
     void write(std::size_t i, T value) {
 #ifdef PINEFORGE_READ_COUNTERS
         if (!backed_ && read_counters::observer)
@@ -226,15 +235,31 @@ public:
         slots_.reset(0);
         head_ = size_ = 0;
     }
-    struct Iterator {
-        const TaSamples* owner;
-        std::size_t index;
-        double operator*() const { return (*owner)[index]; }
-        Iterator& operator++() { ++index; return *this; }
-        bool operator!=(Iterator other) const { return index != other.index; }
+    // Oldest first. Where the values lie is asked once, not at each of them.
+    class Iterator {
+        const TaSamples* owner_;
+        const double* values_;
+        std::size_t index_, slot_, slots_;
+
+    public:
+        Iterator(const TaSamples& owner, std::size_t index)
+            : owner_(&owner), values_(owner.slots_.flat()), index_(index),
+              slot_(owner.slot(index)), slots_(owner.slots_.size()) {}
+        double operator*() const { return values_ ? values_[slot_] : (*owner_)[index_]; }
+        Iterator& operator++() {
+            ++index_;
+            if (++slot_ == slots_) slot_ = 0;
+            return *this;
+        }
+        Iterator& operator--() {
+            --index_;
+            slot_ = slot_ ? slot_ - 1 : slots_ - 1;
+            return *this;
+        }
+        bool operator!=(const Iterator& other) const { return index_ != other.index_; }
     };
-    Iterator begin() const { return {this, 0}; }
-    Iterator end() const { return {this, size_}; }
+    Iterator begin() const { return {*this, 0}; }
+    Iterator end() const { return {*this, size_}; }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         slots_.observe_owned_storage(out);
     }

@@ -153,7 +153,8 @@ def action_key(record):
 
 
 class Strategy:
-    def __init__(self, path, bar_type, report_type):
+    def __init__(self, path, bar_type, report_type, observed=True):
+        # Only a library with the test observer linked in has the equivalence_* functions.
         self.path = path.resolve()
         self.library = ctypes.CDLL(str(self.path))
         self.bar_type = bar_type
@@ -172,6 +173,7 @@ class Strategy:
             "strategy_stream_push_bar": ([ctypes.c_void_p, ctypes.POINTER(bar_type)], ctypes.c_int),
             "strategy_stream_push_ticks": ([ctypes.c_void_p, ctypes.POINTER(TradeTick), ctypes.c_int], ctypes.c_int),
             "strategy_stream_advance_time": ([ctypes.c_void_p, ctypes.c_int64], ctypes.c_int),
+            "strategy_stream_end": ([ctypes.c_void_p, ctypes.c_int], ctypes.c_int),
             "strategy_stream_fill_report": ([ctypes.c_void_p, ctypes.POINTER(report_type)], ctypes.c_int),
             "strategy_stream_state_hash": ([ctypes.c_void_p], ctypes.c_uint64),
             "strategy_stream_order_actions_len": ([ctypes.c_void_p], ctypes.c_int),
@@ -189,6 +191,8 @@ class Strategy:
             "strategy_closed_trade_entry_incarnation": ([ctypes.c_void_p, ctypes.c_int], ctypes.c_uint64),
         }
         for name, (arguments, result) in signatures.items():
+            if name.startswith("equivalence_") and not observed:
+                continue
             function = getattr(self.library, name)
             function.argtypes = arguments
             function.restype = result

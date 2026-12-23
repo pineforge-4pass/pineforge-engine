@@ -82,6 +82,10 @@ const report::LiveReportWork& LiveReportAccumulator::work() const noexcept { ret
 std::uint64_t LiveReportAccumulator::ratios_as_of_input() const noexcept {
     return state_->ratios_cursor;
 }
+pf_equity_stats_t& LiveReportAccumulator::committed_ratios(std::uint64_t input_index) noexcept {
+    state_->ratios_cursor = input_index;
+    return state_->ratios;
+}
 report::LiveReportPatch LiveReportAccumulator::update(
         const BacktestEngine& engine, std::uint64_t input_index, bool final_input) {
     return NativeExecutionConsumer::fill_live_report_patch(engine, *this, input_index, final_input);

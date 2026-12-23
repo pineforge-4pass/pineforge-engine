@@ -180,7 +180,7 @@ def run_whole_session(live: LiveRun) -> str | None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT)
     parser.add_argument("--handoff", action="append", required=True,
                         help="minute-aligned UTC ISO-8601; repeat three times")

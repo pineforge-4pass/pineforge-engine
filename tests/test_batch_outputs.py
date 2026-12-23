@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """What a run records with --outputs goes from its rows into the report and is never kept.
 
-usage: test_batch_outputs.py CASE pineforge-run MODULE MODULE_WITHOUT_SINK [pineforge-run ...]
+usage: test_batch_outputs.py CASE pineforge-run-test MODULE MODULE_WITHOUT_SINK [pineforge-run-test ...]
 
 Every further program has to print the same reports as the first one.
 """

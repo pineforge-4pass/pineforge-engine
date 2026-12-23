@@ -17,6 +17,7 @@
 // rules are the only ones that run there.
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <pineforge/native_host.hpp>
@@ -323,6 +324,122 @@ static void test_rth_60_and_45_complete_at_1545() {
     }
 }
 
+// A program's declared series over bars that print outside its hours too: half
+// hours from 04:00 to 20:00 on a Thursday, a Friday, the Monday and the
+// Tuesday. Bar k of a date opens at 100 + k (32 more on each later date),
+// closes 0.25 higher and has a volume of 1: bar 23 opens at 15:30, bar 14 at
+// 11:00. A row names the series bars around the close, {first bar, last bar}.
+// Each is dated by its first bar and comes with its last one.
+//
+// Source: docs/pages/native-engine.md at version 1.16.0, "Delivery": a bar comes
+// on "its last contributing input bar when that bar closes it (Confirmed, a
+// bucket the session close or a break in the session clips short of its nominal
+// end included ...)". Version 1.16.0 gives the first bar of the rows without a U
+// so; hours joined by U are newer and go by the same words. The bar that opens
+// at the close was in none of its bars; it is no trade of the hours, so what is
+// left of that cell of the grid is a bar of its own.
+//
+// Behind the close no early end cuts a bar short. The one that holds the last
+// bar of a date, 19:30, comes with the next input, on a Friday as on a Thursday
+// and in a batch as in a stream: "for a bucket only a later input reveals as
+// complete (a hole over its last slot), the next period's first input bar".
+static void test_the_hours_end_the_bar_they_cut() {
+    std::printf("test_the_hours_end_the_bar_they_cut\n");
+    struct Series final : NativeStrategyHost {
+        struct Told {
+            Bar bar;
+            int64_t at;
+            bool confirmed;
+        };
+        std::vector<Told> told;
+        void on_native_timeframe_bar(const Bar& bar, const NativeTimeframeBarContext& context) override {
+            told.push_back({bar, context.delivered_at_ms,
+                            context.completion == NativeCompletionKind::Confirmed});
+        }
+        void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
+    };
+    std::vector<Bar> bars;
+    for (int date : {5, 6, 9, 10}) {
+        for (int half = 8; half < 40; ++half) {
+            const double open = 100.0 + static_cast<double>(bars.size());
+            bars.push_back({open, open + 0.25, open, open + 0.25, 1.0,
+                            utc_ms(2025, 6, date, half / 2, half % 2 * 30)});
+        }
+    }
+    const int a_date = 32, warmup = 2 * a_date;
+    const struct {
+        const char* hours;
+        const char* tf;
+        bool live;
+        std::vector<std::pair<int, int>> want;
+    } rows[] = {
+        {"0930-1600", "60", false, {{23, 23}, {24, 24}}},
+        {"0930-1600", "240", false, {{19, 23}, {24, 26}, {27, 31}}},
+        {"0930-1600:23456", "60", true, {{23, 23}, {24, 24}}},
+        {"0930-1600:23456", "240", true, {{19, 23}, {24, 26}, {27, 31}}},
+        // A break that outlasts the cell ends a bar as the close does.
+        {"0900-1130,1230-1500", "60", false, {{14, 14}, {15, 15}}},
+        {"0900-1130U1230-1500", "60", false, {{14, 14}, {15, 15}}},
+        {"0900-1130U1230-1500:23456", "60", true, {{14, 14}, {15, 15}}},
+        // Trading that goes on inside the cell does not end its bar.
+        {"0930-1130U1300-1600", "240", false, {{11, 18}, {19, 23}, {24, 26}}},
+        // Several bars on each side of a stop go by one answer of the calendar.
+        // It ends there: at 11:30, 13:00, 16:00 and 17:00.
+        {"0900-1130U1400-1600", "240", false, {{10, 14}, {15, 17}, {18, 23}, {24, 25}}},
+        {"0900-1130U1400-1600:23456", "240", true, {{10, 14}, {15, 17}, {18, 23}, {24, 25}}},
+    };
+    for (const auto& row : rows) {
+        NativeRunSpec spec;
+        spec.identity = {"hours-end-a-bar", 1};
+        spec.input_tf = spec.script_tf = "30";
+        spec.tickerid = "TEST:HOURS";
+        spec.timezone = "UTC";
+        spec.session = row.hours;
+        spec.initial_capital = 10000;
+        spec.point_value = spec.account_fx = 1;
+        spec.price_tick = 0.01;
+        if (row.live) spec.slot_label_policy = NativeSlotLabelPolicy::FeedTolerant;
+        spec.subscriptions.emplace_back().tf = row.tf;
+
+        Series host;
+        const int before = tests_failed;
+        bool ran = host.configure_native(spec).status == NativeSetupStatus::Applied;
+        if (ran && row.live) {
+            ran = host.stream_begin(bars.data(), warmup, "30", "30");
+            for (std::size_t i = warmup; ran && i < bars.size(); ++i) ran = host.stream_push_bar(bars[i]);
+            ran = ran && host.stream_end(false);
+        } else if (ran) {
+            host.run(bars.data(), static_cast<int>(bars.size()));
+        }
+        CHECK(ran && host.last_error().empty());
+
+        std::vector<std::pair<int, int>> want;
+        for (int date = 0; date < 4; ++date)
+            for (const auto& [first, last] : row.want)
+                if (date < 3 || last < a_date - 1)  // else no input follows it
+                    want.push_back({date * a_date + first, date * a_date + last});
+        std::size_t seen = 0;
+        for (const auto& told : host.told) {
+            const int first = static_cast<int>(told.bar.open) - 100;
+            const int last = static_cast<int>(told.bar.close) - 100;
+            if (first % a_date < row.want.front().first || first % a_date > row.want.back().first) continue;
+            const bool late = last % a_date == a_date - 1;
+            const bool same = seen < want.size() && want[seen] == std::pair{first, last}
+                && told.bar.volume == last - first + 1
+                && told.bar.timestamp == bars[static_cast<std::size_t>(first)].timestamp
+                && told.at == bars[static_cast<std::size_t>(late ? last + 1 : last)].timestamp
+                && told.confirmed == !late;
+            CHECK(same);
+            if (!same) std::printf("        bars %d to %d\n", first, last);
+            ++seen;
+        }
+        CHECK(seen == want.size());
+        if (tests_failed != before)
+            std::printf("        hours %s, series %s, %s: %s\n", row.hours, row.tf,
+                        row.live ? "stream" : "batch", host.last_error().c_str());
+    }
+}
+
 // ─── B: equity W / M ──────────────────────────────────────────────────────────
 
 static void test_rth_week_completes_friday_1545() {
@@ -592,6 +709,7 @@ int main() {
     test_24x7_singleton_boundary_remains_lazy();
     test_rth_240_completes_at_1545();
     test_rth_60_and_45_complete_at_1545();
+    test_the_hours_end_the_bar_they_cut();
     test_rth_week_completes_friday_1545();
     test_rth_month_ending_on_weekend_completes_last_friday();
     test_rth_month_ending_on_weekday_unchanged();

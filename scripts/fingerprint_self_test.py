@@ -4,10 +4,9 @@
 The fingerprint helpers are duplicated (byte-identical) in
 docker/run_json.py and scripts/run_strategy.py because scripts/ is
 .dockerignore'd, so a shared runtime module cannot be COPY'd into the
-image. This test loads BOTH copies, runs one fixture generated.cpp
-through each, and asserts (a) the parser/provenance/fingerprint behave
-as designed and (b) the two copies produce identical output — so they
-cannot silently drift.
+image. This test loads BOTH copies and asserts (a) the
+provenance/fingerprint behave as designed in each and (b) the two
+copies are the same text — so they cannot silently drift.
 
 Exit 0 iff every check passes.
 """
@@ -259,88 +258,6 @@ def _ieee754_json_loads(text: str):
 def _f64_from_be_hex(hex64: str) -> float:
     return struct.unpack(">d", bytes.fromhex(hex64))[0]
 
-# Fixture: a ctor that sets a SUBSET of strategy() fields (process_orders_on_close
-# and close_entries_rule are intentionally absent — they default in the engine
-# base class), a set_strategy_override with a decoy `initial_capital_ =` line
-# (must NOT be parsed), and a mix of input types incl. a duplicate title.
-FIXTURE_CPP = '''
-struct GeneratedStrategy : Strategy {
-    explicit GeneratedStrategy() : _ta_ema_1(5), _ta_ema_2(13) {
-        initial_capital_ = 50000.0;
-        default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
-        default_qty_value_ = 3.0;
-        pyramiding_ = 2;
-        commission_type_ = CommissionType::PERCENT;
-        commission_value_ = 0.04;
-        slippage_ = 1;
-    }
-    void set_strategy_override(const std::string& key, const std::string& value) {
-        if (key == "initial_capital") { initial_capital_ = std::stod(value); return; }
-    }
-    void on_bar(const Bar& bar) override {
-        if (!_inputs_initialized_) {
-            i_fast = get_input_int("Fast EMA", 5);
-            i_slow = get_input_int("Slow EMA", 13);
-            thr = get_input_double("ADX trend threshold", 25);
-            mode = get_input_string("Mode", std::string("fast"));
-            src = get_input_source("Source", close);
-            _inputs_initialized_ = true;
-        }
-        i_fast = get_input_int("Fast EMA", 5);
-    }
-};
-'''
-
-
-# The constructor pineforge-codegen emits since R4-C: it fills a
-# source::PineStrategyConfig, enum members stored as int, and hands it to
-# configure_pine_strategy; set_strategy_override writes a StrategyOverrides
-# (a decoy `overrides.initial_capital =` line, outside the constructor). The
-# margins are declared but are not part of the provenance's strategy block.
-FIXTURE_CFG_CPP = '''
-class GeneratedStrategy : public pineforge::source::PineStrategyHost {
-public:
-    explicit GeneratedStrategy() : _ta_sma_1(23), _ta_sma_2(71) {
-#if defined(PINEFORGE_HAS_EXPLICIT_PINE_EXECUTION_ADAPTER_V1)
-        pineforge::source::PineStrategyHost::attach_pine_execution_adapter();
-#endif
-        pineforge::source::PineStrategyConfig cfg{};
-        cfg.process_orders_on_close = true;
-        cfg.initial_capital = 100000.0;
-        cfg.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
-        cfg.default_qty_value = 7.5;
-        cfg.pyramiding = 0;
-        cfg.commission_type = static_cast<int>(CommissionType::CASH_PER_CONTRACT);
-        cfg.commission_value = 0.08;
-        cfg.slippage = 2;
-        cfg.margin_long = 100.0;
-        cfg.margin_short = 100.0;
-        cfg.close_entries_rule_any = true;
-        configure_pine_strategy(cfg);
-    }
-    void set_strategy_override(const std::string& key, const std::string& value) {
-        pineforge::source::StrategyOverrides overrides{};
-        if (key == "initial_capital") {
-            overrides.initial_capital = std::stod(value);
-        }
-    }
-};
-'''
-
-# The same constructor for a script that declares only its order size: every
-# other field is PineStrategyConfig's own default, which the seed supplies.
-FIXTURE_CFG_SPARSE_CPP = '''
-class GeneratedStrategy : public pineforge::source::PineStrategyHost {
-public:
-    explicit GeneratedStrategy() {
-        pineforge::source::PineStrategyConfig cfg{};
-        cfg.default_qty_type = static_cast<int>(QtyType::CASH);
-        cfg.default_qty_value = 100.0;
-        configure_pine_strategy(cfg);
-    }
-};
-'''
-
 
 def _load(path: Path, name: str):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -361,84 +278,20 @@ def main() -> int:
             failed += 1
             print(f"  FAIL {name}")
 
+    # run_json.py imports its neighbours while it reads bars; as a program it has their folder on its path.
+    sys.path.insert(0, str(RUN_JSON.parent))
     rj = _load(RUN_JSON, "pf_run_json")
     rs = _load(RUN_STRATEGY, "pf_run_strategy")
 
     for label, m in (("run_json", rj), ("run_strategy", rs)):
-        # --- strategy() defaults from the ctor only -----------------------
-        strat = m.parse_strategy_params(FIXTURE_CPP)
-        check(f"{label}: initial_capital parsed", strat.get("initial_capital") == 50000.0)
-        check(f"{label}: enum default_qty_type mapped",
-              strat.get("default_qty_type") == "percent_of_equity")
-        check(f"{label}: commission_value parsed", strat.get("commission_value") == 0.04)
-        check(f"{label}: pyramiding parsed", strat.get("pyramiding") == 2)
-        check(f"{label}: slippage parsed", strat.get("slippage") == 1)
-        # decoy line in set_strategy_override must NOT pollute the parse
-        check(f"{label}: override-fn line not parsed (still 50000.0)",
-              strat.get("initial_capital") == 50000.0)
-        # ctor does NOT set these two; parse_strategy_params must omit them
-        check(f"{label}: ctor omits process_orders_on_close",
-              "process_orders_on_close" not in strat)
-
-        # --- effective strategy: seed fills the base-class-defaulted fields
-        eff_no_ovr = m.effective_strategy(FIXTURE_CPP, {})
-        check(f"{label}: seed fills process_orders_on_close=False (no override)",
-              eff_no_ovr.get("process_orders_on_close") is False)
-        check(f"{label}: seed fills close_entries_rule=FIFO (no override)",
-              eff_no_ovr.get("close_entries_rule") == "FIFO")
-        check(f"{label}: effective keeps ctor initial_capital",
-              eff_no_ovr.get("initial_capital") == 50000.0)
-
-        eff_ovr = m.effective_strategy(FIXTURE_CPP,
-                                       {"pyramiding": "5", "process_orders_on_close": "true"})
-        check(f"{label}: override wins (pyramiding=5)", eff_ovr.get("pyramiding") == "5")
-        check(f"{label}: override wins (process_orders_on_close=true)",
-              eff_ovr.get("process_orders_on_close") == "true")
-
-        # --- the PineStrategyConfig the generated constructor fills -------
-        cfg = m.parse_strategy_params(FIXTURE_CFG_CPP)
-        check(f"{label}: cfg form: every declared field read",
-              cfg == {"process_orders_on_close": True, "initial_capital": 100000.0,
-                      "default_qty_type": "percent_of_equity", "default_qty_value": 7.5,
-                      "pyramiding": 0, "commission_type": "cash_per_contract",
-                      "commission_value": 0.08, "slippage": 2, "close_entries_rule": "ANY"})
-        check(f"{label}: cfg form: margins stay out of the strategy block",
-              "margin_long" not in cfg and "margin_short" not in cfg)
-        eff_cfg = m.effective_strategy(FIXTURE_CFG_CPP, {"initial_capital": "5000"})
-        check(f"{label}: cfg form: the declared values, not the seed",
-              eff_cfg.get("default_qty_type") == "percent_of_equity"
-              and eff_cfg.get("default_qty_value") == 7.5
-              and eff_cfg.get("close_entries_rule") == "ANY")
-        check(f"{label}: cfg form: override wins (initial_capital=5000)",
-              eff_cfg.get("initial_capital") == "5000")
-        sparse = m.effective_strategy(FIXTURE_CFG_SPARSE_CPP, {})
-        check(f"{label}: cfg form: undeclared fields are the struct's defaults",
-              sparse == dict(m.STRATEGY_SEED, default_qty_type="cash",
-                             default_qty_value=100.0))
-
-        # --- inputs ------------------------------------------------------
-        inp = m.parse_inputs(FIXTURE_CPP)
-        check(f"{label}: 5 distinct inputs (dedup Fast EMA)", len(inp) == 5)
-        check(f"{label}: int default typed", inp["Fast EMA"] == {"type": "int", "default": 5})
-        check(f"{label}: double default typed",
-              inp["ADX trend threshold"]["default"] == 25 and inp["ADX trend threshold"]["type"] == "double")
-        check(f"{label}: string default unquoted", inp["Mode"]["default"] == "fast")
-        check(f"{label}: source default kept", inp["Source"]["default"] == "close")
-
-        eff_in = m.effective_inputs(FIXTURE_CPP, {"Fast EMA": "8"})
-        check(f"{label}: input override -> value", eff_in["Fast EMA"]["value"] == "8")
-        check(f"{label}: non-overridden input -> default value", eff_in["Slow EMA"]["value"] == 13)
-        check(f"{label}: effective_inputs keeps default+type",
-              eff_in["Fast EMA"] == {"type": "int", "default": 5, "value": "8"})
-
         # --- fingerprint round-trip + determinism ------------------------
         prov = {
             "engine": {"version_string": "0.10.2", "major": 0, "minor": 10, "patch": 2,
                        "commit_sha": "f3fc3a3"},
             "codegen": {"version": "0.6.4", "generated_cpp_sha256": "deadbeef",
                         "transpiled_from_pine": True},
-            "strategy": eff_no_ovr,
-            "inputs": eff_in,
+            "strategy": dict(m.STRATEGY_SEED),
+            "inputs": {"Fast EMA": {"type": "int", "default": 5, "value": 8}},
             "applied": {"inputs": {"Fast EMA": "8"}, "overrides": {}},
             "runtime": {"input_tf": "", "bar_magnifier": False},
         }
@@ -1026,7 +879,7 @@ def main() -> int:
 
         # G: absent/malformed sources fail in both loaders before provenance.
         malformed.write_text(
-            "timestamp,open,high,low,close\n1000,1,2,0,1.5\n",
+            "timestamp,open,high,low,volume\n1000,1,2,0,3\n",
             encoding="utf-8")
         missing = tmp / "missing.csv"
         check("feed G: missing/malformed feeds produce no identity",
@@ -1047,20 +900,7 @@ def main() -> int:
     check("feed call sites: local and docker require source identity",
           callsite_has_feed(source_tree) and callsite_has_feed(docker_tree))
 
-    # --- the two copies must agree byte-for-byte on the fixture ----------
-    check("copies agree: parse_strategy_params",
-          rj.parse_strategy_params(FIXTURE_CPP) == rs.parse_strategy_params(FIXTURE_CPP))
-    check("copies agree: parse_inputs",
-          rj.parse_inputs(FIXTURE_CPP) == rs.parse_inputs(FIXTURE_CPP))
-    check("copies agree: effective_strategy",
-          rj.effective_strategy(FIXTURE_CPP, {"pyramiding": "5"})
-          == rs.effective_strategy(FIXTURE_CPP, {"pyramiding": "5"}))
-    check("copies agree: effective_strategy (cfg form)",
-          rj.effective_strategy(FIXTURE_CFG_CPP, {"pyramiding": "5"})
-          == rs.effective_strategy(FIXTURE_CFG_CPP, {"pyramiding": "5"}))
-    check("copies agree: effective_inputs",
-          rj.effective_inputs(FIXTURE_CPP, {"Fast EMA": "8"})
-          == rs.effective_inputs(FIXTURE_CPP, {"Fast EMA": "8"}))
+    # --- the two copies must agree byte-for-byte -------------------------
     check("copies agree: helper source is byte-identical",
           _helper_block(RUN_JSON) == _helper_block(RUN_STRATEGY))
 

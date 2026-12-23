@@ -73,6 +73,7 @@
 /** @file source/pine_policy_support.hpp @ingroup pine_adapter */
 /** @file source/pine_language_state.hpp @ingroup pine_adapter */
 /** @file source/pine_float_compare.hpp @ingroup pine_adapter */
+/** @file source/pine_ticker_id.hpp    @ingroup pine_adapter */
 /** @file source/market_admission.hpp  @ingroup pine_adapter */
 /** @file compat/pine/exit_activation.hpp @ingroup pine_adapter */
 /** @file compat/pine/intraday_cap.hpp    @ingroup pine_adapter */

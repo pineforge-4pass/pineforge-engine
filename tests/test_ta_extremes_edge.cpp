@@ -64,15 +64,13 @@ static void test_highest_warmup_evict_na() {
     CHECK(near(hi.compute(1.0), 2.0));  // window {2,1,1} -> 9 evicted, max 2
     CHECK(near(hi.compute(1.0), 1.0));  // window {1,1,1} -> all evicted, max 1
 
-    // An na source answers na AND poisons the window (pinned 2026-09-04,
-    // NYSE:US_EQ_B 1D every-bar ta.lowest/ta.highest over `bar_index % 4 == 0 ?
-    // na : low`: na on the na bars, 11/11, and on the bar after each na bar
-    // lowest == highest == that bar's own low, 20/20 -- the members older
-    // than the na are dead, not skipped). Re-pinned from `{1, na, 0.5} ->
-    // 1.0` (the old "skip the gap" reading) with that tape; see
-    // test_ta_extremes_ring.cpp for the full replay.
-    CHECK(is_na(hi.compute(na<double>())));      // window {1,1,na} -> na on the na bar
-    CHECK(near(hi.compute(0.5), 0.5));           // window {1,na,0.5} -> the 1 is poisoned: 0.5
+    // A missing value takes no place: the call answers the window it finds, and
+    // the next number joins the last three (measured on TradingView with owned
+    // scripts, 2026-12-02).
+    // expectation corrected: na -> 1 and 0.5 -> 1, because the window keeps the
+    // last three numbers instead of ending at the missing value.
+    CHECK(near(hi.compute(na<double>()), 1.0));  // {1,1,1}
+    CHECK(near(hi.compute(0.5), 1.0));           // {1,1,0.5}
 }
 
 // --- Lowest: warmup na, full-window value, eviction, na-input ---
@@ -92,8 +90,10 @@ static void test_lowest_warmup_evict_na() {
     CHECK(near(lo.compute(7.0), 7.0));   // {9,8,7} -> 1 evicted, min 7
     CHECK(near(lo.compute(6.0), 6.0));   // {8,7,6} -> min 6
 
-    CHECK(is_na(lo.compute(na<double>())));      // na source -> na (2026-09-04 pin)
-    CHECK(near(lo.compute(10.0), 10.0));         // {6,na,10} -> the 6 is poisoned: 10 (re-pinned, same tape)
+    // expectation corrected: na -> 6 and 10 -> 6, because a missing value takes
+    // no place (measured on TradingView with owned scripts, 2026-12-02).
+    CHECK(near(lo.compute(na<double>()), 6.0));  // {8,7,6}
+    CHECK(near(lo.compute(10.0), 6.0));          // {7,6,10}
 }
 
 // --- HighestBars: warmup na, offset semantics, eviction ---
@@ -120,8 +120,10 @@ static void test_highest_bars_offset_and_evict() {
     // offset = 2 - 3 = -1. If eviction did not occur, max would still be 7.
     CHECK(near(hb.compute(3.0), -1.0));
 
-    // na in -> na out.
-    CHECK(is_na(hb.compute(na<double>())));
+    // expectation corrected: na -> -2, because a missing value takes no place
+    // (measured on TradingView with owned scripts, 2026-12-02): {4,5,6,3} still
+    // stands on bar 8, and its 6 is on bar 6.
+    CHECK(near(hb.compute(na<double>()), -2.0));
 }
 
 // --- LowestBars: warmup na, offset semantics, eviction ---
@@ -144,7 +146,10 @@ static void test_lowest_bars_offset_and_evict() {
     // Window {5,6,4,3}: the 1 is EVICTED. New min 3 at index 3, offset = 0.
     CHECK(near(lb.compute(3.0), 0.0));
 
-    CHECK(is_na(lb.compute(na<double>())));
+    // expectation corrected: na -> -1, because a missing value takes no place
+    // (measured on TradingView with owned scripts, 2026-12-02): {5,6,4,3} still
+    // stands on bar 8, and its 3 is on bar 7.
+    CHECK(near(lb.compute(na<double>()), -1.0));
 }
 
 // --- Median: warmup na, EVEN-count two-middle average (compute + recompute),
@@ -180,8 +185,9 @@ static void test_median_even_and_evict() {
     double m2 = med.compute(60.0);
     CHECK(near(m2, 40.0));
 
-    // na in -> na out (and window unchanged).
-    CHECK(is_na(med.compute(na<double>())));
+    // A missing source leaves the window as it is, and its value stands
+    // (measured on TradingView with owned scripts, 2026-12-22).
+    CHECK(near(med.compute(na<double>()), 40.0));
 }
 
 // --- Median: recompute on an EMPTY buffer routes to compute (and stays na

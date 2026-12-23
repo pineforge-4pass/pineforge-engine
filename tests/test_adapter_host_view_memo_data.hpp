@@ -220,7 +220,7 @@
 // every trade keeps its times and prices. The hash folds the order machine's
 // state and no longer the empty adapter tables.
 // expectation corrected: broker v20 -> v21, including consumer v13
-// (docs/pages/native-engine.md:1999, docs/pages/abi-stability.md:799,
+// (docs/pages/native-engine.md:1999, docs/pages/abi-stability.md:810-811,
 // CHANGELOG.md:45). Only the hash field moved in the 13 train-f rows.
 // expectation corrected (13 of 13 rows): an order size without a declared quantity step is cut down
 // to its first six digits (rule 18). Trade counts stay 23 and 35; the trade digests, the nets (by 3 to

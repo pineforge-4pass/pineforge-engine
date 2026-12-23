@@ -12,7 +12,7 @@
  *     strategy_get_last_error_code, strategy_get_last_error_args,
  *     strategy_get_run_warnings, strategy_write_run_warnings_v1, the
  *     security-feed and symbol-data setters (including the two borrowed
- *     feed exports), the strategy_stream_*
+ *     feed exports), strategy_set_chart_bars, the strategy_stream_*
  *     lifecycle including strategy_stream_push_calculation,
  *     the strategy_outputs_* readers, native stream bar
  *     input/action polling/fingerprint/API-version exports, strategy_stream_engine_layout_version, the live-runtime
@@ -36,8 +36,8 @@
  *     strategy_set_trade_totals_fd_v1,
  *     strategy_script_bars_processed), pf_output_series_limit_set_checked/pf_output_series_limit_failure,
  *     pf_map_pairs_limit_set_checked, pf_array_elements_limit_set_checked, pf_matrix_elements_limit_set_checked,
- *     pf_ta_lookback_limit_set_checked, strategy_set_account_currency_fx_scalar, pf_version_get/pf_version_string,
- *     pf_abi_version, strategy_execution_contract,
+ *     pf_ta_lookback_limit_set_checked, strategy_set_account_currency_fx_scalar, strategy_set_currency_rate_series,
+ *     pf_version_get/pf_version_string, pf_abi_version, strategy_execution_contract,
  *     strategy_configure_native_v1, strategy_configure_native_fx_curve_v1,
  *     strategy_configure_native_fx_curve_ext_v1,
  *     pf_execution_observer_version, strategy_set_execution_observer_v1,
@@ -48,7 +48,7 @@
  *     strategy_report_sink_summary_v1, strategy_set_cache_policy_v1, strategy_set_scratch_io_policy_v1,
  *     pf_report_scratch_arena_stats, pf_report_cache_stats,
  *     strategy_require_report_scratch_arena_v1,
- *     strategy_report_sink_diagnostics_v1, strategy_memory_plan_v1,
+ *     strategy_report_sink_diagnostics_v1, strategy_memory_plan_v1, pf_bar_csv_read_v1, pf_report_rows_take_v1,
  *     pf_run_abort_install_sigterm_v1, pf_run_abort_requested_v1,
  *     pf_run_abort_restore_sigterm_v1 — the
  *     authoritative list is EXPECTED_RUNTIME in scripts/check_c_abi_runtime.py (CI). Other
@@ -1080,14 +1080,22 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type) {
 
 /* Generic string-member injection (ticker / tickerid / currency /
  * basecurrency / description / country / volumetype / type / session_kind /
- * regular_hours / extended_hours / pro_name).
- * Returns 0 when set, -1 for a NULL handle, unknown key or invalid value. */
+ * regular_hours / extended_hours / pro_name, or a name for the script alone).
+ * Returns 0 when set, -1 for a NULL handle, an invalid value or a name that the
+ * host has no text for. The name of a setting that an earlier version took
+ * also refuses the next run. */
 PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
                                        const char* value) {
     return pf_cabi_int(s, [&] {
         if (!s || !key || !value) return -1;
-        return static_cast<pineforge::BacktestEngine*>(s)->set_syminfo_string(
-                   std::string(key), std::string(value)) ? 0 : -1;
+        auto* engine = static_cast<pineforge::BacktestEngine*>(s);
+        try {
+            return engine->set_syminfo_string(std::string(key), std::string(value)) ? 0 : -1;
+        } catch (const pineforge::coded<std::invalid_argument>& refused) {
+            if (refused.run_failure_code() != pineforge::RunFailureCode::setting_rejected) throw;
+            pineforge::native_latch_void_setter_refusal(engine, &refused);
+            return -1;
+        }
     });
 }
 
@@ -1407,6 +1415,16 @@ PF_API int strategy_set_recorded_series(pf_strategy_t s, const char* key,
         return static_cast<pineforge::BacktestEngine*>(s)
                        ->set_recorded_series(std::string(key), chart_open_ms, values, n)
             ? 0 : -1;
+    });
+}
+#endif
+
+#ifdef PINEFORGE_HAS_CHART_BARS_V1
+PF_API int strategy_set_chart_bars(pf_strategy_t s, const pf_bar_t* bars, int n) {
+    return pf_cabi_int(s, [&] {
+        if (!s || n < 0 || (n > 0 && !bars)) return -1;
+        const auto* native = reinterpret_cast<const pineforge::Bar*>(bars);
+        return static_cast<pineforge::BacktestEngine*>(s)->set_chart_bars(native, n) ? 0 : -1;
     });
 }
 #endif
@@ -1789,6 +1807,17 @@ PF_API int strategy_set_account_currency_fx_scalar(pf_strategy_t s, double rate)
     });
 }
 
+PF_API int strategy_set_currency_rate_series(
+        pf_strategy_t s, const char* from, const char* to, const int64_t* times,
+        const double* rates, int64_t count) {
+    return pf_cabi_int(s, [&] {
+        if (!s || !from || !to) return -1;
+        return static_cast<pineforge::BacktestEngine*>(s)
+                       ->set_currency_rate_series(from, to, times, rates, count)
+            ? 0 : -1;
+    });
+}
+
 PF_API int strategy_release_run_results_v1(pf_strategy_t s) {
     if (!s) return -1;
     auto& engine = *static_cast<pineforge::BacktestEngine*>(s);
@@ -1847,5 +1876,25 @@ PF_API int strategy_memory_plan_v1(pf_strategy_t strategy, const pf_memory_plan_
                                    pf_memory_plan_v1* plan) {
     return pineforge::native_memory_plan_v1(
         static_cast<pineforge::BacktestEngine*>(strategy), input, plan);
+}
+} // extern "C"
+
+// Bars out of CSV text. bar_csv.cpp owns the reader.
+#include "bar_csv.hpp"
+
+extern "C" {
+PF_API int pf_bar_csv_read_v1(pf_bar_csv_v1* piece) {
+    if (!piece || piece->struct_size != sizeof *piece || piece->version != 1) return PF_BAR_CSV_INVALID;
+    return pineforge::read_bar_csv(*piece);
+}
+} // extern "C"
+
+// The rows of a report out of its file. report_sink_writer.cpp writes the lines and takes them apart.
+#include "report_sink_writer.hpp"
+
+extern "C" {
+PF_API int pf_report_rows_take_v1(pf_report_rows_v1* piece) {
+    if (!piece || piece->struct_size != sizeof *piece || piece->version != 1) return PF_REPORT_ROWS_INVALID;
+    return pineforge::report_sink::take_rows(*piece);
 }
 } // extern "C"

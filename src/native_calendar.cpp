@@ -5,6 +5,7 @@
 #include "engine_internal.hpp"
 #include "memory_plan.hpp"
 #include "native_calendar_memo.hpp"
+#include "native_feed_period.hpp"
 #include "runtime_ambient.hpp"
 #include "session_grid_policy.hpp"
 #include "timezone.hpp"
@@ -75,6 +76,7 @@ struct PeriodCore {
     int64_t eligible_open_ms = 0;
     int64_t last_traded_close_ms = 0;
     int64_t next_period_open_ms = 0;
+    int64_t first_date = 0;  // a week's Monday or a month's first, in epoch days
 
     // A period can start on a closed day. Only its first traded span counts.
     bool opens_at_or_after(int64_t instant) const {
@@ -311,22 +313,22 @@ bool day_allowed(const SessionCalendar& cal, const CivilDate& trading_date) {
     return (cal.day_mask() & static_cast<std::uint8_t>(1u << day_of_week_sun1)) != 0;
 }
 
+// Touching or overlapping declarations can spell a single continuous
+// session. A separate part starts after an uncovered minute inside the cycle.
+bool opens_after_break(const SessionCalendar& cal, const SessionWindow& w) {
+    const int before = (w.start_minutes() + 1439) % 1440;
+    const auto covers = [before](const SessionWindow& other) {
+        const bool after_open = before >= other.start_minutes();
+        const bool before_close = before < other.end_minutes();
+        return other.full_day() || (other.wraps() ? after_open || before_close : after_open && before_close);
+    };
+    return w.start_minutes() != cal.origin_minutes()
+        && std::none_of(cal.windows().begin(), cal.windows().end(), covers);
+}
+
 bool has_window_break(const SessionCalendar& cal) {
-    const auto& declared_windows = cal.windows();
-    // Touching or overlapping declarations can spell a single continuous
-    // session. A separate leg starts after an uncovered minute inside the cycle.
-    for (const auto& w : declared_windows) {
-        if (w.start_minutes() == cal.origin_minutes()) continue;
-        const int before = (w.start_minutes() + 1439) % 1440;
-        const auto covers = [before](const SessionWindow& other) {
-            const bool after_open = before >= other.start_minutes();
-            const bool before_close = before < other.end_minutes();
-            return other.full_day() || (other.wraps() ? after_open || before_close
-                                                      : after_open && before_close);
-        };
-        if (std::none_of(declared_windows.begin(), declared_windows.end(), covers)) return true;
-    }
-    return false;
+    return std::any_of(cal.windows().begin(), cal.windows().end(),
+                       [&](const SessionWindow& w) { return opens_after_break(cal, w); });
 }
 
 }  // namespace
@@ -383,15 +385,7 @@ bool civil_window_instance(const SessionWindow& w,
                            int64_t& start_cm,
                            int64_t& end_cm) {
     start_cm = civil_minutes(date, w.start_minutes());
-    if (w.full_day()) {
-        end_cm = civil_minutes(add_days(date, 1), w.start_minutes());
-    } else if (w.wraps()) {
-        end_cm = civil_minutes(add_days(date, 1), w.end_minutes());
-    } else if (w.end_minutes() == 1440) {
-        end_cm = civil_minutes(add_days(date, 1), 0);
-    } else {
-        end_cm = civil_minutes(date, w.end_minutes());
-    }
+    end_cm = start_cm + session_grid_policy::window_minutes(w);
     return end_cm > start_cm;
 }
 
@@ -521,8 +515,7 @@ struct ListedDates {
         ListedDay result{&hours, date, open_date * 1440 + hours.origin_minutes(), 0};
         result.closes = hours.all_day() ? (date + 1) * 1440 : result.opens;
         for (const auto& w : hours.windows())
-            result.closes = std::max(result.closes, result.open_of(w)
-                + session_grid_policy::duration(w.start_minutes(), w.end_minutes()));
+            result.closes = std::max(result.closes, result.open_of(w) + session_grid_policy::window_minutes(w));
         return result;
     }
 
@@ -650,11 +643,12 @@ bool resolve_listed_day(const SessionCalendar& calendar, const CivilDate& tradin
     };
     if (listed.hours->all_day()) trade(date * 1440, 1440);
     for (const auto& w : listed.hours->windows())
-        trade(listed.open_of(w), session_grid_policy::duration(w.start_minutes(), w.end_minutes()));
+        trade(listed.open_of(w), session_grid_policy::window_minutes(w));
     merge_spans(spans);
 
     day.open_date = civil_from_days(floor_div(listed.opens, 1440));
-    day.nominal_date = day.trading_date = trading_date;
+    day.nominal_date = civil_from_days(floor_div(std::min(listed.closes, end_cm) - 1, 1440));
+    day.trading_date = trading_date;
     day.origin_ms = *origin;
     day.next_origin_ms = *end;
     day.last_traded_ms = last_span_end(spans, day.origin_ms);
@@ -1111,62 +1105,90 @@ std::pair<int64_t, int64_t> calendar_day_bounds(const CivilDate& trading_date,
     return {key, std::min(key + count, next_year_start)};
 }
 
+// The session day with this nominal date. With several entries it is the one
+// listed for the date.
+template <class ReadDay>
+auto day_of_date(const SessionCalendar& cal, int64_t ordinal, const ReadDay& read_day)
+    -> decltype(read_day(ordinal)) {
+    if (cal.dated()) return read_day(ordinal);
+    const CivilDate date = civil_from_days(ordinal);
+    for (int offset : {0, -1, 1, -2, 2, -named_date_ahead(cal)}) {
+        auto day = read_day(ordinal + offset);
+        if (day && same_civil_date(day->nominal_date, date)) return day;
+    }
+    return {};
+}
+
+// The date by which a trading day counts in a week or a month: the one on which
+// its last session closes. With the night behind the day, Friday's closes on
+// Saturday and stays in its own week, although the day is carried as Monday's.
+// Windows that all count from a later date name that date themselves.
+template <class ReadDay>
+CivilDate counted_date(const SessionCalendar& cal, const CivilDate& trading_date,
+                       const ReadDay& read_day) {
+    const auto& hours = cal.on_day(day_number(trading_date));
+    if (!splits_overnight(hours) || named_date_ahead(hours) > 0) return trading_date;
+    for (int64_t ordinal = day_number(trading_date);; --ordinal) {
+        const auto day = day_of_date(cal, ordinal, read_day);
+        if (!day || !same_civil_date(day->trading_date, trading_date)) return trading_date;
+        if (day->last_traded_ms > day->origin_ms) return day->nominal_date;
+    }
+}
+
+// The first trading date from `date` on.
+std::optional<int64_t> trading_date_from(const SessionCalendar& cal, int64_t date) {
+    if (cal.dated()) return ListedDates::from(cal, date);
+    while (!day_allowed(cal, civil_from_days(date))) ++date;
+    return date;
+}
+
 template <class ReadDay>
 std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeUnit unit,
                                           int count, CivilDate trading_date, ReadDay read_day,
                                           internal::WeekCount weeks = internal::WeekCount::from_1969) {
+    const auto counted = [&](const CivilDate& date) {
+        return unit == TimeframeUnit::Day ? date : counted_date(cal, date, read_day);
+    };
+    trading_date = counted(trading_date);
     const int64_t trading_days = days_from_civil(trading_date.year,
                                                  static_cast<unsigned>(trading_date.month),
                                                  static_cast<unsigned>(trading_date.day));
-    int64_t key = 0;
-    int64_t next_key = 0;
     CivilDate first_trading;
     CivilDate next_trading;
     if (unit == TimeframeUnit::Day) {
         const auto bounds = calendar_day_bounds(trading_date, trading_days, count);
-        key = bounds.first;
-        next_key = bounds.second;
-        first_trading = civil_from_days(key);
-        next_trading = civil_from_days(next_key);
-    } else if (unit == TimeframeUnit::Week) {
-        const auto dates = internal::week_period(trading_days, count, weeks);
+        first_trading = civil_from_days(bounds.first);
+        next_trading = civil_from_days(bounds.second);
+    } else if (unit == TimeframeUnit::Week || unit == TimeframeUnit::Month) {
+        if (cal.restarts_periods_each_year()) weeks = internal::WeekCount::each_year;
+        const auto dates = internal::joined_period(
+            trading_days, unit == TimeframeUnit::Week ? CalendarPeriod::WEEK : CalendarPeriod::MONTH, count, weeks);
         first_trading = civil_from_days(dates.first);
         next_trading = civil_from_days(dates.last + 1);
-    } else if (unit == TimeframeUnit::Month) {
-        const int64_t month_i =
-            static_cast<int64_t>(trading_date.year) * 12 + (trading_date.month - 1);
-        key = floor_div(month_i, count) * count;
-        next_key = key + count;
-        int y = static_cast<int>(floor_div(key, 12));
-        int m = static_cast<int>(key - static_cast<int64_t>(y) * 12) + 1;
-        first_trading = CivilDate{y, m, 1};
-        int ny = static_cast<int>(floor_div(next_key, 12));
-        int nm = static_cast<int>(next_key - static_cast<int64_t>(ny) * 12) + 1;
-        next_trading = CivilDate{ny, nm, 1};
     } else {
         return std::nullopt;
     }
-    if (cal.dated()) {
-        // A period opens with the first date in it that is listed, and ends
-        // where the first listed date after it opens.
-        const auto first = ListedDates::from(cal, day_number(first_trading));
-        const auto next = ListedDates::from(cal, day_number(next_trading));
+    const int64_t first_date = day_number(first_trading);
+    if (cal.dated() || splits_overnight(cal)) {
+        // A period opens with the first trading day that counts in it, and
+        // ends where the first one after it opens.
+        const auto first_day = [&](const CivilDate& from) {
+            auto date = trading_date_from(cal, day_number(from));
+            while (date && day_number(counted(civil_from_days(*date))) < day_number(from))
+                date = trading_date_from(cal, *date + 1);
+            return date;
+        };
+        const auto first = first_day(first_trading);
+        const auto next = first_day(next_trading);
         if (!first || !next) return std::nullopt;
         first_trading = civil_from_days(*first);
         next_trading = civil_from_days(*next);
-    } else if (masks_window_opens(cal) && extends_past_midnight(cal)) {
-        first_trading = first_nominal_date(cal, first_trading);
-        next_trading = first_nominal_date(cal, next_trading);
-    }
-    const auto nominal_day = [&](int64_t ordinal) -> decltype(read_day(ordinal)) {
-        if (cal.dated()) return read_day(ordinal);
-        const CivilDate date = civil_from_days(ordinal);
-        for (int offset : {0, -1, 1, -2, 2, -named_date_ahead(cal)}) {
-            auto day = read_day(ordinal + offset);
-            if (day && same_civil_date(day->nominal_date, date)) return day;
+        if (!cal.dated()) {
+            first_trading = first_nominal_date(cal, first_trading);
+            next_trading = first_nominal_date(cal, next_trading);
         }
-        return {};
-    };
+    }
+    const auto nominal_day = [&](int64_t ordinal) { return day_of_date(cal, ordinal, read_day); };
     const int64_t first_ord = days_from_civil(first_trading.year,
                                               static_cast<unsigned>(first_trading.month),
                                               static_cast<unsigned>(first_trading.day));
@@ -1178,7 +1200,7 @@ std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeU
     const int64_t origin = has_first ? first->origin_ms : 0;
     const auto next = nominal_day(next_ord);
     if (!has_first || !next) return std::nullopt;
-    PeriodCore core{origin, origin, origin, next->origin_ms};
+    PeriodCore core{origin, origin, origin, next->origin_ms, first_date};
     for (int64_t ord = first_ord; ord < next_ord; ++ord) {
         const auto d = nominal_day(ord);
         if (!d) continue;
@@ -1209,8 +1231,10 @@ std::optional<PeriodCore> calendar_core(const SessionCalendar& cal, TimeframeUni
 
 // Resolve declared minutes on the exchange clock, independently of the
 // traded spans. Joined windows may share a cell across a break.
+// `until` holds an instant behind `ms`. It comes down to the first one from
+// which another group of windows can count the cells.
 std::optional<PeriodCore> fixed_day_core(const SessionCalendar& cal, const SessionDay& day, int64_t ms,
-                                         int64_t bucket) {
+                                         int64_t bucket, int64_t* until = nullptr) {
     int64_t start = day.origin_ms, close = day.next_origin_ms, extended = close;
     int64_t restart = day.next_origin_ms;
     const bool marked = bucket <= 24 * kMsPerHour && cal.has_grid_marks();
@@ -1238,9 +1262,17 @@ std::optional<PeriodCore> fixed_day_core(const SessionCalendar& cal, const Sessi
             if (!next) return std::nullopt;
             restart = cal.dated() ? std::min(restart, *next) : *next;
         }
+        if (until) {
+            const auto edge = minute < 0 || minute >= 1440 ? std::nullopt
+                : wall(session_grid_policy::grid_until(active, minute));
+            *until = edge ? std::min(*until, *edge) : ms;
+        }
         start = *first;
         close = *last;
         extended = *end;
+        // A day of more than 24 hours closes on the last of these grids.
+        if (cal.dated() && day.last_traded_ms > start && day.last_traded_ms < close)
+            close = extended = day.last_traded_ms;
         if (ms >= close && ms < extended) point = close - 1;
         const auto cell = session_grid_policy::counted_cell(&active, group, *anchor, point, bucket, wall);
         if (!cell) return std::nullopt;
@@ -1253,7 +1285,7 @@ std::optional<PeriodCore> fixed_day_core(const SessionCalendar& cal, const Sessi
     }
     const int64_t cell_open = marked ? std::max(open, start) : open;
     const int64_t cell_end = marked && point < close && raw_end >= close ? extended
-        : marked ? std::min(raw_end, restart) : raw_end;
+        : std::min(raw_end, restart);
     const auto traded = overlap_end(day.spans, cell_open, cell_end);
     return PeriodCore{cell_open, first_overlap_open(cell_open, cell_end, day.spans),
                       traded == close && cell_end == extended ? extended : traded, cell_end};
@@ -1417,6 +1449,7 @@ struct TzLookupFailure {
     const char* call = nullptr;
     int error = 0;
     const char* directory = nullptr;
+    std::string cut_file{};  // the zone's file, when it ends before its table does
 };
 
 bool tz_name_absent(int error) {
@@ -1424,9 +1457,14 @@ bool tz_name_absent(int error) {
         || error == ENAMETOOLONG || error == EISDIR;
 }
 
-[[noreturn]] void tz_raise_lookup_failure(const TzLookupFailure& failure) {
+[[noreturn]] void tz_raise_lookup_failure(const TzLookupFailure& failure, std::string_view zone) {
     if (failure.error == ENOMEM) {
         throw coded<std::bad_alloc>(RunFailureCode::out_of_memory, {}, std::bad_alloc{});
+    }
+    if (!failure.cut_file.empty()) {
+        throw coded<std::runtime_error>(
+            RunFailureCode::engine_unclassified_error, {},
+            "the file of time zone \"" + std::string(zone) + "\" is cut short: " + failure.cut_file);
     }
     std::string message;
     if (failure.directory != nullptr) {
@@ -1477,7 +1515,7 @@ bool tzdir_realpath_dir(const char* path, std::string& out,
 
 // Effective zoneinfo root used by this libc for relative TZ names.
 // macOS tzset(3) reads /var/db/timezone/zoneinfo and does not document TZDIR;
-// probes on this Darwin libc ignore TZDIR. glibc tzfile.c uses TZDIR when
+// the Darwin libc tested here ignores TZDIR. glibc tzfile.c uses TZDIR when
 // nonempty (relative included) and the compile-time default only when TZDIR
 // is unset or empty; a missing/non-directory TZDIR is fail-closed so names
 // are not accepted from a tree libc will not read.
@@ -1572,10 +1610,14 @@ std::optional<std::uint64_t> tz_resource_digest(const std::vector<std::string>& 
     return h;
 }
 
+// Whether a TZif file holds its table to the end (tzif_table, below).
+bool tzif_is_whole(const std::string& bytes);
+
 // With a failure record, distinguish found, absent and lookup failed. Without
 // one, observational descriptor and optional acceleration callers retain one
 // attempt per interrupted call and nullopt for failures. Both modes accumulate
-// partial headers. Argument validation requests typed failures.
+// partial reads. Argument validation requests typed failures. A file that is
+// cut short is a failed lookup: libc drops it and reads the zone as UTC.
 std::optional<std::string> tz_file_actual_path(std::string_view name,
                                              TzLookupFailure* failure = nullptr) {
     if (!tz_iana_name_chars(name)) return std::nullopt;
@@ -1607,32 +1649,39 @@ std::optional<std::string> tz_file_actual_path(std::string_view name,
         if (failure && !tz_name_absent(error)) *failure = {"open", error, nullptr};
         return std::nullopt;
     }
-    char mag[4] = {};
-    std::size_t size = 0;
-    do {
+    struct OpenFile {
+        int fd;
+        ~OpenFile() { ::close(fd); }
+    } const file{fd};
+    std::string bytes;
+    for (;;) {
+        char part[4096];
         ssize_t n = 0;
         attempt = 0;
         do {
-            n = ::read(fd, mag + size, sizeof mag - size);
+            n = ::read(file.fd, part, sizeof part);
         } while (n < 0 && errno == EINTR && ++attempt < (failure ? 3u : 1u));
         if (n < 0) {
             const int error = errno;
-            ::close(fd);
             if (failure && !tz_name_absent(error)) *failure = {"read", error, nullptr};
             return std::nullopt;
         }
         if (n == 0) break;
-        size += static_cast<std::size_t>(n);
-    } while (size < sizeof mag);
-    ::close(fd);
-    if (size != sizeof mag || std::memcmp(mag, "TZif", sizeof mag) != 0) return std::nullopt;
-    return res;
+        bytes.append(part, static_cast<std::size_t>(n));
+        if (bytes.size() >= 4 && bytes.compare(0, 4, "TZif") != 0) return std::nullopt;
+        // Larger than any zone file: tz_read_resource refuses it for the run's identity.
+        if (bytes.size() > kTzResourceByteCap) return res;
+    }
+    if (bytes.size() < 4) return std::nullopt;
+    if (tzif_is_whole(bytes)) return res;
+    if (failure) *failure = {"read", 0, nullptr, res};
+    return std::nullopt;
 }
 
 bool tz_file_is_tzif(std::string_view name, bool report_failure = false) {
     TzLookupFailure failure;
     const auto path = tz_file_actual_path(name, report_failure ? &failure : nullptr);
-    if (failure.call != nullptr) tz_raise_lookup_failure(failure);
+    if (failure.call != nullptr) tz_raise_lookup_failure(failure, name);
     return path.has_value();
 }
 
@@ -1814,7 +1863,7 @@ TzClass timezone_classify(std::string_view tz, bool report_failure = false) {
         out.kind = TzClass::Posix;
         return out;
     }
-    if (failure.call != nullptr) tz_raise_lookup_failure(failure);
+    if (failure.call != nullptr) tz_raise_lookup_failure(failure, tz);
     return out;
 }
 
@@ -1999,12 +2048,8 @@ std::optional<Timeframe> parse_timeframe(std::string_view text) {
     } else if (last < '0' || last > '9') {
         return std::nullopt;
     }
-    int count = 1;
-    if (digits.empty()) {
-        if (suffix == DiagnosticCode::seconds || suffix == DiagnosticCode::minutes)
-            return std::nullopt;
-        count = 1;
-    } else {
+    int count = 1;  // What a suffix without digits means.
+    if (!digits.empty()) {
         if (digits[0] == '0') return std::nullopt;
         int64_t n = 0;
         const int64_t count_max = std::numeric_limits<int>::max();
@@ -2051,7 +2096,7 @@ TimeframeCompatibility compatibility(const Timeframe& input, const Timeframe& sc
         out.pairing = TimeframePairing::Invalid;
         return out;
     }
-    if (input.literal() == script.literal()) {
+    if (internal::native_feed_period(input) == internal::native_feed_period(script)) {
         out.pairing = TimeframePairing::Passthrough;
         out.group_factor = 1;
         return out;
@@ -2126,7 +2171,6 @@ bool pairing_aggregates(const TimeframeCompatibility& pairing) noexcept {
     case TimeframePairing::Passthrough:
     case TimeframePairing::ScriptFiner:
     case TimeframePairing::IndivisibleFixed:
-    case TimeframePairing::StreamMonthlyInputRefused:
     case TimeframePairing::Invalid:
         return false;
     }
@@ -2134,16 +2178,6 @@ bool pairing_aggregates(const TimeframeCompatibility& pairing) noexcept {
 }
 
 TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timeframe& script) {
-    if (!input.valid() || !script.valid()) {
-        TimeframeCompatibility out;
-        out.pairing = TimeframePairing::Invalid;
-        return out;
-    }
-    if (input.unit() == TimeframeUnit::Month) {
-        TimeframeCompatibility out;
-        out.pairing = TimeframePairing::StreamMonthlyInputRefused;
-        return out;
-    }
     return compatibility(input, script);
 }
 
@@ -2355,23 +2389,26 @@ std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar, 
     return out;
 }
 
-std::optional<int64_t> session_week_ordinal(const SessionCalendar& calendar, int64_t ms) {
+// The date by which the trading day that holds `ms` counts in a week or a month.
+static std::optional<CivilDate> counted_date_at(const SessionCalendar& calendar, int64_t ms) {
     if (!calendar.valid()) return std::nullopt;
-    auto day = session_day_containing(calendar, ms);
+    const auto day = session_day_containing(calendar, ms);
     if (!day) return std::nullopt;
-    const int64_t trading_days =
-        days_from_civil(day->trading_date.year, static_cast<unsigned>(day->trading_date.month),
-                        static_cast<unsigned>(day->trading_date.day));
-    const int dow_mon0 = (weekday_sun0(day->trading_date) + 6) % 7;
-    const int64_t monday_days = trading_days - dow_mon0;
-    return floor_div(monday_days - kWeekZeroMondayDays, 7);
+    return counted_date(calendar, day->trading_date, [&](int64_t date) {
+        return read_session_day_from_open(calendar, civil_from_days(date));
+    });
+}
+
+std::optional<int64_t> session_week_ordinal(const SessionCalendar& calendar, int64_t ms) {
+    const auto date = counted_date_at(calendar, ms);
+    if (!date) return std::nullopt;
+    return floor_div(day_number(*date) - kWeekZeroMondayDays, 7);
 }
 
 std::optional<int64_t> session_month_ordinal(const SessionCalendar& calendar, int64_t ms) {
-    if (!calendar.valid()) return std::nullopt;
-    auto day = session_day_containing(calendar, ms);
-    if (!day) return std::nullopt;
-    return static_cast<int64_t>(day->trading_date.year) * 12 + (day->trading_date.month - 1);
+    const auto date = counted_date_at(calendar, ms);
+    if (!date) return std::nullopt;
+    return static_cast<int64_t>(date->year) * 12 + (date->month - 1);
 }
 
 std::optional<int64_t> period_key(const SessionCalendar& calendar, const Timeframe& tf, int64_t ms) {
@@ -2384,12 +2421,16 @@ std::optional<int64_t> period_key(const SessionCalendar& calendar, const Timefra
     if (tf.unit() == TimeframeUnit::Week) {
         auto ord = session_week_ordinal(calendar, ms);
         if (!ord) return std::nullopt;
-        return floor_div(*ord, tf.count()) * tf.count();
+        const auto weeks = calendar.restarts_periods_each_year() ? internal::WeekCount::each_year
+                                                               : internal::WeekCount::from_1969;
+        const auto dates = internal::week_period(*ord * 7 + kWeekZeroMondayDays, tf.count(), weeks);
+        return floor_div(dates.first - kWeekZeroMondayDays, 7);
     }
     if (tf.unit() == TimeframeUnit::Month) {
         auto ord = session_month_ordinal(calendar, ms);
         if (!ord) return std::nullopt;
-        return floor_div(*ord, tf.count()) * tf.count();
+        const int64_t from = calendar.restarts_periods_each_year() ? floor_div(*ord, 12) * 12 : 0;
+        return from + floor_div(*ord - from, tf.count()) * tf.count();
     }
     auto core = core_containing(calendar, tf, ms);
     if (!core) return std::nullopt;
@@ -2587,8 +2628,9 @@ SessionDayMemo& window_calendar_memo(const SessionCalendar& calendar) {
 // by session_day_from_open itself on its first read and handed out by
 // address afterwards. An address stays valid until the next read of the same
 // memo, so a caller copies what it keeps across a second read. The memo also
-// keeps the last few intervals it answered and whether its calendar is valid:
-// both are pure functions of the calendar value and the question.
+// keeps the last few stretches of intervals it answered from and whether its
+// calendar is valid: both are pure functions of the calendar value and the
+// question.
 //
 // One lookup has an answer its namesake has not: the containing-day lookup of
 // a zoned calendar answers an instant of a cycle the zone has certified from
@@ -2604,9 +2646,10 @@ struct SessionDayMemo::State {
     // The local civil day of the last few whole seconds a zoned calendar was
     // asked about.
     static constexpr std::size_t kLocalSlots = 8;
-    // The last few intervals answered: a run asks for one bar's interval
+    // The last few stretches answered from: a run asks for one bar's interval
     // several times (its input and script interval, the next bar's facts,
-    // every driver point), and the preflight asks for each bar once more.
+    // every driver point), the preflight asks for each bar once more, and the
+    // bars of one stretch follow each other by addition.
     static constexpr std::size_t kIntervalSlots = 8;
     // The last few cycles a zoned calendar's containing-day lookup found the
     // exact way: a day's last interval asks for the next day's open, so a walk
@@ -2631,15 +2674,16 @@ struct SessionDayMemo::State {
         int64_t local_day = 0;
     };
     // An interval is decided by the instant and each timeframe's unit and
-    // count (the literal does not enter it).
+    // count (the literal does not enter it). An empty slot holds no instant.
     struct IntervalSlot {
-        bool used = false;
-        int64_t ms = 0;
-        TimeframeUnit script_unit = TimeframeUnit::Minute;
+        // Whether the calendar has an interval there: an answer of none is
+        // kept like any other.
+        bool present = false;
+        std::uint8_t script_unit = 0;
+        std::uint8_t input_unit = 0;
         int script_count = 0;
-        TimeframeUnit input_unit = TimeframeUnit::Minute;
         int input_count = 0;
-        std::optional<NativeInterval> interval;
+        IntervalStretch stretch;
     };
 
     bool valid = false;
@@ -2837,13 +2881,25 @@ const SessionDay* memo_session_day_containing(const SessionCalendar& cal,
     return day;
 }
 
+// The end of `day`, the one `ms` was found on, where every instant up to it
+// reads that day too: in UTC, whose days tile, and in a certified cycle.
+// Elsewhere `ms` itself: the next instant is asked on its own, as ever.
+int64_t same_day_until(const SessionDay& day, int64_t ms, const MemoState& m) {
+    return day.origin_ms <= ms && (m.utc || memo_certified_cycle(m, ms)) ? day.next_origin_ms : ms;
+}
+
+// The three below also say, when asked, up to which instant (*until) the bars
+// are counted the way `ms` is. A calendar bar follows from its trading date
+// alone, so all of its day answers alike.
 std::optional<PeriodCore> memo_calendar_core(const SessionCalendar& cal,
                                              TimeframeUnit unit,
                                              int count,
                                              int64_t ms,
-                                             MemoState& m) {
+                                             MemoState& m,
+                                             int64_t* until = nullptr) {
     const SessionDay* day = memo_session_day_containing(cal, ms, m);
     if (!day) return std::nullopt;
+    if (until) *until = same_day_until(*day, ms, m);
     return calendar_period(cal, unit, count, day->trading_date, [&](int64_t date) {
         return memo_session_day_from_open(cal, date, m);
     });
@@ -2852,23 +2908,26 @@ std::optional<PeriodCore> memo_calendar_core(const SessionCalendar& cal,
 std::optional<PeriodCore> memo_fixed_core(const SessionCalendar& cal,
                                           const Timeframe& tf,
                                           int64_t ms,
-                                          MemoState& m) {
+                                          MemoState& m,
+                                          int64_t* until = nullptr) {
     int64_t bucket = 0;
     if (!tf.valid() || !mul_ok(tf.count(), unit_ms(tf.unit()), bucket) || bucket <= 0) {
         return std::nullopt;
     }
     const SessionDay* day = memo_session_day_containing(cal, ms, m);
     if (!day) return std::nullopt;
-    return fixed_day_core(cal, *day, ms, bucket);
+    if (until) *until = same_day_until(*day, ms, m);
+    return fixed_day_core(cal, *day, ms, bucket, until && *until > ms ? until : nullptr);
 }
 
 std::optional<PeriodCore> memo_core_containing(const SessionCalendar& cal,
                                                const Timeframe& tf,
                                                int64_t ms,
-                                               MemoState& m) {
+                                               MemoState& m,
+                                               int64_t* until = nullptr) {
     if (!m.valid || !tf.valid()) return std::nullopt;
-    if (tf.is_fixed()) return memo_fixed_core(cal, tf, ms, m);
-    return memo_calendar_core(cal, tf.unit(), tf.count(), ms, m);
+    if (tf.is_fixed()) return memo_fixed_core(cal, tf, ms, m, until);
+    return memo_calendar_core(cal, tf.unit(), tf.count(), ms, m, until);
 }
 
 std::optional<int64_t> memo_next_span_start_at_or_after(const SessionCalendar& cal,
@@ -3021,34 +3080,56 @@ bool tzif_header(const std::string& b, std::size_t at, char& version, TzifCounts
         && c.isstd <= 256 && c.isut <= 256;
 }
 
+// The table that counts in a TZif file (RFC 8536): the only one of version 1,
+// and the second one, with a footer behind it, of every later version.
+struct TzifTable {
+    TzifCounts count;
+    std::size_t at = 0;      // where its transition instants begin
+    std::size_t footer = 0;  // the newline that opens the footer, 0 in version 1
+};
+
+// nullopt for a file that ends before this table does, or names no local time.
+std::optional<TzifTable> tzif_table(const std::string& b) {
+    TzifTable table;
+    char version = 0;
+    // Where the data of the table with its header at `at` ends, 0 without a header.
+    const auto end_of = [&](std::size_t at, std::size_t time_size) {
+        if (!tzif_header(b, at, version, table.count)) return std::size_t{0};
+        const TzifCounts& c = table.count;
+        table.at = at + 44;
+        return table.at + c.time * (time_size + 1) + c.type * std::size_t{6} + c.chars
+            + c.leap * (time_size + 4) + c.isstd + c.isut;
+    };
+    std::size_t end = end_of(0, 4);
+    const bool has_second = end != 0 && version != 0;
+    if (has_second) end = end_of(end, 8);
+    if (end == 0 || end > b.size() || table.count.type == 0) return std::nullopt;
+    if (!has_second) return table;
+    if (end == b.size() || b[end] != '\n' || b.find('\n', end + 1) == std::string::npos) return std::nullopt;
+    table.footer = end;
+    return table;
+}
+
+bool tzif_is_whole(const std::string& bytes) { return tzif_table(bytes).has_value(); }
+
 // A POSIX TZ string naming one offset and no daylight-saving rule.
 bool posix_single_offset(std::string_view s) {
     std::size_t p = 0;
     return posix_consume_name(s, p) && posix_consume_offset(s, p) && p == s.size();
 }
 
-// The 64-bit table of a version 2+ TZif file (RFC 8536): its transition
+// The 64-bit table of a version 2+ TZif file: its transition
 // instants, ascending, and whether instants after the last one keep one
 // offset (an empty footer, or a footer with no daylight-saving rule). false
 // for anything else this reader does not take: version 1 only, leap seconds,
 // malformed counts or indices.
 bool parse_tzif(const std::string& b, std::vector<std::int64_t>& at, bool& constant_tail) {
-    char v1 = 0;
-    TzifCounts c1;
-    if (!tzif_header(b, 0, v1, c1) || v1 < '2') return false;
-    const std::size_t v1_data = static_cast<std::size_t>(c1.time) * 5
-        + static_cast<std::size_t>(c1.type) * 6 + c1.chars
-        + static_cast<std::size_t>(c1.leap) * 8 + c1.isstd + c1.isut;
-    const std::size_t h2 = 44 + v1_data;
-    char v2 = 0;
-    TzifCounts c;
-    if (!tzif_header(b, h2, v2, c) || v2 < '2') return false;
-    if (c.leap != 0 || c.type == 0) return false;
+    const auto table = tzif_table(b);
+    if (!table || table->footer == 0) return false;
+    const TzifCounts& c = table->count;
+    if (c.leap != 0) return false;
     if ((c.isstd != 0 && c.isstd != c.type) || (c.isut != 0 && c.isut != c.type)) return false;
-    const std::size_t p = h2 + 44;
-    const std::size_t data = static_cast<std::size_t>(c.time) * 9
-        + static_cast<std::size_t>(c.type) * 6 + c.chars + c.isstd + c.isut;
-    if (b.size() - p < data + 1) return false;
+    const std::size_t p = table->at;
     const auto* u = reinterpret_cast<const unsigned char*>(b.data());
     std::vector<std::int64_t> times;
     times.reserve(c.time);
@@ -3067,11 +3148,8 @@ bool parse_tzif(const std::string& b, std::vector<std::int64_t>& at, bool& const
         if (utoff < kTzifOffsetMin || utoff > kTzifOffsetMax) return false;
         if (u[types + 6 * static_cast<std::size_t>(i) + 4] > 1) return false;
     }
-    const std::size_t f = p + data;
-    if (b[f] != '\n') return false;
-    const std::size_t end = b.find('\n', f + 1);
-    if (end == std::string::npos) return false;
-    const std::string_view footer(b.data() + f + 1, end - f - 1);
+    const std::size_t f = table->footer + 1;
+    const std::string_view footer(b.data() + f, b.find('\n', f) - f);
     constant_tail = footer.empty() || posix_single_offset(footer);
     at = std::move(times);
     return true;
@@ -3339,9 +3417,10 @@ std::optional<NativeInterval> memo_interval_containing(const SessionCalendar& ca
                                                        const Timeframe& script_tf,
                                                        const Timeframe& input_tf,
                                                        int64_t ms,
-                                                       MemoState& m) {
+                                                       MemoState& m,
+                                                       int64_t* until = nullptr) {
     if (!m.valid || !script_tf.valid() || !input_tf.valid()) return std::nullopt;
-    auto core = memo_core_containing(calendar, script_tf, ms, m);
+    auto core = memo_core_containing(calendar, script_tf, ms, m, until);
     if (!core) return std::nullopt;
     auto next_in = memo_first_tradable_open(calendar, input_tf, core->last_traded_close_ms, m);
     if (!next_in) return std::nullopt;
@@ -3354,6 +3433,105 @@ std::optional<NativeInterval> memo_interval_containing(const SessionCalendar& ca
     return iv;
 }
 
+// The first listed instant behind `ms` at which the zone's clock changes.
+int64_t next_clock_change(const MemoState& m, int64_t ms) {
+    const auto next = std::upper_bound(m.zone_at.begin(), m.zone_at.end(),
+                                       floor_div(ms, kMsPerSecond));
+    return next == m.zone_at.end() || *next > kInt64Max / kMsPerSecond
+        ? kInt64Max : *next * kMsPerSecond;
+}
+
+bool same_interval(const NativeInterval& a, const NativeInterval& b) {
+    return a.open_ms == b.open_ms && a.eligible_open_ms == b.eligible_open_ms
+        && a.last_traded_close_ms == b.last_traded_close_ms
+        && a.next_period_open_ms == b.next_period_open_ms
+        && a.next_input_open_ms == b.next_input_open_ms;
+}
+
+// How many bars like `bar`, itself among them, follow each other up to
+// `until`. One that trades from its open to the next one's is followed by
+// bars of the same shape as long as they close inside its traded span. The
+// last whole one can close together with the span, and the next input then
+// opens behind a break: that one is asked for, and left out if it differs.
+int64_t bars_alike(const SessionCalendar& calendar, const Timeframe& script_tf,
+                   const Timeframe& input_tf, const NativeInterval& bar, int64_t length,
+                   int64_t until, MemoState& m) {
+    const int64_t end = bar.next_period_open_ms;
+    if (!input_tf.is_fixed() || end - bar.open_ms != length || bar.eligible_open_ms != bar.open_ms
+        || bar.last_traded_close_ms != end || bar.next_input_open_ms != end) return 1;
+    const SessionDay* day = memo_session_day_containing(calendar, bar.open_ms, m);
+    if (!day) return 1;
+    int64_t bars = 1;
+    for (const EpochSpan& span : day->spans)
+        if (span.start_ms <= bar.open_ms && end <= span.end_ms)
+            bars = (std::min(until, span.end_ms) - bar.open_ms) / length;
+    if (bars <= 1) return 1;
+    const auto last = interval_moved(bar, (bars - 1) * length);
+    const auto asked = memo_interval_containing(calendar, script_tf, input_tf, last.open_ms, m);
+    return asked && same_interval(*asked, last) ? bars : bars - 1;
+}
+
+// How far the answer for `ms`, which is `out.interval`, reaches. `until` is
+// where the count of its day ends (memo_core_containing); the clock's next
+// change ends it too. A calendar bar answers for all of that, a fixed one for
+// itself and for the bars alike behind it.
+void extend_stretch(const SessionCalendar& calendar, const Timeframe& script_tf,
+                    const Timeframe& input_tf, int64_t ms, int64_t until, MemoState& m,
+                    IntervalStretch& out) {
+    if (until <= ms) return;
+    until = std::min(until, next_clock_change(m, ms));
+    if (const int64_t length = fixed_bucket_ms(script_tf); length > 0) {
+        const int64_t bars = bars_alike(calendar, script_tf, input_tf, out.interval, length, until, m);
+        if (bars > 1) out.length_ms = length;
+        until = std::min(until, out.interval.next_period_open_ms + (bars - 1) * length);
+    }
+    out.through_ms = std::max(ms, until - 1);
+}
+
+// The stretch kept that holds `ms`, resolved first if none does. Null where
+// the calendar has no interval.
+IntervalStretch* memo_stretch(const SessionCalendar& calendar, const Timeframe& script_tf,
+                              const Timeframe& input_tf, int64_t ms, MemoState& m) {
+    if (!m.valid || !script_tf.valid() || !input_tf.valid()) return nullptr;
+    const auto script_unit = static_cast<std::uint8_t>(script_tf.unit());
+    const auto input_unit = static_cast<std::uint8_t>(input_tf.unit());
+    // Newest first: a repeated question is almost always one of the last two.
+    for (std::size_t k = 1; k <= MemoState::kIntervalSlots; ++k) {
+        MemoState::IntervalSlot& slot =
+            m.intervals[(m.next_interval + MemoState::kIntervalSlots - k)
+                        % MemoState::kIntervalSlots];
+        if (slot.stretch.holds(ms) && slot.script_unit == script_unit
+            && slot.script_count == script_tf.count() && slot.input_unit == input_unit
+            && slot.input_count == input_tf.count()) {
+            return slot.present ? &slot.stretch : nullptr;
+        }
+    }
+    ++m.interval_resolutions;
+    int64_t until = ms;
+    const auto interval = memo_interval_containing(calendar, script_tf, input_tf, ms, m, &until);
+    IntervalStretch stretch;
+    stretch.from_ms = stretch.through_ms = ms;
+    if (interval) {
+        stretch.interval = *interval;
+        try {
+            extend_stretch(calendar, script_tf, input_tf, ms, until, m, stretch);
+        } catch (...) {
+            // The question has its answer and doesn't fail for the bars behind it.
+            stretch.through_ms = ms;
+            stretch.length_ms = 0;
+        }
+    }
+    MemoState::IntervalSlot& slot = m.intervals[m.next_interval];
+    m.next_interval = (m.next_interval + 1) % MemoState::kIntervalSlots;
+    slot.present = interval.has_value();
+    slot.script_unit = script_unit;
+    slot.input_unit = input_unit;
+    slot.script_count = script_tf.count();
+    slot.input_count = input_tf.count();
+    slot.stretch = stretch;
+    return slot.present ? &slot.stretch : nullptr;
+}
+
 }  // namespace
 
 std::optional<NativeInterval> interval_containing(const SessionCalendar& calendar,
@@ -3361,31 +3539,20 @@ std::optional<NativeInterval> interval_containing(const SessionCalendar& calenda
                                                   const Timeframe& input_tf,
                                                   int64_t ms,
                                                   SessionDayMemo& memo) {
-    MemoState& m = memo.state(calendar);
-    if (!m.valid || !script_tf.valid() || !input_tf.valid()) return std::nullopt;
-    // Newest first: a repeated question is almost always one of the last two.
-    for (std::size_t k = 1; k <= MemoState::kIntervalSlots; ++k) {
-        const MemoState::IntervalSlot& slot =
-            m.intervals[(m.next_interval + MemoState::kIntervalSlots - k)
-                        % MemoState::kIntervalSlots];
-        if (slot.used && slot.ms == ms && slot.script_unit == script_tf.unit()
-            && slot.script_count == script_tf.count() && slot.input_unit == input_tf.unit()
-            && slot.input_count == input_tf.count()) {
-            return slot.interval;
-        }
-    }
-    ++m.interval_resolutions;
-    auto interval = memo_interval_containing(calendar, script_tf, input_tf, ms, m);
-    MemoState::IntervalSlot& slot = m.intervals[m.next_interval];
-    m.next_interval = (m.next_interval + 1) % MemoState::kIntervalSlots;
-    slot.used = true;
-    slot.ms = ms;
-    slot.script_unit = script_tf.unit();
-    slot.script_count = script_tf.count();
-    slot.input_unit = input_tf.unit();
-    slot.input_count = input_tf.count();
-    slot.interval = interval;
-    return interval;
+    IntervalStretch* stretch = memo_stretch(calendar, script_tf, input_tf, ms, memo.state(calendar));
+    if (!stretch) return std::nullopt;
+    return stretch->at(ms);
+}
+
+std::optional<IntervalStretch> interval_stretch(const SessionCalendar& calendar,
+                                                const Timeframe& script_tf,
+                                                const Timeframe& input_tf,
+                                                int64_t ms,
+                                                SessionDayMemo& memo) {
+    IntervalStretch* stretch = memo_stretch(calendar, script_tf, input_tf, ms, memo.state(calendar));
+    if (!stretch) return std::nullopt;
+    (void)stretch->at(ms);
+    return *stretch;
 }
 
 std::optional<NativeInterval> interval_containing(const SessionCalendar& calendar,
@@ -3393,6 +3560,22 @@ std::optional<NativeInterval> interval_containing(const SessionCalendar& calenda
                                                   int64_t ms,
                                                   SessionDayMemo& memo) {
     return interval_containing(calendar, tf, tf, ms, memo);
+}
+
+std::optional<internal::TradingPeriod> period_of_day(const SessionCalendar& calendar,
+                                                     TimeframeUnit unit, int count,
+                                                     int64_t trading_date,
+                                                     internal::WeekCount weeks,
+                                                     SessionDayMemo& memo) {
+    MemoState& m = memo.state(calendar);
+    if (!m.valid) return std::nullopt;
+    const auto core = calendar_period(calendar, unit, count, civil_from_days(trading_date),
+                                      [&](int64_t date) {
+        return memo_session_day_from_open(calendar, date, m);
+    }, weeks);
+    if (!core) return std::nullopt;
+    return internal::TradingPeriod{core->first_date, core->open_ms, core->last_traded_close_ms,
+                                   core->next_period_open_ms};
 }
 
 std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar,
@@ -3432,6 +3615,14 @@ bool in_session(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& mem
                            std::min(span.end_ms, day->next_origin_ms)};
     }
     return true;
+}
+
+const SessionWindow* first_day_part(const SessionCalendar& hours) {
+    const SessionWindow* first = nullptr;
+    for (const SessionWindow& w : hours.windows())
+        if (w.start_minutes() < (first ? first->start_minutes() : hours.origin_minutes())
+            && opens_after_break(hours, w)) first = &w;
+    return first;
 }
 
 // The evening that opens on this date and holds `ms`. Its own window, not the
@@ -3497,8 +3688,18 @@ std::optional<int64_t> closed_until(const SessionCalendar& calendar, const SymIn
     return std::nullopt;
 }
 
+// Nothing traded before `quiet`. The first slot that can lack a bar then opens there or later.
+static int64_t after_quiet(const SessionCalendar& calendar, const Timeframe& tf, int64_t expected,
+                           int64_t quiet, SessionDayMemo& memo) {
+    if (expected >= quiet) return expected;
+    const auto slot = interval_containing(calendar, tf, quiet - 1, memo);
+    return slot ? std::max(expected, slot->next_input_open_ms) : expected;
+}
+
 int64_t next_open_with_bars(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& input_tf,
-                            int64_t expected, int64_t previous, int64_t at, SessionDayMemo& memo) {
+                            int64_t expected, int64_t previous, int64_t at, SessionDayMemo& memo,
+                            int64_t quiet) {
+    expected = after_quiet(calendar, input_tf, expected, quiet, memo);
     if (expected < at && !input_tf.is_fixed()) {
         // A day, a week or a month has a bar unless all of its dates are off. The
         // next bar is then the one with the first date that trades.
@@ -3518,6 +3719,40 @@ int64_t next_open_with_bars(const SessionCalendar& calendar, const SymInfo& symb
     return expected;
 }
 
+bool trading_ends_with(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& script,
+                       const NativeInterval& input, std::optional<int64_t> print, SessionDayMemo& memo) {
+    const auto by_hours = [&] { return trading_ends_with(calendar, script, input, print, memo); };
+    if (symbol.session_corrections.empty() && symbol.session_holidays.empty()) return by_hours();
+    bool listed = false;
+    {
+        const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
+        if (const auto day = internal::TradingCalendarScope::corrected_day(
+                input.eligible_open_ms, calendar.timezone(), calendar.literal())) {
+            // Trading on a day off has no hours of its own. The usual ones end it.
+            if (day->carried) return by_hours();
+            listed = true;
+        }
+    }
+    // A bar behind the close of a usual day has at most a print at that close.
+    if (!listed && script.last_traded_close_ms <= script.eligible_open_ms) return by_hours();
+    return next_open_with_bars(calendar, symbol, *parse_timeframe("1"), input.next_period_open_ms,
+                               input.open_ms, script.next_period_open_ms, memo) >= script.next_period_open_ms;
+}
+
+int64_t first_day_open(const SessionCalendar& calendar, const SymInfo* symbol,
+                       const NativeInterval& bar, int64_t first) {
+    auto open = bar.eligible_open_ms;
+    if (symbol && !(symbol->session_corrections.empty() && symbol->session_holidays.empty())) {
+        // The first input can show that a day off trades.
+        internal::EarlyOpenings openings;
+        internal::TradingCalendarScope::note_early_opening(first, *symbol, openings);
+        const internal::TradingCalendarScope dates(nullptr, nullptr, symbol, &openings);
+        open = internal::TradingCalendarScope::first_traded_open(
+            open, bar.next_period_open_ms, calendar.timezone(), calendar.literal());
+    }
+    return open <= first ? std::max(open, bar.open_ms) : bar.open_ms;
+}
+
 bool utc_calendar(const SessionCalendar& calendar, SessionDayMemo& memo) {
     return memo.state(calendar).utc;
 }
@@ -3525,13 +3760,7 @@ bool utc_calendar(const SessionCalendar& calendar, SessionDayMemo& memo) {
 int64_t offset_until(const SessionCalendar& calendar, int64_t ms) noexcept {
     try {
         auto& state = window_calendar_memo(calendar).state(calendar);
-        if (!zone_certifies_cycle_at(calendar, state, ms)) return ms;
-        const auto next = std::upper_bound(state.zone_at.begin(), state.zone_at.end(),
-                                           floor_div(ms, kMsPerSecond));
-        const auto end = next == state.zone_at.end() ? std::numeric_limits<int64_t>::max()
-                                                     : *next;
-        return end > std::numeric_limits<int64_t>::max() / kMsPerSecond
-            ? std::numeric_limits<int64_t>::max() : end * kMsPerSecond;
+        return zone_certifies_cycle_at(calendar, state, ms) ? next_clock_change(state, ms) : ms;
     } catch (...) {
         return ms;
     }
@@ -3593,7 +3822,8 @@ ClippedDayEdges clipped_day_edges(const SessionCalendar& calendar, const Timefra
 // The slot due after the one at `previous` where the hours name no days and one of
 // the two bars lies outside Monday to Friday.
 static std::optional<NativeInterval> due_on_any_day(const SessionCalendar& calendar, const Timeframe& tf,
-                                                    int64_t previous, int64_t next, SessionDayMemo& memo) {
+                                                    int64_t previous, int64_t next, SessionDayMemo& memo,
+                                                    int64_t quiet) {
     if ((in_session(calendar, previous, memo) && in_session(calendar, next, memo))
         || !calendar.every_schedule([](const auto& hours) { return !hours.declared_days(); }))
         return std::nullopt;
@@ -3606,35 +3836,106 @@ static std::optional<NativeInterval> due_on_any_day(const SessionCalendar& calen
     // Slots left out before the day of `next` are no gap up to the calendar's own next one.
     const auto from = std::max(slot->next_input_open_ms,
                                std::min(usual->next_input_open_ms, day->origin_ms));
-    return interval_containing(open->calendar, tf, from, open->memo);
+    return interval_containing(open->calendar, tf, after_quiet(open->calendar, tf, from, quiet, open->memo),
+                               open->memo);
 }
 
 bool follows_on_any_day(const SessionCalendar& calendar, const Timeframe& tf,
-                        int64_t previous, int64_t next, SessionDayMemo& memo) {
-    const auto due = due_on_any_day(calendar, tf, previous, next, memo);
+                        int64_t previous, int64_t next, SessionDayMemo& memo, int64_t quiet) {
+    const auto due = due_on_any_day(calendar, tf, previous, next, memo, quiet);
     return due && (next == due->open_ms || next == due->eligible_open_ms);
 }
 
+static bool opens_by_hours(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo) {
+    const SessionDay* day = memo_session_day_containing(calendar, ms, memo.state(calendar));
+    return day && (ms == day->origin_ms || (!day->spans.empty() && ms == day->spans.front().start_ms));
+}
+
+bool opens_a_day(const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms, SessionDayMemo& memo) {
+    if (opens_by_hours(calendar, ms, memo)) return true;
+    const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
+    const auto listed = internal::TradingCalendarScope::corrected_day(ms, calendar.timezone(), calendar.literal());
+    return listed && !listed->carried && ms == listed->bounds.open;
+}
+
+std::optional<NativeInterval> labelled_period(const SessionCalendar& calendar, const Timeframe& tf, int64_t ms,
+                                              SessionDayMemo& memo) {
+    const auto trades = tf.is_fixed() || opens_by_hours(calendar, ms, memo) ? std::optional<int64_t>(ms)
+        : memo_next_span_start_at_or_after(calendar, ms, memo.state(calendar));
+    return trades ? interval_containing(calendar, tf, *trades, memo) : std::nullopt;
+}
+
 bool follows_without_gap(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
-                         int64_t previous, int64_t next, SessionDayMemo& memo) {
-    const auto slot = interval_containing(calendar, tf, previous, memo);
-    return (slot && next == next_open_with_bars(calendar, symbol, tf, slot->next_input_open_ms,
-                                                previous, next, memo))
-        || follows_on_any_day(calendar, tf, previous, next, memo);
+                         int64_t previous, int64_t next, SessionDayMemo& memo, int64_t quiet) {
+    if (next < quiet) return false;
+    const auto slot = labelled_period(calendar, tf, previous, memo);
+    const auto due = [&](int64_t at, int64_t said) {
+        return next_open_with_bars(calendar, symbol, tf, slot->next_input_open_ms, previous, at, memo, said);
+    };
+    if (slot && tf.is_fixed()) {
+        if (next == due(next, quiet)) return true;
+        // The slot can open before it trades. The bar in it has either label.
+        const auto own = interval_containing(calendar, tf, next, memo);
+        if (own && next == own->open_ms && own->eligible_open_ms == due(own->eligible_open_ms, quiet)) return true;
+    } else if (const auto own = slot ? labelled_period(calendar, tf, next, memo) : std::nullopt) {
+        // Quiet time can end within a period, and the bar of that one still comes.
+        const auto period = interval_containing(calendar, tf, due(next, std::min(quiet, own->open_ms)), memo);
+        if (period && own->open_ms == period->open_ms
+            && (opens_a_day(calendar, symbol, next, memo)
+                || (tf.unit() == TimeframeUnit::Month && !opens_a_day(calendar, symbol, previous, memo)))) return true;
+    }
+    return follows_on_any_day(calendar, tf, previous, next, memo, quiet);
 }
 
 std::optional<int64_t> missing_bar(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
-                                   int64_t previous, int64_t next, SessionDayMemo& memo) {
-    if (const auto slot = interval_containing(calendar, tf, previous, memo)) {
-        const auto due = next_open_with_bars(calendar, symbol, tf, slot->next_input_open_ms, previous, next, memo);
+                                   int64_t previous, int64_t next, SessionDayMemo& memo, int64_t quiet) {
+    if (const auto slot = labelled_period(calendar, tf, previous, memo)) {
+        const auto due = next_open_with_bars(calendar, symbol, tf, slot->next_input_open_ms, previous, next, memo,
+                                             quiet);
         if (due < next) return due;
     }
-    const auto due = due_on_any_day(calendar, tf, previous, next, memo);
+    const auto due = due_on_any_day(calendar, tf, previous, next, memo, quiet);
     if (due && due->eligible_open_ms < next) return due->eligible_open_ms;
     return std::nullopt;
 }
 
-std::string gap_text(const char* words, const SessionCalendar& calendar, std::optional<int64_t> missing) {
+// Where a window ends within the bar that opens at `missing`: that window, and the same one
+// with its end as an extended close, which gives the minutes that are left to the bar
+// before. Empty for any other bar, and where the window has none before it.
+static std::string short_bar_text(const SessionCalendar& calendar, const Timeframe& tf, int64_t missing,
+                                  const std::tm& local, SessionDayMemo& memo) {
+    const auto bar = interval_containing(calendar, tf, missing, memo);
+    const SessionDay* day = memo_session_day_containing(calendar, missing, memo.state(calendar));
+    if (!bar || !day || bar->open_ms != missing || local.tm_sec) return {};
+    const int64_t traded = bar->last_traded_close_ms - missing;
+    if (traded <= 0 || traded >= fixed_bucket_ms(tf)) return {};
+    const int64_t left = traded / kMsPerMinute;
+    const int opens = local.tm_hour * 60 + local.tm_min;
+    const auto clock = std::to_string(10000 + local.tm_hour * 100 + local.tm_min).substr(1);  // 1345
+    const auto& hours = calendar.on_day(day_number(day->trading_date));
+    std::string_view rest = hours.literal();
+    for (const SessionWindow& w : hours.windows()) {
+        auto window = rest.substr(0, rest.find_first_of(",US:"));
+        rest.remove_prefix(std::min(rest.size(), window.size() + 1));
+        trim(window);
+        // Midnight as a close is 0000 or 2400.
+        const int end = w.extended_end_minutes();
+        if ((end ? end : 1440) - opens != left
+            || left >= session_grid_policy::window_minutes(w.start_minutes(), end, w.start_day_offset(),
+                                                           w.end_day_offset())) continue;
+        const std::string given(window);
+        const auto close = given.find('-') + 1;
+        auto extended = std::string(given).replace(close, 4, clock);
+        if (given.find('E') == given.npos) extended += 'E' + given.substr(0, 4) + '-' + given.substr(close, 4);
+        return " The hours " + given + " end " + std::to_string(left) + (left == 1 ? " minute" : " minutes")
+            + " into the missing bar. If trading ends at " + clock.substr(0, 2) + ':' + clock.substr(2)
+            + ", write this window as " + extended + '.';
+    }
+    return {};
+}
+
+std::string gap_text(const char* words, const SessionCalendar& calendar, const Timeframe& tf,
+                     std::optional<int64_t> missing, SessionDayMemo& memo, bool live) {
     if (!missing) return words;
     std::tm local{};
     decompose_ms_local(*missing, calendar.timezone(), local);
@@ -3642,8 +3943,9 @@ std::string gap_text(const char* words, const SessionCalendar& calendar, std::op
     return std::string(words) + ": the first missing bar opens at " + std::to_string(local.tm_year + 1900) + '-'
         + two(local.tm_mon + 1) + '-' + two(local.tm_mday) + ' ' + two(local.tm_hour) + ':' + two(local.tm_min)
         + (local.tm_sec ? ':' + two(local.tm_sec) : "") + " (" + calendar.timezone() + "). If the market was "
-        "closed, add a day off to the run's session_holidays, or a short day with its hours to its "
-        "session_corrections.";
+        "closed, " + (live ? "call stream_advance_time with the opening time of your next bar, or " : "")
+        + "add a day off to the run's session_holidays, or a short day with its hours to its session_corrections."
+        + short_bar_text(calendar, tf, *missing, local, memo);
 }
 
 }  // inline namespace native_calendar_v2

@@ -12,7 +12,8 @@
 namespace pineforge {
 namespace report_sink {
 
-// The most that one writer holds: a full line, its transfer window and its counters.
+// The most that one writer holds: a full line, or the rows and texts of the
+// blocks that are still open, then its transfer window and its counters.
 inline constexpr std::size_t kWriterBytes =
     CacheDefaults::TextWindows::run_name_bytes + 2 * 64 * 1024;
 
@@ -39,6 +40,9 @@ private:
     WriterFailure reason_;
     int error_number_;
 };
+
+// pf_report_rows_take_v1 behind its check of the structure.
+int take_rows(pf_report_rows_v1& piece) noexcept;
 
 } // namespace report_sink
 } // namespace pineforge

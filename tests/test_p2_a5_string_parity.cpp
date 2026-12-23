@@ -180,7 +180,8 @@ void formatting(a5_fixture::Session& session) {
                          std::nextafter(1e17, 1e18), 999999999999999.5,
                          std::numeric_limits<double>::max(), na<double>(),
                          std::numeric_limits<double>::infinity()}) {
-        for (const char* mode : {"", "mintick", "percent", "volume", "#,###.00", "#.##%"}) {
+        for (const char* mode : {"", "mintick", "percent", "volume", "#,###.00", "#.##%",
+                                 " +#.##;('#'0) USD", "##0.0#E00"}) {
             const ScriptString external_mode(store, mode);
             const auto expected = str_tostring(value, mode, 0.01);
             const auto before_calls = a5_heap::calls.load();

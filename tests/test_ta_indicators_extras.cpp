@@ -610,7 +610,8 @@ static void test_cum_alltime() {
     ta::Cum cum;
     CHECK(near(cum.compute(1.0), 1.0));
     CHECK(near(cum.compute(2.0), 3.0));
-    CHECK(near(cum.compute(na<double>()), 3.0));  // na input keeps prior sum
+    // expectation corrected: 3 -> na, because a missing term hides the sum for this bar.
+    CHECK(is_na(cum.compute(na<double>())));
     CHECK(near(cum.compute(4.0), 7.0));
     CHECK(near(cum.recompute(10.0), 13.0));  // recompute restores saved_sum=3 then adds 10
 

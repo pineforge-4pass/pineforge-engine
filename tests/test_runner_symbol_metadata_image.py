@@ -57,8 +57,7 @@ def test_image_and_ctypes_symbol_metadata_trades_and_summary(tmp_path):
     pine = tmp_path / "strategy.pine"
     pine.write_text('''//@version=6
 strategy("Runner symbol metadata", initial_capital=10000, currency=currency.EUR)
-ready = not na(ta.ema(close, 3))
-if bar_index == 0 and ready
+if bar_index == 0
     strategy.entry("L", strategy.long, qty=1.37)
 if bar_index == 2
     strategy.close("L")
@@ -81,7 +80,7 @@ if bar_index == 2
     shutil.copyfile(build / "strategy.cpp", tmp_path / "generated.cpp")
     params = {"input_tf": "1", "script_tf": "1", "runtime_overrides": {
         "currency": "USD", "qty_step": 0.25, "syminfo_metadata": {
-            "account_currency_fx": 1.25, "series_origin_ms": start, "chart_ema_na_warmup": 0}}}
+            "account_currency_fx": 1.25, "series_origin_ms": start}}}
     feed, kwargs = run_strategy.inputs_run_kwargs(params, tmp_path, chart, env={})
     host_summary = {}
 
@@ -94,8 +93,8 @@ if bar_index == 2
         feed, params=params, on_report=read_summary, **kwargs)
     witness = [(row["entry_time"], row["exit_time"], row["qty"], row["pnl"])
                for row in native["trades"]]
-    # The bar-zero EMA must be ready, quantity floors to 1.25, and the four
-    # quote units per contract become five in the EUR account.
+    # Quantity floors to 1.25, and the four quote units per contract become
+    # five in the EUR account.
     expected = [(start + 60000, start + 180000, 1.25, 6.25)]
     assert witness == expected, f"FAIL: ctypes fixture {witness}, expected {expected}"
 
@@ -122,6 +121,6 @@ if bar_index == 2
     for index, (actual, host) in enumerate(zip(container["trades"], native["trades"])):
         expected_trade = {k: v for k, v in host.items()
                           if k not in ("entry_id", "exit_id", "exit_comment", "close_cause",
-                                       "entry_commission")}
+                                       "_engine_total")}
         assert actual == expected_trade, (
             f"FAIL: trade {index} differs; docker={actual}, ctypes={expected_trade}")

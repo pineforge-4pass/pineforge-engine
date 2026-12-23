@@ -2,7 +2,8 @@
 // Two tables give out the same request numbers. One has the smallest window,
 // the other keeps everything that it can in memory. Both must find the same
 // number for every key, walk the keys in the same order and hash alike. A row
-// that can still grow stays in memory, so requests in equal steps write nothing.
+// that can still grow stays in memory, so requests in equal steps or in equal
+// groups write nothing.
 // The small cases also keep a plain list with one entry for each number.
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -94,6 +95,10 @@ struct RequestTextTestAccess {
             ask({3, symbol, slot});
             ask({5, symbol, slot});
         }
+        // The finer bars of one place in one chart bar, all in a row.
+        void group(int place, int bars) {
+            for (int bar = 0; bar < bars; ++bar) ask({5, place, delivered[place]++, 1});
+        }
         std::size_t in_memory() const { return small.request_caller_ids_.resident_runs(); }
         std::size_t on_disk() const { return RequestTextTestAccess::on_disk(small.request_caller_ids_, 0); }
         // One row of 64 bytes for each number, in a file that doubles.
@@ -162,6 +167,43 @@ struct RequestTextTestAccess {
         }
         std::cout << tables.rows() << '\n';
         tables.compare_numbers();
+    }
+
+    // Every place has fifteen finer bars on every chart bar.
+    static void groups() {
+        constexpr int bars = 5'000;
+        Tables tables(symbols, 0);
+        for (int bar = 0; bar < bars; ++bar) {
+            tables.chart_bar();
+            for (int place = 0; place < symbols; ++place) tables.group(place, 15);
+            const auto disk = tables.on_disk();
+            if (bar % 1000 == 999 && (tables.in_memory() != symbols || (disk && disk != unknown)))
+                throw std::runtime_error(tables.rows() + " after bar " + std::to_string(bar)
+                                         + ", expected 10 rows in memory and none on disk");
+        }
+        std::cout << tables.rows() << '\n';
+        tables.compare_numbers();
+    }
+
+    // Now and then a place has fewer finer bars, more of them or none, also on the first chart
+    // bar. And another phase reads older slots again, which cuts a row at any place of a group.
+    static void uneven_groups() {
+        constexpr int bars = 4'000;
+        Tables tables(symbols, 0, true);
+        for (int bar = 0; bar < bars; ++bar) {
+            tables.chart_bar();
+            for (int place = 0; place < symbols; ++place)
+                tables.group(place, bar % (20 + place) ? 4 + place % 3 : (bar + place) % 11);
+            if (bar % 40 != 39) continue;
+            const int place = bar / 40 % symbols;
+            for (const int back : {0, 7, 101, 1002}) {
+                const auto slot = tables.delivered[place] - 1 - back;
+                if (slot < 0) continue;
+                tables.ask({5, place, slot, 0});
+                tables.ask({5, place, slot, 2});
+            }
+        }
+        tables.compare();
     }
 
     // One symbol leaves out every seventh bar, one starts late, one ends early.
@@ -282,6 +324,7 @@ int main(int argc, char** argv) try {
     using Test = pineforge::source::RequestTextTestAccess;
     const std::map<std::string_view, void (*)()> parts{
         {"regular", Test::regular}, {"irregular", Test::irregular}, {"runtime", Test::runtime},
+        {"groups", Test::groups}, {"uneven-groups", Test::uneven_groups},
         {"hourly-size", Test::hourly_size}, {"hourly-order", Test::hourly_order},
         {"hourly-gaps", Test::hourly_gaps}, {"hourly-last-bar", Test::hourly_last_bar},
         {"hourly-one-bar", Test::hourly_one_bar}, {"revised", Test::revised},

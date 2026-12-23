@@ -36,6 +36,10 @@ struct Sender {
     std::uint8_t function = 0;
     std::size_t ref = 0;
     std::size_t text = 0;
+
+    bool operator==(const Sender& other) const {
+        return function == other.function && ref == other.ref && text == other.text;
+    }
 };
 
 struct CallOrigin {
@@ -200,9 +204,11 @@ private:
     om::storage::Index<> withdrawals_{order_pool()};
     // What has ended since labels were last retired. A lot's label can
     // still be needed by the account after the lot leaves the book.
-    enum class Owner { Order, Cover, Exit };
+    enum class Owner { Order, Exit };
     struct Departure { Ticket number; Owner owner; };
+    struct EndedCall { Ticket number; om::Scope scope; };
     std::vector<Departure, pineforge::detail::Live<Departure>> departed_;
+    std::vector<EndedCall, pineforge::detail::Live<EndedCall>> ended_calls_;
     std::vector<Ticket, pineforge::detail::Live<Ticket>> departed_lots_;
     bool restored_ = false; // a saved book keeps labels, not what had ended
     PlacedCall pending_;
@@ -267,6 +273,7 @@ public:
             for (const auto& cover : state.cover) {
                 terms(cover.terms);
                 text(cover.scope.id);
+                add(cover.legs.listed(), sizeof(Leg)); // its exits share them
             }
             add(state.lots.size(), sizeof(om::Lot));
             for (const auto& lot : state.lots) {
@@ -275,6 +282,7 @@ public:
                 for (const auto& exit : lot.exits) {
                     terms(exit.terms);
                     text(exit.scope.id);
+                    add(exit.work.listed(), sizeof(om::Working));
                 }
             }
             return total;
@@ -301,6 +309,7 @@ public:
         records_ = std::move(saved.records);
         delivery_ = om::storage::Index<Sender>(order_pool());
         departed_.clear();
+        ended_calls_.clear();
         departed_lots_.clear();
         restored_ = true;
         first_ticket_ = om::storage::Index<Ticket>(order_pool());
@@ -312,7 +321,11 @@ public:
 
     PlacedCall placement(const om::Order& order) const { return lookup(records_.orders, order.place); }
     PlacedCall placement(const om::Cover& c) const { return lookup(records_.covers, c.number); }
-    PlacedCall placement(const om::Exit& x) const { return lookup(records_.exits, x.number); }
+    // A call that repeats the last one is noted once, at the cover.
+    PlacedCall placement(const om::Exit& x) const {
+        const auto call = records_.covers.find(x.cover);
+        return call ? *call : lookup(records_.exits, x.number);
+    }
     Sender sender(const om::Order& order) const { return placement(order).sender; }
     Sender lot_sender(Ticket ticket) const { return lookup(records_.lots, ticket).sender; }
     Sender sender(const om::Lot& lot) const { return lot_sender(lot.number); }
@@ -377,6 +390,12 @@ public:
 
     // Journal lookups use the same first non-margin ticket as a call.
     Ticket waiting_place(const std::string& key) { return address(key).place; }
+    // How many orders and exits have left since the labels were last retired, and
+    // the ticket of one of them: zero for an exit.
+    std::size_t departed() const noexcept { return departed_.size(); }
+    Ticket departed_order(std::size_t at) const {
+        return departed_[at].owner == Owner::Order ? departed_[at].number : 0;
+    }
     void start() override;
     Results entry(const Call& call, om::Side side, double units, std::size_t cap, Price price = {},
                   std::optional<om::OrderSize> limit = {}) {
@@ -445,7 +464,7 @@ private:
     std::size_t indexed_ = 0;
     std::uint64_t indexed_revision_ = 0;
     void removing_order(const om::Order& order) override;
-    void ended(const om::Cover& c) override { departed_.push_back({c.number, Owner::Cover}); }
+    void ended(const om::Cover& c) override { ended_calls_.push_back({c.number, c.scope}); }
     void ended(const om::Exit& x) override { departed_.push_back({x.number, Owner::Exit}); }
     Address address(const std::string& key);
     Ticket cover_ticket(const std::string& key, const om::Scope&) const;
@@ -455,7 +474,20 @@ private:
                   double sizing_price = none, const Wish* close_wish = nullptr);
     void reserved(Ticket old, Ticket number) override {
         if (old != number) records_.covers.erase(old);
-        record_call(records_.covers, number, pending_);
+        records_.covers.set(number, pending_);
+    }
+    // An exit that outlives the call at its cover keeps the label itself. It
+    // stands on a lot of that call's scope.
+    template<class Ended>
+    void keep_labels(const om::Scope& scope, Ended ended) {
+        each_lot(scope, [&](std::size_t, const om::Lot& lot) {
+            for (const auto& x : lot.exits)
+                if (const auto call = ended(x.cover)) record_call(records_.exits, x.number, *call);
+        });
+    }
+    void replaced(const om::Scope& scope, Ticket ticket, const PlacedCall& last) {
+        if (!ticket || records_.covers.count(ticket)) return;
+        keep_labels(scope, [&](Ticket cover) { return cover == ticket ? std::optional{last} : std::nullopt; });
     }
     void closing_order(Ticket place) override { record_call(records_.orders, place, balance_); }
     om::storage::Index<> reduced(const om::Lot& lot, const om::Order& order) override {
@@ -567,40 +599,38 @@ inline Desk::Results Desk::issue(Sender sender, Address target, Quote quoted,
 inline Desk::Results Desk::close(const Call& call, om::Scope scope, Wish wish, bool by_id) {
     if (by_id) {
         const auto ticket = cover_ticket(call.key, scope);
+        const auto last = lookup(records_.covers, ticket);
         const auto owners = targets(call, scope);
-        auto next = bracket(call, std::move(scope), wish, {{Price::Market, 0, false, 0, call.text}});
-        return {close_lots(ticket, std::move(next), owners)};
+        auto next = bracket(call, scope, wish, {{Price::Market, 0, false, 0, call.text}});
+        Results result{close_lots(ticket, std::move(next), owners)};
+        replaced(scope, ticket, last);
+        return result;
     }
     return issue(call.sender(), address(call.key), closing(call.terms(), std::move(scope), wish),
                  none, false, none, &wish);
 }
 
 inline om::Ticket Desk::cover_ticket(const std::string& key, const om::Scope& scope) const {
-    for (const auto& c : cover()) {
-        if (c.terms.key != key || c.scope.id != scope.id || queued(c)) continue;
-        return c.number;
-    }
-    return 0;
+    const auto place = find_call(scope, [&](const om::Cover& c) { return c.terms.key == key && !queued(c); });
+    return place < cover().size() ? cover()[place].number : 0;
 }
 
 inline om::Machine::Targets Desk::targets(const Call& call, const om::Scope& scope) const {
     Targets owners(match_pool());
-    for (const auto& lot : lots()) {
-        if (!scope.includes(lot.id)) continue;
+    each_lot(scope, [&](std::size_t, const om::Lot& lot) {
         const auto spent = records_.filled.find({lot.number, call.key});
         // Two scopes may have created the same key at birth. A new
         // submission updates only the first reservation on that lot.
         const auto it = std::find_if(lot.exits.begin(), lot.exits.end(),
             [&](const om::Exit& x) { return x.terms.key == call.key; });
         owners.insert(lot.number, spent.value_or(it == lot.exits.end() ? 0 : it->number));
-    }
+    });
     return owners;
 }
 
 inline om::Cover Desk::bracket(const Call& call, om::Scope scope, Wish wish,
                               std::vector<Leg> legs) {
-    // The machine keeps its own copy of the legs it accepts.
-    om::Cover next{call.terms(), std::move(scope), wish, om::storage::Slice<Leg>(legs, match_pool())};
+    om::Cover next{call.terms(), std::move(scope), wish, std::move(legs)};
     pending_ = {call.sender(), call_origin(call.sender(), none, none)};
     return next;
 }
@@ -608,11 +638,16 @@ inline om::Cover Desk::bracket(const Call& call, om::Scope scope, Wish wish,
 inline Desk::Results Desk::exit(const Call& call, om::Scope scope, Wish wish,
                                std::vector<Leg> legs) {
     const auto ticket = cover_ticket(call.key, scope);
-    auto next = bracket(call, std::move(scope), wish, std::move(legs));
+    const auto last = lookup(records_.covers, ticket);
+    auto next = bracket(call, scope, wish, std::move(legs));
     const auto used_up = [&](const om::Lot& lot) { return records_.filled.count({lot.number, call.key}); };
-    if (auto same = repeated(ticket, next, used_up)) return {std::move(*same)};
-    const auto owners = targets(call, next.scope);
-    return {ticket ? amend(ticket, std::move(next), owners) : protect(std::move(next), owners)};
+    // Another line of the script gives each working price another label.
+    if (last.sender == pending_.sender)
+        if (auto same = repeated(ticket, next, used_up)) return {std::move(*same)};
+    const auto owners = targets(call, scope);
+    Results result{ticket ? amend(ticket, std::move(next), owners) : protect(std::move(next), owners)};
+    replaced(scope, ticket, last);
+    return result;
 }
 
 inline Desk::Results Desk::refuse(const std::string& key) {
@@ -625,8 +660,9 @@ inline Desk::Results Desk::refuse(const std::string& key) {
 
 inline Desk::Results Desk::cancel(const std::string& key) {
     om::storage::Index<> tickets(match_pool());
-    for (const auto& order : orders())
-        if (!order.margin && order.terms.key == key) tickets.insert(order.place);
+    if (address(key).place)
+        for (const auto& order : orders())
+            if (!order.margin && order.terms.key == key) tickets.insert(order.place);
     // A cancel by id leaves the account's own call.
     for (const auto& c : cover())
         if (!om::is_account_call(c.terms) && c.terms.key == key) tickets.insert(c.number);
@@ -716,10 +752,20 @@ inline void Desk::start() {
 // Whoever ended an order, a cover or a reservation has told its number.
 // A cover can lend its ticket to a reservation, so each has its own label.
 inline void Desk::retire_calls() {
-    count_work(&pineforge::order_action::TradeWork::asked, departed_.size());
+    count_work(&pineforge::order_action::TradeWork::asked, departed_.size() + ended_calls_.size());
+    if (!ended_calls_.empty()) {
+        om::storage::Index<> calls(match_pool()), names(match_pool());
+        for (const auto& call : ended_calls_) calls.insert(call.number);
+        for (const auto& call : ended_calls_)
+            if (names.insert({0, call.scope.id}))
+                keep_labels(call.scope, [&](Ticket cover) {
+                    return calls.count(cover) ? records_.covers.find(cover) : std::nullopt;
+                });
+        for (const auto& call : ended_calls_) records_.covers.erase(call.number);
+        ended_calls_.clear();
+    }
     for (const auto [number, owner] : departed_) {
-        if (owner == Owner::Cover) records_.covers.erase(number);
-        else if (owner == Owner::Exit) records_.exits.erase(number);
+        if (owner == Owner::Exit) records_.exits.erase(number);
         else {
             records_.orders.erase(number);
             records_.receipts.erase(number);
@@ -757,6 +803,7 @@ inline void Desk::retire(StillHeld held) {
         for (const auto& x : lot.exits) live.insert(x.number);
     }
     const auto retired = [&](Ticket number) { return !live.count(number); };
+    keep_labels({}, [&](Ticket cover) { return retired(cover) ? records_.covers.find(cover) : std::nullopt; });
     records_.orders.erase_if(retired);
     // FIFO can still need the opening sender after the physical lot is gone.
     records_.lots.erase_if([&](Ticket number) { return retired(number) && !held(number); });

@@ -34,9 +34,10 @@ struct LossLimit {
 
     static bool bounded(double value) { return value > 0 && value < infinity; }
     bool active() const { return bounded(amounts[0]) || bounded(amounts[1]); }
+    // Percent / 100 comes first. Its rounding decides a loss of exactly the share.
+    double share(double basis) const { return basis * (amounts[1] / 100); }
     bool overflows(double basis) const {
-        return bounded(amounts[1]) && std::isfinite(basis)
-            && !std::isfinite(basis * amounts[1] / 100);
+        return bounded(amounts[1]) && std::isfinite(basis) && !std::isfinite(share(basis));
     }
     double threshold(double basis) const;
 };
@@ -102,15 +103,15 @@ public:
     }
 
     // In cash the limit is a drop from the day's base, on a day whose base is above
-    // zero. In percent it is a level, reached when the equity is not above it. So a
-    // base at or below zero reaches it at once, and an equity that is not a number
-    // is above no level.
+    // zero. In percent it is reached unless less than the share of the base is lost:
+    // at once from a base at or below zero, and by an equity that is not a number.
     bool loss_at(double equity) const {
         if (!watching_loss()) return false;
         const double base = *day_equity_;
+        const double lost = base - equity;
         const auto [cash, percent] = limits.loss_per_day.amounts;
-        return (LossLimit::bounded(cash) && base > 0 && base - equity >= cash)
-            || (LossLimit::bounded(percent) && !(equity > base * (1 - percent / 100)));
+        return (LossLimit::bounded(cash) && base > 0 && lost >= cash)
+            || (LossLimit::bounded(percent) && !(lost < limits.loss_per_day.share(base)));
     }
 
     void look_loss(double equity) {

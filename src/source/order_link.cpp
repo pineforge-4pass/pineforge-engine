@@ -221,6 +221,7 @@ pine::orders::Settings OrderLink::Run::call_settings(const PineStrategyConfig& c
 }
 
 void OrderLink::Run::configure_calls(const PineStrategyConfig& config) noexcept {
+    configured = true;
     settings = call_settings(config);
     // A margin call divides by the percent itself, everything else uses its share.
     terms.declare_margins(settings.margin_long, settings.margin_short, 100);
@@ -228,6 +229,7 @@ void OrderLink::Run::configure_calls(const PineStrategyConfig& config) noexcept 
     machine.set_slippage(market.slippage);
     account.set_slippage(market.slippage);
     walk.set_after_fills(config.calc_on_order_fills);
+    if (!config.calc_on_every_history_tick) walk.end_every_point();
 }
 
 OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config)
@@ -248,7 +250,7 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, P
                               host.qty_step_ == 0 ? order_action::SizeStep{} : market.step)),
       terms(order_machine::Terms{config.initial_capital, settings.point_value, 1, 1,
                                  fee_kind(config.commission_type), config.commission_value,
-                                 !settings.close_by_id}.limit_free_side(free_limit(market))
+                                 !settings.close_by_id}.open_free_side(free_side_opens(host.syminfo_, market))
                 .declare_margins(settings.margin_long, settings.margin_short, 100)),
       account(market, terms),
       // A stopped call keeps its claim without an order.
@@ -450,9 +452,10 @@ void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
     };
     // A smaller bar can straddle two charts. The running range ends
     // with the chart's own prices, not the union of the smaller bars.
-    const Calculate at_close = [&](const Piece& so_far, bool closing) {
+    const auto whole_bar = [&](const Piece& so_far, bool closing) {
         calculate(closing ? Piece{bar.open, bar.high, bar.low, bar.close} : so_far, closing);
     };
+    const Calculate at_close = whole_bar;
 
     const double last_rate = run_->rate;
     const bool same_day = run_->risk.day_equity() && run_->bar.day == bar.day;

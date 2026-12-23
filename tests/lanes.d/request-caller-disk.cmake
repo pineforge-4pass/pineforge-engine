@@ -4,6 +4,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         test_request_caller_equal_steps regular
         test_request_caller_uneven_steps irregular
         test_request_caller_runtime_rows runtime
+        test_request_caller_equal_groups groups
+        test_request_caller_uneven_groups uneven-groups
         test_request_caller_hourly_size hourly-size
         test_request_caller_hourly_order hourly-order
         test_request_caller_hourly_gaps hourly-gaps

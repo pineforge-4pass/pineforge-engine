@@ -525,6 +525,11 @@ int main() {
     // E3. The entry fee is paid at entry-time FX (10), while the exit fee is
     // paid at exit-time FX (20). The zero-gross trade therefore reports one
     // uniform account-currency commission total of 30 and net PnL -30.
+    // Just before that close the open profit already shows the same net: as
+    // recorded on TradingView, it takes off the entry fee and the fee of
+    // closing now, at this bar's rate. Cash fees are not converted.
+    // expectation corrected: -10 -> -30, -7 -> -14 and -6 -> -12, because the
+    // closing fee is taken off too.
     {
         std::vector<Bar> bars = {mk_bar(1000, 100.0), mk_bar(2000, 100.0)};
         const int64_t timestamps[] = {1000, 2000};
@@ -535,7 +540,7 @@ int main() {
         CHECK(percent.set_account_currency_fx_series(timestamps, rates, 2));
         percent.run(bars.data(), (int)bars.size());
         CHECK(std::abs(percent.observed_open_commission() - 10.0) < 1e-12);
-        CHECK(std::abs(percent.observed_open_profit() - (-10.0)) < 1e-12);
+        CHECK(std::abs(percent.observed_open_profit() - (-30.0)) < 1e-12);
         CHECK(percent.trades() == 1);
         CHECK(std::abs(percent.trade(0).commission - 30.0) < 1e-12);
         CHECK(std::abs(percent.trade(0).pnl - (-30.0)) < 1e-12);
@@ -545,7 +550,7 @@ int main() {
         CHECK(cash_order.set_account_currency_fx_series(timestamps, rates, 2));
         cash_order.run(bars.data(), (int)bars.size());
         CHECK(std::abs(cash_order.observed_open_commission() - 7.0) < 1e-12);
-        CHECK(std::abs(cash_order.observed_open_profit() - (-7.0)) < 1e-12);
+        CHECK(std::abs(cash_order.observed_open_profit() - (-14.0)) < 1e-12);
         CHECK(std::abs(cash_order.trade(0).commission - 14.0) < 1e-12);
 
         EntryFeeAccessorLifecycleProbe cash_contract(
@@ -555,7 +560,7 @@ int main() {
         cash_contract.run(bars.data(), (int)bars.size());
         CHECK(std::abs(cash_contract.observed_open_commission() - 6.0)
               < 1e-12);
-        CHECK(std::abs(cash_contract.observed_open_profit() - (-6.0))
+        CHECK(std::abs(cash_contract.observed_open_profit() - (-12.0))
               < 1e-12);
         CHECK(std::abs(cash_contract.trade(0).commission - 12.0) < 1e-12);
     }

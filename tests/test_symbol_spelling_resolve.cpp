@@ -34,7 +34,18 @@
 //      setter, reads the chart's own series for a request of its bare ticker,
 //      not the installed pro_name listing's;
 //  13. asked while a request's payload runs, the chart's answer still comes
-//      from the chart's tickerid and pro_name, not the requested symbol's.
+//      from the chart's tickerid and pro_name, not the requested symbol's;
+//  14. the ticker of a requested symbol stands behind the first ':' of the
+//      symbol, which data settings can stand around. Red first: it was what
+//      stood behind the last ':' of the whole key;
+//  15. a listing of two ':' is named neither by the text behind its last one,
+//      which is no listing's ticker, nor by its ticker, which holds a prefix of
+//      its own. Red first: the text behind the last ':' named it;
+//  16. letter case tells two names without an exchange prefix apart as little as
+//      two with one: a bare key and a bare ticker are found, a second listing of
+//      the ticker and a second key are refused, and the chart knows its own
+//      pro_name, whatever the letters. Red first: every letter had to fit, and
+//      the run stopped on the missing feed.
 //
 // Synthetic values only.
 
@@ -283,7 +294,9 @@ void resolver_on_its_own() {
     CHECK(host.resolve(kFullId) == kFullId);                  // the exact key
     CHECK(host.resolve("syn:listing") == kFullId);            // the full id in small letters
     CHECK(host.resolve("syn:factsonly") == "SYN:FACTSONLY");  // a listing of facts only
-    CHECK(host.resolve("plainlisting") == "plainlisting");    // no prefix: as written; a spelling without a prefix resolves only through its listing's pro_name fact, in the listing's own letter case; every other spelling without a prefix is still open
+    // expectation corrected: "plainlisting" -> "PLAINLISTING", because letter case
+    // never matters in a symbol's name (docs/pages/mtf.md, "Another symbol's bars").
+    CHECK(host.resolve("plainlisting") == "PLAINLISTING");
     CHECK(host.resolve("syn:unlisted") == "syn:unlisted");    // no listing: as written
     CHECK(host.resolve("").empty());
     // Reading changes nothing.
@@ -403,6 +416,25 @@ void only_its_own_pro_name_is_reached() {
 #endif
 }
 
+// pine_ticker_id.hpp: the symbol inside the data settings first, then the first ':'.
+void ticker_behind_the_first_colon() {
+    constexpr const char* two = "SYN:TWO:PARTS";
+    constexpr const char* extended = R"(={"session":"extended","symbol":"SYN:LISTING"})";
+    reads_listing("a symbol with two colons", two, two, "TWO:PARTS");
+    reads_listing("an id with data settings", extended, extended, "LISTING");
+    scenario = "the ticker of a listing with two colons";
+#ifdef PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1
+    const auto feed = daily_feed(daily_chart(2));
+    SpellingReader host(two);
+    install_listing(handle(host), two, feed, "index", two);
+    CHECK(host.resolve("PARTS") == "PARTS");
+    CHECK(host.resolve("TWO:PARTS") == "TWO:PARTS");
+#else
+    const bool resolver_probe_defined = false;
+    CHECK(resolver_probe_defined);
+#endif
+}
+
 void two_pro_name_listings_refuse_the_request() {
     scenario = "two pro_name listings of one ticker";
     const auto chart = daily_chart(6);
@@ -452,6 +484,65 @@ void bare_key_installed_exactly_comes_first() {
     CHECK(!reader.reads.empty());
     for (const double value : reader.reads) CHECK(is_feed_close(bare_feed, value));
     CHECK(reader.requested.type == "fund");
+}
+
+void bare_names_in_other_letter_case() {
+    reads_listing("a bare key written in small letters", kTicker, "listing", "listing");
+    const auto chart = daily_chart(6);
+    const auto feed = daily_feed(chart);
+    const auto second = daily_feed(chart, 500.0);
+    {
+        // On another listing's chart; the pro_name listing names itself in small letters.
+        scenario = "a bare ticker written in small letters";
+        SpellingReader reader("listing");
+        prime(reader);
+        const pf_strategy_t s = handle(reader);
+        chart_listing(s, kOtherId, kFullId);
+        install_listing(s, kFullId, feed, "index", "syn:listing");
+        run_daily(reader, chart);
+        CHECK(reader.last_error().empty());
+        CHECK(!reader.reads.empty());
+        for (const double value : reader.reads) CHECK(is_feed_close(feed, value));
+        CHECK(reader.requested.tickerid == "listing");
+    }
+    {
+        scenario = "two pro_name listings of a bare ticker in small letters";
+        SpellingReader reader("listing");
+        prime(reader);
+        const pf_strategy_t s = handle(reader);
+        install_listing(s, kFullId, feed, "index", kFullId);
+        install_listing(s, kOtherId, second, "fund", kOtherId);
+        reader.run(chart.data(), static_cast<int>(chart.size()), "D", "D", false, 4,
+                   MagnifierDistribution::ENDPOINTS);
+        const auto failure = run_failure_value_of(reader);
+        CHECK(failure.code == RunFailureCode::symbol_feeds_refused);
+        CHECK(failure.args != nullptr
+              && *failure.args == R"({"reason":"pro_name_listing_duplicate"})");
+        CHECK(reader.reads.empty());
+    }
+    {
+        scenario = "a bare key in other letter case";
+        SpellingReader host(kTicker);
+        const pf_strategy_t s = handle(host);
+        CHECK(strategy_set_symbol_feed(s, kTicker, "1D", feed.bars.data(), feed.closes.data(),
+                                       feed.size()) == 0);
+        CHECK(strategy_set_symbol_feed(s, "listing", "1D", feed.bars.data(), feed.closes.data(),
+                                       feed.size()) == -1);
+        expect_case_refusal(host, "strategy_set_symbol_feed: ");
+        CHECK(strategy_set_symbol_feed_borrowed_v1(s, "Listing", "1D", feed.bars.data(),
+                                                   feed.closes.data(), feed.size()) == -1);
+        expect_case_refusal(host, "strategy_set_symbol_feed_borrowed_v1: ");
+        CHECK(strategy_set_symbol_facts(s, "listing", "type", "index") == -1);
+        expect_case_refusal(host, "strategy_set_symbol_facts: ");
+        CHECK(host.installed_feeds() == 1);
+        CHECK(host.installed_facts() == 0);
+    }
+#ifdef PINEFORGE_HAS_SYMBOL_PRO_NAME_V1
+    scenario = "the chart's pro_name in small letters";
+    SpellingReader pro_name_chart(kTicker);
+    chart_listing(handle(pro_name_chart), kFullId, "syn:listing");
+    CHECK(pro_name_chart.reads_bare_ticker());
+#endif
 }
 
 #ifdef PINEFORGE_HAS_SYMBOL_PRO_NAME_V1
@@ -562,8 +653,10 @@ int main() {
     only_its_own_pro_name_is_reached();
     two_pro_name_listings_refuse_the_request();
     bare_key_installed_exactly_comes_first();
+    bare_names_in_other_letter_case();
     chart_tickerid_is_its_pro_name();
     asked_inside_a_request_payload();
+    ticker_behind_the_first_colon();
     std::printf("test_symbol_spelling_resolve: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

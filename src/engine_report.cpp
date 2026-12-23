@@ -1527,7 +1527,7 @@ double BacktestEngine::output_constant_value(int index) const {
 // Sink runtime. Kept after the existing report/output code
 // so the line-pinned documentation above retains its source coordinates.
 #include <pineforge/detail/scratch_arena.hpp>
-#include "report_sink_writer.hpp"
+#include "report_sink_format.hpp"
 
 namespace pineforge {
 
@@ -1574,7 +1574,7 @@ BacktestEngine::ReportSinkState::ReportSinkState() { report::initialize_replay_r
 BacktestEngine::ReportSinkState::~ReportSinkState() { report::erase_replay(this); }
 BacktestEngine::ReportSinkState::ReportSinkState(const ReportSinkState& other)
     : enabled(other.enabled), trade_history_streamable(other.trade_history_streamable),
-      trade_totals_fd(other.trade_totals_fd),
+      blocks(other.blocks), more(other.more), trade_totals_fd(other.trade_totals_fd),
       path(other.path), run_id(other.run_id), scratch_dir(other.scratch_dir), fd(other.fd),
       fd_device(other.fd_device), fd_inode(other.fd_inode),
       fd_identity_valid(other.fd_identity_valid) {
@@ -1658,8 +1658,9 @@ void copy_sink_name(std::string& name, const char* value) {
 }
 
 int BacktestEngine::set_report_sink_v1(const pf_report_sink_v1* descriptor) {
-    if (descriptor && (descriptor->struct_size != sizeof(*descriptor)
-        || descriptor->version != 1 || !descriptor->path || !*descriptor->path)) return -1;
+    const pf_report_sink_blocks_v1* blocks = nullptr;
+    if (descriptor && (!report_sink::known_form(*descriptor, blocks)
+        || !descriptor->path || !*descriptor->path)) return -1;
     const int status = report_sink_setter_status();
     if (status != 0) return status;
     if (!descriptor && report_sink_state_.fd >= 0 && report_sink_state_.receipt.complete
@@ -1685,6 +1686,7 @@ int BacktestEngine::set_report_sink_v1(const pf_report_sink_v1* descriptor) {
         next.enabled = true;
         next.path.assign(descriptor->path, ::strnlen(descriptor->path, CacheDefaults::TextWindows::sink_path_bytes));
         copy_sink_name(next.run_id, descriptor->run_id);
+        if (blocks) report_sink::keep_form(next, *blocks);
         if (descriptor->scratch_dir) next.scratch_dir = descriptor->scratch_dir;
         else {
             const std::string_view path(descriptor->path);
@@ -1711,8 +1713,9 @@ int BacktestEngine::set_report_sink_v1(const pf_report_sink_v1* descriptor) {
 }
 
 int BacktestEngine::set_report_sink_fd_v1(const pf_report_sink_fd_v1* descriptor) {
-    if (descriptor && (descriptor->struct_size != sizeof(*descriptor)
-        || descriptor->version != 1 || descriptor->fd < 0)) return -1;
+    const pf_report_sink_fd_blocks_v1* blocks = nullptr;
+    if (descriptor && (!report_sink::known_form(*descriptor, blocks)
+        || descriptor->fd < 0)) return -1;
     const int status = report_sink_setter_status();
     if (status != 0) return status;
     if (!descriptor && report_sink_state_.fd >= 0 && report_sink_state_.receipt.complete
@@ -1727,6 +1730,7 @@ int BacktestEngine::set_report_sink_fd_v1(const pf_report_sink_fd_v1* descriptor
         next.enabled = true;
         next.fd = descriptor->fd;
         copy_sink_name(next.run_id, descriptor->run_id);
+        if (blocks) report_sink::keep_form(next, *blocks);
         const auto identity = capture_fd_identity(next.fd);
         next.fd_device = identity.device;
         next.fd_inode = identity.inode;
@@ -1855,11 +1859,11 @@ void BacktestEngine::begin_report_sink() {
                     "borrowed report sink descriptor identity changed", error_number);
             const pf_report_sink_fd_v1 descriptor{sizeof(pf_report_sink_fd_v1), 1,
                 sink.fd, sink.run_id.c_str()};
-            sink.writer = std::make_unique<report_sink::LineWriter>(descriptor);
+            sink.writer = report_sink::make_writer<pf_report_sink_fd_blocks_v1>(descriptor, sink);
         } else {
             const pf_report_sink_v1 descriptor{sizeof(pf_report_sink_v1), 1,
                 sink.path.c_str(), sink.run_id.c_str(), sink.scratch_dir.c_str()};
-            sink.writer = std::make_unique<report_sink::LineWriter>(descriptor);
+            sink.writer = report_sink::make_writer<pf_report_sink_blocks_v1>(descriptor, sink);
         }
         sink.writer->write_header({outputs_enabled_, trace_enabled_, broker_state_hash_recording_,
                                    outputs_slots_, outputs_constants_});
@@ -1904,6 +1908,8 @@ pf_report_sink_summary_v1 NativeExecutionConsumer::finish_report_sink_summary(
          index < engine.trades_.size(); ++index)
         summary.fold(report_trade_row(engine.trades_.numeric_at(index)));
     engine.range_end_trades_.visit_marks([&](const Trade& row) { summary.fold(report_trade_row(row)); });
+    if (!summary.has_trade)
+        summary.value.best_trade = summary.value.worst_trade = std::numeric_limits<double>::quiet_NaN();
     return summary.value;
 }
 
@@ -1991,6 +1997,7 @@ void BacktestEngine::finish_report_sink(ReportC* out) const {
                 sink.receipt.count_x = trailer.count_x;
                 sink.receipt.count_h = trailer.count_h;
                 std::memcpy(sink.receipt.sha256_hex, trailer.sha256_hex, sizeof trailer.sha256_hex);
+                sink.receipt.reserved[0] = trailer.tables;
                 summary.struct_size = sizeof summary;
                 summary.version = 1;
                 summary.complete = 1;
@@ -2742,8 +2749,6 @@ Trade OpenReportRowSource::build_row(
     context.effective_time_ms = mark_time_ms_;
     context.interval_index = interval_index_;
     context.account_fx = account_fx_;
-    if (!std::isnan(engine.fold_exit_trail_peak_))
-        context.preceding_exit_trail_peak = engine.fold_exit_trail_peak_;
     OwnedExcursions::Mark retained{};
     if (excursions_) {
         retained = excursions_->values[index];

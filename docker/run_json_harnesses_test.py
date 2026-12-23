@@ -387,21 +387,20 @@ def test_runner_projects_each_symbol_key_to_its_ctypes_setter(tmp_path, tape, mo
     # Capture both the copied document and the setter arguments it produces.
     # Raw numeric names are open-ended and can even coincide with a catalog field.
     numbers = {
-        "account_currency_fx": "1.25", "chart_ema_na_warmup": 0,
-        "series_origin_ms": "1744032600000", "security_range_start_na_warmup": False,
-        "bar_index_offset": -2, "historical_security_lookahead_projection": 1,
-        "margin_long": 25, "margin_short": 30,
-        "flat_retained_child_fresh_parent_order": 0, "intraday_cap_skip_noop_market_fills": 0,
-        "intraday_cap_defer_pooc_close": 1, "intraday_cap_count_pooc_full_close_fills": 0,
+        "account_currency_fx": "1.25",
+        "series_origin_ms": "1744032600000", "security_range_start_ms": 1744032600000,
+        "bar_index_offset": -2, "margin_long": 25, "margin_short": 30,
         "symbol_calendar_days": 1, "symbol_calendar_open:0": 1744032600000,
         "symbol_calendar_close:0": 1744036200000,
         "report_terminal_quote_time_ms": 1744036200000, "report_terminal_quote_close": 10,
         "shares_outstanding_total": 47, "target_price_high": "inf", "new_member": -0.75,
-        "mintick": 42,
+        "new_flag": False, "mintick": 42,
     }
     strings = {"ticker": "TEST", "tickerid": "X:TEST", "currency": "USD",
-               "basecurrency": "BTC", "description": "Tést", "volumetype": "base"}
+               "basecurrency": "BTC", "description": "Tést", "volumetype": "base",
+               "sector": "Paper"}
     overrides = {"qty_step": 0.25, "mincontract": 0.01, "mintick": 0.5, "pointvalue": 2,
+                 "variable_tick_size": "0.5 100 1",
                  "timezone": "UTC", "session": "24x7", "type": "forex", **strings,
                  "syminfo_metadata": {**numbers, "absent": None, "bad": "no number"}}
     _, kwargs = run_strategy.inputs_run_kwargs({"runtime_overrides": overrides},
@@ -414,6 +413,12 @@ def test_runner_projects_each_symbol_key_to_its_ctypes_setter(tmp_path, tape, mo
                 assert state == ST
                 calls.append((field, *args))
             setattr(lib, "strategy_set_syminfo_" + field, record)
+
+        def tick_table(state, prices, steps, count):
+            assert state == ST
+            calls.append(("tick_table", list(prices), list(steps), count))
+            return 0
+        lib.strategy_set_syminfo_tick_table = tick_table
         return lib, calls
 
     host, host_calls = observer()
@@ -442,8 +447,8 @@ def test_runner_projects_each_symbol_key_to_its_ctypes_setter(tmp_path, tape, mo
     stderr = io.StringIO()
     with contextlib.redirect_stderr(stderr):
         applied = run_json.apply_syminfo(image, ST, path)
-    # Lot setup historically runs first in the image. The relative order
-    # of the other raw settings matters (origin and warm-ups are last-writer wins).
+    # Lot setup historically runs first in the image. The other raw settings
+    # keep their order.
     by_name = [(call[1].decode(), call[2]) for call in image_calls if call[0] == "metadata"]
     assert [(k, v) for k, v in by_name if k not in ("qty_step", "mincontract")] == raw
     assert sorted(image_calls) == sorted(host_calls)

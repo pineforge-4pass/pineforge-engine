@@ -361,13 +361,13 @@ void projected_timing() {
     CHECK(!omitted.calc_on_every_history_tick);
     PineExecutionAdapter adapter;
     args.is_stream = true;
-    try {
-        (void)adapter.project(history_config(), {}, args);
-        CHECK(false);
-    } catch (const std::exception& e) {
-        CHECK(std::string(e.what()) == "close-only stream cannot honour compiled declaration: "
-                                       "calc_on_every_history_tick");
-    }
+    // The bars at the start of a live stream have history ticks, so each has its row. The order walk
+    // plays their four points; the driver, which the live bars use too, calculates once a bar.
+    const auto live = adapter.project(history_config(), {}, args);
+    CHECK(live.calculation == NativeCalculationTrigger::BarClose && !live.exact_waypoint_execution);
+    // expectation corrected: 0 rows -> one a bar, because these bars are history
+    // (docs/pages/streaming.md, "every confirmed historical input bar").
+    CHECK(adapter.history_tick_coverage().size() == chart.size());
     args.is_stream = false;
     StrategyOverrides overrides{};
     overrides.pyramiding = 2;
@@ -652,10 +652,12 @@ void incomplete_or_unmeasured_window() {
     flat_intrabar_inside_chart_bar();
     // expectation corrected: missing lower feed -> four calculations, because the chart bar is one complete piece.
     // Derived from src/source/magnifier_intrabars.cpp:264; the old value had no TradingView reading.
-    Client chart_only(history_config());
-    chart_only.walk({{10, 10, 10, 10, 1, 0}}, "1", "1", true);
-    const auto& chart_rows = chart_only.history_tick_coverage();
-    if (expect_count("chart input rows", chart_rows.size(), 1)) {
+    // Sixty seconds are the chart's one minute in another word.
+    for (const char* input : {"1", "60S"}) {
+        Client chart_only(history_config());
+        chart_only.walk({{10, 10, 10, 10, 1, 0}}, input, "1", true);
+        const auto& chart_rows = chart_only.history_tick_coverage();
+        if (!expect_count("chart input rows", chart_rows.size(), 1)) continue;
         const auto& row = chart_rows.front();
         CHECK(chart_only.last_run_status() == 0 && chart_only.last_error().empty());
         CHECK(row.reason.empty() && row.path_kind == "chart OHLC only");

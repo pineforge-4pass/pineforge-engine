@@ -153,12 +153,7 @@ void check_same_risk(const source::PineReplayRiskConfig& actual,
     CHECK(same_number(actual.max_intraday_loss, expected.max_intraday_loss));
     CHECK(actual.max_intraday_loss_percent == expected.max_intraday_loss_percent);
     CHECK(same_number(actual.max_position_size, expected.max_position_size));
-    CHECK(actual.cap_attachment == expected.cap_attachment);
     CHECK(actual.cap_configuration.limit == expected.cap_configuration.limit);
-    CHECK(actual.cap_configuration.skip_noop_market == expected.cap_configuration.skip_noop_market);
-    CHECK(actual.cap_configuration.defer_pooc_close == expected.cap_configuration.defer_pooc_close);
-    CHECK(actual.cap_configuration.count_pooc_full_close == expected.cap_configuration.count_pooc_full_close);
-    CHECK(actual.cap_declared == expected.cap_declared);
 }
 
 void set_six_valid(Fixture& host) {
@@ -178,11 +173,6 @@ void check_six_valid(const source::PineReplayRiskConfig& risk) {
     CHECK(risk.max_intraday_loss == 10.0);
     CHECK(risk.max_intraday_loss_percent);
     CHECK(risk.cap_configuration.limit == 4);
-    CHECK(risk.cap_attachment == compat::pine::CapAttachment::LegacySource);
-    CHECK(risk.cap_declared == 0);
-    CHECK(risk.cap_configuration.skip_noop_market);
-    CHECK(risk.cap_configuration.defer_pooc_close);
-    CHECK(risk.cap_configuration.count_pooc_full_close);
     CHECK(risk.max_position_size == 7.0);
 }
 
@@ -215,10 +205,11 @@ void check_completed(const Fixture& host, int trades = 0) {
 void host_row(const LimitCase& limit, const ValueCase& value,
               int start_bar, bool percent) {
     // expectation corrected: rejected -> accepted for positive infinity
-    // in daily loss and cash drawdown.
+    // in daily loss and drawdown, cash and percent. Recorded on TradingView: with
+    // each of the four, the script trades on past a loss that a small limit stops.
     // These six-bar runs were re-pinned without a reading for this fixture.
     const bool unbounded = value.value == std::numeric_limits<double>::infinity()
-        && (limit.limit == Limit::IntradayLoss || (limit.limit == Limit::Drawdown && !percent));
+        && limit.limit != Limit::PositionSize;
     // expectation corrected: missing position size accepted -> rejected, because
     // a declared cap must be positive even before trading starts.
     // expectation corrected: drawdown of zero or below accepted -> rejected. Recorded
@@ -915,14 +906,18 @@ void unbounded_limits() {
     const auto percent = [](Fixture& s, double v) { s.set_pine_risk_max_intraday_loss(v, true); };
     const auto days = [](Fixture& s, double v) { s.set_pine_risk_max_cons_loss_days(v); };
     const auto drawdown = [](Fixture& s, double v) { s.set_pine_risk_max_drawdown(v, false); };
+    const auto drawdown_percent = [](Fixture& s, double v) { s.set_pine_risk_max_drawdown(v, true); };
     trading_past_limit(cash, 15'000, source::kIntradayLossComment, "done", 2);
     trading_past_limit(percent, 1.5, source::kIntradayLossComment, "done", 2);
     trading_past_limit(days, 1, "cut", "balance", 2);
     trading_past_limit(drawdown, 50'000, "cut", source::kMaxDrawdownComment, 2);
+    // Five percent of a peak of 1,000,000 are the same 50,000.
+    trading_past_limit(drawdown_percent, 5, "cut", source::kMaxDrawdownComment, 2);
     trading_past_limit(cash, infinity, "cut", "done", 3);
     trading_past_limit(percent, infinity, "cut", "done", 3);
     trading_past_limit(days, infinity, "cut", "done", 3);
     trading_past_limit(drawdown, infinity, "cut", "done", 3);
+    trading_past_limit(drawdown_percent, infinity, "cut", "done", 3);
 }
 
 struct Exit {

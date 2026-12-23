@@ -26,7 +26,7 @@ rows come from the repository's own Pine v6 inventory,
 declaration parameters are the named arguments of the `strategy()` call, which
 that inventory collapses into a single row.
 
-| group | offered | covered | of which native | of which ruled *none* |
+| group | offered | covered | of which native | of which *none* |
 | --- | ---: | ---: | ---: | ---: |
 | `strategy()` declaration parameters | 19 | 19 | 15 | 4 |
 | `strategy()` and the sizing constants | 7 | 7 | 6 | 1 |
@@ -38,7 +38,7 @@ that inventory collapses into a single row.
 | `request.*` and `barmerge.*` | 15 | 15 | 6 | 9 |
 | **total** | **131** | **131** | **116** | **15** |
 
-`offered == covered`: a *ruled none* row is covered, not missing. It says the
+`offered == covered`: a *none* row is covered, not missing. It says the
 kernel has no counterpart, names the reason, and names where the behaviour
 lives instead — in the Pine adapter, in codegen, or in the host's own code.
 
@@ -62,7 +62,7 @@ gain:
 - **Your own decision model.** `on_native_bar` is an ordinary C++ member
   function (native_host.hpp:845). Any data structure, any library, any
   precomputation — no Pine type system, no series-of-everything.
-- **Explicit setup.** One `NativeRunSpec` (native_run_spec.hpp:545) names the
+- **Explicit setup.** One `NativeRunSpec` (native_run_spec.hpp:549) names the
   clock, instrument, account, fees and caps. Nothing is inferred from the bars
   and nothing comes from a chart.
 - **Typed orders and typed outcomes.** A request is a value
@@ -70,9 +70,9 @@ gain:
   (native_order.hpp:1215), `ExecutionAppliedEvent` (native_order.hpp:1366),
   `MatchRejectedEvent` (native_order.hpp:1328), `CancelledEvent`
   (native_order.hpp:1261) — readable in order from `native_events`
-  (native_host.hpp:1268).
+  (native_host.hpp:1270).
 - **Any language.** The same kernel drives from C through a callback table
-  (`pf_native_callbacks_v1` native_c_api.h:2376), so a host in Rust, Go, Python or Zig needs no C++
+  (`pf_native_callbacks_v1` native_c_api.h:2377), so a host in Rust, Go, Python or Zig needs no C++
   unless it needs a capability the 1.0 C surface does not spell (the 1.0 C boundary table,
   @ref native_engine).
 - **One binary, no transpiler.** Link `libpineforge`, ship an executable or a
@@ -96,9 +96,9 @@ Each map below has five columns.
 | Runs in | a host under `examples/native/` that exercises it, or the test that pins it |
 | Notes | the behaviour difference a Pine author would otherwise guess wrong |
 
-A `none` in the C++ column is a **ruling**, never a gap: it names why the
+A `none` in the C++ column is a **decision**, never a gap: it names why the
 kernel does not have the concept and where the behaviour lives. The two
-normative ruling tables are ADR-0001's "Kernel capabilities the Pine adapter
+tables of these decisions are ADR-0001's "Kernel capabilities the Pine adapter
 does not declare" and the design record's §3.6
 (`docs/design/native-feature-parity.md`); both are held against the tree by
 `scripts/check_native_feature_rulings.py`.
@@ -112,43 +112,43 @@ missing summary line (examples/native/run_example.cmake:1).
 
 A Pine script declares its broker once, in the `strategy()` call, and inherits
 the rest from the chart. A native host declares *everything* in one
-`NativeRunSpec` (native_run_spec.hpp:545) applied by `configure_native`
-(native_host.hpp:1113); a C host sends `pf_native_run_spec_v1`
-(pineforge.h:506) plus `pf_native_run_spec_ext_v1` (native_c_api.h:2191)
-through `strategy_configure_native_ext_v1` (native_c_api.h:3070). Setup is
+`NativeRunSpec` (native_run_spec.hpp:549) applied by `configure_native`
+(native_host.hpp:1115); a C host sends `pf_native_run_spec_v1`
+(pineforge.h:506) plus `pf_native_run_spec_ext_v1` (native_c_api.h:2192)
+through `strategy_configure_native_ext_v1` (native_c_api.h:3071). Setup is
 atomic: `Ready` → begin → `Completed`, and an incomplete value is refused
 rather than defaulted.
 
 | Pine | C++ | C | Runs in | Notes |
 | --- | --- | --- | --- | --- |
-| `strategy()` | `NativeRunSpec` native_run_spec.hpp:545 | `pf_native_run_spec_v1` pineforge.h:506 | `hello_kernel.cpp` / `hello_kernel_c.c` | One atomic setup value. `validate_native_run_spec` native_run_spec.hpp:863 names the offending field before a run begins. |
-| `initial_capital` | `initial_capital` native_run_spec.hpp:571 | `initial_capital` pineforge.h:512 | `hello_kernel.cpp` | Required, positive. |
-| `currency` | `account_fx` native_run_spec.hpp:573 | `account_fx` pineforge.h:512 | `native_fx_roll_strategy.cpp` | Pine declares the account currency; a native host supplies the rate from quote to account. The native instrument field `currency` native_run_spec.hpp:562 is the quote code. |
+| `strategy()` | `NativeRunSpec` native_run_spec.hpp:549 | `pf_native_run_spec_v1` pineforge.h:506 | `hello_kernel.cpp` / `hello_kernel_c.c` | One atomic setup value. `validate_native_run_spec` native_run_spec.hpp:878 names the offending field before a run begins. |
+| `initial_capital` | `initial_capital` native_run_spec.hpp:575 | `initial_capital` pineforge.h:512 | `hello_kernel.cpp` | Required, positive. |
+| `currency` | `account_fx` native_run_spec.hpp:577 | `account_fx` pineforge.h:512 | `native_fx_roll_strategy.cpp` | Pine declares the account currency; a native host supplies the rate from quote to account. The native instrument field `currency` native_run_spec.hpp:566 is the quote code. |
 | `commission_type` | `NativeFeeKind` native_run_spec.hpp:26 | `fee_kind` pineforge.h:513 | `native_open_lots_strategy.cpp` | `Percent`, `CashPerUnit`, `CashPerExecution` — the same three TradingView offers. |
-| `commission_value` | `fee_value` native_run_spec.hpp:579 | `fee_value` pineforge.h:513 | `native_open_lots_strategy.cpp` | Quoted per execution by `quote_execution_commissions` engine_execution.cpp:1594. A cash-per-execution ticket is split by units over every slice of that execution. |
-| `slippage` | `slippage_ticks` native_run_spec.hpp:575 | `slippage_ticks` pineforge.h:513 | `native_price_grid_strategy.cpp` | `market_price` native_execution_consumer.cpp:917-918 counts the nearest tick before adding signed slippage ticks. |
-| `process_orders_on_close` | `NativeCloseExecution` native_run_spec.hpp:40 | `close_execution` pineforge.h:514 | `native_open_lots_strategy.cpp` | `AfterCalculation` emits the post-calculation close point native_execution_consumer.cpp:10633-10635, so a request submitted in bar *k*'s calculation can fill at bar *k*'s own close. |
-| `pyramiding` | `max_open_lots` native_run_spec.hpp:587 | `max_open_lots` pineforge.h:516 | `native_open_lots_strategy.cpp` | Caps surviving+new physical lots (`resulting_lot_count` native_execution_consumer.cpp:8121-8122). The link sets `entries` from `pyramiding` src/source/order_link.cpp:42. The machine checks `cap` src/order_machine.cpp:1795-1797 against the projected book. ADR-0001 compares the earlier adapter count with the native limit under `max_open_lots`. |
-| `default_qty_type` | `Sized` native_order.hpp:170 with `CashValue` native_order.hpp:135 or `EquityFraction` native_order.hpp:141 | `PF_NATIVE_INTENT_SIZED` native_c_api.h:361 with `size_basis` native_c_api.h:2027 | `native_sized_report_strategy.cpp` | The size is a property of the *request*, not of the run: a native host may size one order by cash and the next by equity fraction. `Transact` native_order.hpp:86 is the fixed-units form. Pine itself has no per-call `qty_type` — TradingView's compiler refuses one — so a script's `strategy.entry(qty = ...)` is always units; the source layer's typed per-call entry, which only generated or C++ callers reach, converts its money exactly as the declared default does. |
-| `default_qty_value` | the basis's own scalar: `CashValue::cash` native_order.hpp:136, `EquityFraction::fraction` native_order.hpp:142 | `intent_value` native_c_api.h:2031 | `native_sized_report_strategy.cpp` | `SizeTime` native_order.hpp:150 chooses *when* the basis resolves and `SizePrice` native_order.hpp:158 *which* price it converts at; both compose. |
-| `calc_on_order_fills` | `NativeCalculationTrigger` native_run_spec.hpp:98 | `calculation` native_c_api.h:2202 | `native_calc_on_fills_strategy.cpp` | `BarCloseAndFills` recalculates once at a halt reached with new fills, after the whole round has traded, bounded by `max_recalculations_per_point` native_run_spec.hpp:615. The generic cadence only: TradingView's waypoint-only refill, its two-fills-at-open rule and its script-state rollback stay in the adapter. |
-| `calc_on_every_tick` | `NativeCalculationTrigger` native_run_spec.hpp:98 | `calculation` native_c_api.h:2202 | `native_calc_on_fills_strategy.cpp` | `EveryModeledPoint` additionally recalculates at every modeled point of the delivered path and at every observed print. In a stream, `on_native_tick` native_host.hpp:830 is one call per accepted realtime print whatever the trigger is. |
+| `commission_value` | `fee_value` native_run_spec.hpp:583 | `fee_value` pineforge.h:513 | `native_open_lots_strategy.cpp` | Quoted per execution by `quote_execution_commissions` engine_execution.cpp:1538. A cash-per-execution ticket is split by units over every slice of that execution. |
+| `slippage` | `slippage_ticks` native_run_spec.hpp:579 | `slippage_ticks` pineforge.h:513 | `native_price_grid_strategy.cpp` | `market_price` native_execution_consumer.cpp:955-956 counts the nearest tick before adding signed slippage ticks. |
+| `process_orders_on_close` | `NativeCloseExecution` native_run_spec.hpp:40 | `close_execution` pineforge.h:514 | `native_open_lots_strategy.cpp` | `AfterCalculation` emits the post-calculation close point native_execution_consumer.cpp:10871-10873, so a request submitted in bar *k*'s calculation can fill at bar *k*'s own close. |
+| `pyramiding` | `max_open_lots` native_run_spec.hpp:591 | `max_open_lots` pineforge.h:516 | `native_open_lots_strategy.cpp` | Caps surviving+new physical lots (`resulting_lot_count` native_execution_consumer.cpp:8316-8317). The link sets `entries` from `pyramiding` src/source/order_link.cpp:42. The machine checks `cap` src/order_machine.cpp:1867-1869 against the projected book. ADR-0001 compares the earlier adapter count with the native limit under `max_open_lots`. |
+| `default_qty_type` | `Sized` native_order.hpp:170 with `CashValue` native_order.hpp:135 or `EquityFraction` native_order.hpp:141 | `PF_NATIVE_INTENT_SIZED` native_c_api.h:361 with `size_basis` native_c_api.h:2028 | `native_sized_report_strategy.cpp` | The size is a property of the *request*, not of the run: a native host may size one order by cash and the next by equity fraction. `Transact` native_order.hpp:86 is the fixed-units form. Pine itself has no per-call `qty_type` — TradingView's compiler refuses one — so a script's `strategy.entry(qty = ...)` is always units; the source layer's typed per-call entry, which only generated or C++ callers reach, converts its money exactly as the declared default does. |
+| `default_qty_value` | the basis's own scalar: `CashValue::cash` native_order.hpp:136, `EquityFraction::fraction` native_order.hpp:142 | `intent_value` native_c_api.h:2032 | `native_sized_report_strategy.cpp` | `SizeTime` native_order.hpp:150 chooses *when* the basis resolves and `SizePrice` native_order.hpp:158 *which* price it converts at; both compose. |
+| `calc_on_order_fills` | `NativeCalculationTrigger` native_run_spec.hpp:101 | `calculation` native_c_api.h:2203 | `native_calc_on_fills_strategy.cpp` | `BarCloseAndFills` recalculates once at a halt reached with new fills, after the whole round has traded, bounded by `max_recalculations_per_point` native_run_spec.hpp:619. The generic cadence only: TradingView's waypoint-only refill, its two-fills-at-open rule and its script-state rollback stay in the adapter. |
+| `calc_on_every_tick` | `NativeCalculationTrigger` native_run_spec.hpp:101 | `calculation` native_c_api.h:2203 | `native_calc_on_fills_strategy.cpp` | `EveryModeledPoint` additionally recalculates at every modeled point of the delivered path and at every observed print. In a stream, `on_native_tick` native_host.hpp:830 is one call per accepted realtime print whatever the trigger is. |
 | `margin_long` | `NativeMarginModel::initial_long` | `margin_initial_long` | `native_margin_strategy.cpp` | Opening fraction for the long side. Set `maintenance_long` separately for liquidation. |
 | `margin_short` | `NativeMarginModel::initial_short` | `margin_initial_short` | `native_margin_strategy.cpp` | Opening fraction for the short side. Set `maintenance_short` separately for liquidation. |
 | `close_entries_rule` | none — a native close names the lots it closes | — | `native_selected_strategy.cpp` | Pine picks FIFO or ANY for the whole script. A native reduce is explicit instead: `BindOpening` native_order.hpp:432 closes one opening's lots, `BindOpenings` native_order.hpp:495 a chosen set, a bare `Reduce` native_order.hpp:228 the book in FIFO order. The adapter keeps the run-level rule (`close_entries_rule` pine_adapter.hpp:137-151). |
-| `backtest_fill_limits_assumption` | `limit_fill_penetration_ticks` native_run_spec.hpp:644 | `limit_fill_penetration_ticks` pineforge.h:517 | `tests/test_limit_fill_penetration.cpp` | With a positive tick size, native runs require at least *n* ticks below a buy limit or above a sell limit in every round, including at the open. Zero allows a touch. `Limit::ignore_penetration` sets *n* to zero for that request (src/native_order_link.cpp:497). A qualifying open books the open price; a crossing during a move books the limit price (`first_limit_entry` src/native_matching.hpp:184). Pine sets the same distance (`backtest_fill_limits_assumption` src/source/pine_adapter.cpp:870-872, src/source/order_link.cpp:239). The order machine checks it for entries, plain orders, exits and activated stop-limits, including at the open (`trigger` src/order_machine.cpp:1072-1080, src/order_machine.cpp:3421-3424, src/order_machine.cpp:3461-3464). |
-| `use_bar_magnifier` | `IntrabarPath` native_run_spec.hpp:298 | `intrabar_kind` native_c_api.h:2243 | `tests/test_native_calc_timing.cpp` | The host owns the lower bars, as `lower_tf` native_run_spec.hpp:314 or `synthesized` native_run_spec.hpp:328. The C magnifier arguments of `run_backtest_full` pineforge.h:628-636 configure a *compiled Pine strategy*, never a native host; its lower bars are TradingView's own intrabars, built from the finer feed at TradingView's table's timeframe (2 minutes on a 15-minute chart) and owned by the chart bar holding their last minute (`tradingview_magnifier_bars` magnifier_intrabars.hpp:67, @ref magnifier_intrabars). |
+| `backtest_fill_limits_assumption` | `limit_fill_penetration_ticks` native_run_spec.hpp:648 | `limit_fill_penetration_ticks` pineforge.h:517 | `tests/test_limit_fill_penetration.cpp` | With a positive tick size, native runs require at least *n* ticks below a buy limit or above a sell limit in every round, including at the open. Zero allows a touch. `Limit::ignore_penetration` sets *n* to zero for that request (src/native_order_link.cpp:498). A qualifying open books the open price; a crossing during a move books the limit price (`first_limit_entry` src/native_matching.hpp:184). Pine sets the same distance (`backtest_fill_limits_assumption` src/source/pine_adapter.cpp:893-895, src/source/order_link.cpp:241). The order machine checks it for entries, plain orders, exits and activated stop-limits, including at the open (`trigger` src/order_machine.cpp:1118-1126, src/order_machine.cpp:3500-3503, src/order_machine.cpp:3540-3543). |
+| `use_bar_magnifier` | `IntrabarPath` native_run_spec.hpp:302 | `intrabar_kind` native_c_api.h:2244 | `tests/test_native_calc_timing.cpp` | The host owns the lower bars, as `lower_tf` native_run_spec.hpp:318 or `synthesized` native_run_spec.hpp:332. The C magnifier arguments of `run_backtest_full` pineforge.h:628-636 configure a *compiled Pine strategy*, never a native host; its lower bars are TradingView's own intrabars, built from the finer feed at TradingView's table's timeframe (2 minutes on a 15-minute chart) and owned by the chart bar holding their last minute (`tradingview_magnifier_bars` magnifier_intrabars.hpp:67, @ref magnifier_intrabars). |
 | `fill_orders_on_standard_ohlc` | none — the kernel matches the bars you feed it | — | — | TradingView's switch exists because a Heikin-Ashi chart's candles are not the traded prices. A native host feeds the standard OHLC it wants matched, and derives any transformed series itself. |
-| `max_bars_back` | none — a native host owns its own history | — | `hello_kernel.cpp` | Pine infers a buffer length for every series. You choose the capacity of `pineforge::Series<T>` series.hpp:1013-1021. Once the ring is full, each `push_front` replaces the oldest value (series.hpp:927-943). |
+| `max_bars_back` | none — a native host owns its own history | — | `hello_kernel.cpp` | Pine infers a buffer length for every series. You choose the capacity of `pineforge::Series<T>` series.hpp:1338-1346. Once the ring is full, each `push_front` replaces the oldest value (series.hpp:1228-1247). |
 | `risk_free_rate` | none — the ratio is a report field with TradingView's fixed rate | `sharpe_monthly` pineforge.h:279 | `native_sized_report_strategy.cpp` | `pf_metrics_t::equity.sharpe_monthly` and `pf_metrics_t::equity.sortino_monthly` (`sortino_monthly` pineforge.h:285) use a fixed 2 %/yr, the TradingView default; nothing in the kernel takes a declared rate. In v0.13.1, the last 0.x release, they were spelled `sharpe_tv` / `sortino_tv`; v1.0.0 renames them at the same offsets, and the serialized report keys stay `sharpe_tv` / `sortino_tv`. A host that needs another rate computes it from `pf_report_t::equity_curve`. |
 
 ### The feed-shape and presentation policies Pine has no word for
 
 These have no Pine spelling at all, so they carry no row above; they are here
 because a host that ports a Pine strategy will meet them.
-`NativeSlotLabelPolicy` native_run_spec.hpp:239 and `NativeFeedTolerance`
-native_run_spec.hpp:260 admit a provider feed whose bar labels or values are
-not canonical; `NativePathOrder` native_run_spec.hpp:250 forces the intrabar
+`NativeSlotLabelPolicy` native_run_spec.hpp:242 and `NativeFeedTolerance`
+native_run_spec.hpp:263 admit a provider feed whose bar labels or values are
+not canonical; `NativePathOrder` native_run_spec.hpp:253 forces the intrabar
 O→H/L→C leg order for path-dependent probing; `NativeAbortReporting`
 native_run_spec.hpp:48 makes a cooperative abort a quiet status instead of an
 error. All four reach C through `PF_NATIVE_SPEC_EXT_FEED_POLICY`
@@ -191,7 +191,7 @@ source-only features state why a native counterpart does not exist.
 | SZ8 | Mapped by the migration table above. |
 | SZ9 | Mapped by the migration table above. |
 | SZ10 | No separate native counterpart: Pine money rounding is an adapter policy over the native sizing basis. |
-| SZ10a | No separate native counterpart: the money band's affordable price is TradingView's ten-significant-digit whole-drop price, adapter policy measured on the famr / famr3 tapes; every money-to-units conversion the adapter makes is the kernel's `native_sized_units`. |
+| SZ10a | No separate native counterpart: the money band's affordable price is TradingView's ten-significant-digit whole-drop price, adapter policy recorded on TradingView; every money-to-units conversion the adapter makes is the kernel's `native_sized_units`. |
 | SZ11 | No separate native counterpart: Pine quantity floors are adapter policy; native `quantity_grid` is the generic knob. With a declared quantity step, a positive finite `strategy.close(qty = ...)` quantity is floored to that step; a quantity that floors to zero or exceeds the entry id's position closes that whole position. Positive explicit `strategy.exit(qty = ...)` quantities also floor to that step; a quantity below one step is ignored unless `qty_percent` is below 100, so with the default `qty_percent = 100` the exit covers the whole position, as TradingView does; with `qty_percent` below 100 such a quantity is kept as given. Measured on a 0.00001 step with pyramiding 1, the default close rule and one entry id; `close_entries_rule = "ANY"`, pyramided entry ids, whole-unit steps, lots that are not a power of ten and a sub-step exit quantity with `qty_percent` below 100 are not measured. |
 | SZ12 | No separate native counterpart: Pine reservation ledger details stay in the adapter over native scope claims. |
 | MG1 | Mapped by the migration table above. |
@@ -263,7 +263,7 @@ If cutting a size to whole steps leaves half a unit (`0.000000005`), a script ro
 | `strategy.fixed` | `Transact` native_order.hpp:86 | `PF_NATIVE_INTENT_TRANSACT` native_c_api.h:355 | `hello_kernel.cpp` | Signed units, the default native sizing: `> 0` long, `< 0` short. |
 | `strategy.cash` | `CashValue` native_order.hpp:135 | `PF_NATIVE_SIZE_BASIS_CASH` native_c_api.h:385 | `native_sized_report_strategy.cpp` / `native_fee_reserve_strategy.cpp` | `units = cash / (price * point_value * fx)`. A fixed cash amount pays commission on top. The example buys 47 shares with `Sized::reserve_percent_fee` on or off and checks the fee each leg pays. |
 | `strategy.percent_of_equity` | `EquityFraction` native_order.hpp:141 | `PF_NATIVE_SIZE_BASIS_EQUITY_FRACTION` native_c_api.h:386 | `native_sized_report_strategy.cpp` | A fraction of the marked equity at the sizing point: `0.10` is ten percent, never `10`. |
-| `strategy.long` | `Side::Long` native_order.hpp:111 | `PF_NATIVE_SIDE_LONG` native_c_api.h:379 | `native_selected_strategy.cpp` | For `Transact` it is the sign of `signed_units` order_action.hpp:425; `Sized::side` native_order.hpp:171 and `HostSized::side` native_order.hpp:121 name it explicitly. |
+| `strategy.long` | `Side::Long` native_order.hpp:111 | `PF_NATIVE_SIDE_LONG` native_c_api.h:379 | `native_selected_strategy.cpp` | For `Transact` it is the sign of `signed_units` order_action.hpp:428; `Sized::side` native_order.hpp:171 and `HostSized::side` native_order.hpp:121 name it explicitly. |
 | `strategy.short` | `Side::Short` native_order.hpp:111 | `PF_NATIVE_SIDE_SHORT` native_c_api.h:380 | `native_selected_strategy.cpp` | Same. |
 | `strategy.default_entry_qty()` | none — the kernel has no declaration-level default quantity | — | `native_sized_report_strategy.cpp` | Every native request carries its own size, so there is no run-level default to read back. The adapter keeps Pine's (`default_qty_value` pine_adapter.hpp:91), and `strategy_set_override` pineforge.h:675 overrides it for a compiled Pine strategy. |
 
@@ -279,28 +279,28 @@ ignored. Supplying opening units or replacing the kernel's own `Sized` or
 
 ## Orders {#pine_to_native_map_orders}
 
-Everything here is one call: `submit` native_host.hpp:1136, or `submit_market`
-native_host.hpp:1150 for the market-only shorthand, which *refuses* non-market
+Everything here is one call: `submit` native_host.hpp:1138, or `submit_market`
+native_host.hpp:1152 for the market-only shorthand, which *refuses* non-market
 extras rather than dropping them. `submit` returns a `RequestHandle`
 native_order_identity.hpp:173; keep it, it is the order id. In C the same call
-is `strategy_native_submit_v1` native_c_api.h:2636 over a
-`pf_native_request_v1` native_c_api.h:2134.
+is `strategy_native_submit_v1` native_c_api.h:2637 over a
+`pf_native_request_v1` native_c_api.h:2135.
 
 | Pine | C++ | C | Runs in | Notes |
 | --- | --- | --- | --- | --- |
-| `strategy.entry()` | `Request` native_order.hpp:573 carrying `Transact` native_order.hpp:86 | `strategy_native_submit_v1` native_c_api.h:2636 | `native_market_strategy.cpp` | Pine's entry *reverses* an opposite position; `Transact` does not. Spell the reversal explicitly with the row below. |
-| `strategy.order()` | the same `Request` native_order.hpp:573 | `strategy_native_submit_v1` native_c_api.h:2636 | `native_market_strategy.cpp` | `strategy.order` is the non-reversing entry, so it maps 1:1 with no caveat. |
-| `strategy.exit()` | `submit_bracket` native_toolkit.hpp:164 over a `BracketSpec` native_toolkit.hpp:41 | `strategy_native_submit_v1` native_c_api.h:2636 per leg | `native_bracket_strategy.cpp` | The full bracket is described below in [Brackets](@ref pine_to_native_brackets). |
+| `strategy.entry()` | `Request` native_order.hpp:573 carrying `Transact` native_order.hpp:86 | `strategy_native_submit_v1` native_c_api.h:2637 | `native_market_strategy.cpp` | Pine's entry *reverses* an opposite position; `Transact` does not. Spell the reversal explicitly with the row below. |
+| `strategy.order()` | the same `Request` native_order.hpp:573 | `strategy_native_submit_v1` native_c_api.h:2637 | `native_market_strategy.cpp` | `strategy.order` is the non-reversing entry, so it maps 1:1 with no caveat. |
+| `strategy.exit()` | `submit_bracket` native_toolkit.hpp:164 over a `BracketSpec` native_toolkit.hpp:41 | `strategy_native_submit_v1` native_c_api.h:2637 per leg | `native_bracket_strategy.cpp` | The full bracket is described below in [Brackets](@ref pine_to_native_brackets). |
 | `strategy.close()` | `Reduce` native_order.hpp:228 with `OwnerOpenedUnits` native_order.hpp:199 and `BindOpening` native_order.hpp:432 | `PF_NATIVE_REDUCE_OWNER_OPENED` native_c_api.h:367 with `PF_NATIVE_OWNER_BIND_OPENING` native_c_api.h:477 | `native_selected_strategy.cpp` | Closes the lots one opening produced. The cycle comes from `ExecutionAppliedEvent::cycle_after` native_order.hpp:1387. A fractional close is `ScopeFraction` native_order.hpp:215 — `qty_percent = 50` is `fraction = 0.5`, with `ScopeClaim` native_order.hpp:203 and `ScopeBasis` native_order.hpp:210 saying whether siblings are netted and when the scope is measured. On a `quantity_grid` a fraction below 1 is floored onto the grid, and `qty_percent = 100` (`fraction = 1`) of the gross scope, settled in one fill, closes the whole scope unfloored. |
 | `strategy.close_all()` | `Flatten` native_order.hpp:81 | `PF_NATIVE_INTENT_FLATTEN` native_c_api.h:353 | `hello_kernel.cpp` / `hello_kernel_c.c` | The whole book, in one settlement cycle. |
-| `strategy.cancel()` | `cancel_where` native_host.hpp:1209 with `NativeRequestField::Label` native_host.hpp:635 | `strategy_native_cancel_where_v1` native_c_api.h:2723 | `native_trail_risk_strategy.cpp` | Native `cancel_where` withdraws the live requests whose `Request::label` native_order.hpp:575 is that id and answers how many. Unselected members of a selected order's cancel group end too, each with its own event, and are not counted. In Pine, withdrawing a resting entry or order also withdraws its cancel group, even on a later bar. `cancel` native_host.hpp:1172 is the single-request form for a host that kept the handle. |
-| `strategy.cancel_all()` | `cancel_all` native_host.hpp:1197 | `strategy_native_cancel_all_v1` native_c_api.h:2702 | `native_trail_risk_strategy.cpp` | Neither field is indexed: every form walks the live book once. A `PendingUntilArmed` native_order.hpp:381 child is absent from `native_working_requests` native_host.hpp:1186 before its arm, and all three cancels still address it. |
+| `strategy.cancel()` | `cancel_where` native_host.hpp:1211 with `NativeRequestField::Label` native_host.hpp:635 | `strategy_native_cancel_where_v1` native_c_api.h:2724 | `native_trail_risk_strategy.cpp` | Native `cancel_where` withdraws the live requests whose `Request::label` native_order.hpp:575 is that id and answers how many. Unselected members of a selected order's cancel group end too, each with its own event, and are not counted. In Pine, withdrawing a resting entry or order also withdraws its cancel group, even on a later bar. `cancel` native_host.hpp:1174 is the single-request form for a host that kept the handle. |
+| `strategy.cancel_all()` | `cancel_all` native_host.hpp:1199 | `strategy_native_cancel_all_v1` native_c_api.h:2703 | `native_trail_risk_strategy.cpp` | Neither field is indexed: every form walks the live book once. A `PendingUntilArmed` native_order.hpp:381 child is absent from `native_working_requests` native_host.hpp:1188 before its arm, and all three cancels still address it. |
 | `strategy.oca.cancel` | `GroupEffect::Cancel` native_order.hpp:522 | `PF_NATIVE_GROUP_CANCEL` native_c_api.h:491 | `native_bracket_strategy.cpp` | Membership is `Member` native_order.hpp:524 inside `Group` native_order.hpp:529. |
 | `strategy.oca.reduce` | `GroupEffect::Reduce` native_order.hpp:522 | `PF_NATIVE_GROUP_REDUCE` native_c_api.h:492 | `tests/test_native_resting_group_contract.cpp` | A fill reduces orders on its side by the filled units and cancels orders on the opposite side; withdrawing an order leaves its peers alone. |
 | `strategy.oca.none` | `NoGroup` native_order.hpp:523 | `PF_NATIVE_GROUP_NONE` native_c_api.h:485 | `hello_kernel.cpp` | The default: no group, no sibling effect. |
-| `strategy.direction.all` | `NativeOpenDirections::Both` native_run_spec.hpp:83 | `allowed_open_directions` pineforge.h:514 | `native_risk_limits_strategy.cpp` | The default. |
-| `strategy.direction.long` | `NativeOpenDirections::Long` native_run_spec.hpp:81 | `allowed_open_directions` pineforge.h:514 | `tests/test_native_run_spec.cpp` | An opening the direction forbids is refused with `OpeningDirection` native_execution_consumer.cpp:5476-5478. |
-| `strategy.direction.short` | `NativeOpenDirections::Short` native_run_spec.hpp:82 | `allowed_open_directions` pineforge.h:514 | `tests/test_native_run_spec.cpp` | Same, the other way. |
+| `strategy.direction.all` | `NativeOpenDirections::Both` native_run_spec.hpp:86 | `allowed_open_directions` pineforge.h:514 | `native_risk_limits_strategy.cpp` | The default. |
+| `strategy.direction.long` | `NativeOpenDirections::Long` native_run_spec.hpp:84 | `allowed_open_directions` pineforge.h:514 | `tests/test_native_run_spec.cpp` | An opening the direction forbids is refused with `OpeningDirection` native_execution_consumer.cpp:5687-5689. |
+| `strategy.direction.short` | `NativeOpenDirections::Short` native_run_spec.hpp:85 | `allowed_open_directions` pineforge.h:514 | `tests/test_native_run_spec.cpp` | Same, the other way. |
 | `strategy.commission.percent` | `NativeFeeKind::Percent` native_run_spec.hpp:27 | `fee_kind` pineforge.h:513 | `native_sized_report_strategy.cpp` | `fee_value` is percent ÷ 100 of the absolute account notional. |
 | `strategy.commission.cash_per_contract` | `NativeFeeKind::CashPerUnit` native_run_spec.hpp:28 | `fee_kind` pineforge.h:513 | `tests/test_native_selected_requests.cpp` | Account currency per unit. |
 | `strategy.commission.cash_per_order` | `NativeFeeKind::CashPerExecution` native_run_spec.hpp:29 | `fee_kind` pineforge.h:513 | `native_open_lots_strategy.cpp` | One ticket per execution, split by units over every slice that execution touches — the closed rows and, for a reversal, the lot it opens. |
@@ -309,7 +309,7 @@ One more order concept Pine has no word for, and it is generic:
 `ReverseTo` native_order.hpp:106 is one exact signed target reached in one
 ticket and one settlement cycle — the explicit form of Pine's implicit
 reversal. A native order fills whole, as Pine's orders do; a per-point
-capacity is not offered. Amending a live order is `replace` native_host.hpp:1165-1167, which emits
+capacity is not offered. Amending a live order is `replace` native_host.hpp:1167-1169, which emits
 `ReplacedEvent` native_order.hpp:1233 and can carry the predecessor's live
 trigger state forward through `ReplaceOptions` native_order.hpp:361-364 -- or keep
 its handle, or carry a close's book binding, from C++ only. Its C
@@ -322,9 +322,9 @@ when a rejection's `RequestRejectReason` native_order.hpp:1036 matters.
 | --- | --- | --- | --- | --- |
 | `limit=` | `Limit` native_order.hpp:246 | `PF_NATIVE_TRIGGER_LIMIT` native_c_api.h:408 | `native_calc_on_fills_strategy.cpp` | `fill_through` native_order.hpp:248 makes it market-if-touched: the level gates when the request becomes executable, and the fill is no longer bounded by it. |
 | `stop=` | `Stop` native_order.hpp:256 | `PF_NATIVE_TRIGGER_STOP` native_c_api.h:409 | `native_price_grid_strategy.cpp` | Stop-limit is `StopLimit` native_order.hpp:262. |
-| `trail_points` | `FromOwnerFill{+ticks, true}` native_order.hpp:325 | `anchor = PF_NATIVE_ANCHOR_FROM_OWNER_FILL`, `anchor_offset = ticks`, `anchor_offset_in_ticks = 1` native_c_api.h:2042 | `native_bracket_strategy.cpp` | Pine points are the arm distance from the entry, in ticks. The adapter lowers that anchor distance separately from the ride offset; it is not `TrailTicks`. |
-| `trail_offset` | `TrailTicks` native_order.hpp:268 (resolved into `Trail::offset` native_order.hpp:298) | `p1 = ticks`, set `trail_offset_in_ticks` to 1 at native_c_api.h:2040 | `native_trail_risk_strategy.cpp` | Pine offset is the ride distance behind the running best, also expressed in ticks. An offset below one tick gives no distance. A print that rounds onto the stop fills it in that round, even at the start. |
-| `trail_price` | `Trail::arm_price` native_order.hpp:299 | `trail_has_arm_price` native_c_api.h:2041 | `native_trail_risk_strategy.cpp` | The absolute level the trail arms at. Read the live projection with `trail_state` native_host.hpp:999 (C: `strategy_native_trail_state_v1` native_c_api.h:2968). The kernel compares `arm_price` with the **raw** path. TradingView tests the activation on the **tick-quantized** bar, with or without an offset and the placement close included (the trailing activation measurement and the tick-threshold fill measurement's tapes), so the Pine adapter arms at the activation's half-tick threshold — a placement close whose tick reaches the activation arms there — and books from a running best that starts at the activation; a one-shot (`trail_offset` 0) books the tick its resting threshold stands for, rounded away from the position. Since the explicit trailing best seed that running best is the **kernel's** own: the trailing leg names the activation — or the favourable one of the activation and the placement print when that print armed it — in the generic `Trail::best_seed` native_order.hpp:301, so the ride no longer starts half a tick short of the activation. |
+| `trail_points` | `FromOwnerFill{+ticks, true}` native_order.hpp:325 | `anchor = PF_NATIVE_ANCHOR_FROM_OWNER_FILL`, `anchor_offset = ticks`, `anchor_offset_in_ticks = 1` native_c_api.h:2043 | `native_bracket_strategy.cpp` | Pine points are the arm distance from the entry, in ticks. The adapter lowers that anchor distance separately from the ride offset; it is not `TrailTicks`. |
+| `trail_offset` | `TrailTicks` native_order.hpp:268 (resolved into `Trail::offset` native_order.hpp:298) | `p1 = ticks`, set `trail_offset_in_ticks` to 1 at native_c_api.h:2041 | `native_trail_risk_strategy.cpp` | Pine offset is the ride distance behind the running best, also expressed in ticks. An offset below one tick gives no distance. A print that rounds onto the stop fills it in that round, even at the start. |
+| `trail_price` | `Trail::arm_price` native_order.hpp:299 | `trail_has_arm_price` native_c_api.h:2042 | `native_trail_risk_strategy.cpp` | The absolute level the trail arms at. Read the live projection with `trail_state` native_host.hpp:999 (C: `strategy_native_trail_state_v1` native_c_api.h:2969). The kernel compares `arm_price` with the **raw** path. TradingView tests the activation on the **tick-quantized** bar, with or without an offset and the placement close included (recorded), so the Pine adapter arms at the activation's half-tick threshold — a placement close whose tick reaches the activation arms there — and books from a running best that starts at the activation; a one-shot (`trail_offset` 0) books the tick its resting threshold stands for, rounded away from the position. A native trail does the same when it names the activation in `Trail::best_seed` native_order.hpp:301. |
 
 `limit=` and `stop=` are listed once here rather than once per command,
 because a native trigger is a property of the `Request` native_order.hpp:573
@@ -348,7 +348,7 @@ once. Natively they are separate and each is nameable:
   Returning `nullopt` leaves the plain sum in `ArmedEvent` native_order.hpp:1465.
 - **Invisible until armed.** `NativeArmVisibility::PendingUntilArmed`
   native_order.hpp:381 keeps the legs out of `native_working_requests`
-  native_host.hpp:1186 until the fill, like Pine's pending exit and like a
+  native_host.hpp:1188 until the fill, like Pine's pending exit and like a
   broker that shows no working child before the parent trades.
 - **First match.** `NativeArmFirstMatch::AfterArmPrint` native_order.hpp:399
   gives the leg the birth rule of a request submitted from the fill callback:
@@ -377,10 +377,10 @@ of a predicate, and it reports the kernel verbatim too:
 `ReplaceResult` and `SubmitResult` of every command that actually reached the
 kernel, and `cancel_outcome` says whether a cancel was commanded at all. Pine's
 `strategy.cancel` tells a script neither. In C
-each leg is its own `strategy_native_submit_v1` native_c_api.h:2636 with
+each leg is its own `strategy_native_submit_v1` native_c_api.h:2637 with
 `PF_NATIVE_OWNER_WAIT_FOR_APPLIED` native_c_api.h:476, and its `first_match`
 and `scope` are the request's `arm_first_match` / `arm_scope`
-native_c_api.h:2099-2100, so a C bracket child arms after its parent's print or over
+native_c_api.h:2100-2101, so a C bracket child arms after its parent's print or over
 the whole book exactly as a C++ one does.
 
 The Pine adapter lowers its own queued relative legs exactly this way — a
@@ -396,21 +396,21 @@ carry that seed.
 ## Risk limits {#pine_to_native_map_risk}
 
 Pine's `strategy.risk.*` are per-bar statements. Natively they are one opt-in
-block, `NativeRiskLimits` native_run_spec.hpp:225, declared before the run and
+block, `NativeRiskLimits` native_run_spec.hpp:228, declared before the run and
 measured at every look the account takes along the bar's path, after the fills
-at that price. A breach does what `NativeRiskAction` native_run_spec.hpp:192
+at that price. A breach does what `NativeRiskAction` native_run_spec.hpp:195
 says — refuse openings, or refuse them and flatten the book with one
 kernel-originated request. In C the
 block is the `PF_NATIVE_SPEC_EXT_RISK` native_c_api.h:732 tail.
 
 | Pine | C++ | C | Runs in | Notes |
 | --- | --- | --- | --- | --- |
-| `strategy.risk.allow_entry_in()` | `allowed_open_directions` native_run_spec.hpp:588 | `allowed_open_directions` pineforge.h:514 | `native_risk_limits_strategy.cpp` | Refuses at the fill, with `OpeningDirection` native_execution_consumer.cpp:5475-5483. The Pine adapter checks the setting only at an entry's call and leaves this limit at `Both`. |
-| `strategy.risk.max_position_size()` | `max_abs_units` native_run_spec.hpp:584 | `max_abs_units` pineforge.h:515 | `tests/test_native_run_spec.cpp` | Tests the *resulting* book. On the reference platform an entry gets at most what the limit leaves, its own waiting units counted, and above the limit an entry call sells the excess — ruled **adapter-policy** in ADR-0001's `max_abs_units` row, with a measurement (the adapter ends at 3 where the kernel cap ends at 2). |
-| `strategy.risk.max_drawdown()` | `NativeRiskLimits::max_drawdown` native_run_spec.hpp:226 | `risk_max_drawdown` native_c_api.h:2228 | `native_risk_limits_strategy.cpp` | `NativeLossLimit` native_run_spec.hpp:173 is account currency, or a percent of the running peak when `percent` native_run_spec.hpp:175 is set. Blocks openings to the end of the run. |
-| `strategy.risk.max_intraday_loss()` | `NativeRiskLimits::max_intraday_loss` native_run_spec.hpp:227 | `risk_max_intraday_loss` native_c_api.h:2231 | `native_risk_limits_strategy.cpp` | Percent is of the day's opening equity. Blocks to the end of its own day. |
-| `strategy.risk.max_cons_loss_days()` | `NativeRiskLimits::max_consecutive_loss_days` native_run_spec.hpp:228 | `risk_max_consecutive_loss_days` native_c_api.h:2233 | `native_risk_limits_strategy.cpp` | Counts *days* that close with less equity than the day before, open lots included; the adapter's streak also counts days, settled by each day's net result. `NativeRiskDay` native_run_spec.hpp:184 chooses the session day or the civil date in the spec timezone. |
-| `strategy.risk.max_intraday_filled_orders()` | `NativeRiskLimits::max_fills_per_day` native_run_spec.hpp:229 | `risk_max_fills_per_day` native_c_api.h:2235 | `native_trail_risk_strategy.cpp` | Applied fills counted as they settle, so the fills of one matching point all settle and the limit blocks the next admission. Read the ledger back with `native_risk_state` native_host.hpp:1260. |
+| `strategy.risk.allow_entry_in()` | `allowed_open_directions` native_run_spec.hpp:592 | `allowed_open_directions` pineforge.h:514 | `native_risk_limits_strategy.cpp` | Refuses at the fill, with `OpeningDirection` native_execution_consumer.cpp:5686-5694. The Pine adapter checks the setting only at an entry's call and leaves this limit at `Both`. |
+| `strategy.risk.max_position_size()` | `max_abs_units` native_run_spec.hpp:588 | `max_abs_units` pineforge.h:515 | `tests/test_native_run_spec.cpp` | Tests the *resulting* book. On TradingView an entry gets at most what the limit leaves, its own waiting units counted, and above the limit an entry call sells the excess. The Pine adapter keeps that rule for a script (ADR-0001, `max_abs_units`: a script ends at 3 where the kernel's cap ends at 2). |
+| `strategy.risk.max_drawdown()` | `NativeRiskLimits::max_drawdown` native_run_spec.hpp:229 | `risk_max_drawdown` native_c_api.h:2229 | `native_risk_limits_strategy.cpp` | `NativeLossLimit` native_run_spec.hpp:176 is account currency, or a percent of the running peak when `percent` native_run_spec.hpp:178 is set. Blocks openings to the end of the run. |
+| `strategy.risk.max_intraday_loss()` | `NativeRiskLimits::max_intraday_loss` native_run_spec.hpp:230 | `risk_max_intraday_loss` native_c_api.h:2232 | `native_risk_limits_strategy.cpp` | Percent is of the day's opening equity. Blocks to the end of its own day. |
+| `strategy.risk.max_cons_loss_days()` | `NativeRiskLimits::max_consecutive_loss_days` native_run_spec.hpp:231 | `risk_max_consecutive_loss_days` native_c_api.h:2234 | `native_risk_limits_strategy.cpp` | Counts *days* that close with less equity than the day before, open lots included; the adapter's streak also counts days, settled by each day's net result. `NativeRiskDay` native_run_spec.hpp:187 chooses the session day or the civil date in the spec timezone. |
+| `strategy.risk.max_intraday_filled_orders()` | `NativeRiskLimits::max_fills_per_day` native_run_spec.hpp:232 | `risk_max_fills_per_day` native_c_api.h:2236 | `native_trail_risk_strategy.cpp` | Applied fills counted as they settle, so the fills of one matching point all settle and the limit blocks the next admission. Read the ledger back with `native_risk_state` native_host.hpp:1262. |
 
 The whole block is **native-only by ruling**: no adapter run declares it.
 The N12 comparison found that the drawdown latch sampled at the close and
@@ -452,43 +452,45 @@ the callback if you need them later.
 
 | Pine | C++ | C | Runs in | Notes |
 | --- | --- | --- | --- | --- |
-| script body at bar close | `on_native_bar` native_host.hpp:845 | `on_bar` native_c_api.h:2384 | `hello_kernel.cpp` / `hello_kernel_c.c` | The one pure virtual. Called once per closed script bar — and, with the default cadence, at every calculation there is: the kernel routes all of them through `on_native_recalculate` native_host.hpp:862, whose default forwards here. |
-| every calculation, tagged with its reason | `on_native_recalculate` native_host.hpp:862 with `NativeCalculationReason` native_host.hpp:777 | `on_recalculate` native_c_api.h:2414 | `native_calc_on_fills_strategy.cpp` | **Installing it REPLACES `on_native_bar` for every calculation** — in C++ you override the forwarding away, and in C a non-NULL `on_recalculate` is what the kernel calls instead of `on_bar`. A host that wants both calls the other itself from here; a C host that installs only `on_recalculate` and still expects `on_bar` silently trades nothing. |
-| `barstate.isconfirmed` | `NativeCalculationReason::BarClose` native_host.hpp:778 | `on_recalculate` native_c_api.h:2414 | `native_calc_on_fills_strategy.cpp` | The script bar's own calculation is delivered for every run, whatever the cadence is. |
-| `barstate.isrealtime` | `NativeStateView::phase` native_host.hpp:285 with `NativeRunPhase` native_host.hpp:41 | `pf_native_state_v1` native_c_api.h:1745 | `native_market_strategy.cpp` | `Batch`, `Warmup`, `Realtime`. |
-| bar-open pre-pass | `on_native_bar_open` native_host.hpp:841 | `on_bar_open` native_c_api.h:2383 | `native_calc_on_fills_strategy.cpp` | Receives the whole script bar by default; `NativeOpenBarView::OpenOnly` native_run_spec.hpp:113 masks that lookahead (H = L = C = open, volume 0) for a host that must decide at the open with open-only information. |
-| the bar so far, mid-bar | `current_partial_bar` native_host.hpp:980 | `strategy_native_partial_bar_v1` native_c_api.h:2953 | `native_calc_on_fills_strategy.cpp` | Never runs ahead of the cursor: at a fill inside a leg it holds the points already reached and never the later high. |
-| a fill at the halt | `on_native_applied` native_host.hpp:887 | `on_applied` native_c_api.h:2389 | `native_calc_on_fills_strategy.cpp` | The hook follows the round and account look. A fill on the way is offered at the next halt. |
-| raw input before aggregation | `on_native_input` native_host.hpp:827 | `on_input` native_c_api.h:2381 | `native_auxiliary_feed_strategy.cpp` | Every accepted confirmed input bar, before aggregation or matching. |
-| a lower-timeframe sub-bar | `on_native_sub_bar` native_host.hpp:877 | `on_sub_bar` native_c_api.h:2424 | `tests/test_native_calc_timing.cpp` | `NativeCalculationReason::SubBar` is reserved and never delivered to the recalculate hook — a sub-bar has its own callback. |
-| `time`, `bar_index`, the bar's calendar interval, session facts | `NativeDecisionContext` market_driver.hpp:159 with `NativeCoordinate` market_driver.hpp:108 | `pf_native_decision_v1` native_c_api.h:1436 | `hello_kernel.cpp` | `NativeCoordinate::interval_index` is the sequential SCRIPT-bar index on every run, including aggregation; `input_interval_index` names the input slot for a host that needs input cadence. Both are copied onto the callback stack, and mutating them changes nothing. In C++ `script_interval` market_driver.hpp:163 and `input_interval` market_driver.hpp:162 add the calendar facts (eligible open, last traded close, next period and next input opens); the C decision carries the script interval's five instants and the session days of its open and of the next input in its tail, presented to a callback table at `PF_NATIVE_CALLBACKS_V1_POLICY_SIZE` or later, and no input interval. The C `on_input` callback receives the input index separately. The session-day facts are the three rows below. |
-| `session.ismarket` | `in_session` market_driver.hpp:200 | `in_session` native_c_api.h:1454 | a private test | The script bar is in session on the run's own calendar (`NativeRunSpec::session` / `timezone`), read at its label, or at its interval's first eligible instant when that is later (a bar opening inside a break); a D/W/M bar holds whole session days, so it is always true there. The calendar applies a session's day mask to the session day's trading date: Sunday 17:00 CT of an overnight `1700-1600:23456` session is Monday's session, in session. Pine's own chart `session.ismarket` is generated as the session calendar asked at the bar's open (the transpiler's helper), which holds those Sunday opens and a `0000-2400` day in market. Inside a `request.security` payload it is still the time-of-day predicate `pine_session_ismarket` session_time.hpp:309, which reads every `HHMM` as minutes and a day mask by each window's session day: it now holds every Sunday open under a weekday mask (`1700-1600:23456`) and every bar of `0000-2400` in market, and unmasked sessions (`1700-1600`, `1700-1700`, `24x7`, `0930-1600`) agree. Any check at the bar's open puts a bar that opens inside a break out of market, which this fact holds in market. In C, read the three session bytes only when `session_facts` native_c_api.h:1453 is 1. |
-| `session.isfirstbar` | `opens_session_day` market_driver.hpp:201 | `opens_session_day` native_c_api.h:1455 | a private test | In session, and the bar before it is not, or is on another session day. The session day rolls at the session's first window start and is keyed to its trading date, so an overnight session is one day across local midnight (Tokyo `2230-0500`: its days open at 22:30). "The bar before" is the one the run holds — the batch input, the stream warmup — else the calendar's previous eligible input slot across declared breaks; a run's first bar opens its day. On a chart with extended hours Pine's `session.isfirstbar` spans the pre- and post-market bars (the Pine host widens it), and this fact is Pine's `session.isfirstbar_regular`. |
-| `session.islastbar` | `closes_session_day` market_driver.hpp:202, `closes_session_day_open_ended` market_driver.hpp:203 | `closes_session_day` native_c_api.h:1456 | a private test | In session, and the bar after it is not, or is on another session day, "the bar after" read the same way. A batch's final bar closes its day (a batch is complete input); `closes_session_day_open_ended` reads the calendar there instead, for a host recomputing a batch whose last input is still forming (C++ only: a C host's live edge is a stream). A stream's bars read the calendar, so a stream cannot see an early close its session string does not declare: a half day's 12:45 closes the day in a batch (the next bar held is the next day's) but not in a stream (ADR-0001, ruling "Session-day facts at a bar with nothing held after it"). On an intraday chart Pine's own `session.islastbar` / `session.islastbar_regular` go by the timetable instead of these facts: the rule stands with `strategy_set_realtime_tail` on @ref live_surface. |
-| the price at the current point | `current_execution_point` native_host.hpp:994 | `price` native_c_api.h:1448 | `native_selected_strategy.cpp` | The readiness preview `inspect_current_execution` native_host.hpp:1006 is an observation, never an apply token; `execute_current` native_host.hpp:1015 is the apply. |
+| script body at bar close | `on_native_bar` native_host.hpp:845 | `on_bar` native_c_api.h:2385 | `hello_kernel.cpp` / `hello_kernel_c.c` | The one pure virtual. Called once per closed script bar — and, with the default cadence, at every calculation there is: the kernel routes all of them through `on_native_recalculate` native_host.hpp:862, whose default forwards here. |
+| every calculation, tagged with its reason | `on_native_recalculate` native_host.hpp:862 with `NativeCalculationReason` native_host.hpp:777 | `on_recalculate` native_c_api.h:2415 | `native_calc_on_fills_strategy.cpp` | **Installing it REPLACES `on_native_bar` for every calculation** — in C++ you override the forwarding away, and in C a non-NULL `on_recalculate` is what the kernel calls instead of `on_bar`. A host that wants both calls the other itself from here; a C host that installs only `on_recalculate` and still expects `on_bar` silently trades nothing. |
+| `barstate.isconfirmed` | `NativeCalculationReason::BarClose` native_host.hpp:778 | `on_recalculate` native_c_api.h:2415 | `native_calc_on_fills_strategy.cpp` | The script bar's own calculation is delivered for every run, whatever the cadence is. |
+| `barstate.isrealtime` | `NativeStateView::phase` native_host.hpp:285 with `NativeRunPhase` native_host.hpp:41 | `pf_native_state_v1` native_c_api.h:1746 | `native_market_strategy.cpp` | `Batch`, `Warmup`, `Realtime`. |
+| bar-open pre-pass | `on_native_bar_open` native_host.hpp:841 | `on_bar_open` native_c_api.h:2384 | `native_calc_on_fills_strategy.cpp` | Receives the whole script bar by default; `NativeOpenBarView::OpenOnly` native_run_spec.hpp:116 masks that lookahead (H = L = C = open, volume 0) for a host that must decide at the open with open-only information. |
+| the bar so far, mid-bar | `current_partial_bar` native_host.hpp:980 | `strategy_native_partial_bar_v1` native_c_api.h:2954 | `native_calc_on_fills_strategy.cpp` | Never runs ahead of the cursor: at a fill inside a leg it holds the points already reached and never the later high. |
+| a fill at the halt | `on_native_applied` native_host.hpp:887 | `on_applied` native_c_api.h:2390 | `native_calc_on_fills_strategy.cpp` | The hook follows the round and account look. A fill on the way is offered at the next halt. |
+| raw input before aggregation | `on_native_input` native_host.hpp:827 | `on_input` native_c_api.h:2382 | `native_auxiliary_feed_strategy.cpp` | Every accepted confirmed input bar, before aggregation or matching. |
+| a lower-timeframe sub-bar | `on_native_sub_bar` native_host.hpp:877 | `on_sub_bar` native_c_api.h:2425 | `tests/test_native_calc_timing.cpp` | `NativeCalculationReason::SubBar` is reserved and never delivered to the recalculate hook — a sub-bar has its own callback. |
+| `time`, `bar_index`, the bar's calendar interval, session facts | `NativeDecisionContext` market_driver.hpp:159 with `NativeCoordinate` market_driver.hpp:108 | `pf_native_decision_v1` native_c_api.h:1437 | `hello_kernel.cpp` | `NativeCoordinate::interval_index` is the sequential SCRIPT-bar index on every run, including aggregation; `input_interval_index` names the input slot for a host that needs input cadence. Both are copied onto the callback stack, and mutating them changes nothing. In C++ `script_interval` market_driver.hpp:163 and `input_interval` market_driver.hpp:162 add the calendar facts (eligible open, last traded close, next period and next input opens); the C decision carries the script interval's five instants and the session days of its open and of the next input in its tail, presented to a callback table at `PF_NATIVE_CALLBACKS_V1_POLICY_SIZE` or later, and no input interval. The C `on_input` callback receives the input index separately. The session-day facts are the three rows below. |
+| `session.ismarket` | `in_session` market_driver.hpp:200 | `in_session` native_c_api.h:1455 | a private test | The script bar is in session on the run's own calendar (`NativeRunSpec::session` / `timezone`), read at its label, or at its interval's first eligible instant when that is later (a bar opening inside a break); a D/W/M bar holds whole session days, so it is always true there. The calendar applies a session's day mask to the session day's trading date: Sunday 17:00 CT of an overnight `1700-1600:23456` session is Monday's session, in session. Pine's own chart `session.ismarket` is generated as the session calendar asked at the bar's open (the transpiler's helper), which holds those Sunday opens and a `0000-2400` day in market. Inside a `request.security` payload it is still the time-of-day predicate `pine_session_ismarket` session_time.hpp:328, which reads every `HHMM` as minutes and a day mask by each window's session day: it now holds every Sunday open under a weekday mask (`1700-1600:23456`) and every bar of `0000-2400` in market, and unmasked sessions (`1700-1600`, `1700-1700`, `24x7`, `0930-1600`) agree. Any check at the bar's open puts a bar that opens inside a break out of market, which this fact holds in market. In C, read the three session bytes only when `session_facts` native_c_api.h:1454 is 1. |
+| `session.isfirstbar` | `opens_session_day` market_driver.hpp:201 | `opens_session_day` native_c_api.h:1456 | a private test | In session, and the bar before it is not, or is on another session day. The session day rolls at the session's first window start and is keyed to its trading date, so an overnight session is one day across local midnight (Tokyo `2230-0500`: its days open at 22:30). "The bar before" is the one the run holds — the batch input, the stream warmup — else the calendar's previous eligible input slot across declared breaks; a run's first bar opens its day. On a chart with extended hours Pine's `session.isfirstbar` spans the pre- and post-market bars (the Pine host widens it), and this fact is Pine's `session.isfirstbar_regular`. |
+| `session.islastbar` | `closes_session_day` market_driver.hpp:202, `closes_session_day_open_ended` market_driver.hpp:203 | `closes_session_day` native_c_api.h:1457 | a private test | In session, and the bar after it is not, or is on another session day, "the bar after" read the same way. A batch's final bar closes its day (a batch is complete input); `closes_session_day_open_ended` reads the calendar there instead, for a host recomputing a batch whose last input is still forming (C++ only: a C host's live edge is a stream). A stream's bars read the calendar, so a stream cannot see an early close its session string does not declare: a half day's 12:45 closes the day in a batch (the next bar held is the next day's) but not in a stream (ADR-0001, ruling "Session-day facts at a bar with nothing held after it"). On an intraday chart Pine's own `session.islastbar` / `session.islastbar_regular` go by the timetable instead of these facts: the rule stands with `strategy_set_realtime_tail` on @ref live_surface. |
+| the price at the current point | `current_execution_point` native_host.hpp:994 | `price` native_c_api.h:1449 | `native_selected_strategy.cpp` | The readiness preview `inspect_current_execution` native_host.hpp:1006 is an observation, never an apply token; `execute_current` native_host.hpp:1015 is the apply. |
 
 ## Position, account and report {#pine_to_native_map_report}
 
 Three surfaces answer this namespace, and which one you use is the whole
 migration decision:
 
-1. **Live, inside a callback** — `physical_position` native_host.hpp:1223,
-   `native_marked_equity` native_host.hpp:1235, `native_open_lots`
-   native_host.hpp:1228, `native_liquidation_price` native_host.hpp:1251.
+1. **Live, inside a callback** — `physical_position` native_host.hpp:1225,
+   `native_marked_equity` native_host.hpp:1237, `native_open_lots`
+   native_host.hpp:1230, `native_liquidation_price` native_host.hpp:1253.
 2. **The protected accessors your host inherits.** `NativeStrategyHost` derives
    from `BacktestEngine`, so the statistics Pine exposes as `strategy.*` are
    ordinary protected member functions of your own class: `net_profit`
-   engine.hpp:1668, `gross_profit` engine.hpp:1669, `gross_loss`
-   engine.hpp:1670, `current_equity` engine.hpp:1674 and the rest. They are
+   engine.hpp:1692, `gross_profit` engine.hpp:1693, `gross_loss`
+   engine.hpp:1694, `current_equity` engine.hpp:1698 and the rest. They are
    reachable from inside your host exactly as they are from inside a generated
    Pine strategy, and `native_open_lots_strategy.cpp` reads every one of them.
-3. **The report, after the run** — `fill_report` engine.hpp:2831 into a
+3. **The report, after the run** — `fill_report` engine.hpp:2875 into a
    `pf_report_t` pineforge.h:428, which is what a C host reads.
 
 The default `HostRecorded` leaves the equity **series** to the host.
 `KernelRecorded` and `KernelRecordedAtHostMarks` let the kernel supply it.
 Position-size peaks count the position held after each fill, including
-positions opened and reduced between two calculations.
+positions opened and reduced between two calculations. Under
+`KernelRecordedAtHostMarks` they count the position held at the host's marks
+and nothing between them.
 Drawdown and run-up use each lot's booked price and the position at every
 account look, including trail starts and the look after the closing
 calculation. Both are available without a curve.
@@ -500,7 +502,7 @@ For event readback, C++ `NativeRunSpec::event_retention` defaults to `Window`:
 the kernel retires events at script-bar boundaries, so a host that inspects
 `native_events(0)` only after a run must request `Full`. A host that consumes
 events during the run can keep `Window` and acknowledge its cursor with
-`native_acknowledge_events` native_host.hpp:1294. A C caller that omits the
+`native_acknowledge_events` native_host.hpp:1296. A C caller that omits the
 extension's retention word keeps `Full` for ABI compatibility.
 
 Pine's `strategy.openprofit` is the **gross** mark-to-market move of open
@@ -511,7 +513,8 @@ of those fees (the private fixture set `open_entry_fee_charged`). A native open 
 `unrealized_pnl` and `native_marked_equity(mark)` deduct its remaining entry
 commission too, so the marked equity is Pine's equity as it stands; to recover
 the gross open profit, add the open lots' `entry_commission` once, at the same
-mark.
+mark. The Pine host has the sum of these fees ready after every fill, so a script
+that reads its equity or its gross loss on every bar reads no open lot for it.
 
 The report's trade statistics (`pf_trade_stats_t` in the all, long and short
 blocks) count **report-only range-end rows** when
@@ -530,49 +533,49 @@ positions still open at the end of the run do not enter these averages.
 
 | Pine | C++ | C | Runs in | Notes |
 | --- | --- | --- | --- | --- |
-| `strategy.account_currency` | No separate native account code | No separate native account code | `hello_kernel.cpp` / `native_fx_roll_strategy.cpp` | The instrument's quote code is `currency` native_run_spec.hpp:562 (`currency` pineforge.h:510). Pine uses the declared account code, or the quote code for `currency.NONE` or an omitted currency. A native host supplies the conversion directly: `account_fx` native_run_spec.hpp:573 is the positive scalar and `configure_native_fx_curve` native_host.hpp:1123 stages a timestamped curve. The example shows how a rate change moves the maintenance level. |
-| `strategy.initial_capital` | `initial_capital` native_run_spec.hpp:571 | `initial_capital` pineforge.h:512 | `hello_kernel.cpp` | The value you declared, unchanged by the run. |
-| `strategy.equity` | `native_marked_equity(mark)` native_host.hpp:1235; on the Pine host `current_equity() + open_profit(mark)` pine_strategy_host.hpp:879-880 | `strategy_native_marked_equity_v1` native_c_api.h:2993 | `native_open_lots_strategy.cpp` | Pine marks at the current `close`. The native marked call takes the mark explicitly and returns balance plus open lots' **net** `unrealized_pnl` native_host.hpp:341, which is Pine's equity: TradingView charges the open lots' paid entry fees. |
-| `strategy.netprofit` | on the Pine host `net_profit` pine_strategy_host.hpp:878; `net_profit` engine.hpp:1668 is the closed trades' figure | `pf_report_t::net_profit` pineforge.h:368 | `native_open_lots_strategy.cpp` | Both the Pine host and the C report subtract the entry fees already paid on open lots from the closed trades' net profit. |
-| `strategy.netprofit_percent` | derive: `net_profit` pine_strategy_host.hpp:878 over `initial_capital` native_run_spec.hpp:571 | `pf_trade_stats_t::net_profit_pct` pineforge.h:216 | `native_sized_report_strategy.cpp` | Net profit as a percentage of initial capital. |
-| `strategy.grossprofit` | `gross_profit` engine.hpp:1669 | `pf_trade_stats_t::gross_profit` pineforge.h:218 | `native_open_lots_strategy.cpp` | |
-| `strategy.grossprofit_percent` | `grossprofit_percent` engine.hpp:1677 | `pf_trade_stats_t::gross_profit_pct` pineforge.h:219 | `native_sized_report_strategy.cpp` | Of initial capital. |
-| `strategy.grossloss` | `gross_loss` engine.hpp:1670-1673 | `pf_trade_stats_t::gross_loss` pineforge.h:221 | `native_open_lots_strategy.cpp` | Both include the entry fees paid on open lots in the loss amount. The C trade statistics count only closed trades. If the report also lists range-end rows, select `open_at_end == 0` when comparing rows with Pine's closed trades. |
-| `strategy.grossloss_percent` | `grossloss_percent` engine.hpp:1680 | `pf_trade_stats_t::gross_loss_pct` pineforge.h:222 | `native_sized_report_strategy.cpp` | |
-| `strategy.openprofit` | `open_profit` engine.hpp:1734 | `strategy_native_marked_equity_v1` native_c_api.h:2993 less realized balance, plus open lots' `entry_commission` | `native_open_lots_strategy.cpp` | Pine's open profit is gross of remaining entry fees. The native marked equity and open-lot `unrealized_pnl` are net of them; use the same explicit mark for every term. |
-| `strategy.openprofit_percent` | derive from `open_profit` engine.hpp:1734 | — | `native_open_lots_strategy.cpp` | Pine's denominator is the initial capital plus `strategy.netprofit`, the open lots' paid entry fees charged. |
-| `strategy.max_drawdown` | `max_drawdown_` engine.hpp:1245 | `max_equity_drawdown` pineforge.h:259 | `native_open_lots_strategy.cpp` | Largest drop below the peak adjusted for open losses. |
-| `strategy.max_drawdown_percent` | `max_drawdown_percent` engine.hpp:2361 | `max_equity_drawdown_pct` pineforge.h:261 | `native_sized_report_strategy.cpp` | Both keep the largest percentage drop so far, measuring each drop against its peak. A nonpositive peak contributes 0% at that look. |
-| `strategy.max_runup` | `max_runup_` engine.hpp:1246 | `max_equity_runup` pineforge.h:263 | `native_open_lots_strategy.cpp` | Largest rise above the low adjusted for open gains. |
-| `strategy.max_runup_percent` | `max_runup_percent` engine.hpp:1676 | `max_equity_runup_pct` pineforge.h:265 | `native_sized_report_strategy.cpp` | Both keep the largest percentage rise so far, measuring each rise against its ending high. If the percentage is not finite, the previous maximum stands (`best_runup_percent` metrics_fold.hpp:253-260). |
-| `strategy.avg_trade` | `avg_trade` engine.hpp:1683-1686 | `pf_trade_stats_t::avg_trade` pineforge.h:225 | `native_open_lots_strategy.cpp` | C divides report net profit by the closed trade count. The C++ average uses closed trades alone, so the two can differ by the effect of entry fees on open lots. |
-| `strategy.avg_trade_percent` | `avg_trade_percent` engine.hpp:1688 | `pf_trade_stats_t::avg_trade_pct` pineforge.h:226 | `native_sized_report_strategy.cpp` | |
-| `strategy.avg_winning_trade` | `avg_winning_trade` engine.hpp:1695 | `pf_trade_stats_t::avg_win` pineforge.h:228 | `native_sized_report_strategy.cpp` | |
-| `strategy.avg_winning_trade_percent` | `avg_winning_trade_percent` engine.hpp:1701 | `pf_trade_stats_t::avg_win_pct` pineforge.h:229 | `native_sized_report_strategy.cpp` | |
-| `strategy.avg_losing_trade` | `avg_losing_trade` engine.hpp:1698 | `pf_trade_stats_t::avg_loss` pineforge.h:231 | `native_sized_report_strategy.cpp` | |
-| `strategy.avg_losing_trade_percent` | `avg_losing_trade_percent` engine.hpp:1710-1718 | `pf_trade_stats_t::avg_loss_pct` pineforge.h:233 | `native_sized_report_strategy.cpp` | C++ keeps the sign of the mean return on losing trades. The C report negates that mean. |
-| `strategy.wintrades` | `count_wintrades` engine.hpp:1758 | `pf_trade_stats_t::num_wins` pineforge.h:208 | `native_open_lots_strategy.cpp` | |
-| `strategy.losstrades` | `count_losstrades` engine.hpp:1759 | `pf_trade_stats_t::num_losses` pineforge.h:209 | `native_open_lots_strategy.cpp` | |
-| `strategy.eventrades` | `eventrades` engine.hpp:2829 | `pf_trade_stats_t::num_even` pineforge.h:210 | `native_open_lots_strategy.cpp` | Public, not protected: a zero-profit closed row. Win + loss + even is the closed-row count, which the example asserts. |
-| `strategy.max_contracts_held_all` | `max_contracts_held_all` engine.hpp:2824 | — | `native_open_lots_strategy.cpp` | `pf_trade_stats_t` has no max-contracts-held field. A C host must derive the peak from position/open-lot observations; there is no direct C report counterpart. |
-| `strategy.max_contracts_held_long` | `max_contracts_held_long` engine.hpp:2825 | — | `tests/test_native_report_truth.cpp` | No direct C report counterpart; derive the long-side peak from position/open-lot observations. |
-| `strategy.max_contracts_held_short` | `max_contracts_held_short` engine.hpp:2826 | — | `tests/test_native_report_truth.cpp` | No direct C report counterpart; derive the short-side peak from position/open-lot observations. |
-| `strategy.position_size` | `NativePhysicalPosition::signed_units` native_host.hpp:297 | `strategy_native_position_v1` native_c_api.h:2749 | `hello_kernel.cpp` | Signed: no separate direction field. |
-| `strategy.position_avg_price` | `NativePhysicalPosition::average_price` native_host.hpp:298 | `strategy_native_position_v1` native_c_api.h:2749 | `native_selected_strategy.cpp` | Volume-weighted over the open lots. |
-| `strategy.position_entry_name` | `native_open_lots` native_host.hpp:1228 then the last row's `entry_label` native_host.hpp:333 | `strategy_native_open_lot_get_v1` native_c_api.h:2790 | `native_open_lots_strategy.cpp` | Pine reports the newest entry's id; the native book lets you read any lot's. |
-| `strategy.margin_liquidation_price` | `native_liquidation_price` native_host.hpp:1251 | `strategy_native_liquidation_price_v1` native_c_api.h:3001 | `native_margin_strategy.cpp` | Solved from the declared maintenance requirement, so it answers `nullopt` when the model declares none or the slope is degenerate (a long at full maintenance has no finite level). |
-| `strategy.convert_to_account()` | `account_fx` native_run_spec.hpp:573 or `configure_native_fx_curve` native_host.hpp:1123 | `strategy_configure_native_fx_curve_v1` pineforge.h:564 | `native_fx_roll_strategy.cpp` / `tests/test_native_fx_curve.cpp` | Supply a scalar or a timestamped curve. For different currencies the Pine host multiplies by the supplied rate at the bar's open (`strategy_convert_to_account` src/source/pine_strategy_host.cpp:5407-5415). |
-| `strategy.convert_to_symbol()` | Same rate, in the other direction | `strategy_configure_native_fx_curve_v1` pineforge.h:564 | `tests/test_native_fx_curve.cpp` | The Pine host divides by the rate (`strategy_convert_to_symbol` src/source/pine_strategy_host.cpp:5417-5425). Both conversions return the original amount when the currencies match. |
+| `strategy.account_currency` | No separate native account code | No separate native account code | `hello_kernel.cpp` / `native_fx_roll_strategy.cpp` | The instrument's quote code is `currency` native_run_spec.hpp:566 (`currency` pineforge.h:510). Pine uses the declared account code, or the quote code for `currency.NONE` or an omitted currency. A native host supplies the conversion directly: `account_fx` native_run_spec.hpp:577 is the positive scalar and `configure_native_fx_curve` native_host.hpp:1125 stages a timestamped curve. The example shows how a rate change moves the maintenance level. |
+| `strategy.initial_capital` | `initial_capital` native_run_spec.hpp:575 | `initial_capital` pineforge.h:512 | `hello_kernel.cpp` | The value you declared, unchanged by the run. |
+| `strategy.equity` | `native_marked_equity(mark)` native_host.hpp:1237; on the Pine host `current_equity() + open_profit(mark)` pine_strategy_host.hpp:919-920 | `strategy_native_marked_equity_v1` native_c_api.h:2994 | `native_open_lots_strategy.cpp` | Pine marks at the current `close`. The native marked call takes the mark explicitly and returns balance plus open lots' **net** `unrealized_pnl` native_host.hpp:341, which is Pine's equity: TradingView charges the open lots' paid entry fees. |
+| `strategy.netprofit` | on the Pine host `net_profit` pine_strategy_host.hpp:918; `net_profit` engine.hpp:1692 is the closed trades' figure | `pf_report_t::net_profit` pineforge.h:368 | `native_open_lots_strategy.cpp` | Both the Pine host and the C report subtract the entry fees already paid on open lots from the closed trades' net profit. |
+| `strategy.netprofit_percent` | derive: `net_profit` pine_strategy_host.hpp:918 over `initial_capital` native_run_spec.hpp:575 | `pf_trade_stats_t::net_profit_pct` pineforge.h:216 | `native_sized_report_strategy.cpp` | Net profit as a percentage of initial capital. |
+| `strategy.grossprofit` | `gross_profit` engine.hpp:1693 | `pf_trade_stats_t::gross_profit` pineforge.h:218 | `native_open_lots_strategy.cpp` | |
+| `strategy.grossprofit_percent` | `grossprofit_percent` engine.hpp:1701 | `pf_trade_stats_t::gross_profit_pct` pineforge.h:219 | `native_sized_report_strategy.cpp` | Of initial capital. |
+| `strategy.grossloss` | `gross_loss` engine.hpp:1694-1697 | `pf_trade_stats_t::gross_loss` pineforge.h:221 | `native_open_lots_strategy.cpp` | Both include the entry fees paid on open lots in the loss amount. The C trade statistics count only closed trades. If the report also lists range-end rows, select `open_at_end == 0` when comparing rows with Pine's closed trades. |
+| `strategy.grossloss_percent` | `grossloss_percent` engine.hpp:1704 | `pf_trade_stats_t::gross_loss_pct` pineforge.h:222 | `native_sized_report_strategy.cpp` | |
+| `strategy.openprofit` | `open_profit` engine.hpp:1758 | `strategy_native_marked_equity_v1` native_c_api.h:2994 less realized balance, plus open lots' `entry_commission` | `native_open_lots_strategy.cpp` | Pine's open profit is gross of remaining entry fees. The native marked equity and open-lot `unrealized_pnl` are net of them; use the same explicit mark for every term. |
+| `strategy.openprofit_percent` | derive from `open_profit` engine.hpp:1758 | — | `native_open_lots_strategy.cpp` | Pine's denominator is the initial capital plus `strategy.netprofit`, the open lots' paid entry fees charged. |
+| `strategy.max_drawdown` | `max_drawdown_` engine.hpp:1269 | `max_equity_drawdown` pineforge.h:259 | `native_open_lots_strategy.cpp` | Largest drop below the peak adjusted for open losses. |
+| `strategy.max_drawdown_percent` | `max_drawdown_percent` engine.hpp:2390 | `max_equity_drawdown_pct` pineforge.h:261 | `native_sized_report_strategy.cpp` | Both keep the largest percentage drop so far, measuring each drop against its peak. A nonpositive peak contributes 0% at that look. |
+| `strategy.max_runup` | `max_runup_` engine.hpp:1270 | `max_equity_runup` pineforge.h:263 | `native_open_lots_strategy.cpp` | Largest rise above the low adjusted for open gains. |
+| `strategy.max_runup_percent` | `max_runup_percent` engine.hpp:1700 | `max_equity_runup_pct` pineforge.h:265 | `native_sized_report_strategy.cpp` | Both keep the largest percentage rise so far, measuring each rise against its ending high. If the percentage is not finite, the previous maximum stands (`best_runup_percent` metrics_fold.hpp:253-260). |
+| `strategy.avg_trade` | `avg_trade` engine.hpp:1707-1710 | `pf_trade_stats_t::avg_trade` pineforge.h:225 | `native_open_lots_strategy.cpp` | C divides report net profit by the closed trade count. The C++ average uses closed trades alone, so the two can differ by the effect of entry fees on open lots. |
+| `strategy.avg_trade_percent` | `avg_trade_percent` engine.hpp:1712 | `pf_trade_stats_t::avg_trade_pct` pineforge.h:226 | `native_sized_report_strategy.cpp` | |
+| `strategy.avg_winning_trade` | `avg_winning_trade` engine.hpp:1719 | `pf_trade_stats_t::avg_win` pineforge.h:228 | `native_sized_report_strategy.cpp` | |
+| `strategy.avg_winning_trade_percent` | `avg_winning_trade_percent` engine.hpp:1725 | `pf_trade_stats_t::avg_win_pct` pineforge.h:229 | `native_sized_report_strategy.cpp` | |
+| `strategy.avg_losing_trade` | `avg_losing_trade` engine.hpp:1722 | `pf_trade_stats_t::avg_loss` pineforge.h:231 | `native_sized_report_strategy.cpp` | |
+| `strategy.avg_losing_trade_percent` | `avg_losing_trade_percent` engine.hpp:1734-1742 | `pf_trade_stats_t::avg_loss_pct` pineforge.h:233 | `native_sized_report_strategy.cpp` | C++ keeps the sign of the mean return on losing trades. The C report negates that mean. |
+| `strategy.wintrades` | `count_wintrades` engine.hpp:1782 | `pf_trade_stats_t::num_wins` pineforge.h:208 | `native_open_lots_strategy.cpp` | |
+| `strategy.losstrades` | `count_losstrades` engine.hpp:1783 | `pf_trade_stats_t::num_losses` pineforge.h:209 | `native_open_lots_strategy.cpp` | |
+| `strategy.eventrades` | `eventrades` engine.hpp:2873 | `pf_trade_stats_t::num_even` pineforge.h:210 | `native_open_lots_strategy.cpp` | Public, not protected: a zero-profit closed row. Win + loss + even is the closed-row count, which the example asserts. |
+| `strategy.max_contracts_held_all` | `max_contracts_held_all` engine.hpp:2868 | — | `native_open_lots_strategy.cpp` | `pf_trade_stats_t` has no max-contracts-held field. A C host must derive the peak from position/open-lot observations; there is no direct C report counterpart. |
+| `strategy.max_contracts_held_long` | `max_contracts_held_long` engine.hpp:2869 | — | `tests/test_native_report_truth.cpp` | No direct C report counterpart; derive the long-side peak from position/open-lot observations. |
+| `strategy.max_contracts_held_short` | `max_contracts_held_short` engine.hpp:2870 | — | `tests/test_native_report_truth.cpp` | No direct C report counterpart; derive the short-side peak from position/open-lot observations. |
+| `strategy.position_size` | `NativePhysicalPosition::signed_units` native_host.hpp:297 | `strategy_native_position_v1` native_c_api.h:2750 | `hello_kernel.cpp` | Signed: no separate direction field. |
+| `strategy.position_avg_price` | `NativePhysicalPosition::average_price` native_host.hpp:298 | `strategy_native_position_v1` native_c_api.h:2750 | `native_selected_strategy.cpp` | Volume-weighted over the open lots. |
+| `strategy.position_entry_name` | `native_open_lots` native_host.hpp:1230 then the last row's `entry_label` native_host.hpp:333 | `strategy_native_open_lot_get_v1` native_c_api.h:2791 | `native_open_lots_strategy.cpp` | Pine reports the newest entry's id; the native book lets you read any lot's. |
+| `strategy.margin_liquidation_price` | `native_liquidation_price` native_host.hpp:1253 | `strategy_native_liquidation_price_v1` native_c_api.h:3002 | `native_margin_strategy.cpp` | Solved from the declared maintenance requirement, so it answers `nullopt` when the model declares none or the slope is degenerate (a long at full maintenance has no finite level). |
+| `strategy.convert_to_account()` | `account_fx` native_run_spec.hpp:577 or `configure_native_fx_curve` native_host.hpp:1125 | `strategy_configure_native_fx_curve_v1` pineforge.h:564 | `native_fx_roll_strategy.cpp` / `tests/test_native_fx_curve.cpp` | Supply a scalar or a timestamped curve. For different currencies the Pine host multiplies by the supplied rate at the bar's open (`strategy_convert_to_account` src/source/pine_strategy_host.cpp:6143-6151). A chart bar has one conversion rate, the one in force at its open. |
+| `strategy.convert_to_symbol()` | Same rate, in the other direction | `strategy_configure_native_fx_curve_v1` pineforge.h:564 | `tests/test_native_fx_curve.cpp` | The Pine host divides by the rate (`strategy_convert_to_symbol` src/source/pine_strategy_host.cpp:6153-6161). Both conversions return the original amount when the currencies match. |
 
 @anchor pine_to_native_map_trades
 ## Open trades {#pine_to_native_map_open_trades}
 
-`native_open_lots(mark)` native_host.hpp:1228 answers one `NativeOpenLot`
+`native_open_lots(mark)` native_host.hpp:1230 answers one `NativeOpenLot`
 native_host.hpp:328 per open physical lot, in book order (oldest first,
 `NativePhysicalPosition::lot_count` native_host.hpp:299 rows). The C twin is
-`strategy_native_open_lot_count_v1` native_c_api.h:2782 then
-`strategy_native_open_lot_get_v1` native_c_api.h:2790 into a
-`pf_native_open_lot_v1` native_c_api.h:1721, whose two strings borrow the
+`strategy_native_open_lot_count_v1` native_c_api.h:2783 then
+`strategy_native_open_lot_get_v1` native_c_api.h:2791 into a
+`pf_native_open_lot_v1` native_c_api.h:1722, whose two strings borrow the
 snapshot until the next count call. `mark` is the price the three marked fields
 are computed at; Pine's builtins mark at the current `close`. Reading it moves
 no fill, no hash and no row. `native_open_lots_strategy.cpp` is the runnable
@@ -585,21 +588,21 @@ native_order.hpp:432 names.
 
 | Pine | C++ | C | Runs in | Notes |
 | --- | --- | --- | --- | --- |
-| `strategy.opentrades` | `native_open_lots` native_host.hpp:1228 | `strategy_native_open_lot_count_v1` native_c_api.h:2782 | `native_open_lots_strategy.cpp` | The row count, which equals `lot_count` native_host.hpp:299. |
-| `strategy.opentrades.entry_id()` | `entry_label` native_host.hpp:333 | `pf_native_open_lot_v1` native_c_api.h:1721 | `native_open_lots_strategy.cpp` | The opening request's `label` native_order.hpp:575. |
-| `strategy.opentrades.entry_comment()` | `entry_comment` native_host.hpp:334 | `pf_native_open_lot_v1` native_c_api.h:1721 | `native_open_lots_strategy.cpp` | The opening request's `comment` native_order.hpp:576. |
-| `strategy.opentrades.entry_bar_index()` | `entry_bar_index` native_host.hpp:336 | `pf_native_open_lot_v1` native_c_api.h:1721 | `native_open_lots_strategy.cpp` | Script-bar index of the opening fill. |
-| `strategy.opentrades.entry_time()` | `entry_time_ms` native_host.hpp:335 | `pf_native_open_lot_v1` native_c_api.h:1721 | `native_open_lots_strategy.cpp` | Effective time of the opening fill, Unix ms. |
-| `strategy.opentrades.entry_price()` | `entry_price` native_host.hpp:337 | `pf_native_open_lot_v1` native_c_api.h:1721 | `native_open_lots_strategy.cpp` | The booked price: slippage and the price grid are already applied. |
-| `strategy.opentrades.size()` | `signed_units` native_host.hpp:338 | `pf_native_open_lot_v1` native_c_api.h:1721 | `native_open_lots_strategy.cpp` | Pine and native open-lot sizes are signed: positive long, negative short; `side` native_host.hpp:332 also records direction. Raw `Trade.qty` / `pf_trade_t::qty` use a magnitude plus `is_long`. |
-| `strategy.opentrades.commission()` | `entry_commission` native_host.hpp:339 | `pf_native_open_lot_v1` native_c_api.h:1721 | `native_open_lots_strategy.cpp` | The entry fee still on the lot, account currency. A partial close takes its share onto the closed row: the example's FIFO reduce leaves 1.5 units carrying 1.5 of a 2.00 ticket. |
-| `strategy.opentrades.profit()` | `unrealized_pnl` native_host.hpp:341 | `pf_native_open_lot_v1` native_c_api.h:1721 | `native_open_lots_strategy.cpp` | The move from `entry_price` to `mark` in account currency, **net of `entry_commission`** — the lot's own term of the marked equity. Gross is `unrealized_pnl + entry_commission`. |
-| `strategy.opentrades.profit_percent()` | derive: `unrealized_pnl` native_host.hpp:341 over entry cost | — | `native_open_lots_strategy.cpp` | Entry cost is `entry_price * abs(signed_units) * point_value * account_fx`. |
-| `strategy.opentrades.max_runup()` | `favorable_excursion` native_host.hpp:342 | `pf_native_open_lot_v1` native_c_api.h:1721 | `native_open_lots_strategy.cpp` | Largest move for the lot over every print and fill it was open for, account currency, gross of fees, with `mark` folded in. Prints count on whole ticks, fills with their slippage. |
+| `strategy.opentrades` | `native_open_lots` native_host.hpp:1230 | `strategy_native_open_lot_count_v1` native_c_api.h:2783 | `native_open_lots_strategy.cpp` | The row count, which equals `lot_count` native_host.hpp:299. |
+| `strategy.opentrades.entry_id()` | `entry_label` native_host.hpp:333 | `pf_native_open_lot_v1` native_c_api.h:1722 | `native_open_lots_strategy.cpp` | The opening request's `label` native_order.hpp:575. |
+| `strategy.opentrades.entry_comment()` | `entry_comment` native_host.hpp:334 | `pf_native_open_lot_v1` native_c_api.h:1722 | `native_open_lots_strategy.cpp` | The opening request's `comment` native_order.hpp:576. |
+| `strategy.opentrades.entry_bar_index()` | `entry_bar_index` native_host.hpp:336 | `pf_native_open_lot_v1` native_c_api.h:1722 | `native_open_lots_strategy.cpp` | Script-bar index of the opening fill. |
+| `strategy.opentrades.entry_time()` | `entry_time_ms` native_host.hpp:335 | `pf_native_open_lot_v1` native_c_api.h:1722 | `native_open_lots_strategy.cpp` | Effective time of the opening fill, Unix ms. |
+| `strategy.opentrades.entry_price()` | `entry_price` native_host.hpp:337 | `pf_native_open_lot_v1` native_c_api.h:1722 | `native_open_lots_strategy.cpp` | The booked price: slippage and the price grid are already applied. |
+| `strategy.opentrades.size()` | `signed_units` native_host.hpp:338 | `pf_native_open_lot_v1` native_c_api.h:1722 | `native_open_lots_strategy.cpp` | Pine and native open-lot sizes are signed: positive long, negative short; `side` native_host.hpp:332 also records direction. Raw `Trade.qty` / `pf_trade_t::qty` use a magnitude plus `is_long`. |
+| `strategy.opentrades.commission()` | `entry_commission` native_host.hpp:339 | `pf_native_open_lot_v1` native_c_api.h:1722 | `native_open_lots_strategy.cpp` | The entry fee still on the lot, account currency. A partial close takes its share onto the closed row: the example's FIFO reduce leaves 1.5 units carrying 1.5 of a 2.00 ticket. |
+| `strategy.opentrades.profit()` | `unrealized_pnl` native_host.hpp:341 | `pf_native_open_lot_v1` native_c_api.h:1722 | `native_open_lots_strategy.cpp` | The move from `entry_price` to `mark` in account currency, **net of `entry_commission`** — the lot's own term of the marked equity. Gross is `unrealized_pnl + entry_commission`. Pine's word also takes off the fee of closing the lot at the mark. |
+| `strategy.opentrades.profit_percent()` | derive: `unrealized_pnl` native_host.hpp:341 over entry cost | — | `native_open_lots_strategy.cpp` | Entry cost is `entry_price * abs(signed_units) * point_value * account_fx`. Pine's word divides its own profit, both fees taken off, by that cost plus `entry_commission`. |
+| `strategy.opentrades.max_runup()` | `favorable_excursion` native_host.hpp:342 | `pf_native_open_lot_v1` native_c_api.h:1722 | `native_open_lots_strategy.cpp` | Largest move for the lot over every print and fill it was open for, account currency, gross of fees, with `mark` folded in. Prints count on whole ticks, fills with their slippage. |
 | `strategy.opentrades.max_runup_percent()` | derive from `favorable_excursion` native_host.hpp:342 | — | `native_open_lots_strategy.cpp` | The snapshot carries the facts, not the ratio. |
-| `strategy.opentrades.max_drawdown()` | `adverse_excursion` native_host.hpp:343 | `pf_native_open_lot_v1` native_c_api.h:1721 | `native_open_lots_strategy.cpp` | Largest move against the lot, likewise; both excursions are magnitudes `>= 0`. |
+| `strategy.opentrades.max_drawdown()` | `adverse_excursion` native_host.hpp:343 | `pf_native_open_lot_v1` native_c_api.h:1722 | `native_open_lots_strategy.cpp` | Largest move against the lot, likewise; both excursions are magnitudes `>= 0`. |
 | `strategy.opentrades.max_drawdown_percent()` | derive from `adverse_excursion` native_host.hpp:343 | — | `native_open_lots_strategy.cpp` | |
-| `strategy.opentrades.capital_held` | `open_trades_capital_held` engine.hpp:1719-1722 | — | `native_open_lots_strategy.cpp` | `pf_trade_stats_t` carries no capital-held field. The C++ accessor returns zero when flat. Otherwise it multiplies the absolute value of position size times average entry price by the point value. |
+| `strategy.opentrades.capital_held` | `open_trades_capital_held` engine.hpp:1743-1746 | — | `native_open_lots_strategy.cpp` | `pf_trade_stats_t` carries no capital-held field. The C++ accessor returns zero when flat. Otherwise it multiplies the absolute value of position size times average entry price by the point value. |
 
 A NaN `mark` keeps every booking fact, leaves `unrealized_pnl`
 native_host.hpp:341 NaN and folds nothing into the excursions — the example
@@ -609,29 +612,29 @@ run the two excursion fields fold `mark` alone.
 
 ## Closed trades {#pine_to_native_map_closed_trades}
 
-`closed_trade_count` engine.hpp:2784 and `closed_trade` engine.hpp:2785 answer
+`closed_trade_count` engine.hpp:2828 and `closed_trade` engine.hpp:2829 answer
 the `Trade` engine.hpp:307 rows this run booked, in booking order;
-`report_trade_count` engine.hpp:2797 and `get_report_trade` engine.hpp:2801
+`report_trade_count` engine.hpp:2841 and `get_report_trade` engine.hpp:2845
 span the same rows followed by the range-end rows
-`report_open_position_at_end` native_run_spec.hpp:606 adds. In C the report's
+`report_open_position_at_end` native_run_spec.hpp:610 adds. In C the report's
 `pf_report_t::trades` pineforge.h:364 carries the numeric fields, and the
 strings and the cause come from `strategy_closed_trade_entry_id`
-pineforge.h:1574, `strategy_closed_trade_exit_id` pineforge.h:1585,
-`strategy_closed_trade_exit_comment` pineforge.h:1588 and
-`strategy_closed_trade_close_cause` pineforge.h:1655, which index exactly the
+pineforge.h:1576, `strategy_closed_trade_exit_id` pineforge.h:1587,
+`strategy_closed_trade_exit_comment` pineforge.h:1590 and
+`strategy_closed_trade_close_cause` pineforge.h:1657, which index exactly the
 rows of that array.
 
 | Pine | C++ | C | Runs in | Notes |
 | --- | --- | --- | --- | --- |
-| `strategy.closedtrades` | `closed_trade_count` engine.hpp:2784 | `total_trades` pineforge.h:358 | `native_open_lots_strategy.cpp` | `closed_trade_count` counts booked closed rows. The C report's `total_trades` also includes range-end rows when `report_open_position_at_end` is enabled; filter `pf_trade_t::open_at_end == 0` to match Pine `strategy.closedtrades`. The JSON report's `summary.total_trades` and `metrics.all.num_trades` count closed trades only, also while a lot is open. |
+| `strategy.closedtrades` | `closed_trade_count` engine.hpp:2828 | `total_trades` pineforge.h:358 | `native_open_lots_strategy.cpp` | `closed_trade_count` counts booked closed rows. The C report's `total_trades` also includes range-end rows when `report_open_position_at_end` is enabled; filter `pf_trade_t::open_at_end == 0` to match Pine `strategy.closedtrades`. The JSON report's `summary.total_trades` and `metrics.all.num_trades` count closed trades only, also while a lot is open. |
 | `strategy.closedtrades.first_index` | none — the kernel keeps every row | — | `native_open_lots_strategy.cpp` | TradingView drops old rows past a 9000-trade cap and advances `first_index` when it does. The kernel caps nothing, so the first index is always 0 and codegen emits the literal. |
-| `strategy.closedtrades.entry_id()` | `entry_id` engine.hpp:318 | `strategy_closed_trade_entry_id` pineforge.h:1574 | `native_open_lots_strategy.cpp` | The same string the lot carried as `entry_label` native_host.hpp:333. |
-| `strategy.closedtrades.entry_comment()` | `entry_comment` engine.hpp:319 | `strategy_closed_trade_entry_comment` pineforge.h:1577 | `native_open_lots_strategy.cpp` | Use the same report row index as for the entry ID. |
+| `strategy.closedtrades.entry_id()` | `entry_id` engine.hpp:318 | `strategy_closed_trade_entry_id` pineforge.h:1576 | `native_open_lots_strategy.cpp` | The same string the lot carried as `entry_label` native_host.hpp:333. |
+| `strategy.closedtrades.entry_comment()` | `entry_comment` engine.hpp:319 | `strategy_closed_trade_entry_comment` pineforge.h:1579 | `native_open_lots_strategy.cpp` | Use the same report row index as for the entry ID. |
 | `strategy.closedtrades.entry_bar_index()` | `entry_bar_index` engine.hpp:316 | `pf_trade_t` pineforge.h:200 | `native_open_lots_strategy.cpp` | Copied from the lot. |
 | `strategy.closedtrades.entry_time()` | `entry_time` engine.hpp:308 | `pf_trade_t` pineforge.h:200 | `native_open_lots_strategy.cpp` | Unix ms. |
 | `strategy.closedtrades.entry_price()` | `entry_price` engine.hpp:310 | `pf_trade_t` pineforge.h:200 | `native_open_lots_strategy.cpp` | |
 | `strategy.closedtrades.exit_id()` | `exit_id` | `strategy_closed_trade_exit_id` | `native_margin_strategy.cpp` | For a liquidation, the machine supplies the same numbered id as the margin notice. |
-| `strategy.closedtrades.exit_comment()` | `exit_comment` engine.hpp:320 | `strategy_closed_trade_exit_comment` pineforge.h:1588 | `native_margin_strategy.cpp` | |
+| `strategy.closedtrades.exit_comment()` | `exit_comment` engine.hpp:320 | `strategy_closed_trade_exit_comment` pineforge.h:1590 | `native_margin_strategy.cpp` | |
 | `strategy.closedtrades.exit_bar_index()` | `exit_bar_index` engine.hpp:317 | `pf_trade_t` pineforge.h:200 | `native_open_lots_strategy.cpp` | |
 | `strategy.closedtrades.exit_time()` | `exit_time` engine.hpp:309 | `pf_trade_t` pineforge.h:200 | `native_open_lots_strategy.cpp` | |
 | `strategy.closedtrades.exit_price()` | `exit_price` engine.hpp:311 | `pf_trade_t` pineforge.h:200 | `native_open_lots_strategy.cpp` | |
@@ -645,8 +648,8 @@ rows of that array.
 | `strategy.closedtrades.max_drawdown_percent()` | derive from `max_drawdown` engine.hpp:328 | — | `native_open_lots_strategy.cpp` | |
 
 Pine has no word for *why* a row closed. The native row does:
-`closed_trade_close_cause` engine.hpp:2821 (C:
-`strategy_closed_trade_close_cause` pineforge.h:1655) distinguishes a script
+`closed_trade_close_cause` engine.hpp:2865 (C:
+`strategy_closed_trade_close_cause` pineforge.h:1657) distinguishes a script
 close, a liquidation, a risk flatten and the range end — the kernel states the
 last three itself. The bracket-leg cause (`2`) is the kernel's too for a close
 its owner's fill armed — a `WaitForApplied` owner relation with an intent that
@@ -660,42 +663,53 @@ classifies its own rows by order family instead. Which leg closed a row is its
 
 | Pine | C++ | C | Runs in | Notes |
 | --- | --- | --- | --- | --- |
-| `request.security()` | `NativeTimeframeSubscription` native_run_spec.hpp:411 in `subscriptions` native_run_spec.hpp:621, or `declare_timeframe_subscriptions` native_host.hpp:1053 inside `on_native_run_begin` native_host.hpp:824 | `strategy_native_declare_subscriptions_v1` native_c_api.h:2874 | `native_htf_strategy.cpp` | A subscription is a series instance: several may share one timeframe. Completed buckets arrive at `on_native_timeframe_bar` native_host.hpp:837 and the latest is pulled with `native_series_bar` native_host.hpp:1036. `authoritative_bars` native_run_spec.hpp:413 replace a completed bucket's OHLCV. The row's two delivery words are typed in C: `pf_native_lookahead_e` native_c_api.h:797 and `pf_native_gaps_e` native_c_api.h:808. The Pine adapter runs its own plain sites through these same subscriptions, ruled **adapter-hook** in ADR-0001's `subscriptions` row. Another symbol's bars are an instrument feed: `NativeInstrumentFeed` native_run_spec.hpp:500 in `instrument_feeds` native_run_spec.hpp:631, read by a series whose source is `InstrumentFeed` native_run_spec.hpp:408 (C++ only in 1.0: @ref native_engine, "Instrument feeds: another symbol's bars"). |
-| `request.security_lower_tf()` | `NativeAuxiliaryFeed` native_run_spec.hpp:444 with `NativeSeriesSource::AuxiliaryFeed` native_run_spec.hpp:407 | `strategy_native_append_auxiliary_bars_v1` native_c_api.h:3132 | `native_auxiliary_feed_strategy.cpp` | Not the same shape: Pine returns an intrabar *array* per bar, the kernel gives you a finer *series* routed by time. A host that wants the raw sub-bars puts them in `IntrabarPath` native_run_spec.hpp:298 and reads `on_native_sub_bar` native_host.hpp:877 instead. |
-| `barmerge.gaps_off` | `NativeTimeframeSubscription::gaps` native_run_spec.hpp:415 set false | `pf_native_subscription_v1::gaps` = `PF_NATIVE_GAPS_HOLD` native_c_api.h:809 | `native_htf_strategy.cpp` | The delivered bucket stands until the next delivery replaces it. |
-| `barmerge.gaps_on` | `NativeTimeframeSubscription::gaps` native_run_spec.hpp:415 set true | `pf_native_subscription_v1::gaps` = `PF_NATIVE_GAPS_CLEAR` native_c_api.h:811 | `native_htf_strategy.cpp` | The series is cleared on every input bar it delivers nothing on, so the pull answers empty — the native spelling of `na`. |
-| `barmerge.lookahead_off` | `NativeTimeframeSubscription::lookahead` native_run_spec.hpp:414 set false | `pf_native_subscription_v1::lookahead` = `PF_NATIVE_LOOKAHEAD_AT_COMPLETION` native_c_api.h:798 | `native_htf_strategy.cpp` | The default and the honest one: a bucket is delivered when it completes. |
-| `barmerge.lookahead_on` | `NativeTimeframeSubscription::lookahead` native_run_spec.hpp:414 set true | `pf_native_subscription_v1::lookahead` = `PF_NATIVE_LOOKAHEAD_AT_FIRST_INPUT` native_c_api.h:800 | `tests/test_native_htf_subscriptions.cpp` | Delivers a bucket's final values on the input that held its first bar. It is lookahead: use it to reproduce a chart, never to trade. |
-| `request.currency_rate()` | none — no FX data feed | `strategy_configure_native_fx_curve_v1` pineforge.h:564 | `native_fx_roll_strategy.cpp` / `tests/test_native_fx_curve.cpp` | The kernel converts with the curve you stage; it fetches nothing. |
-| `request.dividends()` | none — no fundamentals feed | — | — | For a Pine script, pineforge-codegen 1.0.0 (0.10.4 rejects the call at transpile) reads TradingView's recorded answers by request key from the source host (`strategy_set_recorded_series` pineforge.h:2013), reads `na` when the value reaches only plots and alerts, and otherwise stops the run where the value is read if nothing is recorded. A native host fetches and models it itself. |
+| `request.security()` | `NativeTimeframeSubscription` native_run_spec.hpp:415 in `subscriptions` native_run_spec.hpp:625, or `declare_timeframe_subscriptions` native_host.hpp:1055 inside `on_native_run_begin` native_host.hpp:824 | `strategy_native_declare_subscriptions_v1` native_c_api.h:2875 | `native_htf_strategy.cpp` | A subscription is a series instance: several may share one timeframe. Completed buckets arrive at `on_native_timeframe_bar` native_host.hpp:837 and the latest is pulled with `native_series_bar` native_host.hpp:1038. `authoritative_bars` native_run_spec.hpp:417 replace a completed bucket's OHLCV. The row's two delivery words are typed in C: `pf_native_lookahead_e` native_c_api.h:797 and `pf_native_gaps_e` native_c_api.h:808. The Pine adapter runs a script's plain requests through these same subscriptions (ADR-0001, `subscriptions`). Another symbol's bars are an instrument feed: `NativeInstrumentFeed` native_run_spec.hpp:504 in `instrument_feeds` native_run_spec.hpp:635, read by a series whose source is `InstrumentFeed` native_run_spec.hpp:412 (C++ only: @ref native_engine, "Instrument feeds: another symbol's bars"). |
+| `request.security_lower_tf()` | `NativeAuxiliaryFeed` native_run_spec.hpp:448 with `NativeSeriesSource::AuxiliaryFeed` native_run_spec.hpp:411 | `strategy_native_append_auxiliary_bars_v1` native_c_api.h:3133 | `native_auxiliary_feed_strategy.cpp` | Not the same shape: Pine returns an intrabar *array* per bar, the kernel gives you a finer *series* routed by time. A host that wants the raw sub-bars puts them in `IntrabarPath` native_run_spec.hpp:302 and reads `on_native_sub_bar` native_host.hpp:877 instead. |
+| `barmerge.gaps_off` | `NativeTimeframeSubscription::gaps` native_run_spec.hpp:419 set false | `pf_native_subscription_v1::gaps` = `PF_NATIVE_GAPS_HOLD` native_c_api.h:809 | `native_htf_strategy.cpp` | The delivered bucket stands until the next delivery replaces it. |
+| `barmerge.gaps_on` | `NativeTimeframeSubscription::gaps` native_run_spec.hpp:419 set true | `pf_native_subscription_v1::gaps` = `PF_NATIVE_GAPS_CLEAR` native_c_api.h:811 | `native_htf_strategy.cpp` | The series is cleared on every input bar it delivers nothing on, so the pull answers empty — the native spelling of `na`. |
+| `barmerge.lookahead_off` | `NativeTimeframeSubscription::lookahead` native_run_spec.hpp:418 set false | `pf_native_subscription_v1::lookahead` = `PF_NATIVE_LOOKAHEAD_AT_COMPLETION` native_c_api.h:798 | `native_htf_strategy.cpp` | The default and the honest one: a bucket is delivered when it completes. |
+| `barmerge.lookahead_on` | `NativeTimeframeSubscription::lookahead` native_run_spec.hpp:418 set true | `pf_native_subscription_v1::lookahead` = `PF_NATIVE_LOOKAHEAD_AT_FIRST_INPUT` native_c_api.h:800 | `tests/test_native_htf_subscriptions.cpp` | Delivers a bucket's final values on the input that held its first bar. It is lookahead: use it to reproduce a chart, never to trade. |
+| `request.currency_rate()` | none — no FX data feed | `strategy_configure_native_fx_curve_v1` pineforge.h:564 | `native_fx_roll_strategy.cpp` / `tests/test_native_fx_curve.cpp` | The kernel converts with the curve you stage; it fetches nothing. For a Pine script the host hands in the rates of each pair (`strategy_set_currency_rate_series`). |
+| `request.dividends()` | none — no fundamentals feed | — | — | A Pine script reads the recorded answers that the run hands in by request key (`strategy_set_recorded_series` pineforge.h:2026). Without them a value that only reaches plots and alerts is `na`, and the run stops where any other is read. A native host fetches and models it itself. |
 | `request.earnings()` | none — no fundamentals feed | — | — | Same. |
 | `request.financial()` | none — no fundamentals feed | — | — | Same. |
 | `request.splits()` | none — no corporate-actions feed | — | — | Same. |
-| `request.economic()` | none — no macro data feed | — | — | Rejected at transpile for a Pine script; a native host fetches and models it itself. |
-| `request.footprint()` | none — no footprint data | — | — | Rejected at transpile by v0.10.4. pineforge-codegen 1.0.0 reads `na` when the value reaches only plots and alerts, and reads a footprint's `delta()` from another symbol's installed feed when a `request.security` of that symbol has the footprint as its whole expression; otherwise the run stops where the value is read. A native host models it itself. |
-| `request.quandl()` | none — deprecated upstream | — | — | Rejected at transpile for a Pine script. |
+| `request.economic()` | none — no macro data feed | — | — | A Pine script has no way to hand the data in: a value that only reaches plots and alerts is `na`, and the run stops where any other is read. A native host fetches and models it itself. |
+| `request.footprint()` | none — no footprint data | — | — | The same for a Pine script, but the `delta()` of a footprint that is the whole expression of another symbol's `request.security` reads a column of that symbol's bars. A native host models it itself. |
+| `request.quandl()` | none — deprecated upstream | — | — | As `request.economic()`. |
 | `request.seed()` | none — TradingView infrastructure | — | — | Same. |
 
-Indicators and history need no translation at all: `pineforge::ta` ta.hpp:154 is
+Indicators and history need no translation at all: `pineforge::ta` ta.hpp:194 is
 the same numerics the adapter uses, and the header pulls only `na`, `series`
 and `window_sum` ta.hpp:5-7, so it is engine-free. `pineforge::Series<T>`
-series.hpp:1013-1036 is Pine's history operator as a fixed-capacity ring you push what
+series.hpp:1338-1359 is Pine's history operator as a fixed-capacity ring you push what
 you want to keep into. Pine's `input.*` becomes ordinary constructor
-parameters: `set_input` engine.hpp:2881 exists but its getters are protected,
+parameters: `set_input` engine.hpp:2925 exists but its getters are protected,
 and a native host takes its parameters in C++.
+
+An indicator has two clocks. What it accumulates itself, a sum or the last
+values it was given, moves when it is called; the history of its source moves
+with the bars, and a bar that skipped the call shows the value given last.
+The close one bar back, which the true range in `ATR`, `TR`, `DMI`, `KC` and
+`Supertrend` reads, is that bar's own even if it skipped the call. A host that
+sets its own bars gives it to `ta::BarContextScope` as the third argument.
+`Linreg` and `RCI` alone read a ring of `length + 1` places instead, one for
+each bar in turn, because on TradingView a bar that skips `ta.linreg` or
+`ta.rci` shows there what an older round left, and 0 before the first, which no
+other function does (measured with owned scripts, 2026-12-22).
 
 ### Checked EMA-family source adapters {#pine_to_native_checked_ema_family}
 
-`pineforge::source::PineEma` (include/pineforge/source/pine_ta_length.hpp:173),
-`PineTsi` (include/pineforge/source/pine_ta_length.hpp:194), `PineMacd`
-(include/pineforge/source/pine_ta_length.hpp:220), `PineKc`
-(include/pineforge/source/pine_ta_length.hpp:248) and `PineKcw`
-(include/pineforge/source/pine_ta_length.hpp:275) take the arguments of
+`pineforge::source::PineEma` (include/pineforge/source/pine_ta_length.hpp:147),
+`PineTsi` (include/pineforge/source/pine_ta_length.hpp:168), `PineMacd`
+(include/pineforge/source/pine_ta_length.hpp:194), `PineKc`
+(include/pineforge/source/pine_ta_length.hpp:222) and `PineKcw`
+(include/pineforge/source/pine_ta_length.hpp:249) take the arguments of
 `ta::EMA`, `ta::TSI`, `ta::MACD`, `ta::KC` and `ta::KCW` and expose the same
 `compute` and `recompute` with the same results. The constructor only stores
 the lengths and never stops a run. The first `compute` or `recompute` checks
 every length through `simple_ta_length`
-(include/pineforge/source/pine_ta_length.hpp:63) in the signature's order, so
+(include/pineforge/source/pine_ta_length.hpp:66) in the signature's order, so
 an `na`, zero or negative length stops that call with `pine_invalid_argument`
 and TradingView's text; a failed check builds nothing and the next call checks
 again. A passed check builds the `ta::` class, and every call then delegates to
@@ -705,7 +719,7 @@ it, so a valid length gives that class's values. The adapters do not touch
 
 ### Series-length SMA source adapter {#pine_to_native_series_sma}
 
-`pineforge::source::SeriesSma` (include/pineforge/source/pine_ta_length.hpp:521)
+`pineforge::source::SeriesSma` (include/pineforge/source/pine_ta_length.hpp:776)
 provides an SMA with a length supplied on every evaluation in the Pine source
 adapter. The paired code generator uses it for series-length `ta.sma`. Both
 length forms carry the same running sum and correction. A series length
@@ -725,11 +739,11 @@ Both numeric arguments and the result are `double`. The default constructor
 captures the current window cache policy; the explicit constructor takes
 `pineforge::WindowCacheCapacity`. Both capture the current TA lookback policy.
 Transport numeric Pine operands through the existing `ta_number` overloads
-(include/pineforge/source/pine_ta_length.hpp:69)
+(include/pineforge/source/pine_ta_length.hpp:72)
 for `double`, `int` and `std::int64_t`, so integer `na` sentinels reach the
 adapter as a double NaN.
 
-`compute` (src/source/pine_ta_length.cpp:470-471) makes one logical update per call,
+`compute` (src/source/pine_ta_length.cpp:467-468) makes one logical update per call,
 starting at the site's first execution. A non-`na` source appends one retained
 observation; an `na` source contributes no sample. Each call uses its current
 length to select the last N non-`na` observations and returns `na` while fewer
@@ -740,18 +754,18 @@ most recent L + 1 non-`na` samples regardless of the current length. Length
 changes keep the same instance and ring; equal source values on successive
 calls remain distinct observations.
 
-`checked_length` (src/source/pine_ta_length.cpp:393-395) validates before either
+`checked_length` (src/source/pine_ta_length.cpp:390-392) validates before either
 entry point records or replaces an update. Finite fractional lengths truncate
 toward zero. A nonpositive truncated length throws the family's
 `length_not_positive` error for `sma`; `na` and other nonfinite lengths throw
 its `length_na` error. These carry `pine_invalid_argument`. With a positive
 cap L, a length of L + 1 fits; a longer window raises `pine_runtime_limit`
-with `limit: max_bars_back` and `max: L`. The Docker runner's `--tv-compat`
-selects 15,000 unless a cap was supplied; `--limit-ta-lookback 0` selects
-unlimited. Invalid calls leave the logical checkpoint unchanged.
+with `limit: max_bars_back` and `max: L`. The Docker runner takes L from
+`--limit-ta-lookback`; without it, or with `0`, there is no cap.
+Invalid calls leave the logical checkpoint unchanged.
 For a valid length, warm-up returns `na` until N non-`na` samples are retained.
 
-`recompute` (src/source/pine_ta_length.cpp:474-475) replaces the most recent logical
+`recompute` (src/source/pine_ta_length.cpp:471-472) replaces the most recent logical
 update from its pre-update ring head/count, including the oldest value evicted
 by a full-ring push. Replacing a value with `na` restores that evicted value;
 replacing `na` with a value inserts one observation, evicting the oldest if
@@ -761,7 +775,7 @@ On an unused instance it creates the first logical update. Copy construction
 and assignment preserve the ring, head/count, saved eviction and replacement
 state, with storage detached before mutation.
 
-The order in `update` (src/source/pine_ta_length.cpp:409) was
+The order in `update` (src/source/pine_ta_length.cpp:406) was
 recorded on TradingView in November 2026.
 Across 400 bars the source repeated `1e16, 1, 1e-16, -1e16, -1`; the
 length held at 5, alternated between 5 and 3, or held at 7 in successive
@@ -795,14 +809,14 @@ at N=20 reports difference counts and maximum ULP distance against fixed
 with the largest ULP distance, with timestamps and hexadecimal values. The
 comparison calls the two C++ implementations directly and requires zero differences.
 
-`ensure_capacity` (src/source/pine_ta_length.cpp:398) grows the ring as
+`ensure_capacity` (src/source/pine_ta_length.cpp:395) grows the ring as
 non-`na` samples arrive, up to L + 1 when capped. Rollback needs only a
 scalar checkpoint. The cache policy controls residency. On ordinary finite
 inputs the arithmetic cost is constant for a constant length. A length change
 costs one addition per source removed or brought back, up to the retained
 history size in one bar. Growing the backing storage copies the retained
 history. `observe_owned_storage`
-(include/pineforge/source/pine_ta_length.hpp:527-528) reports owned history through
+(include/pineforge/source/pine_ta_length.hpp:782-783) reports owned history through
 the existing storage accounting. Allocation, capacity and scratch I/O failures
 propagate. Ring/checkpoint fields are published after required writes
 succeed, including restoration of an evicted oldest value.
@@ -849,9 +863,9 @@ class HelloKernel : public pineforge::NativeStrategyHost {
 };
 ```
 
-The host is a class; the run is one `NativeRunSpec` native_run_spec.hpp:545
+The host is a class; the run is one `NativeRunSpec` native_run_spec.hpp:549
 naming the clock, instrument, account and fees; `configure_native`
-native_host.hpp:1113 applies it and `run` engine.hpp:2633 drives the bars.
+native_host.hpp:1115 applies it and `run` engine.hpp:2665 drives the bars.
 
 **C**, against the same kernel — `examples/native/hello_kernel_c.c:36` is this
 callback and `examples/native/hello_kernel_c.c:66` the run spec:
@@ -869,21 +883,21 @@ static int on_bar(void* user, const pf_bar_t* bar, const pf_native_decision_v1* 
 }
 ```
 
-The host is a `pf_native_callbacks_v1` native_c_api.h:2376 table handed to
-`strategy_native_host_create_v1` native_c_api.h:2574; the run is
+The host is a `pf_native_callbacks_v1` native_c_api.h:2377 table handed to
+`strategy_native_host_create_v1` native_c_api.h:2575; the run is
 `pf_native_run_spec_v1` pineforge.h:506 plus `pf_native_run_spec_ext_v1`
-native_c_api.h:2191 through `strategy_configure_native_ext_v1`
-native_c_api.h:3070, and `strategy_native_run_v1` native_c_api.h:2606 drives
+native_c_api.h:2192 through `strategy_configure_native_ext_v1`
+native_c_api.h:3071, and `strategy_native_run_v1` native_c_api.h:2607 drives
 the bars into a `pf_report_t` pineforge.h:428.
 
 Three rules govern the C door:
 
 1. **Every struct is tagged and size-prefixed.** Set `struct_size`
-   native_c_api.h:2019 and `version` native_c_api.h:2020; a mismatch is refused
+   native_c_api.h:2020 and `version` native_c_api.h:2021; a mismatch is refused
    with a documented negative status and mutates nothing.
 2. **A callback must not unwind, and must return 0.** A non-zero return latches
    `NativeFailureCode::CallbackException` native_host.hpp:69 and ends the run
-   `Failed`, readable with `strategy_native_state_v1` native_c_api.h:2855.
+   `Failed`, readable with `strategy_native_state_v1` native_c_api.h:2856.
 3. **Installing `on_recalculate` replaces `on_bar`.** A C host that installs
    only the recalculate hook and still expects the bar hook silently trades
    nothing.
@@ -892,7 +906,7 @@ Not every C++ capability has a C spelling. These include
 `prepare_native_begin` (a C host supplies each begin argument itself),
 `mark_native_report_point` (the C spec does not name `KernelRecordedAtHostMarks`),
 `native_aggregates_input_bars` (a C host names both timeframes in its own spec),
-`inspect_current_execution` native_host.hpp:1006 (scheduled for 1.1.0:
+`inspect_current_execution` native_host.hpp:1006 (not in C yet:
 `strategy_native_execute_current_v1` applies the command and is no preview), the
 two market-only conveniences `submit_market` / `replace_market`, and
 `native_closed_rows_amended` (a C host cannot write the rows it would name).
@@ -946,9 +960,9 @@ spec.fee_value = 0.1;                                       // commission_value 
 spec.max_open_lots = 1;                                     // pyramiding = 1
 ```
 
-Nothing is inferred. `price_tick` native_run_spec.hpp:574 is the ladder the
+Nothing is inferred. `price_tick` native_run_spec.hpp:578 is the ladder the
 next three blocks all measure against, and `fee_value`
-native_run_spec.hpp:579 is a **percent**, spelled exactly as Pine's
+native_run_spec.hpp:583 is a **percent**, spelled exactly as Pine's
 `commission_value` is: `0.1` charges 0.1 % of each execution's notional. A
 fraction there (`0.001`) would charge a hundred times too little.
 
@@ -977,7 +991,7 @@ is set. This strategy never shorts, so its short side simply keeps the ordinary
 requirement `margin_short = 20` declares, `initial_short = 0.20`. Writing
 `initial_short = 0.0` there with no `maintenance_short` would state nothing at
 all, and `configure_native` would refuse the whole spec with
-`MarginSideUndeclared` native_run_spec.hpp:783.
+`MarginSideUndeclared` native_run_spec.hpp:798.
 The declared tick sets the working level. `native_price_grid_strategy.cpp`
 runs one strategy under five grid configurations; `native_margin_strategy.cpp`
 matches the margin notice to the closed trade.
@@ -992,10 +1006,10 @@ void on_native_run_begin() override {
 }
 ```
 
-`native_series_bar(0)` native_host.hpp:1036 then answers the latest completed
+`native_series_bar(0)` native_host.hpp:1038 then answers the latest completed
 hourly bucket inside any callback — `request.security(…, "60", close)` is
 `native_series_bar(0)->close`. `native_htf_strategy.cpp` is the runnable
-version, including what `gaps` native_run_spec.hpp:415 changes.
+version, including what `gaps` native_run_spec.hpp:419 changes.
 
 ### 4. The entry: cash, with commission paid separately
 
@@ -1069,7 +1083,7 @@ void on_native_bar(const pineforge::Bar& bar,
 The six blocks are the port, not a sketch of it. The CTest row
 `test_pine_to_native_worked` copies them out of this page by script
 (`tests/extract_pine_to_native_worked.py`), compiles them against
-`PineForge::kernel` with only a class skeleton, a `main` and a bar tape around
+`PineForge::kernel` with only a class skeleton, a `main` and a set of bars around
 them (`tests/test_pine_to_native_worked.cpp`), and runs them on sixteen
 15-minute bars whose first hourly close is 100. `configure_native` answers
 `Applied` and no request is refused. The first close above the hourly close,
@@ -1080,7 +1094,7 @@ as `CancelReason::OwnerGone`, because the lots they close are gone; the row's
 commission is 0.1 % of both notionals, about 5.2475. The row computes every one of those numbers
 from the Pine block at the top of this section, so a block that stops
 configuring, or stops charging what the Pine declares, fails it. Two further
-tapes drive the same extracted host: one arms the trail at
+sets drive the same extracted host: one arms the trail at
 `101 + 30 × 0.25 = 108.5` and closes at its best minus eight ticks; the other
 closes the stop at `101 - 20 × 0.25 = 96`.
 
@@ -1088,27 +1102,27 @@ closes the stop at `101 - 20 × 0.25 = 96`.
 
 1. **Nothing is implicit.** Pine gets the symbol, session, timezone, tick size
    and capital from the chart and the `strategy()` call. The spec names all of
-   them, and `configure_native` native_host.hpp:1113 refuses an incomplete value
+   them, and `configure_native` native_host.hpp:1115 refuses an incomplete value
    rather than filling a default.
 2. **Submission is not execution.** A request submitted on bar *k* is
    *accepted* on bar *k* and *filled* at the next eligible point — the open of
    bar *k+1* under the default `NativeCloseExecution::NextEligiblePoint`
    native_run_spec.hpp:41. Acceptance and fill are separate rows in
-   `native_events` native_host.hpp:1268.
+   `native_events` native_host.hpp:1270.
 3. **`strategy.entry` reverses, `Transact` does not.** If the Pine strategy
    relies on an entry flipping a short into a long, spell it `ReverseTo`
    native_order.hpp:106.
 4. **Most percents become fractions — two stay out of 100.** `margin_long = 20`
    is `0.20` and `EquityFraction{0.10}` native_order.hpp:141 is ten percent.
-   The two exceptions keep Pine's own unit: `fee_value` native_run_spec.hpp:579
+   The two exceptions keep Pine's own unit: `fee_value` native_run_spec.hpp:583
    under `NativeFeeKind::Percent`, so `commission_value = 0.1` is
    `fee_value = 0.1`, and a `NativeLossLimit` whose `percent`
-   native_run_spec.hpp:175 is set, so `20.0` is twenty percent.
-5. **The equity curve is opt-in.** `trade_count` engine.hpp:2772 and
-   `get_trade` engine.hpp:2773 read booked trades without requiring a curve.
+   native_run_spec.hpp:178 is set, so `20.0` is twenty percent.
+5. **The equity curve is opt-in.** `trade_count` engine.hpp:2816 and
+   `get_trade` engine.hpp:2817 read booked trades without requiring a curve.
    The engine tracks equity extremes and position-size peaks during execution.
-   For a curve, choose `KernelRecorded` native_run_spec.hpp:70 for one point
-   per calculation or `KernelRecordedAtHostMarks` native_run_spec.hpp:71
+   For a curve, choose `KernelRecorded` native_run_spec.hpp:73 for one point
+   per calculation or `KernelRecordedAtHostMarks` native_run_spec.hpp:74
    to choose when the host marks each point. See
    [Position, account and report](@ref pine_to_native_map_report).
 
@@ -1135,7 +1149,7 @@ cmake -S . -B build-kernel -DPINEFORGE_BUILD_SOURCE_LAYER=OFF -DPINEFORGE_BUILD_
 ```
 
 `PINEFORGE_BUILD_SOURCE_LAYER` CMakeLists.txt:43 OFF leaves `libpineforge.a`
-holding exactly the objects of `PineForge::kernel` CMakeLists.txt:193, and
+holding exactly the objects of `PineForge::kernel` CMakeLists.txt:196, and
 every example already links that target, so a source-layer symbol reaching an
 example is a link error in the default build too.
 
@@ -1159,7 +1173,7 @@ pineforge.h:611, `run_backtest_full` pineforge.h:628, `report_free`
 pineforge.h:642 and `strategy_metrics_only_capability_v1` native_module.hpp:523.
 The engine supplies `strategy_configure_native_v1` pineforge.h:527,
 `strategy_execution_contract` pineforge.h:457, `strategy_initial_capital`
-pineforge.h:1673 and the stream functions starting with `strategy_stream_begin`
+pineforge.h:1675 and the stream functions starting with `strategy_stream_begin`
 c_abi.cpp:911. The factory calls `pf_abi_version` native_module.hpp:412
 so a static link keeps the runtime object.
 
@@ -1170,7 +1184,7 @@ is what makes the engine's protected presentation-error string (returned by
 
 Two example modules are built twice — as executables by
 `PINEFORGE_BUILD_EXAMPLES` CMakeLists.txt:37, and as the runner's MODULE
-targets `native_market_example` runner/CMakeLists.txt:253 and `native_selected_example` runner/CMakeLists.txt:259 — from the same sources.
+targets `native_market_example` runner/CMakeLists.txt:336 and `native_selected_example` runner/CMakeLists.txt:342 — from the same sources.
 
 ## Verifying parity {#pine_to_native_parity}
 
@@ -1185,8 +1199,8 @@ the twin harness of the design record's §3.1 (b) (`docs/design/native-feature-p
    number shifts the moment one row is added or dropped, which turns a
    one-trade difference into a whole-list difference.
 3. **Then diff the detail.** Event order and kind from `native_events`
-   native_host.hpp:1268, ownership (which opening a close consumed), and the
-   continuation hash `native_continuation_hash` native_host.hpp:1329.
+   native_host.hpp:1270, ownership (which opening a close consumed), and the
+   continuation hash `native_continuation_hash` native_host.hpp:1331.
 4. **Explain every difference against a named row.** §1 of
    `native-feature-parity.md:42` marks each TradingView-only rule — money
    rounding, half-tick trigger thresholds, trail conventions, margin-call

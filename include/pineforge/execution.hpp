@@ -81,8 +81,8 @@ struct Result {
 };
 
 // Stack-bound physical coordinates for one settlement. Native supplies time
-// and index from the matching point and leaves the trail carry empty; the
-// settling path fills it in for a trail exit. `account_fx` is the
+// and index from the matching point and leaves the trail carry empty; a
+// caller that settles a trail exit itself can give it. `account_fx` is the
 // opening rate of the execution's chart bar. An empty field uses the
 // active chart bar's opening rate (active_account_currency_fx()).
 struct PhysicalExecutionContext {

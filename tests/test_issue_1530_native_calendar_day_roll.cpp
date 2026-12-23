@@ -1,9 +1,9 @@
-// Fixed native grids start at the symbol's first window.
+// Fixed native grids start where the symbol's hours begin, whether or not
+// anything trades there.
 // The owned bars are 15-minute bars from the first trade through the close.
 // The script grid is 240 minutes.
 #include <cstdint>
 #include <cstdio>
-#include <limits>
 #include <string>
 #include <vector>
 
@@ -55,11 +55,19 @@ int64_t utc_ms(int y, int m, int d, int h = 0, int mi = 0) {
 }
 
 const std::string kZone = "America/New_York";
-const std::string kSession = "1800-1700";
-const std::string kDayRollKey = "day_starts_before_first_trade";
 const int64_t k15m = 15 * 60 * 1000;
 const int64_t kFirstBar = utc_ms(2025, 6, 1, 22, 0);
 const int64_t kLastBar = kFirstBar + 91 * k15m;
+
+// The first and the last 240-minute cell under these hours. The last one ends
+// with the trading at 17:00 (21:00Z) under both.
+struct Hours {
+    const char* text;
+    int64_t first_open;
+    int64_t last_open;
+};
+const Hours kFrom1800{"1800-1700", kFirstBar, utc_ms(2025, 6, 2, 18, 0)};
+const Hours kFrom1700{"1700-1700", utc_ms(2025, 6, 1, 21, 0), utc_ms(2025, 6, 2, 17, 0)};
 
 struct Reading {
     bool seen = false;
@@ -70,7 +78,7 @@ struct Reading {
 
 struct DayRollHost : public source::PineStrategyHost {
     DayRollHost()
-        : calendar_(*native_calendar::parse_session(kSession, kZone)),
+        : calendar_(*native_calendar::parse_session(kFrom1800.text, kZone)),
           input_tf_(*native_calendar::parse_timeframe("15")),
           script_tf_(*native_calendar::parse_timeframe("240")) {}
 
@@ -114,50 +122,44 @@ struct DayRollHost : public source::PineStrategyHost {
         return last_error().empty() && reading.seen && reading.last_open != 0;
     }
 
-    bool run_with_day_roll(double value) {
+    bool run_with(const Hours& hours) {
+        calendar_ = *native_calendar::parse_session(hours.text, kZone);
         set_syminfo_timezone(kZone);
-        set_syminfo_session(kSession);
-        set_syminfo_metadata(kDayRollKey, value);
+        set_syminfo_session(hours.text);
         return run_day();
-    }
-
-    bool run_unset() {
-        return run_with_day_roll(std::numeric_limits<double>::quiet_NaN());
     }
 };
 
 // The same symbol hours give the same first and last cells on every run.
-void check_exchange_grid(const DayRollHost& host) {
-    CHECK_EQ_MS(host.reading.first_open, kFirstBar);
-    CHECK_EQ_MS(host.reading.last_open, utc_ms(2025, 6, 2, 18, 0));
+void check_exchange_grid(const DayRollHost& host, const Hours& hours) {
+    CHECK_EQ_MS(host.reading.first_open, hours.first_open);
+    CHECK_EQ_MS(host.reading.last_open, hours.last_open);
     CHECK_EQ_MS(host.reading.last_end, utc_ms(2025, 6, 2, 21, 0));
 }
 
 void test_grid_on_fresh_hosts() {
-    for (double setting : {0.0, 1.0}) {
+    for (const Hours& hours : {kFrom1800, kFrom1700}) {
         DayRollHost host;
-        CHECK(host.run_with_day_roll(setting));
-        check_exchange_grid(host);
+        CHECK(host.run_with(hours));
+        check_exchange_grid(host, hours);
     }
-    DayRollHost host;
-    CHECK(host.run_unset());
-    check_exchange_grid(host);
 }
 
+// A host keeps the hours of its first run, so each one runs again under its own.
 void test_grid_on_reused_host() {
-    DayRollHost host;
-    CHECK(host.run_with_day_roll(0.0));
-    check_exchange_grid(host);
-    CHECK(host.run_with_day_roll(1.0));
-    check_exchange_grid(host);
-    CHECK(host.run_unset());
-    check_exchange_grid(host);
+    for (const Hours& hours : {kFrom1800, kFrom1700}) {
+        DayRollHost host;
+        for (int run = 0; run < 3; ++run) {
+            CHECK(host.run_with(hours));
+            check_exchange_grid(host, hours);
+        }
+    }
 }
 
 }  // namespace
 
 int main() {
-    std::printf("=== Issue #1530: native calendar day roll ===\n\n");
+    std::printf("=== The native grid starts where the hours begin ===\n\n");
     test_grid_on_fresh_hosts();
     test_grid_on_reused_host();
     std::printf("\n=== Results: %d passed, %d failed ===\n", tests_passed, tests_failed);

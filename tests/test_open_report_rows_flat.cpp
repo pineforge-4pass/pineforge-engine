@@ -148,8 +148,6 @@ public:
         context.effective_time_ms = mark_time;
         context.interval_index = bar_index_;
         context.account_fx = fx;
-        if (!std::isnan(fold_exit_trail_peak_))
-            context.preceding_exit_trail_peak = fold_exit_trail_peak_;
         Trade row = build_close_trade_with_costs(
             lot, lot.qty, mark_price, position_side_ == PositionSide::LONG,
             allocated_entry_commission(lot, lot.qty),

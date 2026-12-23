@@ -174,7 +174,7 @@ public:
         if (t == day(2025, 10, 6))
             strategy_entry("K", true, kNaN, kNaN, 15, "K long", "", 0, -1);
         if (t == day(2025, 10, 7))
-            strategy_close("", "K cleanup", kNaN, kNaN, false);
+            strategy_close_all("K cleanup");
         if (t == day(2025, 11, 2))
             strategy_entry("P", false, kNaN, kNaN, 4.8, "P short", "", 0, -1);
         if (t == day(2025, 11, 12)) {
@@ -184,7 +184,7 @@ public:
         }
         if (t == day(2025, 11, 13)) {
             strategy_cancel_all();
-            strategy_close("", "P cleanup", kNaN, kNaN, false);
+            strategy_close_all("P cleanup");
         }
         if (t == day(2026, 1, 30))
             strategy_entry("W", false, kNaN, kNaN, 3.7064, "W short", "", 0, -1);
@@ -194,7 +194,7 @@ public:
         }
         if (t == day(2026, 2, 7)) {
             strategy_cancel_all();
-            strategy_close("", "W cleanup", kNaN, kNaN, false);
+            strategy_close_all("W cleanup");
         }
     }
 };

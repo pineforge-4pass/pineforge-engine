@@ -620,8 +620,9 @@ SANITIZER_FLAG = '-fsanitize=address,undefined'
 #   `ta.pivot_point_levels`: only a source comment still names it
 ADR_RULED_IDENTIFIERS_MIN = 193
 # 60: ADR-0001 lists three more ruled texts.
-# 63: ADR-0001 lists `matrix.inv`, `matrix.eigenvalues` and `matrix.rank` for their stops.
-ADR_RULED_TEXTS_MIN = 63
+# 64: ADR-0001 lists `matrix.inv`, `matrix.eigenvalues`, `matrix.rank`, `matrix.sort` for their stops.
+# Expectation corrected: 64 -> 68, because ADR-0001 also lists `matrix.eigenvectors`, `matrix.mult`, `matrix.diff` and `matrix.sum`.
+ADR_RULED_TEXTS_MIN = 68
 # PR-only registration floors: the complete CTest populations of the three
 # excluded profiles at public C surface update, counted with ctest -N on the integrated tree --
 # 653/653/662 at 91d65ad6 (close-quantity and adapter update) plus six public C surface rows (frozen C header +1,
@@ -660,7 +661,7 @@ EXCLUDED_REGISTERED_MIN = {
     # because five table tests and the cursor row leave source builds.
     'debug': 851, 'sanitizers': 842, 'native': 947,
     # D1, run 39221717231 of the PR TSV, historical REGISTERED counts
-    # (selected + 29 then; the current slow pin covers 179): Debug 938 - 876 = 62 and
+    # (selected + 29 then; see PINNED_SLOW_TEST_ROWS today): Debug 938 - 876 = 62 and
     # sanitizers 929 - 867 = 62 below their registry; Release and kernel-only
     # ran full there: 957 and 371. Release: 957 - 62 = 895. Kernel: the offset
     # gives 309, 17 below its registry at that vintage (326), so the original bound
@@ -954,8 +955,8 @@ PINNED_CI_SCRIPT_TEST_ROWS = frozenset((
     *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
 ))
 
-# Static slow-label policy: 105 loop + 74 distinct direct LABELS names = 179.
-# The direct names span 49 assignment sites. Never derive pins from the run's registry.
+# Static slow-label policy: 105 timing rows + 97 other names = 202.
+# Never derive pins from the run's registry.
 # Conditional registration may omit pins; every discovered slow name must
 # belong to this set. A new slow row requires an explicit policy change.
 # The 105 include both CI suites and eight command-after slices.
@@ -1031,18 +1032,17 @@ PINNED_SLOW_TEST_ROWS = frozenset((
     'test_native_runtime_ambient',
     'test_native_script_bucket_completions',
     'test_native_settlement_carry',
-    # tests/CMakeLists.txt:8224.
+    # Registered by name in tests/CMakeLists.txt.
     'test_run_json_selected_sink_memory_l9s',
-    # tests/CMakeLists.txt:7775 (report-memory bound row).
+    # Registered by name in tests/CMakeLists.txt (the report-memory bound row).
     'test_report_sink_scratch_curve_resident',
     # tests/lanes.d/source-exit-scratch-io.cmake:10.
     'test_cr257_source_exit_scratch_io_100k',
     # tests/lanes.d/position-tail-spill-and-scale-out.cmake:6,9.
     'test_position_tail_scale_out',
     'test_position_tail_scale_out_100k',
-    # tests/lanes.d/arena-bound-formulas-and-runtime.cmake:5,8.
+    # tests/lanes.d/arena-bound-formulas-and-runtime.cmake:5.
     'test_arena_bound_runtime',
-    'test_arena_bound_corpus',
     # Public report population slices and the related report rows.
     'test_open_report_rows_flat_slice_1',
     'test_open_report_rows_flat_slice_2',
@@ -1059,8 +1059,22 @@ PINNED_SLOW_TEST_ROWS = frozenset((
     'test_ledger_history_scale_400k',
     # tests/lanes.d/position-tail-summary.cmake:6 and long-run-memory.cmake:4.
     'test_position_tail_summary_scale', 'test_long_run_memory_native', 'test_long_run_memory_script',
-    # runner/CMakeLists.txt: the outputs' two memory cases.
+    # runner/CMakeLists.txt: the outputs' two memory cases, and a batch of a thousand orders.
     'test_batch_outputs_memory', 'test_batch_outputs_number',
+    'test_batch_process_memory_orders_1000',
+    # expectation corrected: 180 -> 199, because the arena corpus row is gone
+    # and runner/CMakeLists.txt labels these 20 live rows across build options.
+    # expectation corrected: 199 -> 202, because three more rows count a restart's work.
+    'test_native_live_checkpoint_measurement',
+    'delivery_pending_tail_work', 'ledger_observability_status',
+    'report_default_delta_work', 'restart_ratio_work',
+    'restart_ledger_work', 'restart_report_work', 'restart_digest_work',
+    'ledger_observability_status_concurrent_write', 'native_live_ledger_behavior_e2e',
+    *(f'native_live_memory_{case}_{host}' for host in ('native', 'pine')
+      for case in ('first_report', 'limit')),
+    *(f'native_live_limit_{case}_{host}' for host in ('native', 'pine')
+      for case in ('numbers_large', 'bars', 'ticks', 'budget')),
+    'native_live_limit_order_events_pine',
     # tests/lanes.d/tick-list-number.cmake:23.
     'test_tick_list_number_limit_runner', 'test_tick_list_number_limit_harness',
     'test_tick_list_number_closed_runner', 'test_tick_list_number_closed_harness',

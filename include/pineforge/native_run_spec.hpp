@@ -64,7 +64,10 @@ enum class NativeAbortReporting : std::uint32_t {
 /// what a report point is. The consumer never records on its own initiative
 /// under it, so it leaves the continuation identity exactly where
 /// HostRecorded leaves it (see hash_spec in native_execution_consumer.cpp).
-/// A C++ host marks through NativeStrategyHost::mark_native_report_point.
+/// A C++ host marks through NativeStrategyHost::mark_native_report_point, and
+/// its largest position (max_contracts_held_all() and its long and short
+/// siblings) is the largest one at its marks. Under the other two policies
+/// every fill counts.
 enum class NativeReportPolicy : std::uint32_t {
     HostRecorded = 0,
     KernelRecorded = 1,
@@ -154,7 +157,7 @@ enum class NativeGridRounding : std::uint32_t {
 /// If absent, the machine never liquidates that side. Otherwise the machine
 /// compares equity with the maintenance requirement and sizes a reduction
 /// from the shortfall using `shortfall_multiple`.
-/// A margin call sells the multiple of the whole steps of the shortage, and at least the fewest whole steps that cover it.
+/// A margin call sells the multiple of the whole steps of the shortage, and at least the fewest whole steps that cover it. At a price of 0 there is no call.
 struct NativeMarginModel {
     double initial_long = 0.0;
     double initial_short = 0.0;
@@ -259,8 +262,9 @@ enum class NativePathOrder : std::uint32_t {
 /// labels.  This is a feed-shape policy, not a source-language one.
 enum class NativeFeedTolerance : std::uint32_t {
     None = 0,
-    /// Any finite price is valid in batch, warmup, live bars and ticks.
-    /// Only batch bars may use NaN volume for unavailable activity.
+    /// Any finite price is valid in batch, warmup and live bars, in the smaller
+    /// bars, the finer feed and ticks. So is NaN as the volume of a bar or tick:
+    /// the feed has none for it.
     BatchStructuralBars = 1u << 0,
     /// On its own, admits non-negative warmup prices but still requires
     /// a positive final close.
@@ -659,6 +663,13 @@ struct NativeRunSpec {
     /// earlier crossings on that leg. Independent of calculation cadence.
     /// False keeps the ordinary path and contributes nothing to run identity.
     bool exact_waypoint_execution = false;
+    /// Where bars of several weeks or months are counted from. False counts
+    /// them once: weeks from Monday, 29 December 1969, months from January of
+    /// the year 0. True counts them in each year: weeks from its first Monday,
+    /// where the days before it belong to the last bar of the year before, and
+    /// months from its January. The last bar of a year can then be shorter.
+    /// Only true affects run identity.
+    bool restart_periods_each_year = false;
     /// The most unfilled orders the book may hold at once. An order counts
     /// as soon as it enters the book, even if its size is set at the fill.
     /// A child that waits for its parent does not count; a standing exit does.
@@ -668,7 +679,11 @@ struct NativeRunSpec {
     std::string country;
     SessionCorrections session_corrections;
     SessionHolidays session_holidays;
-    std::string session_kind = "regular";
+    /// Which bars a series of days, weeks or months that the run declares holds.
+    /// Empty and "extended": every bar handed over. "regular": only a bar that
+    /// opens in the hours. A series within the day holds every bar under each
+    /// word. Only "extended" affects run identity.
+    std::string session_kind;
     std::string regular_hours;   // The hours of the "regular" kind; empty when not given.
     std::string extended_hours;  // The hours of the "extended" kind; empty when not given.
 };
@@ -910,10 +925,10 @@ NativeRunSpecValidation validate_native_instrument_feeds(
 
 /// Exactly the part of validate_native_run_spec that judges the auxiliary
 /// feed, against a stated input timeframe: the literal, the strictly-finer
-/// pairing under the input, the order and structure of its bars, and the
-/// undetected-timeframe rule. An absent feed is always valid. A host that
-/// declares its feed at begin (NativeStrategyHost::declare_auxiliary_feed) is
-/// judged by this same function.
+/// pairing under the input, the order and structure of its bars (prices above
+/// zero, as in a run without BatchStructuralBars), and the undetected-timeframe
+/// rule. An absent feed is always valid. A feed declared at begin
+/// (NativeStrategyHost::declare_auxiliary_feed) is judged by the same rules.
 NativeRunSpecValidation validate_native_auxiliary_feed(
         const std::optional<NativeAuxiliaryFeed>& auxiliary_feed,
         const std::string& input_tf, bool timeframe_undetected) noexcept;
@@ -952,7 +967,8 @@ std::uint64_t native_instrument_feeds_digest(
 /// folds into the continuation identity for the spec, and nothing else — no
 /// timezone resources, no session identity beyond the spec's own. Two specs
 /// with equal digests drive identical continuation identities on every machine
-/// with the same tz resources.
+/// with the same tz resources. It holds every listed day at once; a run folds
+/// such a day only when a bar of a later trading day has come.
 ///
 /// It is the consumer's own spec fold (`hash_spec`) over a freshly seeded
 /// accumulator: the same FNV-1a offset basis `continuation_hash()` starts from,

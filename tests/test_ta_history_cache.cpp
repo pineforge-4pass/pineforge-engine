@@ -303,7 +303,7 @@ static void held_history(WindowCacheCapacity capacity) {
 
 static void extrema_rescans(WindowCacheCapacity capacity) {
     constexpr int length = 2 * static_cast<int>(detail::WindowValues<double>::kChunk) + 9;
-    ta::ExtremeRing high(length, capacity), low(length, capacity);
+    detail::ExtremeCallWindow high(length, capacity), low(length, capacity);
     std::deque<double> high_values, low_values;
     // No na or better extremum can reset the cache before expiry. Continue
     // through three rescans, including the length+1 physical ring wrap.
@@ -318,14 +318,14 @@ static void extrema_rescans(WindowCacheCapacity capacity) {
         }
         const auto high_before = high.cache_stats();
         const auto low_before = low.cache_stats();
-        const auto hi = high.update(value, true, true);
-        const auto lo = low.update(-value, true, false);
-        ta::ExtremeRing::Result expected_high{na<double>(), 0}, expected_low{na<double>(), 0};
+        const auto hi = high.sample(value, length, 1, true, true);
+        const auto lo = low.sample(-value, length, 1, true, false);
+        detail::ExtremeCallWindow::Result expected_high{na<double>(), 0}, expected_low{na<double>(), 0};
         if (high_values.size() == static_cast<std::size_t>(length)) {
             const auto maximum = std::max_element(high_values.begin(), high_values.end());
             const auto minimum = std::min_element(low_values.begin(), low_values.end());
-            expected_high = {*maximum, static_cast<int>(std::distance(maximum, high_values.end())) - 1};
-            expected_low = {*minimum, static_cast<int>(std::distance(minimum, low_values.end())) - 1};
+            expected_high = {*maximum, std::distance(maximum, high_values.end()) - 1};
+            expected_low = {*minimum, std::distance(minimum, low_values.end()) - 1};
         }
         require(bits(hi.value) == bits(expected_high.value)
                     && hi.bars_back == expected_high.bars_back,
@@ -347,8 +347,8 @@ static void extrema_rescans(WindowCacheCapacity capacity) {
                     "each tiny extrema rescan completes real backing transfers");
         }
     }
-    print_cache_stats("ExtremeRingRescanHigh", capacity, high.cache_stats());
-    print_cache_stats("ExtremeRingRescanLow", capacity, low.cache_stats());
+    print_cache_stats("ExtremeCallWindowRescanHigh", capacity, high.cache_stats());
+    print_cache_stats("ExtremeCallWindowRescanLow", capacity, low.cache_stats());
 }
 
 struct Tape {
@@ -369,7 +369,7 @@ static constexpr bool fixed_call(int bar) {
 
 static Tape ta_tape(WindowCacheCapacity capacity, bool include_weighted = true) {
     WindowCacheScope scope(capacity);
-    ta::ExtremeRing high(fixed_length), low(fixed_length);
+    detail::ExtremeCallWindow high(fixed_length, capacity), low(fixed_length, capacity);
     std::optional<ta::WMA> wma;
     if (include_weighted) wma.emplace(fixed_length);
     source::SeriesHighest series_high;
@@ -383,8 +383,8 @@ static Tape ta_tape(WindowCacheCapacity capacity, bool include_weighted = true) 
         if (fixed_call(bar)) {
             for (bool advance : {true, false, false}) {
                 const double tick = advance ? value : sample(bar + 2);
-                const auto hi = high.update(tick, advance, true);
-                const auto lo = low.update(tick, advance, false);
+                const auto hi = high.sample(tick, fixed_length, 1, advance, true);
+                const auto lo = low.sample(tick, fixed_length, 1, advance, false);
                 tape.add(hi.value);
                 tape.add(hi.bars_back);
                 tape.add(lo.value);
@@ -406,22 +406,22 @@ static Tape ta_tape(WindowCacheCapacity capacity, bool include_weighted = true) 
     }
     // No-context cadence, same-bar replacement, and copied call-site state.
     ta::bar_context() = {};
-    ta::ExtremeRing independent_high(17);
+    detail::ExtremeCallWindow independent_high(17, capacity);
     source::SeriesHighest independent_series;
     for (int i = 0; i != 32; ++i) {
-        tape.add(independent_high.update(sample(i), true, true).value);
+        tape.add(independent_high.sample(sample(i), 17, 1, true, true).value);
         tape.add(independent_series.compute(sample(i), 17));
     }
     auto high_copy = independent_high;
     auto series_copy = independent_series;
     for (int i = 32; i != 64; ++i) {
         const double value = sample(i);
-        tape.add(high_copy.update(value, true, true).value);
-        tape.add(high_copy.update(value + 1.0, false, true).value);
+        tape.add(high_copy.sample(value, 17, 1, true, true).value);
+        tape.add(high_copy.sample(value + 1.0, 17, 1, false, true).value);
         tape.add(series_copy.compute(value, 17));
         tape.add(series_copy.recompute(value + 1.0, 17));
     }
-    print_cache_stats("ExtremeRing", capacity, high.cache_stats());
+    print_cache_stats("ExtremeCallWindow", capacity, high.cache_stats());
     if (wma) print_cache_stats("WMA", capacity, wma->cache_stats());
     if (wma && capacity.pages <= 2) {
         require(wma->cache_stats().backing_read_attempts != 0,

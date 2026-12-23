@@ -258,7 +258,7 @@ bool one_window_early_close_orders() {
             if (bar.timestamp != thursday) return;
             held = live_position_size();
             if (!session_islastbar_regular_) return;
-            strategy_close("", "", na<double>(), na<double>(), true);
+            strategy_close_all("", true);
             strategy_entry("next", true, na<double>(), na<double>(), 1);
         }
     } script(kDaySession, true);

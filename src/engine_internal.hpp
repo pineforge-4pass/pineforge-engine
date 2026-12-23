@@ -43,6 +43,12 @@ inline bool same_quote(double a, double b) noexcept {
 PeriodStamps late_day_opens(const std::string&, const std::string&,
                             const PeriodStamps&, detail::FeedTimes, int, const std::string&);
 
+// An instant in the trading day with which an official bar of a day, a week or a month begins. Its
+// stamp is that day's opening, an evening that counts for it, or midnight of its date, at the
+// exchange or in UTC. `bars` are the run's own from the stamp on.
+int64_t official_bar_day_ms(int64_t stamp, const std::string& tz, const std::string& session,
+                            const Bar* bars, int n, const std::string& directory);
+
 // Trading date of the period boundary used by crosses_boundary (Monday for weeks).
 int64_t session_period_key(int64_t ms, const std::string& tz, const std::string& session,
                            CalendarPeriod period);
@@ -128,10 +134,10 @@ bool first_touch_position(const Bar& bar, bool high_first, double level,
 // long stops only fire on up-segments (price rising through the stop), short
 // stops only fire on down-segments. The gap-fill shortcut uses non-strict
 // comparisons: when bar.open already sits at or beyond the stop level in the
-// firing direction the order fills at open (path position 0). For the
-// open-equals-stop case both legs return 0 simultaneously and the dual-stop
-// arbitration breaks the tie in favour of the long leg — this matches TV's
-// broker emulator on probe 83.
+// firing direction the order fills at open (path position 0). When the
+// open equals both stop levels, both legs return 0.
+// As recorded on TradingView, the broker emulator breaks this tie
+// in favour of the long leg.
 bool entry_stop_first_touch(const Bar& bar, bool high_first, double stop_level,
                             bool is_long, double* out_pos);
 // Same 4-waypoint path, but with the leg order chosen by the caller (so a
@@ -199,6 +205,12 @@ extern thread_local std::uint64_t lower_tf_syntheses_for_test;
 std::vector<Bar> synthesize_lower_tf_bars(const Bar& input_bar,
                                                  int ratio,
                                                  int requested_seconds);
+// Days, weeks and months are cut by the calendar, not by length. A trading day holds two bars of
+// 1440 minutes when its session has two parts, or when a holiday's trading counts for the day
+// after it. So bars in minutes are never the days themselves.
+inline bool joined_by_calendar(const std::string& requested_tf, const std::string& bar_tf) {
+    return tf_is_daily_or_higher(requested_tf) && !tf_is_daily_or_higher(bar_tf);
+}
 // ── Fused settlement (the compact context reads, defined in engine_execution.cpp) ──
 // A settlement call that a book of at most one lot settles in one pass
 // (BacktestEngine::NativeSettlementStage::OneLot) takes that pass unless
@@ -312,14 +324,15 @@ void compute_report_metrics(pf_metrics_t& result,
                             const double* closing_equity = nullptr,
                             const metrics::FirstFill* fill = nullptr);
 
-// Several weeks as one period, in trading dates (days since 1970-01-01). Each
-// year counts its weeks from its first Monday. The days before that Monday
-// belong to the last period of the year before, which can hold fewer weeks.
-struct WeekPeriod {
-    int64_t first;  // its first Monday
-    int64_t last;   // its last Sunday
+// Several weeks or months as one period: its first and its last trading date
+// (days since 1970-01-01).
+struct DatePeriod {
+    int64_t first;
+    int64_t last;
 };
-inline WeekPeriod week_period(int64_t date, int weeks) noexcept {
+// Each year counts its weeks from its first Monday. The days before that Monday
+// belong to the last period of the year before, which can hold fewer weeks.
+inline DatePeriod week_period(int64_t date, int weeks) noexcept {
     const auto first_monday = [](int64_t year) {
         const int64_t january = native_calendar::native_civil_days(year, 1, 1);
         return january + ((4 - january) % 7 + 7) % 7;  // day 4 was a Monday
@@ -332,11 +345,56 @@ inline WeekPeriod week_period(int64_t date, int weeks) noexcept {
 }
 // The same weeks as their caller counts them. Day -3 is Monday, 1969-12-29. One
 // week is the same in both counts.
-inline WeekPeriod week_period(int64_t date, int weeks, WeekCount count) noexcept {
+inline DatePeriod week_period(int64_t date, int weeks, WeekCount count) noexcept {
     if (count == WeekCount::each_year && weeks > 1) return week_period(date, weeks);
     const int64_t width = int64_t{7} * weeks;
     const int64_t first = date - ((date + 3) % width + width) % width;
     return {first, first + width - 1};
+}
+// The first date of a month, counted from January of the year 0.
+inline int64_t month_begins(int64_t month) noexcept {
+    const int64_t of_year = (month % 12 + 12) % 12;
+    return native_calendar::native_civil_days((month - of_year) / 12, static_cast<int>(of_year) + 1, 1);
+}
+// Each year counts its months from January, so its last period can hold fewer.
+inline DatePeriod month_period(int64_t date, int months, WeekCount count = WeekCount::each_year) noexcept {
+    const auto civil = native_calendar::native_civil_date(date);
+    const int64_t january = civil.year * 12, month = january + civil.month - 1;
+    if (count == WeekCount::from_1969) {
+        const int64_t first = month - (month % months + months) % months;
+        return {month_begins(first), month_begins(first + months) - 1};
+    }
+    const int64_t first = month - (month - january) % months;
+    return {month_begins(first), month_begins(std::min(first + months, january + 12)) - 1};
+}
+// The period of `count` weeks or months that holds `date`.
+inline DatePeriod joined_period(int64_t date, CalendarPeriod unit, int count,
+                                WeekCount from = WeekCount::each_year) noexcept {
+    return unit == CalendarPeriod::WEEK ? week_period(date, count, from) : month_period(date, count, from);
+}
+// Whether both ways of counting give the same periods: a single one, and months
+// that divide a year.
+inline bool counts_agree(CalendarPeriod unit, int count) noexcept {
+    return unit < CalendarPeriod::WEEK || count == 1 || (unit == CalendarPeriod::MONTH && 12 % count == 0);
+}
+inline bool counts_agree(const std::string& timeframe) {
+    return counts_agree(calendar_period_for(timeframe), tf_multiplier(timeframe));
+}
+
+// Whether time() with this session and timezone argument reads hours that the call
+// wrote itself. Such a text counts its own days: neither the symbol's hours nor its
+// holidays touch them (session_time.cpp).
+bool writes_own_hours(const std::string& session, const std::string& tz);
+
+// The native instrument vocabulary distinguishes continuous quotes from
+// listed sessions. Compare it as ASCII without copying the run's string.
+inline bool trades_in_listed_sessions(std::string_view kind) noexcept {
+    const auto matches = [kind](std::string_view name) {
+        return std::equal(kind.begin(), kind.end(), name.begin(), name.end(), [](char c, char lower) {
+            return (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c) == lower;
+        });
+    };
+    return !matches("forex") && !matches("cfd") && !matches("crypto");
 }
 
 }  // namespace internal

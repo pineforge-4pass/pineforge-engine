@@ -100,10 +100,11 @@ const Mutation kMutations[] = {
          s.native_gap_chart_open = 1000;
      }},
     {"next_row", [](source::PineSecurityEvalState& s) { s.next_row = 1; }},
+    {"slot_before_chart", [](source::PineSecurityEvalState& s) { s.slot_before_chart = 1; }},
+    {"bar_limit", [](source::PineSecurityEvalState& s) { s.bar_limit = 4; }},
+    {"first_bar_ms", [](source::PineSecurityEvalState& s) { s.first_bar_ms = 1000; }},
     {"lookahead_on", [](source::PineSecurityEvalState& s) { s.lookahead_on = true; }},
     {"gaps_on", [](source::PineSecurityEvalState& s) { s.gaps_on = true; }},
-    {"publish_gate_tf_seconds",
-     [](source::PineSecurityEvalState& s) { s.publish_gate_tf_seconds = 300; }},
     {"calling_close_completes_partial",
      [](source::PineSecurityEvalState& s) { s.calling_close_completes_partial = true; }},
     {"no_loaded_bars", [](source::PineSecurityEvalState& s) { s.no_loaded_bars = true; }},
@@ -118,8 +119,6 @@ const Mutation kMutations[] = {
      }},
     {"lower_tf_requested",
      [](source::PineSecurityEvalState& s) { s.lower_tf_requested = true; }},
-    {"lower_tf_emulation",
-     [](source::PineSecurityEvalState& s) { s.lower_tf_emulation = true; }},
     {"lower_tf_ratio", [](source::PineSecurityEvalState& s) { s.lower_tf_ratio = 3; }},
     {"lower_tf_seconds", [](source::PineSecurityEvalState& s) { s.lower_tf_seconds = 300; }},
     {"lower_tf_array_requested",
@@ -281,17 +280,14 @@ int main() {
     {
         Probe host;
         host.add_site(0, "60");            // coarser than the 15m input
-        host.add_lower_tf_site(1, "5");    // finer: synthesized, no aggregator
+        host.add_lower_tf_site(1, "5");    // finer: no aggregator
         host.add_site(2, "15");            // same timeframe: passthrough
         CHECK(host.evaluators() == 3);
         CHECK(host.evaluator_aggregates(0));
         CHECK(!host.evaluator_aggregates(1));
         CHECK(!host.evaluator_aggregates(2));
         CHECK(host.site(1).lower_tf_array_requested);
-        CHECK(host.site(1).lower_tf_emulation);
-        CHECK(host.site(1).lower_tf_ratio == 3);
-        CHECK(host.site(1).lower_tf_seconds == 300);
-        CHECK(!host.site(0).lower_tf_requested);
+        CHECK(!host.site(0).lower_tf_array_requested);
         host.site(1).lower_tf_sub_bar_index = 2;
         CHECK(host.sub_bar_index(1) == 2);
         CHECK(host.sub_bar_index(0) == 0);
