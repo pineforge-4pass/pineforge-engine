@@ -92,10 +92,12 @@ int main() {
     // Half a week = 7 * 1440 / 2: an exact divisor, still above the limit.
     ok &= check("5040", Site::LowerRuntime,
         "Invalid value of the 'timeframe' argument ('5040') in the 'security_lower_tf' function.");
+    // Seconds cover one day at most, too: 86,400 are a day, 90,000 are 25 hours.
+    ok &= check("86400S", Site::Registered, "");
     // A period is a whole number of minutes, or one of S, D, W and M with or without
     // a whole number before it. Any other text stops the run, and no bar completes.
     // Recorded on TradingView for "4H".
-    for (const char* text : {"4H", "4h", "5x", "5 ", "-5", "1.5D", "0"}) {
+    for (const char* text : {"4H", "4h", "5x", "5 ", "-5", "1.5D", "0", "90000S"}) {
         const std::string value =
             std::string("Invalid value of the 'timeframe' argument ('") + text + "') in the '";
         for (Site site : {Site::Registered, Site::Runtime, Site::OtherSymbol})
