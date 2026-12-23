@@ -931,7 +931,7 @@ account row; every event let go unread is counted per kind by
 `native_events_dropped` (C: `strategy_native_events_dropped_v1`).
 A report checkpoint above 512 inputs, and every checkpoint of a run with
 `--native-event-retention window`, is folded through the same spooled arrays
-(`fold_full_report` runner/store.cpp:375), reading every report row from
+(`read_full_report` runner/store.cpp:471), reading every report row from
 cursor 0 where 1.13.0 started from the nearest earlier checkpoint; at the
 boundaries K, 2K, 4K, ... the checkpoints up to 2^m·K read (2^(m+1) − 1)·K
 rows in all, less than twice the last boundary's cursor. With `--native-event-retention
@@ -945,10 +945,10 @@ payload is built as one string and stored as TEXT, as in 1.13.0. The report row
 of cursor 0 does not need the option: above 1 MiB every run of a module with the
 stamp writes it in pieces and stores it as a BLOB with the same bytes, because
 SQLite takes a TEXT value only whole; up to 1 MiB it is TEXT. Under a ledger
-byte budget it is admitted whole first, as such a checkpoint is. No checkpoint
-can be folded over a first report above 1 MiB; the attempt is recorded as a build
-failure without reading that row (`prepare_report_checkpoint`
-runner/store.cpp:423). The ledger's
+byte budget it is admitted whole first, as such a checkpoint is. A checkpoint
+over a first report above 1 MiB is folded through the spooled arrays too, and
+one above 1 MiB is then written in pieces also without the option
+(`prepare_report_checkpoint` runner/store.cpp:587). The ledger's
 schema is unchanged (the column is declared `TEXT` and SQLite keeps each
 value's own type), so `CAST(payload AS TEXT)` reads a BLOB payload as text.
 The spooling, the checkpoint fold from cursor 0 and the settled rows'

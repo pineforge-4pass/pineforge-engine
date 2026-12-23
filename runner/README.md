@@ -327,8 +327,10 @@ durable), so its memory does not grow with T, the full report size. With
 neither option, or for a module without the stamp, the payload is built as one string and stored as TEXT, as in
 1.13.0. The report row of cursor 0 does not follow the option: above 1 MiB
 every run of a module with the stamp writes it in pieces and stores it as a BLOB
-with the same bytes, because SQLite takes a TEXT value only whole. Except for
-that row, a ledger of a run without the option has the 1.13.0 form.
+with the same bytes, because SQLite takes a TEXT value only whole. A checkpoint
+above 1 MiB over such a row is written in the same way, with or without the
+option. Except for these rows, a ledger of a run without the option has the
+1.13.0 form.
 A checkpoint still reads O(N) report rows at a boundary,
 which can delay the input loop, and it does not provide constant export time.
 With a ledger byte budget SQLite keeps a transaction's pages in memory until
@@ -352,16 +354,11 @@ Without one, full reconstruction reads all `N+1` report rows, including
 warmup. Checkpoint-verification fallback performs that full reconstruction
 plus the rejected checkpoint probe; its counters describe the full path.
 Failed writes or changes to K can leave missing boundaries; the fixed-K
-geometric bound then does not apply. The existing JSON parser limit also
-applies: a checkpoint payload over 1 MiB is refused as `invalid_payload` and
-export reconstructs from the individual report rows. Such payloads are still
-written and their bytes count against the storage budget, but they can never be
-read back. Each export and restart that encounters one reconstructs from the
-individual report rows. That fallback can return a larger report when each
-stored row fits the parser limit; no checkpoint read bound is claimed for it.
-The same limit holds for a first report above 1 MiB: no checkpoint can be folded
-over it (recorded as `write_failed`, reason `build`), and `pineforge-live report`
-refuses it.
+geometric bound then does not apply. It holds for long reports too: an export
+and a restart read a checkpoint above 1 MiB, and a first report above 1 MiB, in
+pieces, and put their growing arrays into spool files. Checkpoints are folded
+over such a first report as over any other. Every other report row still has to
+fit the JSON parser's limit of 1 MiB.
 
 This avoids quadratic report storage under bounded per-input report growth.
 If cumulative payload bytes satisfy `B(c) <= H + b*c`, the geometric
@@ -629,7 +626,8 @@ pineforge-live probe --status-file status.json --max-age 3 --ready
   byte, run spec digest or state hash. `window` also writes a report
   checkpoint payload above 1 MiB in pieces and stores it as a BLOB, with the
   same bytes (above); `commands`, `full` and no option store it as TEXT. A first
-  report above 1 MiB is a BLOB with every choice.
+  report above 1 MiB is a BLOB with every choice, and so is each checkpoint
+  above 1 MiB over it.
 - `--memory-plan` prints the memory that this run needs, as one line of JSON,
   and starts nothing. No ledger is opened or made. With
   [finer bars](#finer-bars) it counts each of them as a chart bar, so its numbers

@@ -46,8 +46,83 @@ def write_diagnostic(actual, reason, budget=0, build=0, io=0):
     equal(actual["count"], sum(actual[key] for key in ("budget_count", "build_count", "io_count")))
 
 
+def large_checkpoint(root, warmup, feed, command, report):
+    # One equity point per bar. Only the warm-up is large, not the live tail.
+    bars = 24000
+    warmup.write_text("timestamp,open,high,low,close,volume\n" +
+                      "".join(f"{i * 60000},100,102,99,101,4\n" for i in range(bars)))
+    feed.write_text("".join(json.dumps(dict(type="bar", bar=dict(
+        ts_open=i * 60000, o=100, h=102, l=99, c=101, v=4))) + "\n" for i in range(bars, bars + 3)))
+    ledger = root / "large.sqlite"
+    args = command(ledger)
+    seed = invoke(args)
+    equal(json.loads(seed.stdout)["inputs_committed"], 3)
+    assert query(ledger, "SELECT length(CAST(payload AS BLOB)) FROM report_snapshots "
+                         "WHERE input_cursor=0") > 1 << 20
+    equal(query(ledger, "SELECT COUNT(*) FROM report_checkpoints WHERE input_cursor=2"), 1)
+    equal(diagnostic_lines(seed.stderr), [])
+    select = "SELECT CAST(payload AS BLOB) FROM report_checkpoints WHERE input_cursor=2"
+    payload = query(ledger, select)
+    assert len(payload) > 1 << 20
+    equal(payload, report(ledger, "--verify-full", "--at-input", "2").stdout.rstrip().encode())
+    expected = report(ledger, "--verify-full").stdout
+    equal(report(ledger).stdout, expected)
+    replay = invoke(args)
+    equal(json.loads(replay.stdout)["inputs_processed"], 0)
+    equal(diagnostic_lines(replay.stderr), [])
+
+    # Change just one digit. A stale hash refuses the checkpoint and retries
+    # from the first row. With a matching hash, replay itself must catch it.
+    edited = payload.replace(b'"input_cursor":2', b'"input_cursor":1', 1)
+    assert edited != payload
+
+    def replace(data, digest):
+        with sqlite3.connect(ledger) as database:
+            # Opening the writer reinstalls the immutability trigger.
+            database.execute("DROP TRIGGER report_checkpoint_no_update")
+            equal(database.execute("UPDATE report_checkpoints SET payload=?,payload_hash=? "
+                                   "WHERE input_cursor=2", (data, digest)).rowcount, 1)
+
+    replace(edited, hashlib.sha256(payload).hexdigest())
+    fallback = invoke(args)
+    diagnostic, = diagnostic_lines(fallback.stderr)
+    equal(diagnostic["message"], "native ledger report checkpoint payload hash mismatch")
+    equal(report(ledger).stdout, expected)
+    replace(edited, hashlib.sha256(edited).hexdigest())
+    assert "native replay report checkpoint mismatch" in invoke(args, 1).stderr
+    truncated = payload[:-1]
+    replace(truncated, hashlib.sha256(truncated).hexdigest())
+    diagnostic, = diagnostic_lines(invoke(args).stderr)
+    equal(diagnostic["message"], "native ledger report checkpoint payload is invalid")
+
+    # A valid checkpoint still belongs to the run whose digests it carries.
+    other = root / "other.sqlite"
+    other_args = command(other) + ["--name", "other", "--report-jsonl=delta-v2"]
+    invoke(other_args)
+    base = json.loads(report(other, "--at-input", "0", "--delta-base").stdout)
+    equal(base["input_cursor"], 0)
+    equal(base["document"], json.loads(report(other, "--at-input", "0").stdout))
+    equal(report(other, "--delta-base").stdout, report(other, "--delta-base", "--verify-full").stdout)
+    with sqlite3.connect(other) as source, sqlite3.connect(ledger) as destination:
+        fields = "report_integrity_digest,previous_integrity_digest,payload_hash,payload"
+        foreign = source.execute(f"SELECT {fields} FROM report_checkpoints WHERE input_cursor=2").fetchone()
+        destination.execute("DROP TRIGGER report_checkpoint_no_update")
+        equal(destination.execute(f"UPDATE report_checkpoints SET ({fields})=(?,?,?,?) "
+                                  "WHERE input_cursor=2", foreign).rowcount, 1)
+    diagnostic, = diagnostic_lines(invoke(args).stderr)
+    equal(diagnostic["message"], "native ledger report checkpoint previous hash does not chain")
+    equal(query(ledger, "SELECT COUNT(*) FROM inputs"), 3)
+
+    # Earlier writers could leave the entire history without a checkpoint.
+    execute(ledger, "DROP TABLE report_checkpoints;")
+    recovered = invoke(args)
+    equal(diagnostic_lines(recovered.stderr), [])
+    equal(query(ledger, "SELECT MAX(input_cursor) FROM report_checkpoints"), 3)
+    equal(report(ledger).stdout, expected)
+
+
 def main():
-    runner, library = sys.argv[1:]
+    runner, library, *cases = sys.argv[1:]
     children = []
     with tempfile.TemporaryDirectory(prefix="pineforge-checkpoint-cli-") as directory:
         root = Path(directory)
@@ -80,6 +155,11 @@ def main():
 
         def report(ledger, *options, code=0):
             return invoke([runner, "report", "--ledger", str(ledger), *options], code)
+
+        if cases == ["large"]:
+            large_checkpoint(root, warmup, feed, command, report)
+            return
+        equal(cases, [])
 
         def seed(name):
             ledger = root / (name + ".sqlite")

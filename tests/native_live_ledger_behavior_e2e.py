@@ -5,6 +5,7 @@ the work row always compares N and 10N. --mode delta retains the v1 output-work
 checks; delta-v2 also compares observed ratio work with v1 on the same feeds.
 """
 import argparse
+from collections import Counter
 import copy
 from fractions import Fraction
 import hashlib
@@ -254,6 +255,8 @@ class Fixture:
         self.serial += 1
         name = self.root / f"command-{self.serial}"
         environment = test_environment()
+        if self.options.row == "restart_ledger_work":
+            environment["PINEFORGE_LEDGER_FIXED_SAMPLES"] = "1"
         log = name.with_suffix(".observer.jsonl")
         if observed:
             environment["PINEFORGE_LEDGER_WORK_LOG"] = str(log)
@@ -629,6 +632,197 @@ def ledger_observability_status(f):
           ["--ledger-warn-free-fraction", "0.5", "--ledger-warn-free-fraction", "0.5"], expected=1)
 
 
+def restart_ledger_work(f):
+    # Both lengths have exactly one checkpoint, at the same input. Every
+    # additional bar must run the full report check and its own transaction.
+    counts = (32, 44)
+    measurements = []
+    if f.options.base_runner:
+        base_hash, head_hash = file_hash(f.options.base_runner), file_hash(f.options.runner)
+        assert base_hash != head_hash, f"NOT COMPARED: identical runners {base_hash} and {head_hash}"
+    else:
+        print("NOT COMPARED: previous writer missing; only current runner", f.options.runner, flush=True)
+    for count in counts:
+        ledger = f.root / f"restart-{count}.sqlite"
+        status = f.root / f"restart-{count}.json"
+        command = f.command(ledger, "delta") + ["--checkpoint-interval", "24",
+                                               "--order-events", "--status-file", status]
+        writer = f.options.base_runner or f.options.runner
+        feed = "".join(json.dumps(row) + "\n" for row in f.bars(count))
+        seed, _ = f.run([writer, *command[1:]], feed)
+        assert json.loads(seed.stdout.splitlines()[-1])["inputs_committed"] == count
+        assert query(ledger, "SELECT input_cursor FROM report_checkpoints") == [(24,)]
+
+        def rows(path):
+            return {table: query(path, f"SELECT * FROM {table} ORDER BY rowid")
+                    for table in ("metadata", "inputs", "events", "event_routes", "report_snapshots",
+                                  "report_integrity", "report_checkpoints", "routing_configuration",
+                                  "delivery_state", "delivery_targets", "delivery_totals", "delivery_log",
+                                  "redelivery_requests")}
+
+        before = rows(ledger)
+        assert before["events"] and len(before["report_snapshots"]) == count + 1
+        report = f.run([writer, "report", "--ledger", ledger])[0].stdout
+        restart = [*command, "--from-input", str(count)]
+        if f.options.base_runner:
+            other = f.root / f"other-{count}.sqlite"
+            other_status = other.with_suffix(".json")
+            other_seed, _ = f.run(f.command(other, "delta") + [
+                "--checkpoint-interval", "24", "--order-events", "--status-file", other_status], feed)
+            assert other_seed.stdout == seed.stdout
+            assert rows(other) == before
+            assert other_status.read_bytes() == status.read_bytes()
+            f.run([writer, *restart[1:]])
+            reference = status.read_bytes()
+            (f.root / f"reference-{count}.json").write_bytes(reference)
+        result, work = f.run(restart, observed=True)
+        assert json.loads(result.stdout.splitlines()[-1])["inputs_processed"] == 0
+        assert rows(ledger) == before
+        assert f.run([f.options.runner, "report", "--ledger", ledger])[0].stdout == report
+        document = json.loads(status.read_bytes())
+        assert document["checkpoint_diagnostic"] is None
+        assert document["metrics"]["committed_input"] == document["metrics"]["report_cursor"] == count
+        if f.options.base_runner:
+            assert status.read_bytes() == reference, "compare with the same clock and free space"
+        questions, = (row for row in work if row["type"] == "questions")
+        measurements.append(questions)
+    print("restart ledger work:", dict(zip(counts, measurements)), flush=True)
+    short, long = measurements
+    assert short["prepared"] > 0 and short["prepared"] == long["prepared"], measurements
+    # At most three input reads, two admission checks, two transaction commands,
+    # two digests, the deployment and the ordered event witness per extra bar.
+    assert 0 < long["asked"] - short["asked"] <= 11 * (counts[1] - counts[0]), measurements
+
+
+def restart_report_bytes(f):
+    """Run with the old executable and the same strategy module for both runs."""
+    count = 40
+    feed = "".join(json.dumps(row) + "\n" for row in f.bars(count))
+
+    def contents(path):
+        return (query(path, "SELECT input_index,canonical_json,state_hash FROM inputs ORDER BY input_index"),
+                query(path, "SELECT input_cursor,payload FROM report_snapshots ORDER BY input_cursor"),
+                query(path, "SELECT * FROM report_integrity ORDER BY input_cursor"),
+                query(path, "SELECT ordinal,input_index,input_position,event_id,payload FROM events ORDER BY ordinal"),
+                query(path, "SELECT * FROM event_routes ORDER BY ordinal"))
+
+    def status_bytes(path):
+        # Check the complete file against the old spelling with its own
+        # samples. Only the clock and filesystem readings vary between runs.
+        def encode(v):
+            if isinstance(v, dict):
+                return "{" + ",".join(json.dumps(k) + ":" + encode(v[k]) for k in sorted(v)) + "}"
+            if isinstance(v, float):
+                return format(v, ".17g")
+            return json.dumps(v)
+
+        raw = path.read_bytes()
+        status = json.loads(raw)
+        assert raw == (encode(status) + "\n").encode()
+        status.pop("written_at_ms")
+        status["liveness"].pop("control_loop_heartbeat_ms")
+        metrics = status["metrics"]
+        for key in ("source_lag_ms", "feed_idle_ms"):
+            metrics.pop(key)
+        for target in metrics["targets"].values():
+            target.pop("oldest_age_ms")
+        for key in ("free_disk_bytes", "growth_elapsed_seconds", "growth_bytes_per_second",
+                    "seconds_to_disk_exhaustion"):
+            metrics["ledger_storage"].pop(key)
+        return encode(status)
+
+    for mode in ("full", "delta", "delta-v2"):
+        def run(label, runner):
+            ledger = f.root / f"{mode}-{label}.sqlite"
+            status = f.root / f"{mode}-{label}.json"
+            command = f.command(ledger, mode) + ["--order-events", "--status-file", status,
+                                                "--checkpoint-interval", str(count + 1)]
+            output, _ = f.run([runner, *command[1:]], text=feed)
+            rows = contents(ledger)
+            assert len(rows[0]) == count and len(rows[1]) == count + 1 and rows[3], (
+                "NOT COMPARED: incomplete ledger", label, len(rows[0]), len(rows[1]), len(rows[3]), count)
+            assert len(output.stdout.splitlines()) == count + 1
+            return command, (output.stdout, rows, status_bytes(status))
+
+        base_command, base = run("base", f.options.base_runner)
+        _, current = run("current", f.options.runner)
+        assert current == base, mode
+        # The new executable must verify the old ledger, including cursor zero.
+        result, _ = f.run(base_command + ["--from-input", str(count)])
+        assert json.loads(result.stdout)["inputs_processed"] == 0
+        assert contents(f.root / f"{mode}-base.sqlite") == base[1]
+
+
+def report_doubles(delta):
+    # Follow the field types of pf_report_t, including doubles whose JSON
+    # spelling is an integer. A closed row also appears in trades.
+    fields = delta["fields"]
+    report = fields.get("report", {})
+    yield fields.get("equity")
+    yield fields.get("open_profit")
+    yield report.get("net_profit")
+    for group in report.get("metrics", {}).values():
+        for key, value in group.items():
+            if not key.startswith(("num_", "max_consecutive_")):
+                yield value
+    for point in delta["arrays"]["equity_curve"]["items"]:
+        yield point["equity"]
+        yield point["open_profit"]
+    for trade in delta["arrays"]["trades"]["items"]:
+        for key in ("entry_price", "exit_price", "pnl", "pnl_pct", "max_runup",
+                    "max_drawdown", "qty", "commission"):
+            yield trade[key]
+
+
+def restart_report_work(f):
+    count = 40
+    feed = "".join(json.dumps(row) + "\n" for row in f.bars(count))
+    ledger = f.root / "numbers.sqlite"
+    command = f.command(ledger, "delta") + ["--checkpoint-interval", str(count + 1)]
+    writer = f.options.base_runner or f.options.runner
+    f.run([writer, *command[1:]], text=feed)
+    stored = query(ledger, "SELECT input_cursor,payload FROM report_snapshots ORDER BY input_cursor")
+    assert [cursor for cursor, _ in stored] == list(range(count + 1)), (len(stored), count + 1)
+    result, work = f.run(command + ["--from-input", str(count)], observed=True)
+    assert json.loads(result.stdout)["inputs_processed"] == 0
+    rows = [row["bits"] for row in work if row["type"] == "report_numbers"]
+    assert len(rows) == count, ("NOT COMPARED: report count", len(rows), count)
+    for (cursor, payload), bits in zip(stored[1:], rows):
+        # Preserve signed zero even when the wire token is an integer.
+        delta = json.loads(payload, parse_int=float)
+        expected = Counter(struct.unpack("!Q", struct.pack("!d", value))[0]
+                           for value in report_doubles(delta) if isinstance(value, float))
+        assert expected and bits, ("NOT COMPARED: missing numbers", cursor, len(expected), len(bits))
+        assert Counter(bits) == expected, (cursor, "extra", Counter(bits) - expected,
+                                           "missing", expected - Counter(bits))
+
+
+def restart_digest_work(f):
+    count = 40
+    feed = "".join(json.dumps(row) + "\n" for row in f.bars(count))
+    for name, options in (("bars", []), ("end", ["--feed-complete", "--order-events"]),
+                          ("refresh", ["--ratio-interval", "7"])):
+        ledger = f.root / f"{name}.sqlite"
+        command = f.command(ledger, "delta") + options
+        _, writing = f.run(command, text=feed, observed=True)
+        first, = query(ledger, "SELECT payload FROM report_snapshots WHERE input_cursor=0")
+        hashes = [value for value, in query(ledger, "SELECT state_hash FROM inputs ORDER BY input_index")]
+        inputs = count + int(name == "end")
+        assert len(hashes) == inputs, ("NOT COMPARED: input count", name, len(hashes), inputs)
+        # Cursor zero is the warm-up. At EOF a pipe with stale interval
+        # ratios takes a separate report after the last input was cleared.
+        expected = [json.loads(first[0])["fields"]["state_hash"], *hashes]
+        if name == "refresh":
+            expected.append(hashes[-1])
+        result, replay = f.run(command + ["--from-input", str(count)], observed=True)
+        assert json.loads(result.stdout.splitlines()[-1])["inputs_processed"] == 0
+        for phase, events in (("replay", replay), ("commit", writing)):
+            actual = [row["value"] for row in events if row["type"] == "state_hash"]
+            assert actual, ("NOT COMPARED: missing digest observations", phase, len(actual), len(expected))
+            assert actual == expected, (name, phase, "digest calls", len(actual), len(expected),
+                                        actual, expected)
+
+
 def report_default_delta_work(f):
     def measure(count, mode, feed):
         ledger = f.root / f"work-{mode}-{count}.sqlite"
@@ -808,9 +1002,11 @@ def report_jsonl_delta_v2_contract(f):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("row", choices=["delivery_pending_tail_work", "ledger_observability_status",
-        "ledger_observability_check_selftest", "report_default_delta_work",
-        "report_jsonl_delta_v2_contract", "restart_ratio_work"])
+        "ledger_observability_check_selftest", "report_default_delta_work", "restart_report_work",
+        "report_jsonl_delta_v2_contract", "restart_ratio_work", "restart_ledger_work",
+        "restart_report_bytes", "restart_digest_work"])
     parser.add_argument("--runner")
+    parser.add_argument("--base-runner", help="write the reference ledger with an earlier live runner")
     parser.add_argument("--strategy")
     parser.add_argument("--fixture-writer")
     parser.add_argument("--inputs", type=int, default=10000)
@@ -821,6 +1017,8 @@ def main():
     parser.add_argument("--mode", choices=["delta-v2", "delta"], default="delta-v2")
     parser.add_argument("--artifacts")
     options = parser.parse_args()
+    if options.row == "restart_report_bytes" and not options.base_runner:
+        parser.error("NOT COMPARED: --base-runner is missing; need both earlier and current executables")
     if options.row == "ledger_observability_check_selftest":
         ledger_observability_check_selftest()
         return

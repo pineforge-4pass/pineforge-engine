@@ -344,6 +344,10 @@ if(PINEFORGE_BUILD_TESTS)
         ${PROJECT_SOURCE_DIR}/tests/native_live_checkpoint_e2e.py $<TARGET_FILE:pineforge-live>
         $<TARGET_FILE:native_market_example>)
     set_tests_properties(native_live_checkpoint_e2e PROPERTIES TIMEOUT 0)
+    add_test(NAME native_live_large_checkpoint_e2e COMMAND ${Python3_EXECUTABLE}
+        ${PROJECT_SOURCE_DIR}/tests/native_live_checkpoint_e2e.py $<TARGET_FILE:pineforge-live>
+        $<TARGET_FILE:native_live_report_example> large)
+    set_tests_properties(native_live_large_checkpoint_e2e PROPERTIES TIMEOUT 0)
     if(PINEFORGE_BUILD_SOURCE_LAYER)
         add_library(native_live_service_example MODULE ${PROJECT_SOURCE_DIR}/tests/native_live_service_strategy.cpp)
         target_link_libraries(native_live_service_example PRIVATE PineForge::pineforge)
@@ -914,6 +918,10 @@ if(PINEFORGE_BUILD_TESTS)
     target_link_libraries(test_live_number_memory PRIVATE PineForge::pineforge)
     target_compile_options(test_live_number_memory PRIVATE -UNDEBUG)
     add_test(NAME test_live_number_memory COMMAND test_live_number_memory)
+    add_executable(test_live_report_numbers ${PROJECT_SOURCE_DIR}/tests/test_live_report_numbers.cpp)
+    target_link_libraries(test_live_report_numbers PRIVATE PineForge::pineforge)
+    target_compile_options(test_live_report_numbers PRIVATE -UNDEBUG)
+    add_test(NAME test_live_report_numbers COMMAND test_live_report_numbers)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(test_report_spool_unlink_failure
             ${PROJECT_SOURCE_DIR}/tests/test_report_spool_unlink_failure.cpp)
@@ -1104,7 +1112,13 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
     set(_pf_live_ratio_symbol
         "_ZN9pineforge7metrics20compute_equity_statsEPK17pf_equity_point_sldRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEddld")
     target_link_options(pineforge-live-observed PRIVATE
+        "LINKER:--wrap=sqlite3_prepare_v2" "LINKER:--wrap=sqlite3_exec"
         "LINKER:--wrap=sqlite3_step" "LINKER:--wrap=sqlite3_finalize"
+        "LINKER:--wrap=_ZNSt6chrono3_V212system_clock3nowEv"
+        "LINKER:--wrap=_ZNSt6chrono3_V212steady_clock3nowEv"
+        "LINKER:--wrap=_ZNSt10filesystem5spaceERKNS_7__cxx114pathERSt10error_code"
+        "LINKER:--wrap=dlsym" "LINKER:--wrap=_ZNSolsEd"
+        "LINKER:--wrap=_ZNSo9_M_insertIdEERSoT_" "LINKER:--wrap=_ZSt8to_charsPcS_dSt12chars_formati"
         "LINKER:--wrap=${_pf_live_ratio_symbol}")
     add_library(native_live_ledger_work_strategy MODULE
         ${PROJECT_SOURCE_DIR}/tests/native_live_ledger_work_strategy.cpp)
@@ -1112,7 +1126,8 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
     target_compile_options(native_live_ledger_work_strategy PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
     set_target_properties(native_live_ledger_work_strategy PROPERTIES PREFIX "")
     add_dependencies(pineforge-live-observed native_live_ledger_fixture_writer native_live_ledger_work_strategy)
-    set(_pf_ledger_rows delivery_pending_tail_work ledger_observability_status report_default_delta_work restart_ratio_work)
+    set(_pf_ledger_rows delivery_pending_tail_work ledger_observability_status report_default_delta_work
+        restart_ratio_work restart_ledger_work restart_report_work restart_digest_work)
     if(PINEFORGE_ENABLE_SANITIZERS OR PINEFORGE_LIVE_TSAN)
         # These two count work and take about 14 minutes each even in Release: native and kernel run them.
         list(REMOVE_ITEM _pf_ledger_rows delivery_pending_tail_work report_default_delta_work)

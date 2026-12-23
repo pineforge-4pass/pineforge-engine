@@ -41,9 +41,22 @@ inline Json report_trade(const pf_trade_t& trade) {
     return result;
 }
 
-inline Json report_stats(const pf_trade_stats_t& stats) {
+// Compare each field in its declared type. Seventeen significant digits
+// distinguish finite doubles, including the sign of zero. All non-finite
+// values (na and both infinities) publish the same string, "NaN". If kinds
+// can change, compare Json values instead: 1 and 1.0 both publish 1, while
+// an incoming token spelled 1.0 is distinct from 1.
+template<class T> inline bool same_report_number(T a, T b) {
+    if constexpr (std::is_integral_v<T>) return a == b;
+    else if (!std::isfinite(a)) return !std::isfinite(b);
+    else return a == b && (a != 0 || std::signbit(a) == std::signbit(b));
+}
+
+inline Json report_stats(const pf_trade_stats_t& stats, const pf_trade_stats_t* previous = nullptr) {
     Json result = Json::object({});
-#define PF_REPORT_FIELD(field) result.members[#field] = report_number(stats.field)
+#define PF_REPORT_FIELD(field) \
+    if (!previous || !same_report_number(previous->field, stats.field)) \
+        result.members[#field] = report_number(stats.field)
     PF_REPORT_FIELD(num_trades); PF_REPORT_FIELD(num_wins); PF_REPORT_FIELD(num_losses);
     PF_REPORT_FIELD(num_even); PF_REPORT_FIELD(percent_profitable);
     PF_REPORT_FIELD(net_profit); PF_REPORT_FIELD(net_profit_pct);
@@ -62,9 +75,11 @@ inline Json report_stats(const pf_trade_stats_t& stats) {
     return result;
 }
 
-inline Json report_equity_stats(const pf_equity_stats_t& stats) {
+inline Json report_equity_stats(const pf_equity_stats_t& stats, const pf_equity_stats_t* previous = nullptr) {
     Json result = Json::object({});
-#define PF_REPORT_FIELD(field) result.members[#field] = report_number(stats.field)
+#define PF_REPORT_FIELD(field) \
+    if (!previous || !same_report_number(previous->field, stats.field)) \
+        result.members[#field] = report_number(stats.field)
     PF_REPORT_FIELD(max_equity_drawdown); PF_REPORT_FIELD(max_equity_drawdown_pct);
     PF_REPORT_FIELD(max_equity_runup); PF_REPORT_FIELD(max_equity_runup_pct);
     PF_REPORT_FIELD(buy_hold_return); PF_REPORT_FIELD(buy_hold_return_pct);
@@ -86,16 +101,13 @@ inline Json report_array(const Value* values, std::int64_t count, Serialize seri
     return result;
 }
 
-inline Json native_report_json(const pf_report_t& report,
-                              const std::map<std::string, std::size_t>& starts = {}) {
+// Array lengths are scalar fields even when the rows are handed over
+// separately. Read them from the report, never from the size of a suffix.
+inline Json report_scalars(const pf_report_t& report, const pf_report_t* previous) {
     Json result = Json::object({});
-    const auto array = [&](const std::string& name, const auto* values, std::int64_t count, auto serialize) {
-        if (count < 0 || (count && !values)) throw std::runtime_error("invalid native report array");
-        const auto found = starts.find(name);
-        const auto offset = found == starts.end() ? 0 : std::min<std::size_t>(found->second, count);
-        return report_array(values ? values + offset : nullptr, count - offset, serialize);
-    };
-#define PF_REPORT_FIELD(field) result.members[#field] = report_number(report.field)
+#define PF_REPORT_FIELD(field) \
+    if (!previous || !same_report_number(previous->field, report.field)) \
+        result.members[#field] = report_number(report.field)
     PF_REPORT_FIELD(total_trades); PF_REPORT_FIELD(trades_len);
     PF_REPORT_FIELD(input_bars_processed); PF_REPORT_FIELD(script_bars_processed);
     PF_REPORT_FIELD(security_feeds_total); PF_REPORT_FIELD(security_complete_total);
@@ -105,8 +117,31 @@ inline Json native_report_json(const pf_report_t& report,
     PF_REPORT_FIELD(needs_aggregation); PF_REPORT_FIELD(bar_magnifier_enabled);
     PF_REPORT_FIELD(security_diag_len); PF_REPORT_FIELD(trace_len); PF_REPORT_FIELD(trace_names_len);
     PF_REPORT_FIELD(equity_curve_len); PF_REPORT_FIELD(broker_state_hash_len);
+    PF_REPORT_FIELD(net_profit);
 #undef PF_REPORT_FIELD
-    result.members["net_profit"] = report_number(report.net_profit);
+    const auto* old = previous ? &previous->metrics : nullptr;
+    Json metrics = Json::object({});
+    const auto add = [&](const char* name, Json group) {
+        if (!group.members.empty()) metrics.members[name] = std::move(group);
+    };
+    add("all", report_stats(report.metrics.all, old ? &old->all : nullptr));
+    add("longs", report_stats(report.metrics.longs, old ? &old->longs : nullptr));
+    add("shorts", report_stats(report.metrics.shorts, old ? &old->shorts : nullptr));
+    add("equity", report_equity_stats(report.metrics.equity, old ? &old->equity : nullptr));
+    if (!metrics.members.empty()) result.members["metrics"] = std::move(metrics);
+    return result;
+}
+
+inline Json native_report_json(const pf_report_t& report,
+                              const std::map<std::string, std::size_t>& starts = {},
+                              const pf_report_t* previous = nullptr) {
+    auto result = report_scalars(report, previous);
+    const auto array = [&](const std::string& name, const auto* values, std::int64_t count, auto serialize) {
+        if (count < 0 || (count && !values)) throw std::runtime_error("invalid native report array");
+        const auto found = starts.find(name);
+        const auto offset = found == starts.end() ? 0 : std::min<std::size_t>(found->second, count);
+        return report_array(values ? values + offset : nullptr, count - offset, serialize);
+    };
     result.members["trades"] = array("trades", report.trades, report.trades_len, report_trade);
     result.members["equity_curve"] = array("equity_curve", report.equity_curve, report.equity_curve_len,
         [](const pf_equity_point_t& point) { return Json::object({
@@ -126,10 +161,6 @@ inline Json native_report_json(const pf_report_t& report,
         [](const char* name) { return Json::string(name ? name : ""); });
     result.members["broker_state_hash"] = array("broker_state_hash", report.broker_state_hash, report.broker_state_hash_len,
         [](std::uint64_t hash) { return report_number(hash); });
-    result.members["metrics"] = Json::object({{"all", report_stats(report.metrics.all)},
-        {"longs", report_stats(report.metrics.longs)},
-        {"shorts", report_stats(report.metrics.shorts)},
-        {"equity", report_equity_stats(report.metrics.equity)}});
     return result;
 }
 
@@ -142,34 +173,23 @@ inline Json report_point(const pf_equity_point_t& point) {
 // Without `with_rows` the caller took the trades, the equity points and the
 // state hashes as they were handed over.
 inline Json native_report_json(const pineforge::report::LiveReportPatch& patch,
-                               bool with_rows = true) {
-    // Reuse the scalar serializer with genuinely empty arrays. Only the
-    // explicit patch views below ever index suffix storage.
-    auto empty = patch.scalars;
-    if (empty.trades || empty.equity_curve || empty.security_diag || empty.trace
-        || empty.trace_names || empty.broker_state_hash || empty.trace_len)
+                               bool with_rows = true, const pf_report_t* previous = nullptr) {
+    const auto& report = patch.scalars;
+    if (report.trades || report.equity_curve || report.security_diag || report.trace
+        || report.trace_names || report.broker_state_hash || report.trace_len)
         throw std::runtime_error("invalid carried report scalar block");
-    empty.trades_len = empty.security_diag_len = 0;
-    empty.trace_names_len = 0;
-    empty.equity_curve_len = empty.broker_state_hash_len = 0;
-    auto fields = native_report_json(empty);
+    auto fields = report_scalars(report, previous);
     const auto array = [](const auto& suffix, auto serialize) {
         if (suffix.offset > suffix.logical_length
             || suffix.rows.size() != suffix.logical_length - suffix.offset)
             throw std::runtime_error("invalid carried report array patch");
         return report_array(suffix.rows.data(), static_cast<std::int64_t>(suffix.rows.size()), serialize);
     };
-    fields.members["trades_len"] = report_number(patch.scalars.trades_len);
-    fields.members["equity_curve_len"] = report_number(patch.scalars.equity_curve_len);
-    fields.members["security_diag_len"] = report_number(patch.scalars.security_diag_len);
-    fields.members["broker_state_hash_len"] = report_number(patch.scalars.broker_state_hash_len);
-    fields.members["trace_names_len"] = report_number(patch.scalars.trace_names_len);
+    fields.members["trace"].kind = Json::Kind::Array;
     if (with_rows) {
         fields.members["trades"] = array(patch.trades, report_trade);
         fields.members["equity_curve"] = array(patch.equity, report_point);
         fields.members["broker_state_hash"] = array(patch.hashes, report_number<std::uint64_t>);
-    } else {
-        for (const auto* name : {"trades", "equity_curve", "broker_state_hash"}) fields.members.erase(name);
     }
     fields.members["security_diag"] = array(patch.security, [](const pf_security_diag_t& diag) {
         return Json::object({{"sec_id", report_number(diag.sec_id)},
@@ -184,6 +204,28 @@ inline Json native_report_json(const pineforge::report::LiveReportPatch& patch,
 }
 
 class ReportDeltas {
+    // Keep only the previous input's values. Array storage belongs to the
+    // caller and may go away as soon as update returns.
+    struct Scalars {
+        pf_report_t report;
+        std::string deployment;
+        std::uint64_t cursor, state_hash;
+        double equity;
+
+        Scalars(const pf_report_t& source, const std::string& id, std::uint64_t input,
+                std::uint64_t hash, double marked)
+            : report(source), deployment(id), cursor(input), state_hash(hash), equity(marked) {
+            report.trades = nullptr;
+            report.equity_curve = nullptr;
+            report.security_diag = nullptr;
+            report.trace = nullptr;
+            report.trace_names = nullptr;
+            report.broker_state_hash = nullptr;
+        }
+    };
+    const pf_report_t* previous_report() const {
+        return scalars_ ? &scalars_->report : nullptr;
+    }
 public:
     // A retained document keeps its scalar members and the items of the newest
     // patch in the process. With a spool directory every settled array item
@@ -213,7 +255,7 @@ public:
         starts["trades"] = closed_trade_high_water_
             ? closed_trade_high_water_ - 1 : 0;
         starts["security_diag"] = 0;
-        auto fields = native_report_json(report, starts);
+        auto fields = native_report_json(report, starts, previous_report());
         Json arrays = Json::object({});
         for (const auto* name : {"trades", "equity_curve", "security_diag", "trace", "trace_names", "broker_state_hash"}) {
             auto values = std::move(fields.members[name]);
@@ -236,6 +278,9 @@ public:
         }
         Json closed;
         closed.kind = Json::Kind::Array;
+        // Both arrays start at the last closed trade. Reuse its number
+        // tokens and those of newly closed rows from the trades suffix.
+        const auto& trades = arrays.at("trades").at("items").items;
         auto closed_trade_high_water = closed_trade_high_water_;
         std::size_t closed_trade_visits = 0;
         if (closed_trade_high_water_ > 0) {
@@ -243,7 +288,7 @@ public:
                 || report.trades[closed_trade_high_water_ - 1].open_at_end)
                 throw std::runtime_error("cumulative report closed-trade prefix regressed");
             ++closed_trade_visits;
-            closed.items.push_back(report_trade(report.trades[closed_trade_high_water_ - 1]));
+            closed.items.push_back(trades.front());
         }
         for (std::size_t index = closed_trade_high_water_;
              index < static_cast<std::size_t>(report.trades_len); ++index) {
@@ -252,7 +297,7 @@ public:
             // so a closed row after this open suffix is unreachable by design.
             if (report.trades[index].open_at_end)
                 break;
-            closed.items.push_back(report_trade(report.trades[index]));
+            closed.items.push_back(trades[closed.items.size()]);
             ++closed_trade_high_water;
         }
         arrays.members["closed_trades"] = Json::object({
@@ -263,10 +308,9 @@ public:
             const auto& point = report.equity_curve[report.equity_curve_len - 1];
             marked_equity = point.equity + (report.metrics.equity.open_pl - point.open_profit);
         }
-        auto next = report_fields(std::move(fields), deployment, cursor, state_hash,
-                                  report, marked_equity.value_or(0.0));
+        Scalars next{report, deployment, cursor, state_hash, marked_equity.value_or(0.0)};
         auto delta = Json::object({{"schema_version", Json::string("pineforge-native-report-delta/v1")},
-            {"fields", changed_report_fields(scalars_, next)}, {"arrays", std::move(arrays)}});
+            {"fields", report_fields(std::move(fields), next)}, {"arrays", std::move(arrays)}});
         if (delta_v2_) prepare_v2(delta, cursor, cursor);
         auto payload = delta.dump();
         // Match the carried-patch path: a refused commit must leave the
@@ -389,7 +433,7 @@ private:
             || patch.scalars.trace_names_len < 0
             || static_cast<std::size_t>(patch.scalars.trace_names_len) != patch.trace_names.logical_length)
             throw std::runtime_error("cumulative carried report prefix or length regressed");
-        auto fields = native_report_json(patch, !rows_taken);
+        auto fields = native_report_json(patch, !rows_taken, previous_report());
         Json arrays = Json::object({});
         const auto put = [&](const char* name, std::size_t offset) {
             arrays.members[name] = Json::object({
@@ -417,15 +461,14 @@ private:
             }
             if (patch.trades.rows[i].open_at_end)
                 throw std::runtime_error("cumulative report closed-trade prefix regressed");
-            closed.items.push_back(report_trade(patch.trades.rows[i]));
+            if (!rows_taken) closed.items.push_back(arrays.at("trades").at("items").items[i]);
         }
         if (!rows_taken) arrays.members["closed_trades"] = Json::object({
             {"offset", report_number(std::min(patch.trades.offset, patch.closed_trades))},
             {"items", std::move(closed)}});
-        auto next = report_fields(std::move(fields), deployment, cursor, state_hash,
-                                  patch.scalars, patch.marked_equity);
+        Scalars next{patch.scalars, deployment, cursor, state_hash, patch.marked_equity};
         auto delta = Json::object({{"schema_version", Json::string("pineforge-native-report-delta/v1")},
-            {"fields", changed_report_fields(scalars_, next)}, {"arrays", std::move(arrays)}});
+            {"fields", report_fields(std::move(fields), next)}, {"arrays", std::move(arrays)}});
         if (delta_v2_) {
             if (!patch.chart_timezone.empty() && patch.chart_timezone != chart_timezone_)
                 throw std::runtime_error("report ratio clock changed");
@@ -524,16 +567,29 @@ public:
     }
     std::size_t closed_trade_visits() const noexcept { return closed_trade_visits_; }
 private:
-    static Json report_fields(Json fields, const std::string& deployment,
-                              std::uint64_t cursor, std::uint64_t state_hash,
-                              const pf_report_t& report, double equity) {
-        return Json::object({{"schema_version", Json::string("pineforge-native-report/v1")},
-            {"deployment", Json::string(deployment)}, {"input_cursor", report_number(cursor)},
-            {"state_hash", Json::string(std::to_string(state_hash))},
-            {"equity", report.equity_curve_len ? report_number(equity) : Json{}},
-            {"open_profit", report.equity_curve_len
-                ? report_number(report.metrics.equity.open_pl) : Json{}},
-            {"report", std::move(fields)}});
+    Json report_fields(Json fields, const Scalars& next) const {
+        Json changes = Json::object({});
+        auto& out = changes.members;
+        if (!scalars_) out["schema_version"] = Json::string("pineforge-native-report/v1");
+        if (!scalars_ || next.deployment != scalars_->deployment)
+            out["deployment"] = Json::string(next.deployment);
+        if (!scalars_ || next.cursor != scalars_->cursor)
+            out["input_cursor"] = report_number(next.cursor);
+        if (!scalars_ || next.state_hash != scalars_->state_hash)
+            out["state_hash"] = Json::string(std::to_string(next.state_hash));
+        const bool had_curve = scalars_ && scalars_->report.equity_curve_len;
+        if (next.report.equity_curve_len) {
+            if (!had_curve || !same_report_number(next.equity, scalars_->equity))
+                out["equity"] = report_number(next.equity);
+            const auto open = next.report.metrics.equity.open_pl;
+            if (!had_curve || !same_report_number(open, scalars_->report.metrics.equity.open_pl))
+                out["open_profit"] = report_number(open);
+        } else if (!scalars_ || had_curve) {
+            out["equity"] = Json{};
+            out["open_profit"] = Json{};
+        }
+        if (!fields.members.empty()) out["report"] = std::move(fields);
+        return changes;
     }
     Json ratio_metadata(std::uint64_t cursor, std::uint64_t as_of) const {
         return Json::object({{"as_of_input", report_number(as_of)},
@@ -566,7 +622,7 @@ private:
         }
     }
     std::unique_ptr<SpooledReportDocument> document_;
-    Json scalars_ = Json::object({});
+    std::optional<Scalars> scalars_;
     std::map<std::string, std::size_t> array_sizes_;
     std::string first_delta_; // the delta begin() took, without its arrays
     std::size_t closed_trade_high_water_ = 0;

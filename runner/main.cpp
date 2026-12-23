@@ -1298,15 +1298,22 @@ void log_checkpoint_diagnostic(const std::optional<CheckpointDiagnostic>& diagno
 std::string cumulative_report(Strategy& strategy, const std::string& deployment,
                               std::uint64_t cursor, ReportDeltas& deltas,
                               pineforge::LiveReportAccumulator& accumulator,
-                              const std::function<void(const std::string&)>& verify = {},
+                              std::optional<std::uint64_t> replay_hash,
                               bool final_input = false,
-                              const std::function<void(const std::string&)>& commit = {}) {
-    std::string result;
+                              const std::function<void(std::uint64_t, const std::string&)>& commit = {}) {
+    // Replay has just checked this input's state. A report is a snapshot,
+    // not a stream advance. For a new input, read the state after taking
+    // the snapshot and give that same value to the report and its commit.
+    const auto publish = [&](const auto& snapshot, auto... args) {
+        const auto hash = replay_hash ? *replay_hash : strategy.state_hash();
+        if (!commit) return deltas.update(snapshot, deployment, cursor, hash, args...);
+        return deltas.update(snapshot, deployment, cursor, hash, args...,
+            [&](const std::string& payload) { commit(hash, payload); });
+    };
     if (strategy.has_current_engine_layout) {
         const auto patch = accumulator.update(
             *static_cast<const pineforge::BacktestEngine*>(strategy.state), cursor, final_input);
-        const auto state_hash = strategy.state_hash();
-        result = deltas.update(patch, deployment, cursor, state_hash, commit);
+        return publish(patch);
     } else {
         pf_report_t report{};
         struct Release {
@@ -1318,10 +1325,8 @@ std::string cumulative_report(Strategy& strategy, const std::string& deployment,
         std::optional<double> equity;
         if (strategy.initial_capital && report.equity_curve_len > 0)
             equity = strategy.initial_capital(strategy.state) + report.net_profit + report.metrics.equity.open_pl;
-        result = deltas.update(report, deployment, cursor, strategy.state_hash(), equity, commit);
+        return publish(report, equity);
     }
-    if (verify) verify(result);
-    return result;
 }
 // One line of the default stream: the bytes of full_json() and a newline.
 void write_cumulative_line(const ReportDeltas& deltas) {
@@ -1816,8 +1821,8 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
     ControlDirectory controls(c.control_dir);
     LedgerOptions ledger_options;
     ledger_options.report_checkpoint_interval = c.checkpoint_interval;
-    // Only the opt-in window and the memory limit stream a large checkpoint into
-    // a BLOB; every other run stores it as TEXT from one string, as 1.13.0 did.
+    // The window and the memory limit also stream large checkpoints when
+    // the first report was small enough to fit in one frame.
     const bool report_in_files = window_retention || counted;
     ledger_options.stream_large_checkpoints = report_in_files;
     // A spool file that later cannot be created or written (a full disk, a
@@ -1888,6 +1893,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
     auto& report_accumulator = *accumulator;
     auto recorded = ledger.input_count();
     const auto verify_report = [&](std::uint64_t report_cursor,
+                                   std::optional<std::uint64_t> replay_hash,
                                    const std::string& stored = std::string{},
                                    std::optional<std::uint64_t> checkpoint = std::nullopt) {
         // A finite feed can have forced a non-periodic final boundary. Its
@@ -1905,17 +1911,13 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
             if (const auto delta = parse_json(stored); delta.find("fields"))
                 replay_ratios(delta, report_accumulator.committed_ratios(report_cursor));
         }
-        cumulative_report(strategy, deployment, report_cursor, report_deltas, report_accumulator,
-            [&](const std::string& payload) {
-                if (compare_report) {
-                    ledger.verify_report(report_cursor, payload, [&] {
-                        return report_deltas.full_json();
-                    });
-                }
-                if (checkpoint && report_cursor == *checkpoint)
-                    ledger.verify_report_checkpoint(report_cursor,
-                        report_deltas.full_json());
-            }, final_input);
+        const auto payload = cumulative_report(strategy, deployment, report_cursor, report_deltas,
+                                               report_accumulator, replay_hash, final_input);
+        if (compare_report)
+            ledger.verify_report(report_cursor, payload, [&] { return report_deltas.full_json(); });
+        if (checkpoint && report_cursor == *checkpoint)
+            ledger.verify_report_checkpoint(report_cursor,
+                [&](ReportByteSink& sink) { report_deltas.write_full(sink); });
     };
     if (strategy.has_current_engine_layout) {
         // The warm-up's trades, equity points and state hashes pass through one at
@@ -1928,7 +1930,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
             [&](pineforge::live::ReportByteSink& sink) { report_deltas.write_first(sink); },
             [&] { return report_deltas.full_json(); });
     } else {
-        verify_report(0);
+        verify_report(0, std::nullopt);
     }
     std::optional<CheckpointDiagnostic> checkpoint_diagnostic;
     const auto note_checkpoint_diagnostic = [&](std::optional<CheckpointDiagnostic> diagnostic) {
@@ -1949,6 +1951,9 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
             failure.code(), failure.cursor(), failure.what()});
         verified_report_checkpoint.reset();
     }
+    // A legacy ledger can acquire missing reports during replay. Its newest
+    // stored cursor stays ahead of the loop until the first new high.
+    auto latest_report = ledger.report_cursor();
     auto recovering = Json::object({{"deployment", Json::string(deployment)}, {"state", Json::string("recovering")},
         {"checkpoint_diagnostic", checkpoint_diagnostic_json(checkpoint_diagnostic)},
         {"ready", Json::boolean(false)}, {"readiness", Json::object({
@@ -1957,20 +1962,21 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
             {"storage_below_budget", Json::boolean(!c.max_ledger_bytes || ledger_bytes(c.ledger) <= c.max_ledger_bytes)}})},
         {"metrics", Json::object({{"committed_input", num(recorded)}, {"last_seq", Json{}},
             {"source_timestamp_ms", Json{}}, {"source_lag_ms", Json{}}, {"feed_idle_ms", Json{}}, {"queue_bytes", num(0)},
-            {"ledger_bytes", num(ledger_bytes(c.ledger))}, {"report_cursor", num(ledger.report_cursor())}, {"targets", Json::object({})}})}});
+            {"ledger_bytes", num(ledger_bytes(c.ledger))}, {"report_cursor", num(latest_report)}, {"targets", Json::object({})}})}});
     recovering.members["metrics"].members["ledger_storage"] =
         LedgerObservability(c.ledger, c.ledger_warn_fraction, false).sample(recorded);
     service.publish(recovering, true);
     bool ledger_final = false;
+    Json last_feed_input;
     for (std::uint64_t i = 0; i < recorded; ++i) {
         if (stopped)
             return 0;
-        auto row = ledger.input(i);
+        auto row = ledger.replay_input(i);
         if (!row)
             throw std::runtime_error("ledger input hole");
         if (i + 1 == recorded)
             ledger_final = row->canonical_json == kStreamEndRecord;
-        const auto parsed_input = parse_json(row->canonical_json);
+        auto parsed_input = parse_json(row->canonical_json);
         std::vector<Event> events;
         cursor.recorded_hash = row->state_hash;
         try {
@@ -1986,16 +1992,21 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
             throw std::runtime_error(std::string(gap.what()) +
                 " (the ledger holds this bar and cannot go on: begin a new one)");
         }
-        if (row->state_hash != std::to_string(strategy.state_hash()) ||
+        const auto state_hash = strategy.state_hash();
+        if (row->state_hash != std::to_string(state_hash) ||
             events.size() != row->events.size())
             throw std::runtime_error("native replay state/action count mismatch");
         for (std::size_t k = 0; k < events.size(); ++k)
             if (events[k].id != row->events[k].id || events[k].payload != row->events[k].payload ||
                 events[k].target_id != row->events[k].target_id || events[k].delivery_id != row->events[k].delivery_id)
                 throw std::runtime_error("native replay order-action mismatch");
-        verify_report(i + 1, row->report_json, verified_report_checkpoint);
+        verify_report(i + 1, state_hash, row->report_json, verified_report_checkpoint);
         strategy.clear(strategy.state);
-        recovering.members["metrics"].members["report_cursor"] = num(ledger.report_cursor());
+        if (!ledger_final && recorded - i <= 2) last_feed_input = std::move(parsed_input);
+        if (i + 1 > latest_report) {
+            latest_report = i + 1;
+            recovering.members["metrics"].members["report_cursor"] = num(latest_report);
+        }
         service.publish(recovering);
     }
     cursor.recorded_hash.clear();
@@ -2037,7 +2048,8 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
         if (type == "bar") return static_cast<std::uint64_t>(input_close(c, record.at("bar").at("ts_open").integer<std::int64_t>()));
         return record.at("ts").integer<std::uint64_t>();
     };
-    if (feed_recorded) source_timestamp = source_time(parse_json(ledger.input(feed_recorded - 1)->canonical_json), source_time);
+    if (feed_recorded) source_timestamp = source_time(last_feed_input, source_time);
+    last_feed_input = {};
     // Arrival age includes processing; it is independent of the stdin deadline clock.
     std::optional<std::chrono::steady_clock::time_point> feed_last_input;
     const auto note_feed_input = [&] { feed_last_input = std::chrono::steady_clock::now(); };
@@ -2122,8 +2134,8 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
             } catch (const InputGap&) { service.input_gap(); throw; }
             const bool last = final_input || (c.max_events && processed + 1 >= c.max_events);
             auto report = cumulative_report(strategy, deployment, index + 1, report_deltas,
-                report_accumulator, {}, last, [&](const std::string& payload) {
-                    ledger.commit_input(index, canonical, strategy.state_hash(), events, payload);
+                report_accumulator, std::nullopt, last, [&](std::uint64_t hash, const std::string& payload) {
+                    ledger.commit_input(index, canonical, hash, events, payload);
                 });
             strategy.clear(strategy.state);
             ++processed;
@@ -2175,7 +2187,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
             ? report_deltas.final_ratio_refresh()
             : report_accumulator.ratios_as_of_input() != final_cursor
                 ? cumulative_report(strategy, deployment, final_cursor,
-                    report_deltas, report_accumulator, {}, true) : std::string{};
+                    report_deltas, report_accumulator, std::nullopt, true) : std::string{};
         if (!final_report.empty() && c.report_jsonl == ReportJsonlMode::Full) {
             write_cumulative_line(report_deltas);
         } else if (!final_report.empty() && c.report_jsonl != ReportJsonlMode::Off) {
@@ -2315,9 +2327,8 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory) 
                 events = actions(strategy, c, deployment);
             }
             auto report = cumulative_report(strategy, deployment, end_index + 1, report_deltas,
-                report_accumulator, {}, true, [&](const std::string& payload) {
-                    ledger.commit_input(end_index, end_canonical, strategy.state_hash(),
-                                        events, payload);
+                report_accumulator, std::nullopt, true, [&](std::uint64_t hash, const std::string& payload) {
+                    ledger.commit_input(end_index, end_canonical, hash, events, payload);
                 });
             strategy.clear(strategy.state);
             ledger_final = true;
