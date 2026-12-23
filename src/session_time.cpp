@@ -2163,6 +2163,12 @@ static const std::string& call_timeframe(const std::string& tf_in, const std::st
     return tf == "1440" ? kDay : tf;
 }
 
+// Whether a call without hours of its own asks for a day in minutes: for the part of the day
+// that holds the bar (TradingCalendarScope::part_open).
+static bool asks_for_part(const std::string& tf_in, const std::string& session, const std::string& chart_tf) {
+    return session.empty() && (tf_in.empty() ? chart_tf : tf_in) == "1440";
+}
+
 // How many weeks or months a timeframe of unit `cp` joins: 1 for every other unit.
 static int joined_periods(const std::string& tf, CalendarPeriod cp) {
     return cp >= CalendarPeriod::WEEK ? tf_multiplier(tf) : 1;
@@ -2665,6 +2671,9 @@ int64_t timeframe_time(int64_t bar_ms,
                   const std::string& chart_tf,
                   const std::string& sym_tz,
                   const std::string& sym_session) {
+    if (asks_for_part(tf_in, session, chart_tf))
+        return internal::TradingCalendarScope::part_open(
+            bar_ms, timeframe_time(bar_ms, "1D", session, tz_in, chart_tf, sym_tz, sym_session), sym_tz, sym_session);
     const std::string& tf = call_timeframe(tf_in, chart_tf);
 
     // Composition with the syminfo session-tz default: the session window
@@ -2745,6 +2754,10 @@ int64_t timeframe_time_close(int64_t bar_ms,
                         const std::string& chart_tf,
                         const std::string& sym_tz,
                         const std::string& sym_session) {
+    if (asks_for_part(tf_in, session, chart_tf))
+        return internal::TradingCalendarScope::part_close(
+            bar_ms, timeframe_time_close(bar_ms, "1D", session, tz_in, chart_tf, sym_tz, sym_session),
+            sym_tz, sym_session);
     const std::string& tf = call_timeframe(tf_in, chart_tf);
 
     const SessionTzTriple resolved = resolve_session_tz(session, tz_in, sym_tz, &sym_session);
@@ -3561,6 +3574,72 @@ std::optional<int64_t> internal::TradingCalendarScope::early_open(
     if (day == holidays.end() || day->first != date) return own;
     const auto traded = earliest(day->second);
     return own ? std::min(*own, traded) : traded;
+}
+
+// The part of a trading day that trades at `ms`: where it opens, if another part of the day
+// lies before it, and where it closes, if one lies behind it.
+struct DayPart {
+    std::optional<int64_t> open, close;
+};
+
+static DayPart day_part(int64_t ms, const std::string& tz, const std::string& session) {
+    using Days = internal::TradingCalendarScope;
+    const auto filed = Days::corrected_day(ms, tz, session);
+    bool before = Days::early_open(ms, tz, session, filed).has_value();  // it began on a day off
+    bool behind = false;
+    std::optional<SessionPeriod> part;
+    const auto look_at = [&](const SessionPeriod& one) {
+        if (one.open <= ms && ms < one.close) part = one;
+        else (one.open < ms ? before : behind) = true;
+    };
+    if (filed && (!filed->carried || filed->held.value_or(false))) {
+        // Hours of the date's own. Two parts of them can open at one time of different days.
+        const auto* own = native_calendar::kept_calendar(filed->hours, tz);
+        if (!own) return {};
+        const auto& hours = own->on_day(filed->date);
+        const int night = night_from(hours);
+        std::optional<SessionPeriod> joined;
+        for (const auto& w : hours.windows()) {
+            const int opens = w.start_day_offset(), start = w.start_minutes();
+            const int64_t first = (filed->date + opening_day(opens, start, night)) * 1440 + start;
+            const auto length = session_grid_policy::window_minutes(start, w.extended_end_minutes(),
+                                                                    opens, w.end_day_offset());
+            const SessionPeriod window{wall_minute_ms(first, tz), wall_minute_ms(first + length, tz)};
+            if (joined && w.separator_before() != ',') {
+                joined->close = std::max(joined->close, window.close);
+                continue;
+            }
+            if (joined) look_at(*joined);
+            joined = window;
+        }
+        if (joined) look_at(*joined);
+    } else if (const auto* hours = session_at(session, tz, ms)) {
+        struct tm local {};
+        decompose_ms_local(ms, tz, local);
+        const int origin = hours->origin_minutes();
+        const int64_t minute = days_from_civil(int64_t{local.tm_year} + 1900, local.tm_mon + 1, local.tm_mday) * 1440
+            + local.tm_hour * 60 + local.tm_min;
+        const int64_t first = floor_div(minute - origin, 1440) * 1440 + origin;
+        const auto group = session_grid_policy::grid_at(*hours, static_cast<int>(minute - first), kMsPerDay);
+        look_at({wall_minute_ms(first + group.open, tz), wall_minute_ms(first + group.extended, tz)});
+        before = before || group.open > 0;
+        // Behind the trading of a day off comes the date itself.
+        behind = group.next < 1440 || filed.has_value();
+    }
+    if (!part) return {};
+    return {before ? std::optional(part->open) : std::nullopt, behind ? std::optional(part->close) : std::nullopt};
+}
+
+int64_t internal::TradingCalendarScope::part_open(
+        int64_t ms, int64_t day, const std::string& tz, const std::string& session) {
+    if (is_na(day)) return day;
+    return std::max(day, day_part(ms, tz, session).open.value_or(day));
+}
+
+int64_t internal::TradingCalendarScope::part_close(
+        int64_t ms, int64_t day, const std::string& tz, const std::string& session) {
+    if (is_na(day)) return day;
+    return std::min(day, day_part(ms, tz, session).close.value_or(day));
 }
 
 bool internal::TradingCalendarScope::day_off(int64_t ms, const std::string& tz, const std::string& session) {

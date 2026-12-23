@@ -5362,7 +5362,8 @@ int64_t source::PineStrategyHost::chart_time_close() const {
 }
 
 // A minute chart keeps its own bars and name. Its clock reads a full
-// day's worth of minutes on the same session boundaries as one day.
+// day's worth of minutes on the same session boundaries as one day, and
+// in a day of several parts as the part that trades (part_open).
 static const std::string& clock_frame(const std::string& tf) {
     static const std::string day = "1D";
     return tf == "1440" ? day : tf;
@@ -5388,9 +5389,8 @@ int64_t source::PineStrategyHost::chart_bar_close_ms(int64_t stamp) const {
     }
     std::optional<native_calendar::CalendarUse> use;
     if (!foreign_context_) use.emplace(clock.symbol, syminfo_.session, syminfo_.timezone);
-    const auto& frame = clock_frame(script_tf_);
-    if (period != CalendarPeriod::NONE || frame != script_tf_) {
-        return pine_time_close(stamp, frame, "", "", frame, syminfo_.timezone, syminfo_.session);
+    if (period != CalendarPeriod::NONE || clock_frame(script_tf_) != script_tf_) {
+        return pine_time_close(stamp, script_tf_, "", "", script_tf_, syminfo_.timezone, syminfo_.session);
     }
     return pineforge::detail::symbol_session_time_close(stamp, script_tf_, syminfo_.session,
                                                         syminfo_.timezone, script_tf_);
@@ -6220,6 +6220,13 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
     }
     using Unit = native_calendar::TimeframeUnit;
     const auto& frame = clock_frame(tf);
+    if (frame != tf) {
+        // A day in minutes also begins where a later part of the same day opens.
+        if (tf_change(prev_ms, curr_ms, frame, tz, session)) return true;
+        const auto day = pine_time(curr_ms, frame, "", "", session_timeframe(), tz, session);
+        const auto part = internal::TradingCalendarScope::part_open(curr_ms, day, tz, session);
+        return part > day && part > prev_ms;
+    }
     const auto period = native_calendar::parse_timeframe(frame);
     // Most bars follow another one of the same day, and so of the same week and month.
     if (period && period->is_calendar() && (period->unit() != Unit::Day || period->count() == 1)) {
@@ -6472,6 +6479,11 @@ std::int64_t source::PineStrategyHost::pine_time(
         const auto trading_days = scoped_trading_days();
         return pine_time(bar_ms, tf, session, tz, chart_tf, sym_tz, sym_session);
     }
+    const auto& text = tf.empty() ? chart_tf : tf;
+    if (session.empty() && clock_frame(text) != text)
+        return internal::TradingCalendarScope::part_open(
+            bar_ms, pine_time(bar_ms, clock_frame(text), session, tz, chart_tf, sym_tz, sym_session),
+            sym_tz, sym_session);
     // It reads the arguments' errors, and na outside their hours.
     const auto& chart = clock_frame(chart_tf);
     const auto own = pineforge::pine_time(bar_ms, tf, session, tz, chart, sym_tz, sym_session);
@@ -6522,6 +6534,11 @@ std::int64_t source::PineStrategyHost::pine_time_close(
         const auto trading_days = scoped_trading_days();
         return pine_time_close(bar_ms, tf, session, tz, chart_tf, sym_tz, sym_session);
     }
+    const auto& text = tf.empty() ? chart_tf : tf;
+    if (session.empty() && clock_frame(text) != text)
+        return internal::TradingCalendarScope::part_close(
+            bar_ms, pine_time_close(bar_ms, clock_frame(text), session, tz, chart_tf, sym_tz, sym_session),
+            sym_tz, sym_session);
     const auto& chart = clock_frame(chart_tf);
     const auto own = pineforge::pine_time_close(bar_ms, tf, session, tz, chart, sym_tz, sym_session);
     const auto& asked = tf.empty() ? chart : clock_frame(tf);

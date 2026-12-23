@@ -1365,6 +1365,12 @@ public:
     static std::optional<int64_t> early_open(int64_t ms, const std::string& tz,
                                              const std::string& session,
                                              const std::optional<CorrectedDay>& filed);
+    // A day in minutes, "1440", is the part of a trading day that trades at `ms`. A comma in
+    // the hours parts a day, and trading on a day off, which counts for a later date, is a part
+    // of its own. Recorded on TradingView. `day` is the opening, or the close, of the whole
+    // day. It stays the answer for the first part, or the last one, and where nothing trades.
+    static int64_t part_open(int64_t ms, int64_t day, const std::string& tz, const std::string& session);
+    static int64_t part_close(int64_t ms, int64_t day, const std::string& tz, const std::string& session);
     // Whether `ms` lies on a day that the symbol lists as off, and no bar has
     // shown that it trades: then no bar opens there.
     static bool day_off(int64_t ms, const std::string& tz, const std::string& session);
