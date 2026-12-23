@@ -1150,6 +1150,13 @@ static int64_t filed_session_day(int64_t ms, const std::string& tz, const std::s
     return date ? *date - trading_date_shift(session) : calendar_session_day(ms, tz, session);
 }
 
+// The session-day that a period begins with, from its opening. No bar need have traded on it: the
+// run's daily bars would then answer with the day before it, while the hours name it.
+static int64_t opening_session_day(int64_t open, const std::string& tz, const std::string& session) {
+    return std::max(filed_session_day(open, tz, session), civil_session_day(
+        open, session_day_index_nominal(open, tz, session), tz, session, nullptr));
+}
+
 std::optional<SessionPeriod> dated_period(const SessionDates& dates, const SessionDates::value_type& listed,
         int64_t ms, const native_calendar::Timeframe& tf, const std::string& tz, const std::string& session,
         internal::BarGrid* grid) {
@@ -1390,7 +1397,7 @@ std::optional<int64_t> internal::TradingPeriod::dated_close(
         int64_t ms, int64_t next_open, const std::string& tz, const std::string& session) {
     if (!TradingCalendarScope::lists_days(tz, session)) return std::nullopt;
     return listed_close(ms, filed_session_day(ms, tz, session),
-                        filed_session_day(next_open, tz, session), tz, session);
+                        opening_session_day(next_open, tz, session), tz, session);
 }
 
 /// Exclusive close (real epoch ms) of the LAST TRADED session-day of the
@@ -2886,7 +2893,7 @@ std::optional<int64_t> TimeframeAggregator::counted_day_close(
             ? nullptr : active_native_day_partition());
     if (const auto close = internal::TradingPeriod::dated_close(ms, next, anchor_tz_, anchor_session_))
         return close;
-    const auto next_day = calendar_session_day(next, anchor_tz_, anchor_session_);
+    const auto next_day = opening_session_day(next, anchor_tz_, anchor_session_);
     // Continuous days include weekends, even when several windows meet.
     const auto* calendar = native_calendar::kept_calendar(anchor_session_, anchor_tz_);
     const auto continuous = [](const auto& hours) {
@@ -3019,8 +3026,11 @@ int64_t TimeframeAggregator::bar_label_ms(int64_t ms) const {
             const bool week = cal_period_ == CalendarPeriod::WEEK;
             const bool single = week ? ratio_ == 1
                                      : !periods_->target || periods_->target->count() == 1;
-            if (single && internal::TradingCalendarScope::lists_days(anchor_tz_, anchor_session_))
-                return timeframe_time(ms, week ? "W" : "M", "", "", "1", anchor_tz_, anchor_session_);
+            if (single && internal::TradingCalendarScope::lists_days(anchor_tz_, anchor_session_)) {
+                const auto open = timeframe_time(ms, week ? "W" : "M", "", "", "1", anchor_tz_, anchor_session_);
+                if (open <= ms) return open;
+                // An input before that opening trades on a holiday that counts for the first day.
+            }
             // Otherwise the first input identifies the day, even if it traded late.
             return session_period_open_ms(ms, anchor_tz_, anchor_session_,
                                           CalendarPeriod::DAY);

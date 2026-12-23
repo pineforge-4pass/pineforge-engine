@@ -114,10 +114,15 @@ bool check(const std::vector<Session>& traded, const Row& row, const char* type,
 
 int main() {
     // The last trading day of a pair, a week and a month: Friday, 30 May. It stops an hour early.
-    const std::vector<Session> month_end{{5, 26, usual}, {5, 27, usual}, {5, 28, usual}, {5, 29, usual},
-                                         {5, 30, early}, {6, 2, usual}, {6, 3, usual}};
-    const std::vector<Session> until_friday(month_end.begin(), month_end.begin() + 5);
-    const std::vector<Session> until_thursday(month_end.begin(), month_end.begin() + 4);
+    // The chart begins with that month, on Thursday, 1 May: one that began before the data
+    // wouldn't be shown at all.
+    std::vector<Session> month_end;
+    for (int day = 1; day <= 30; ++day)
+        if (day % 7 != 3 && day % 7 != 4) month_end.push_back({5, day, day == 30 ? early : usual});
+    const auto until_friday = month_end;
+    const std::vector<Session> until_thursday(month_end.begin(), month_end.end() - 1);
+    month_end.push_back({6, 2, usual});
+    month_end.push_back({6, 3, usual});
     auto friday_as_usual = until_friday;
     friday_as_usual.back().length = usual;
     const std::vector<Row> friday{

@@ -1597,7 +1597,8 @@ void compare_date_order_host(const Scenario& sc) {
             if (child < held.chart.size() && held.chart[child].timestamp == ms) {
                 ++child;
                 // One bar a day doesn't reach the usual close of a pair. Where the hours end it, the
-                // first bar of the next pair completes it.
+                // first bar of the next pair completes it. Derived from the rule for single days:
+                // no recording has a pair without a list.
                 std::optional<std::int64_t> next;
                 if (kind.exchange && child < held.chart.size()) next = held.chart[child].timestamp;
                 if (ref.bucket_open_ms(ms) >= start) {
