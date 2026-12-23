@@ -1036,8 +1036,11 @@ so its trades, its requests and its report are those of a run on chart bars.
   beside a day off, on a listed day off that trades all the same, and on a weekend day,
   which a feed can hold when the hours name no days. A `time` event hands it over at once
   if no finer bar can come in it after that time.
-- A chart bar that the strategy has got takes no more finer bars. So a weekly chart refuses
-  those of such a weekend day: the week's bar has ended on Friday.
+- When the hours name no days, a weekly chart waits after Friday for any weekend
+  bars inside those hours. They count toward that week. The first bar of the next
+  week or a `time` event that rules out further bars closes it. A missing weekday
+  bar is still a gap. To close the week on Friday, name the weekdays explicitly,
+  for example `0915-1530:23456`.
 - The warmup can begin and end inside a chart bar. The first one is then made of the
   rows that are there, and the rows of the last one wait for the feed. So does a chart
   bar that ends the warmup on a listed short day. The file has to hold the end of at

@@ -379,18 +379,15 @@ def prove_weekend_bars(root, runner, library):
     # The same chart bars in three parts each. By the usual week each part of the Sunday's is a day's last bar.
     # Every feed says at its end that nothing more trades, so one that ends on the Sunday has that chart bar, too.
     sunday_parts = tuple((first, 3 * count) for first, count in special_sunday)
-    # The week's chart bar has ended with Friday's daily bar, so the Sunday's has no place in it.
-    weekly = tuple((f"2025-01-{day:02}T09:15", 1) for day in (3, 6, 7, 8, 9, 10, 12))
     for name, session, timeframe, input_tf, days, admitted in (
             ("every-day", "1700-1600", "60", "60", hourly, True),
             ("named-days", "1700-1600:23456", "60", "60", hourly, False),
             ("special-sunday", "0915-1530", "15", "15", special_sunday, True),
             ("sunday-parts", "0915-1530", "15", "5", sunday_parts, True),
-            ("sunday-ends", "0915-1530", "15", "5", sunday_parts[:2], True),
-            ("week-parts", "0915-1530", "W", "D", weekly, False)):
+            ("sunday-ends", "0915-1530", "15", "5", sunday_parts[:2], True)):
         target = root / f"weekend-{name}"
         target.mkdir(parents=True, exist_ok=True)
-        minutes = 1440 if input_tf == "D" else int(input_tf)
+        minutes = int(input_tf)
         rows = []
         for first, count in days:
             opening = datetime.fromisoformat(first).replace(tzinfo=ZoneInfo("UTC"))
@@ -418,6 +415,51 @@ def prove_weekend_bars(root, runner, library):
         require_refusal(result, "pineforge-live: input bar cadence must follow the configured input timeframe and session calendar")
         with sqlite3.connect(ledger) as database:
             assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == 1, name
+
+    # expectation corrected: Sunday refused -> included in the week, because the
+    # hours name no days. Only Sunday's bar reaches 110 and closes at 109.
+    target = root / "weekend-week-parts"
+    target.mkdir(parents=True, exist_ok=True)
+    config = dict(config_for("W"), session="0915-1530", syminfo=[], overrides=[])
+    warmup, feed = target / "warmup.csv", target / "feed.jsonl"
+    base = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed,
+            "--mode", "bars", *config_args(config)]
+
+    def daily(day):
+        opening = datetime(2025, 1, day, 9, 15, tzinfo=ZoneInfo("UTC"))
+        return dict(ts_open=int(opening.timestamp() * 1000), o=100, h=102, l=99, c=101, v=1000)
+
+    # Five weekdays in the first week, five and a Sunday in the second. Each day adds 1000.
+    days = [daily(day) for day in (6, 7, 8, 9, 10, 13, 14, 15, 16, 17, 19)]
+    days[-1].update(h=110, c=109)
+    whole = [dict(daily(6), v=5000), dict(daily(13), h=110, c=109, v=6000)]
+    # Either quiet time or Monday's first bar ends the week. Monday itself is
+    # part of the next, unfinished week and must not change Sunday's close.
+    quiet = dict(type="time", ts=daily(20)["ts_open"])
+    monday = dict(type="bar", bar=daily(20))
+    reports = []
+    for name, input_tf, history, live, end in (
+            ("whole", "W", whole[:1], whole[1:], quiet),
+            ("week-parts", "D", days[:-2], days[-2:], quiet),
+            ("warm-friday", "D", days[:-1], days[-1:], monday)):
+        ledger = target / f"{name}.sqlite"
+        write_csv(warmup, history)
+        write_events(feed, [*(dict(type="bar", bar=bar) for bar in live), end])
+        summary = checked(base + ["--input-tf", input_tf, "--ledger", ledger])
+        assert summary["inputs_processed"] == summary["inputs_committed"] == len(live) + 1, (name, summary)
+        report = checked([runner, "report", "--ledger", ledger])["report"]
+        assert report["input_bars_processed"] == len(whole), (name, report["input_bars_processed"])
+        reports.append(report)
+    equal(reports[0], reports[1], "weekly close with Sunday in the feed")
+    equal(reports[0], reports[2], "weekly close with Friday in the warmup")
+
+    # Sunday can follow Friday without a Saturday. It cannot replace Friday.
+    write_csv(warmup, days[:-2])
+    write_events(feed, [dict(type="bar", bar=days[-1])])
+    result = subprocess.run(list(map(str, base + ["--input-tf", "D", "--ledger", target / "gap.sqlite"])),
+                            text=True, capture_output=True)
+    require_refusal(result, "pineforge-live: input bar cadence must follow the configured input timeframe "
+                            "and session calendar: the first missing bar opens at 2025-01-17 09:15 (UTC)")
 
 
 def prove_weekend_close(root, runner, library):
@@ -483,7 +525,9 @@ def prove_first_days(root, runner, library):
     # A week or a month that begins with a listed day off carries the opening of its next day, as a
     # whole bar and as one that is cut out of daily bars: the reports are the same. Here that is the
     # chart's fifth bar, and the first trade ends at its opening.
-    config = dict(symbol="TEST:EXAMPLE", timezone="America/New_York", chart_timezone="UTC", session="0930-1600",
+    # The daily input stops on Friday, even at the end of the warmup. Name the weekdays so that
+    # Friday completes the week without waiting for a possible weekend bar.
+    config = dict(symbol="TEST:EXAMPLE", timezone="America/New_York", chart_timezone="UTC", session="0930-1600:23456",
                   syminfo=[["session_holidays", "20250101"], ["session_holidays", "20250120"]],
                   inputs=[], overrides=[])
     monday = datetime(2024, 9, 2, 9, 30, tzinfo=ZoneInfo(config["timezone"]))

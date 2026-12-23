@@ -1146,7 +1146,15 @@ bool chart_bar_goes_on(const Config& config, const pineforge::SymInfo& listed, s
         if (next == due) return true;
         due = next;
     }
-    return false;
+    // The next required bar may be in a later period. A bar on a day
+    // omitted by the default week can still belong to this one.
+    if (!calendar::joins_days(*config.input_clock, *config.chart_clock)) return false;
+    const auto last = calendar::interval_containing(config.input_calendar->without_day_mask(),
+        *config.input_clock, quiet == calendar::kNothingSaid ? timestamp : quiet - 1);
+    if (!last) return false;
+    const auto possible = last->next_input_open_ms;
+    return calendar::follows_on_any_day(*config.input_calendar, *config.input_clock, timestamp, possible,
+                                        config.input_calendar_memo, quiet) && chart_open(config, possible) == opens;
 }
 // Gives the input bars in `part` to the strategy as one chart bar.
 template <class Give>
@@ -1229,7 +1237,7 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         // The engine's calendar answers here as it did for the warmup.
         if (!pineforge::native_calendar::follows_without_gap(*c.input_calendar, c.input_symbol, *c.input_clock,
                 cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until)
-            // The strategy has this chart bar already: a week, for example, ends before its weekend.
+            // A chart bar already handed to the strategy cannot take another input.
             || (c.chart_clock && !cursor.chart_bar &&
                 chart_open(c, cursor.bar_timestamp) == chart_open(c, b.timestamp))) {
             std::string words = "input bar cadence must follow the configured input timeframe and session calendar";
