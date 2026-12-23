@@ -1808,11 +1808,12 @@ Trusted post workflows and PR proof legs build cold; no trusted job restores an 
 `HOSTED_JOB_RUNNERS` pins the hosted x86 and arm64 jobs and the native profile runner matrix; `GKP_JOB_RUNNERS` separately pins the protected release jobs and sizes. Every pinned job runs directly on its hosted image. PR checks are
 `build`, `build-debug`, `corpus-parity-subset`, `legs` and `result` in `gke-pr.yml`. With the arm leg, the full set is `build`, `build-debug`, `build-arm`, `corpus-parity-subset`, `legs` and `result` in `gke-pr.yml`.
 
-Release uses hosted runners for every artifact:
+Release uses hosted runners for both artifacts:
 `release` and `notify-hub` run on hosted `ubuntu-24.04` and keep their `release` environment;
 `prebuilt-x86` uses `ubuntu-24.04`, `prebuilt-arm` uses `ubuntu-22.04-arm`, and `upload` uses `ubuntu-24.04`.
 The release ruleset probe runs `authz` and `probe` on hosted `ubuntu-24.04`.
 Release's ARM artifact build retains hosted `ubuntu-22.04-arm`;
+1.8.0 has no macOS test or artifact cells, and
 promotion runs on a push to `main` plus manual dispatch from `main`.
 
 The archive for Macs with Apple silicon is built by a pair of jobs that nothing else waits for, so a failed Mac build never holds a release back. `prebuilt-macos` (hosted `macos-26`) runs `scripts/build_prebuilt_macos.sh`: the archive is laid out as the Linux ones, carries Eigen 3.4.0 and needs macOS 26 or newer, and the script builds and runs programs against the unpacked copy before it is kept. `upload-macos` adds it to the release; when the build failed, it adds "This release has no file for Macs; its build failed." to the release notes and the run's summary. A dry run with `mac_build_fails` rehearses that failure.
