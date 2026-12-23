@@ -524,6 +524,7 @@ version number follows semantic versioning over the surfaces the
 - Added: each trade in the report sink has a new last field, `entry_commission`, which the header names too.
 - Changed: `best_trade` and `worst_trade` in the report's summary are `null` when no trade has closed, in `pineforge-run` and in `run_json.py`; 1.16.0 printed 0. A closed trade that earned exactly 0 still gives 0. A complete `pf_report_sink_summary_v1` gives NaN for both when no trade has closed (#1722).
 - Added: `scripts/run_strategy.py` also writes `engine_trades_tv_digits.csv`: the trade list with 32-bit digits, as a chart platform exports it. Prices, profits, percentages, run-up and drawdown are the nearest 32-bit float in its shortest form; the quantity has all its digits. The cumulative profit is added in full and rounded once (#1677, #1681).
+- Added: beside that list, `scripts/run_strategy.py` writes `engine_trades_tv_percent.csv` with run-up, drawdown and cumulative profit of each trade in percent, and `engine_trades_tv_figures.json` with `largest_win_pct` and `largest_loss_pct`, rounded to 12 decimals (#1681).
 - Changed: when `docker/run_json.py` refuses a `--trade-start-ms` value, its message names the range that is taken, -9223372036854775808 to 9223372036854775807 milliseconds.
 
 ### Requests, charts and time
@@ -672,6 +673,7 @@ version number follows semantic versioning over the surfaces the
 - Fixed: on a chart with early and late bars that has only the regular hours, a request of another symbol shows that symbol's early and late bars on the chart bar that ends with them; 1.16.0 showed them one chart bar late.
 - Fixed: `session.ispremarket` is right for a session that ends at `0000`; 1.16.0 always gave false.
 - Fixed: in an hourly request, bars before the day's open now form full hours; 1.16.0 ended each such hour after its first bar.
+- Fixed: the hours after the day's close are full hours, too, and end with the close of their last chart bar, as in `request.security(syminfo.tickerid, "60", close)` on a 15-minute chart with the hours `0100-0300` and bars until 05:00 (#1616).
 - Changed: on a live chart of several days, such as 3D, the next bar's time counts from the open of the next session; 1.16.0 added 24 hours.
 - Changed: `run_strategy.py` stops with a reason when `trade_start_time_ms` is a fraction or `True`; 1.16.0 made a whole number of it.
 - Added: `request.security()` for a timeframe shorter than the chart's reads the data supplied for exactly that timeframe (`strategy_set_native_security_feed`), also on a chart that has no finer bars. With lookahead off it is the last of these bars that closes in the chart bar: a week that goes on in the next month belongs to that month. 1.16.0 refused such a request where the run held no finer bars.
@@ -741,6 +743,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: `current_sub_bar_count` is the number of input bars that really made the bar.
 - Fixed: the last bar of a day ends where the next day begins, also when the chart's period does not fit into the day, such as `7` or `300` on a market that never closes. In 1.16.0 an order that a C++ strategy placed on that bar filled one bar late, and a live run on trades, of a converted script too, counted the next day's first trades into it. The native calendar functions name the next day's open as the end of such a bar.
 - Fixed: on a market that never closes and whose time zone changes its clocks, a requested series, `timeframe.change` and a declared series count their minutes and seconds from the local midnight, as the chart's own bars and `time()` do. In 1.16.0 they had bars of other times from the evening before the change to the end of the day, for example a 240-minute bar of three hours in New York on 8 March 2025.
+- Fixed: with the hours `1700-1700`, too, `request.security(syminfo.tickerid, "240", close)` and `timeframe.change("240")` have the same bars as `time("240")` and `time_close("240")` when the clocks change, in spring and in autumn. The bars count from the opening at 17:00, and the last one ends at the next opening (#1073).
 - Fixed: while closed trades are sent out one by one, the notice can read the close cause of the row just sent; 1.16.0 gave -1.
 - Fixed: native calendar functions give the right last close of a month for a symbol that trades only on Saturdays, keep weekly input valid until the first open that can trade, and read the time zone data once per call.
 - Changed: with hours that name no days, the next opening that a native program reads at the last bar of a week is now that of the next session, Sunday or Monday, and no longer that of a Saturday session.
