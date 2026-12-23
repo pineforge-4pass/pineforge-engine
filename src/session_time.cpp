@@ -2665,10 +2665,11 @@ int64_t timeframe_time(int64_t bar_ms,
     const CalendarPeriod cp = calendar_period_for(tf);
     if (symbol_clock_applies(sess, cp)) {
         // The bars of one day share its opening, on a chart of shorter bars also
-        // that of its week and of its month.
+        // that of its week and of its month. A chart of days asks for another
+        // opening of a listed day, and no two of its bars share one.
         std::optional<int64_t>* kept = nullptr;
-        if (cp == CalendarPeriod::DAY
-            || (tf_multiplier(tf) == 1 && calendar_period_for(chart_tf) < CalendarPeriod::WEEK)) {
+        if (tf_multiplier(tf) == 1 && (cp == CalendarPeriod::DAY ? !tf_is_daily_or_higher(chart_tf)
+                                           : calendar_period_for(chart_tf) < CalendarPeriod::WEEK)) {
             auto* const day = internal::TradingCalendarScope::kept_day(bar_ms, sym_tz, sym_session);
             if (day && (cp == CalendarPeriod::DAY || day->longer))
                 kept = &day->opens[static_cast<int>(cp) - static_cast<int>(CalendarPeriod::DAY)];
@@ -2691,7 +2692,7 @@ int64_t timeframe_time(int64_t bar_ms,
             if (!tf_is_daily_or_higher(chart_tf)
                 && !internal::TradingCalendarScope::corrected_day(bar_ms, sym_tz, sym_session))
                 if (const auto day = internal::TradingCalendarScope::listed_bar(bar_ms, tf, sym_tz, sym_session))
-                    return day->open;
+                    return keep(day->open);
         }
         int64_t day_open = 0;
         int64_t day_close = 0;

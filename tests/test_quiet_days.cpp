@@ -163,12 +163,13 @@ const char* name_of(Walk walk) {
     return walk == Forward ? "forward" : walk == Backward ? "backward" : "in jumps";
 }
 
-// The first of these dates is a Friday.
+// The first of these dates is a Friday. On Mondays trading opens an hour later.
 internal::TradingSessions days_of(const Row& row) {
     internal::TradingSessions::Values dates;
     for (int i = 0; row.on_file && i < row.days; ++i) {
         const Stamp date = row.first + i * day_ms;
-        if (i % 7 != 2) dates.emplace_back(date + 9 * hour_ms, date + (i % 7 == 1 ? 12 : 15) * hour_ms);
+        if (i % 7 != 2)
+            dates.emplace_back(date + (i % 7 == 3 ? 10 : 9) * hour_ms, date + (i % 7 == 1 ? 12 : 15) * hour_ms);
     }
     return internal::TradingSessions(std::move(dates));
 }
@@ -328,22 +329,26 @@ const Row more_rows[] = {
 };
 
 // time() of a day, a week and a month and the trading date for which ta.vwap adds up.
+// A request of whole days asks for the opening of the day as well, and before the chart.
 struct Day {
-    Stamp opens[3] = {}, date = 0;
+    Stamp opens[3] = {}, date = 0, in_days = 0;
 
     bool operator==(const Day& other) const {
-        return std::equal(std::begin(opens), std::end(opens), other.opens) && date == other.date;
+        return std::equal(std::begin(opens), std::end(opens), other.opens) && date == other.date
+            && in_days == other.in_days;
     }
 };
 
 std::ostream& operator<<(std::ostream& out, const Day& day) {
-    return out << "openings " << day.opens[0] << ", " << day.opens[1] << " and " << day.opens[2] << " of date " << day.date;
+    return out << "openings " << day.opens[0] << ", " << day.opens[1] << " and " << day.opens[2] << " of date " << day.date
+               << ", and " << day.in_days << " in a request of days";
 }
 
 const char* const frames[] = {"D", "W", "M"};
 
 Day day_of(Stamp ms, const SymInfo& symbol) {
     Day day;
+    day.in_days = timeframe_time(ms, "D", "", "", "1D", symbol.timezone, symbol.session);
     for (int i = 0; i < 3; ++i)
         day.opens[i] = timeframe_time(ms, frames[i], "", "", "15", symbol.timezone, symbol.session);
     day.date = Scope::date_in_force(ms, symbol.timezone, symbol.session);
