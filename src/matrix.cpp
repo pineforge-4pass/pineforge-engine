@@ -646,44 +646,26 @@ NumericMatrix NumericMatrix::mult(const NumericMatrix& other) const {
     return NumericMatrix(std::move(result), a);
 }
 
-namespace {
-
-// Square on the way down, then multiply on the right from the highest bit
-// to the lowest. The order affects rounding and which cells overflow.
-void power_chain(const Eigen::MatrixXd& factor, int remaining,
-                 Eigen::MatrixXd& result, Eigen::MatrixXd& product) {
-    if (remaining > 1) {
-        Eigen::MatrixXd square(factor.rows(), factor.cols());
-        multiply(factor, factor, square);
-        power_chain(square, remaining / 2, result, product);
-    }
-    if (remaining % 2) {
-        multiply(result, factor, product);
-        result.swap(product);
-    }
-}
-
-}  // namespace
-
 NumericMatrix NumericMatrix::pow(int n) const {
     if (!is_square())
         return NumericMatrix::new_(0, 0, 0.0);
-    const auto& s = require_storage();
-    // Result, then a product for the first bit and a square for each higher bit.
-    const int remaining = n > 1 ? n - 1 : 0;
-    int planes = 1;
-    for (int bits = remaining; bits; bits /= 2) ++planes;
-    const auto work = s.workspace(planes * s.cells());
-    if (n <= 0) return NumericMatrix(Eigen::MatrixXd::Identity(s.rows(), s.cols()), s);
-    // Start with the input: multiplying by the identity would spread missing cells.
-    DenseInput input;
-    const auto& matrix = s.read_dense(input);
-    Eigen::MatrixXd result = matrix;
-    if (remaining) {
-        Eigen::MatrixXd product(s.rows(), s.cols());
-        power_chain(matrix, remaining, result, product);
+    if (n <= 0) {
+        const auto& s = require_storage();
+        const auto work = s.workspace(s.cells());
+        return NumericMatrix(Eigen::MatrixXd::Identity(s.rows(), s.cols()), s);
     }
-    return NumericMatrix(std::move(result), s);
+    if (n == 1) return copy();
+    // Square first, then multiply on the right from the highest bit to the lowest.
+    // The order affects rounding and which cells overflow. Start with the input:
+    // multiplying by the identity would spread missing cells. A square is a matrix
+    // like any other and can wait on disk, so the work space is that of one product.
+    std::vector<NumericMatrix> squares{*this};
+    for (int rest = n - 1; rest > 1; rest /= 2)
+        squares.push_back(squares.back().mult(squares.back()));
+    NumericMatrix result = *this;
+    for (std::size_t bit = squares.size(); bit-- > 0;)
+        if (((n - 1) >> bit) & 1) result = result.mult(squares[bit]);
+    return result;
 }
 
 namespace {

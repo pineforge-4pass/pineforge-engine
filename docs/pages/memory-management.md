@@ -2058,8 +2058,9 @@ Dense operations can require full input images, output planes and Eigen
 workspace even for a spilled matrix. Each decoded input is charged while
 in use. Product, power, factorization and eigensolver operations also charge
 a shape-based estimate for the duration of the call. These estimates do
-not reject a shape or change the solver. In a power, successive products
-reuse workspace. The eigenvalue export has its own optional window.
+not reject a shape or change the solver. A power needs the workspace of one
+product: its squares are matrices of their own and can wait on scratch.
+The eigenvalue export has its own optional window.
 
 ## Getting the bound before a run {#memory_before}
 
