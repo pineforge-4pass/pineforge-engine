@@ -3802,10 +3802,10 @@ std::uint64_t source::PineStrategyHost::runtime_security_frontier() const {
     if (service.active_context().serial) return service.callback_frontier();
     // A lazy seal may calculate the preceding chart bar after the next input
     // was admitted. Its timestamp is not part of that chart bar's frontier.
-    if (!calling_request()) return service.frontier_before(chart_time_close());
+    auto end = calling_bar_end();
+    if (!calling_request()) return service.frontier_before(end);
     // A request inside a registered one reads the rows of that one's bar. With lookahead some
     // of them come later. A chart bar before the forming one does not know the forming one's.
-    auto end = time_close();
     const auto input = scheduler_.retained_input();
     const auto accepted = service.accepted_frontier();
     if (historical_tail_enabled() && accepted && accepted < input.size()) {

@@ -195,6 +195,9 @@ hours only if you give them, as below; without them `"regular"` given to
 `time()` or `time_close()` lets every bar through. The default is `regular`.
 Set `extended` whenever the chart includes bars before the open or after the
 close: on a `regular` chart a requested daily value leaves such bars out.
+A chart bar that the hours do not cover lasts as long as its timeframe says,
+but not beyond the next opening: with `0930-1600` an hourly bar of 09:00 ends
+at 09:30. Every request on it reads what has closed by then.
 `PINEFORGE_HAS_SESSION_KIND_V1` covers `session_kind` in both setters. In a
 requests manifest, `symbols[key].facts` has `type`, `timezone`, `session`,
 `currency` and `mintick`; `session` is the kind there. Add optional

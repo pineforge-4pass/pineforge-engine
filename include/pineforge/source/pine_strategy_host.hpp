@@ -1886,6 +1886,12 @@ private:
     // input where the run's bars stop before it.
     std::optional<std::int64_t> chart_bar_end(std::int64_t chart_open) const;
     std::optional<std::int64_t> chart_bar_known_until(std::int64_t chart_open) const;
+    // The end of a bar within a day that opens at `open`, where the hours say `close`. An
+    // early or a late bar has no later close there: it lasts as long as its timeframe says,
+    // but not beyond the next opening of the hours.
+    std::int64_t end_of_bar(std::int64_t open, std::int64_t close, const std::string& timeframe) const;
+    // The end of the bar that asks for a request: that of a registered request, or the chart's.
+    std::int64_t calling_bar_end() const;
     // Whether the requested bar in progress is over by then.
     bool request_bar_ended(const TimeframeAggregator&, const std::string& timeframe,
                            std::int64_t chart_open) const;

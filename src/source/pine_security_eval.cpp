@@ -569,10 +569,31 @@ bool source::PineStrategyHost::longer_timeframe(const std::string& timeframe, co
 std::optional<std::int64_t> source::PineStrategyHost::chart_bar_end(std::int64_t chart_open) const {
     const auto close = chart_bar_close_ms(chart_open);
     if (!is_na(close)) return close;
-    // The hours hold no bar for a stamp in a break, where a chart bar can open.
+    // The hours hold no bar for a stamp in a break or outside them, where a chart bar can open.
     const auto bar = NativeExecutionConsumer::bound(*this).script_calendar_interval(chart_open);
     if (!bar) return std::nullopt;
-    return bar->last_traded_close_ms;
+    return end_of_bar(native_aggregates_input_bars() ? bar->open_ms : chart_open,
+                      bar->last_traded_close_ms, script_tf_);
+}
+
+std::int64_t source::PineStrategyHost::end_of_bar(
+        std::int64_t open, std::int64_t close, const std::string& timeframe) const {
+    if (close > open) return close;
+    const auto length = std::int64_t{1000} * internal::tf_to_clock_seconds(timeframe);
+    if (length <= 0 || length >= 1000 * kSecPerDay
+        || open > std::numeric_limits<std::int64_t>::max() - length) return close;
+    const auto* hours = native_calendar::kept_calendar(syminfo_.session, syminfo_.timezone);
+    const auto frame = native_calendar::parse_timeframe(timeframe);
+    const auto cell = hours && frame
+        ? native_calendar::interval_containing(*hours, *frame, open) : std::nullopt;
+    return cell && cell->next_input_open_ms > open
+        ? std::min(open + length, cell->next_input_open_ms) : open + length;
+}
+
+std::int64_t source::PineStrategyHost::calling_bar_end() const {
+    const auto* calling = calling_request();
+    return calling ? end_of_bar(calling->open_ms, time_close(), calling_timeframe())
+                   : chart_bar_end(current_bar_.timestamp).value_or(na<std::int64_t>());
 }
 
 std::optional<std::int64_t> source::PineStrategyHost::chart_bar_known_until(
@@ -591,7 +612,8 @@ std::optional<std::int64_t> source::PineStrategyHost::chart_bar_known_until(
     // Its close must never replace this observable chart's own close.
     const auto accepted = NativeExecutionConsumer::bound(*this).accepted_completion_interval();
     if (!accepted) return std::nullopt;
-    return std::min(*close, std::min(accepted->last_traded_close_ms, accepted->next_period_open_ms));
+    return std::min(*close, end_of_bar(accepted->open_ms,
+        std::min(accepted->last_traded_close_ms, accepted->next_period_open_ms), input_tf_));
 }
 
 bool source::PineStrategyHost::request_bar_ended(
@@ -600,8 +622,9 @@ bool source::PineStrategyHost::request_bar_ended(
     if (!aggregator.has_pending_partial()) return false;
     const auto trading_days = scoped_trading_days();
     const auto known = chart_bar_known_until(chart_open);
-    return known && timeframe_time_close(aggregator.current().timestamp, timeframe, "", "", timeframe,
-                                         syminfo_.timezone, syminfo_.session) <= *known;
+    const auto open = aggregator.current().timestamp;
+    return known && end_of_bar(open, timeframe_time_close(open, timeframe, "", "", timeframe,
+        syminfo_.timezone, syminfo_.session), timeframe) <= *known;
 }
 
 // Rows end these bars in aggregate_request_input: the last row of the bar, or the first one
@@ -1142,14 +1165,16 @@ void source::PineStrategyHost::publish_native_intrabar_requests(const Bar& chart
                     [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; });
                 if (behind != rows.begin()) {
                     const auto open = std::prev(behind)->timestamp;
-                    const auto close = pine_time_close(open, state.tf, "", "", state.tf,
-                                                       syminfo_.timezone, syminfo_.session);
+                    const auto close = end_of_bar(open, pine_time_close(open, state.tf, "", "", state.tf,
+                        syminfo_.timezone, syminfo_.session), state.tf);
                     // The hours can end the last bar of a short day behind that day. Only a
-                    // bar that goes on in the next chart bar has to wait.
+                    // bar that goes on in the next chart bar has to wait. Outside the hours
+                    // that one begins where the chart bar ends.
                     const auto bar = close > until
                         ? NativeExecutionConsumer::bound(*this).script_calendar_interval(until - 1)
                         : std::nullopt;
-                    if (bar && close > bar->next_period_open_ms) until = open;
+                    if (bar && (close > bar->next_period_open_ms
+                                || bar->last_traded_close_ms <= bar->open_ms)) until = open;
                 }
             }
             feed_native_request_rows(state, pine, rows, until, pine.lookahead_on);
@@ -1266,7 +1291,7 @@ std::size_t source::PineStrategyHost::publish_lower_tf_range(
         const auto close = session_intraday_bucket_end_ms(ms, seconds, tz, session, kept.input);
         if (!symbol_calendar_.empty()) kept.input = {};
         else kept.input.until = std::min(kept.input.until, Days::unchanged_until(ms, tz, session));
-        return close;
+        return end_of_bar(ms, close, tf);
     };
     // The aggregator tells months apart one by one, time() several of them together.
     const bool several_months = state.aggregator.calendar_period() == CalendarPeriod::MONTH
@@ -1325,7 +1350,8 @@ std::size_t source::PineStrategyHost::publish_lower_tf_range(
             } else if (!calendar && grouped < count && it == rows.end()) {
                 const auto* chart = scheduler_.current_script_bar();
                 if (!publish || (chart && script_tf_seconds_ % pine.lower_tf_seconds != 0
-                    && state.aggregator.bucket_open_ms(chart_bar_close_ms(chart->timestamp)) == open))
+                    && state.aggregator.bucket_open_ms(
+                        chart_bar_end(chart->timestamp).value_or(chart->timestamp)) == open))
                     consumed -= grouped;
             }
             if (calendar) {
@@ -1789,9 +1815,13 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     // A dense feed whose final bucket completed on its
     // count has no pending partial and is untouched
     // (calling_close_completes_partial).
-    if (calling_bar_complete && pine.calling_close_completes_partial
-        && request_bar_ended(state.aggregator, state.tf, input_bar.timestamp))
-        finish_pending_request_bar(state);
+    if (calling_bar_complete && pine.calling_close_completes_partial && state.aggregator.has_pending_partial()) {
+        // Outside the hours the chart's own bar lasts from its opening, not from this row.
+        auto chart_open = input_bar.timestamp;
+        if (scheduler_uses_aux_security_feed() && is_na(chart_bar_close_ms(chart_open)))
+            chart_open = scheduler_.current_script_bar()->timestamp;
+        if (request_bar_ended(state.aggregator, state.tf, chart_open)) finish_pending_request_bar(state);
+    }
 }
 
 
@@ -2180,14 +2210,14 @@ std::int64_t source::PineStrategyHost::foreign_merge_limit(
         const internal::TradingCalendarScope no_list(nullptr, nullptr, nullptr);
         const internal::AmbientDayPartitionScope no_days(
             NativeExecutionConsumer::bound(*this).pump_ambient(), nullptr);
-        chart_close_ms = chart_bar_close_ms(chart_open_ms);
+        chart_close_ms = chart_bar_end(chart_open_ms).value_or(na<std::int64_t>());
     }
     if (array) return *chart_close_ms;
     const auto interval = NativeExecutionConsumer::bound(*this).script_calendar_interval(chart_open_ms);
-    // An early or a late bar lies outside the hours and lasts as long as its timeframe says.
+    // An early or a late bar lies outside the hours.
     if (!calendar_chart && (!interval || interval->last_traded_close_ms <= chart_open_ms)
         && !(site.lookahead && calendar_period_for(site.tf) != CalendarPeriod::NONE))
-        return site.lookahead ? chart_open_ms : chart_open_ms + std::int64_t{1000} * script_tf_seconds_;
+        return site.lookahead ? chart_open_ms : end_of_bar(chart_open_ms, chart_open_ms, script_tf_);
     auto limit = !interval ? chart_open_ms
         : site.lookahead ? interval->open_ms : interval->last_traded_close_ms;
     if (!calendar_chart) return limit;
@@ -3025,7 +3055,7 @@ std::int64_t source::PineStrategyHost::chart_end_ms() const {
     const auto input = scheduler_.retained_input();
     if (input.empty()) return std::numeric_limits<std::int64_t>::min();
     const auto last = input.back().timestamp;
-    return std::min(std::max(chart_bar_close_ms(last), last + 1), stated_end_ms());
+    return std::min(std::max(chart_bar_end(last).value_or(last), last + 1), stated_end_ms());
 }
 
 std::int64_t source::PineStrategyHost::stated_end_ms() const {

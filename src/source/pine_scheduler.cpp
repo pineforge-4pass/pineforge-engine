@@ -358,7 +358,7 @@ const Bar& PineStrategyHost::official_request_bar(const std::string& timeframe, 
 
 const Bar* PineStrategyHost::forming_row_of_calling_bar() const {
     const auto* row = scheduler_.forming_row();
-    return row && row->timestamp < time_close() ? row : nullptr;
+    return row && row->timestamp < calling_bar_end() ? row : nullptr;
 }
 
 void PineStrategyHost::feed_inner_request(PineRuntimeSecurityCursor& cursor,
@@ -369,7 +369,7 @@ void PineStrategyHost::feed_inner_request(PineRuntimeSecurityCursor& cursor,
     const auto& tz = cursor.timezone;
     const auto& session = cursor.session;
     const auto close_of = [&](std::int64_t stamp, const std::string& timeframe) {
-        return pine_time_close(stamp, timeframe, "", "", timeframe, tz, session);
+        return end_of_bar(stamp, pine_time_close(stamp, timeframe, "", "", timeframe, tz, session), timeframe);
     };
     const bool stream = scheduler_.retains_stream();
     const bool live = stream || historical_tail_enabled();  // rows still to come don't count
@@ -407,7 +407,7 @@ void PineStrategyHost::feed_inner_request(PineRuntimeSecurityCursor& cursor,
     // The calling bar's end already bounds the run's own rows, unless they can go beyond it.
     const bool bounded = !ahead && (cursor.finer_rows_ || cursor.rows_outlast_ || warmup_ahead);
     const auto limit = !bounded ? std::numeric_limits<std::int64_t>::max()
-        : cursor.chart_open < open ? open : time_close();
+        : cursor.chart_open < open ? open : calling_bar_end();
     const auto readable = [&](std::int64_t stamp) {
         if (ahead) return stamp <= start || (cursor.aggregator.is_active() && !periods.changes(start, stamp));
         return !bounded || (stamp < limit && (!cursor.rows_outlast_ || close_of(stamp, rows_tf) <= limit));
@@ -477,7 +477,7 @@ void PineStrategyHost::feed_inner_request(PineRuntimeSecurityCursor& cursor,
     if (!over && !forming && request_delivery_stack_.back().delivery.actual_complete
         && (!row || periods.changes(bar.timestamp, row->timestamp))) {
         const auto close = close_of(bar.timestamp, cursor.timeframe);
-        over = !is_na(close) && close <= time_close();
+        over = !is_na(close) && close <= calling_bar_end();
     }
     if (over) deliver(cursor.aggregator.complete_pending_bucket().bar, true);
     else if (ahead) deliver(bar, false);
