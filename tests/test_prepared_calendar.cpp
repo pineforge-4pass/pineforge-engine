@@ -45,7 +45,8 @@ template<class T>
 struct DayLookup<T, std::void_t<typename T::DayCursor>> {
     typename T::DayCursor day;
     std::int64_t get(std::int64_t ms, const std::string& session, const std::string& zone) {
-        return T::session_day_key(ms, session, zone, &day);
+        // The daily limits ask like this, with the bar's own date.
+        return T::session_day_key(ms, session, zone, &day, true);
     }
 };
 
@@ -216,7 +217,7 @@ void calendars() {
         auto direct = c.feed;
         for (const auto& bar : tape) {
             const auto t = bar.timestamp;
-            c.answers.push_back({c.push(direct, bar), Cap::session_day_key(t, c.hours, c.zone),
+            c.answers.push_back({c.push(direct, bar), Cap::session_day_key(t, c.hours, c.zone, nullptr, true),
                                  direct.bucket_open_ms(t), direct.bar_label_ms(t)});
         }
     }

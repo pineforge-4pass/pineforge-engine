@@ -2561,6 +2561,29 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
     return session_day_key(timestamp, session, timezone, nullptr);
 }
 
+// Up to when the exchange's date stays `date`, the one of `timestamp`: its
+// midnight, or the first instant that may have another offset. The time
+// itself where neither is known.
+static std::int64_t date_until(std::int64_t timestamp, std::int64_t date, const std::string& timezone,
+                               const native_calendar::SessionCalendar& schedule) {
+    using Limits = std::numeric_limits<std::int64_t>;
+    if (date == Limits::min() || timestamp > Limits::max() - kMsPerDay) return timestamp;
+    // exchange_day_key truncates to whole seconds, including before the epoch.
+    const auto seconds = timestamp / 1000;
+    auto until = Limits::max();
+    std::int64_t offset = 0;
+    if (!source::utc_day_zone(timezone)) {
+        std::tm fields{};
+        decompose_ms_local(seconds * 1000, timezone, fields);
+        offset = fields.tm_gmtoff;
+        until = native_calendar::offset_until(schedule, seconds * 1000);
+    }
+    const auto midnight = (date + 1) * kSecPerDay - offset;
+    if (midnight > Limits::max() / 1000) return timestamp;
+    until = std::min(until, midnight * 1000);
+    return until <= 0 && until >= Limits::min() + 999 ? until - 999 : until;
+}
+
 std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::string& session,
                                          const std::string& timezone, DayCursor* cursor, bool own_date) {
     // Hours of a single date say themselves where its sessions begin.
@@ -2577,27 +2600,8 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
     const auto* calendar = &native_calendar::schedule_at(*schedule, timestamp, schedule_end);
     if (calendar->all_day()) {
         const auto key = exchange_day_key(timestamp, timezone);
-        if (cursor && key != std::numeric_limits<std::int64_t>::min()
-            && timestamp <= std::numeric_limits<std::int64_t>::max() - kMsPerDay) {
-            // exchange_day_key truncates to whole seconds, including
-            // before the epoch. Stop at the first possible offset change.
-            const auto seconds = timestamp / 1000;
-            auto until = std::numeric_limits<std::int64_t>::max();
-            std::int64_t offset = 0;
-            if (!source::utc_day_zone(timezone)) {
-                std::tm fields{};
-                decompose_ms_local(seconds * 1000, timezone, fields);
-                offset = fields.tm_gmtoff;
-                until = native_calendar::offset_until(*schedule, seconds * 1000);
-            }
-            const auto midnight = (key + 1) * kSecPerDay - offset;
-            if (midnight <= std::numeric_limits<std::int64_t>::max() / 1000) {
-                until = std::min(until, midnight * 1000);
-                if (until <= 0 && until >= std::numeric_limits<std::int64_t>::min() + 999)
-                    until -= 999;
-                *cursor = {generation, timestamp, std::min(until, schedule_end), key};
-            }
-        }
+        if (cursor) *cursor = {generation, timestamp,
+            std::min(date_until(timestamp, key, timezone, *schedule), schedule_end), key};
         return key;
     }
     // The cycle locates the opens on the wall clock. The calendar assigns
@@ -2610,11 +2614,14 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
         // Hours within one date have no evening before it. A bar ahead of the
         // opening counts for the date it trades on.
         const auto date = exchange_day_key(timestamp, timezone);
+        // The cycle reads one offset for a whole UTC date. When the clocks change,
+        // its midnight can be an hour away from the one at which the date changes.
+        if (cursor) until = std::min(until, date_until(timestamp, date, timezone, *schedule));
         const auto& hours = schedule->on_day(date);
         if (date > cycle && !hours.windows().empty() && !native_calendar::extends_past_midnight(hours)) {
             const auto opens = wall_minute_ms(date * (kSecPerDay / 60) + hours.origin_minutes(), timezone);
             if (timestamp < opens) {
-                const auto key = session_day_key(opens, session, timezone, cursor);
+                const auto key = session_day_key(opens, session, timezone, cursor, own_date);
                 // Every bar up to the opening has this key.
                 if (cursor && cursor->from == opens) cursor->from = timestamp;
                 return key;
