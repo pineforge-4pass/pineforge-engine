@@ -259,6 +259,14 @@ int main() {
     };
     each_way({"an array of a month's days", {"1M"}, {"D", false, false, true}, {count_up(1, 31), count_up(32, 60)}},
              {bars_of(60, 1440), "D"});
+    // A shorter unit fits, whatever its count. The first of these days was a Monday, and the
+    // months end with the days 31, 60 and 91. An inner bar belongs to the outer one it ends in.
+    run({"fourteen days in a week", {"1W"}, {"14D", false, false, true}, {"", "14", "", "28", ""}},
+        {bars_of(35, 1440), "D"}, Way::Batch);
+    run({"six weeks in a month", {"1M"}, {"6W", false, false, true}, {"", "42", "84"}},
+        {bars_of(91, 1440), "D"}, Way::Batch);
+    run({"forty days in a month", {"1M"}, {"40D", false, false, true}, {"", "40", "80"}},
+        {bars_of(91, 1440), "D"}, Way::Batch);
 
     // The day's seventh hour is half an hour long.
     const Request hours{"60", false, false, true};
@@ -357,15 +365,17 @@ int main() {
                      {"shared, on the chart", {""}, quarters_of, {"1", "2", "3", "4", "5", "6", "7", "8"}}},
                     two_hours, way);
 
-    // The outer bar decides which timeframes are finer.
-    const std::vector<Case> wrong{{"an hour inside half an hour", {"30"}, hours, {}}};
-    Host refused(wrong, "24x7");
-    play(refused, quarters, Way::Batch);
-    if (refused.last_error().find(
-            "request.security_lower_tf: requested timeframe must be finer than the chart timeframe")
-        == std::string::npos) {
+    // The outer bar decides which timeframes are finer, and the unit before the count.
+    const auto refuses = [&](const std::vector<Case>& wrong, const Feed& feed) {
+        Host refused(wrong, "24x7");
+        play(refused, feed, Way::Batch);
+        if (refused.last_error().find(
+                "request.security_lower_tf: requested timeframe must be finer than the chart timeframe")
+            != std::string::npos) return;
         ok = false;
-        std::cerr << "FAIL an hour inside half an hour: got '" << refused.last_error() << "'\n";
-    }
+        std::cerr << "FAIL " << wrong.front().name << ": got '" << refused.last_error() << "'\n";
+    };
+    refuses({{"an hour inside half an hour", {"30"}, hours, {}}}, quarters);
+    refuses({{"a week inside ten days", {"10D"}, {"1W", false, false, true}, {}}}, {bars_of(35, 1440), "D"});
     return ok ? 0 : 1;
 }

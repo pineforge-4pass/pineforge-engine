@@ -3693,6 +3693,11 @@ std::string source::PineStrategyHost::runtime_security_timeframe(
     return selected.empty() ? calling_timeframe() : selected;
 }
 
+bool source::PineStrategyHost::lower_timeframe_fits(const std::string& timeframe) const {
+    require_security_timeframe(timeframe, "security_lower_tf");
+    return !larger_timeframe(runtime_security_timeframe(timeframe), calling_timeframe());
+}
+
 source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_security_cursor(
         const std::string& selected, bool lookahead, bool gaps, bool lower_array,
         bool heikinashi, double count) const {
@@ -3730,7 +3735,10 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
         : beside_chart ? security_input_tf_ : input_tf_;
     const int row_seconds = internal::tf_to_clock_seconds(rows_tf);
     cursor.no_loaded_bars = finer_timeframe(timeframe, rows_tf);
-    if (lower_array && finer_timeframe(cursor.chart_timeframe, timeframe))
+    // Inside a registered request an array takes the bars that end in the outer one, also
+    // those that last longer. Everywhere else the rows of a chart bar are counted.
+    if (lower_array && (larger_timeframe(timeframe, cursor.chart_timeframe)
+                        || (!inside && finer_timeframe(cursor.chart_timeframe, timeframe))))
         throw coded<std::runtime_error>(
             RunFailureCode::request_timeframe_unsupported,
             {{"reason", "lower_tf_not_finer_than_script"}, {"script_tf", script_tf_}},

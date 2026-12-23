@@ -415,7 +415,7 @@ public:
 };
 ```
 
-`register_security_eval`, `register_security_lower_tf_eval`,
+`register_security_eval`, `register_security_lower_tf_eval`, `lower_timeframe_fits`,
 `security_lower_tf_sub_bar_index` and `security_series_slot_is_new` are the
 Pine source host's (`source::PineStrategyHost`,
 `src/source/pine_security_eval.cpp`). The kernel underneath registers a plain
@@ -426,10 +426,18 @@ per `sec_id` beside it.
 
 ### Validation rules
 
-The requested timeframe must be **no longer** than the chart's, for both
+The requested timeframe must be **no larger** than the chart's, for both
 chart-symbol and named-symbol arrays and whichever way the bars came in. An
 array of the chart's own timeframe has one element, the chart bar itself.
 
+- As on TradingView, the unit decides first: second, minute, day, week,
+  month. With the same unit the count decides. So `"1D"` is larger than
+  `"1440"`, and `"14D"` is smaller than `"1W"`: inside a weekly request the
+  array holds one such element or none. On a weekly chart itself the run
+  stops, because the rows of a chart bar are counted there.
+- With `ignore_invalid_timeframe = true` an array of a larger timeframe is na
+  and the run goes on: the compiled script asks `lower_timeframe_fits` and
+  makes no such request. A text that is no timeframe still stops the run.
 - For the chart symbol, the target must be a whole multiple of the evaluator
   input. A month counts as one where the input divides a day. A target finer
   than the input has no loaded bars, so its array is empty.

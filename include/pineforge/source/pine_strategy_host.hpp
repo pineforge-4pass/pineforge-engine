@@ -619,6 +619,10 @@ public:
     }
     std::uint64_t runtime_security_frontier() const;
     std::string runtime_security_timeframe(const std::string& selected) const;
+    // Whether an array request can have this timeframe: it is no larger than that of the bar
+    // that asks, or than the chart's before the run. A text that is none stops the run. A
+    // script that wants na for a larger one asks here and makes no request then.
+    bool lower_timeframe_fits(const std::string& timeframe) const;
     int last_bar_dual_entry_path() const;
     double live_position_size() const override;
     NativePhysicalPosition physical_position() const;
@@ -1730,9 +1734,9 @@ private:
     // share the trading dates of their symbols.
     using SymbolDates = std::map<std::string, std::shared_ptr<const internal::TradingSessions>>;
     void open_foreign_security_site(int sec_id, ForeignSecuritySite& site, SymbolDates& dates) const;
-    // Refuses an array of a longer timeframe than the chart's, or on a chart of
-    // unknown timeframe. Recorded on TradingView: a chart of five minutes gives
-    // one element for five minutes, the chart bar itself, and refuses ten.
+    // Refuses an array of a larger or a longer timeframe than the chart's, or on a
+    // chart of unknown timeframe. Recorded on TradingView: a chart of five minutes
+    // gives one element for five minutes, the chart bar itself, and refuses ten.
     void check_chart_bound(const std::string& tf) const;
     void validate_lower_tf_literal(const std::string& requested_tf,
                                    const std::string& input_tf) const;
@@ -1860,6 +1864,9 @@ private:
     void scheduler_release_held_requests(bool body_has_run);
     void scheduler_finish_security_sequence();
     static bool finer_timeframe(const std::string& timeframe, const std::string& than);
+    // Recorded on TradingView for arrays: the unit decides before the count, so 14 days are
+    // smaller than a week, and a day is larger than 1440 minutes.
+    static bool larger_timeframe(const std::string& timeframe, const std::string& than);
     // Whether a requested bar is put together from the chart's: it is longer, or the
     // calendar joins it from a chart in minutes, however long the chart's bars are.
     static bool longer_timeframe(const std::string& timeframe, const std::string& chart);

@@ -394,7 +394,9 @@ void source::PineStrategyHost::check_chart_bound(const std::string& tf) const {
             + tf + "' against script TF"
         );
     }
-    if (!finer_timeframe(script_tf_, tf)) return;
+    // A shorter unit can last longer than the chart bar, as 14 days do on a chart of weeks.
+    // The rows of a chart bar are counted, and those do not give such a one.
+    if (!larger_timeframe(tf, script_tf_) && !finer_timeframe(script_tf_, tf)) return;
     throw coded<std::runtime_error>(
         RunFailureCode::request_timeframe_unsupported,
         {{"reason", "lower_tf_not_finer_than_script"}, {"script_tf", script_tf_}},
@@ -459,6 +461,9 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
             request_timeframe_seconds(state.tf, pine.lower_tf_array_requested);
         require_security_timeframe(state.tf, pine.lower_tf_array_requested ? "security_lower_tf" : "security");
         const bool is_calendar_month = requested_seconds == -1;
+        // A larger unit than the chart's can have fewer seconds than the input, so this comes
+        // before the input is asked for.
+        if (pine.lower_tf_array_requested) check_chart_bound(state.tf);
 
         // At or below the chart cadence the requested rows are already
         // complete. Coarser requests use the native feed on their own
@@ -500,7 +505,6 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
         }
 
         if (pine.lower_tf_array_requested) {
-            check_chart_bound(state.tf);
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
             const auto& source_tf = security_site_input_tf(state.sec_id, input_tf);
 #else
@@ -558,6 +562,11 @@ void source::PineStrategyHost::validate_security_timeframes(const std::string& i
 bool source::PineStrategyHost::finer_timeframe(const std::string& timeframe, const std::string& than) {
     const int seconds = tf_to_seconds(timeframe), other = tf_to_seconds(than);
     return seconds > 0 && (seconds < other || other < 0);
+}
+
+bool source::PineStrategyHost::larger_timeframe(const std::string& timeframe, const std::string& than) {
+    const auto one = internal::native_feed_period(timeframe), other = internal::native_feed_period(than);
+    return one && other && *one > *other;
 }
 
 bool source::PineStrategyHost::longer_timeframe(const std::string& timeframe, const std::string& chart) {
