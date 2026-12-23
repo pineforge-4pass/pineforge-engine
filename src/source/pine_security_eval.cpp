@@ -1083,7 +1083,7 @@ void source::PineStrategyHost::dispatch_partial_request(
 
 void source::PineStrategyHost::publish_native_intrabar_requests(const Bar& chart) {
     const auto trading_days = scoped_trading_days();
-    std::optional<std::int64_t> chart_close;
+    std::optional<std::int64_t> chart_end;
     for (auto& state : security_eval_states_) {
         auto& pine = pine_security_state(state.sec_id);
         if (!pine.uses_native_intrabar_feed()) continue;
@@ -1099,11 +1099,28 @@ void source::PineStrategyHost::publish_native_intrabar_requests(const Bar& chart
                 throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                     "native security feeds changed during the run");
             const auto& rows = native_security_feeds_[index].bars;
-            if (!chart_close) chart_close = chart_bar_close_ms(chart.timestamp);
-            // Lookahead exposes the first row at the open. The rest advance
-            // requested history before the next open, in the same feed order.
-            feed_native_request_rows(state, pine, rows,
-                pine.lookahead_on ? chart.timestamp : *chart_close, pine.lookahead_on);
+            // With lookahead the script reads the bar that opened last by the chart bar's
+            // opening. Without it a bar belongs to the chart bar in which it closes. The
+            // bars before it enter the requested history in the same feed order.
+            auto until = chart.timestamp;
+            if (!pine.lookahead_on) {
+                if (!chart_end) chart_end = chart_bar_end(chart.timestamp).value_or(na<std::int64_t>());
+                until = *chart_end;
+                const auto behind = std::lower_bound(rows.begin(), rows.end(), until,
+                    [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; });
+                if (behind != rows.begin()) {
+                    const auto open = std::prev(behind)->timestamp;
+                    const auto close = pine_time_close(open, state.tf, "", "", state.tf,
+                                                       syminfo_.timezone, syminfo_.session);
+                    // The hours can end the last bar of a short day behind that day. Only a
+                    // bar that goes on in the next chart bar has to wait.
+                    const auto bar = close > until
+                        ? NativeExecutionConsumer::bound(*this).script_calendar_interval(until - 1)
+                        : std::nullopt;
+                    if (bar && close > bar->next_period_open_ms) until = open;
+                }
+            }
+            feed_native_request_rows(state, pine, rows, until, pine.lookahead_on);
         }
         if (pine.gaps_on && state.feed_count == count) clear_security(state.sec_id);
     }

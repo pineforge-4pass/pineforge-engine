@@ -286,7 +286,17 @@ bool finer_requests(bool late) {
     add(finer, {"45", true, {three[0], three[1], {6, 8}, {12, 14}, {15, 17}, {18, 20}, {24, 26}, {27, 29}}});
     add(finer, {"45", false, {three[0], three[1], {9, 11}, {12, 14}, {15, 17}, {21, 23}, {24, 26}, {27, 29}}});
 
-    const bool ok = over_history(late, finer, held);
+    bool ok = over_history(late, finer, held);
+    const auto hours = bars_of(chart_rows, late);
+    ok &= check(std::string("bars of the requested timeframes") + rows_name(late), finer, [&](Host& host) {
+        for (const int width : {1, 2, 3}) {
+            const auto bars = bars_of(width, late);
+            if (!host.set_native_security_feed(std::to_string(15 * width), bars.data(), count(bars)))
+                return false;
+        }
+        host.run(hours.data(), count(hours), "60", "60");
+        return true;
+    });
     return live(late, finer) && ok;
 }
 

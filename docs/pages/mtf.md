@@ -52,7 +52,7 @@ and the one from 0:45 to 1:30 on the second. Where no requested bar holds the
 opening, lookahead on keeps the last one before it, or `na` when there is none. The
 requested history takes every bar, so `expr[1]` with lookahead on is the last
 requested bar of the chart bar before. This holds whichever way the finer bars come
-in: as the run's own input, from an auxiliary feed or live.
+in: as the run's own input, from an auxiliary feed, as bars of that timeframe or live.
 
 With lookahead on, a `request.security` of a timeframe longer than the chart's gives
 the final value of its period on every chart bar that opens in the period, from the

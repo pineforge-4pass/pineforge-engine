@@ -420,6 +420,61 @@ bool months_of_quarters() {
     }
     return ok;
 }
+
+// An official bar belongs to the chart bar in which it closes, as any other finer bar does.
+bool official_bars_by_their_close() {
+    struct Row {
+        const char* name;
+        const char* hours;
+        const char* requested;
+        const char* input_tf;
+        const char* chart_tf;
+        std::vector<Bar> official, input;
+        std::vector<Bar> reads;  // each chart bar, with the price that it reads
+    };
+    // Recorded on TradingView with the weeks of 131 months: a month reads the last week that
+    // ends in it. Week k of 2024 has the price k. The fifth goes on until February 5 and the
+    // ninth until March 4, and the 13th ends with March.
+    constexpr std::int64_t january = 19'723 * day, february = 19'754 * day, march = 19'783 * day;
+    Row weeks{"weeks of months", "24x7", "1W", "1M", "1M", {},
+              {candle(january, 50), candle(february, 50), candle(march, 50)},
+              {candle(january, 4), candle(february, 8), candle(march, 13)}};
+    for (int k = 1; k <= 14; ++k) weeks.official.push_back(candle(january + (k - 1) * 7 * day, k));
+
+    // The second day ends at 13:00, as the input shows. By the hours its fourth hour goes on
+    // until 13:30, but no other day has a part of it. Hour k of day d has the price 10 * d + k.
+    constexpr auto morning = monday + 9 * hour + 30 * minute;
+    Row hours{"hours of a short day", "0930-1600", "60", "30", "1D", {}, {},
+              {candle(morning, 17), candle(morning + day, 24), candle(morning + 2 * day, 37)}};
+    for (int d = 1; d <= 3; ++d) {
+        const auto open = morning + (d - 1) * day;
+        const int halves = d == 2 ? 7 : 13;
+        for (int i = 0; i < halves; ++i) hours.input.push_back(candle(open + i * 30 * minute, 50));
+        for (int k = 1; 2 * k <= halves + 1; ++k)
+            hours.official.push_back(candle(open + (k - 1) * hour, 10 * d + k));
+    }
+
+    bool ok = true;
+    for (const auto* row : {&weeks, &hours}) {
+        CloseReader host(row->requested, false);
+        host.set_syminfo_session(row->hours);
+        if (!host.set_native_security_feed(row->requested, row->official.data(),
+                                           static_cast<int>(row->official.size()))) {
+            std::fprintf(stderr, "NOT COMPARED %s: expected accepted official bars, got '%s'\n", row->name,
+                         host.last_error().c_str());
+            return false;
+        }
+        host.run(row->input.data(), static_cast<int>(row->input.size()), row->input_tf, row->chart_tf);
+        if (!aligned(row->name, host, row->reads)) return false;
+        for (std::size_t i = 0; i < row->reads.size(); ++i) {
+            if (host.reads[i] == row->reads[i].close) continue;
+            std::fprintf(stderr, "FAIL %s: chart bar %zu expected %g, got %g\n", row->name, i,
+                         row->reads[i].close, host.reads[i]);
+            ok = false;
+        }
+    }
+    return ok;
+}
 }  // namespace
 
 int main() {
@@ -438,6 +493,7 @@ int main() {
     const bool second = ends_with_its_last_day();
     const bool months = beside_months();
     const bool quarters = months_of_quarters();
+    const bool official = official_bars_by_their_close();
     return hours && slice && daily && fixed && late && hole && week && intraday
-        && days && weeks && gathered && second && months && quarters ? 0 : 1;
+        && days && weeks && gathered && second && months && quarters && official ? 0 : 1;
 }
