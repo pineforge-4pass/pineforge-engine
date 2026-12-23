@@ -378,13 +378,6 @@ int source::PineStrategyHost::request_clock_seconds(const std::string& tf) noexc
     }
 }
 
-// The sub-day clock does not complete a fixed 24-hour cell at the end
-// of trading. The adapter supplies that completion on any calling chart.
-bool source::PineStrategyHost::request_needs_session_close(const std::string& timeframe) {
-    return calendar_period_for(timeframe) == CalendarPeriod::NONE
-        && request_clock_seconds(timeframe) == kSecPerDay;
-}
-
 void source::PineStrategyHost::check_chart_bound(const std::string& tf) const {
     if (script_tf_.empty()) {
         throw coded<std::runtime_error>(
@@ -1691,7 +1684,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     };
     if (ab.earlier_completion && already_read(ab.earlier_completion->bar)) ab.earlier_completion.reset();
     if (ab.is_complete && already_read(ab.bar)) ab = {state.aggregator.current(), false, 1};
-    // Only a request of 1,440 minutes needs its session's close here (request_needs_session_close).
+    // A request fed here can still have a partial bar when its session ends.
     if (!ab.is_complete && !pine.lookahead_on && state.aggregator.has_pending_partial()
         && state.aggregator.target_seconds() == kSecPerDay && !symbol_calendar_day(input_bar.timestamp)) {
         const int input_seconds = internal::tf_to_clock_seconds(security_input_tf_);

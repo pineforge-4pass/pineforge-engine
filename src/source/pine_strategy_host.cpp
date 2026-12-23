@@ -4474,7 +4474,6 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
         // chart bar's end, a request without a loaded bar, the start at the
         // last bars that calc_bars_count asks for.
         if (pine.lookahead_on || pine.heikinashi || pine.lower_tf_requested || pine.bar_limit > 0
-            || request_needs_session_close(state.tf)
             || pine.no_loaded_bars || pine.lower_tf_use_input
             || pine.lower_tf_array_requested
             || pine.calling_close_completes_partial || pine.calling_open_latches_first

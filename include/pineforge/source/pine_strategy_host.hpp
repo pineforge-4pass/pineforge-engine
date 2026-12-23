@@ -2046,7 +2046,6 @@ private:
     void install_trading_periods(TimeframeAggregator&, const std::string& timeframe) const;
     void set_request_data_start(std::int64_t origin);
     static int request_clock_seconds(const std::string& timeframe) noexcept;
-    static bool request_needs_session_close(const std::string& timeframe);
     static void apply_heikin_ashi(Bar& bar, bool complete, bool& seeded,
                                   double& previous_open, double& previous_close);
     // Compare requested opens, never the closes or the timestamps of later
