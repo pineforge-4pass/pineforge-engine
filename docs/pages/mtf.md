@@ -208,9 +208,12 @@ the chart and in a request. With hours that cover the early and late bars, the
 day, the week and the month begin with the first early bar and the hours count
 from there. With the regular hours they begin at the regular opening. A bar
 outside the hours belongs to no day: `time("D")` is na there, and the first bar
-inside them again begins the day that opened in between. Where a listed trading
-day is shorter than the hours, a bar beside it keeps the usual opening in
-`time("D")`; the date still begins only once.
+inside them again begins the day that opened in between. The same holds for a bar
+beside the hours of a date that has hours of its own. Behind an early close there
+are two exceptions: a period of several days goes on over such bars, and the next
+day begins without a change of `"D"`. Where only the list of all trading days
+(`symbol_calendar_days`) makes a day shorter than the hours, a bar beside it
+keeps the usual opening in `time("D")`; the date still begins only once.
 
 In `time` and `time_close`, the words `"regular"` and `"extended"` stand for
 hours of the symbol. Give both sets of hours, whichever kind the chart has:
