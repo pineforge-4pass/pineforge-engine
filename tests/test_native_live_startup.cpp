@@ -326,7 +326,14 @@ void warmup_refusal_reasons() {
 
     CHECK(reason(at(15, 45), at(16, 0)) == closed(at(16, 0)));
     CHECK(reason(at(15, 0), at(18, 0)) == closed(at(18, 0)));
-    CHECK(reason(at(15, 0), at(15, 30)) == "native warmup has an in-session gap");
+    const auto gap = [](const char* missing, const std::string& advice) {
+        return std::string("native warmup has an in-session gap: the first missing bar opens at ") + missing +
+               " (America/New_York). If the market was closed, add a day off to the run's session_holidays, or a "
+               "short day with its hours to its session_corrections." + advice;
+    };
+    // expectation corrected: the first clause alone -> the whole text, because the refusal
+    // of a warmup names the first missing bar as the one of a live bar does.
+    CHECK(reason(at(15, 0), at(15, 30)) == gap("2025-03-07 15:15", ""));
     const auto saturday = at(9, 30) + kDayMs;
     CHECK(reason(at(15, 45), saturday) == closed(saturday));
 
@@ -337,6 +344,14 @@ void warmup_refusal_reasons() {
     n.session_corrections.clear();
     n.session = "0930-1600:23456#20250307/0930-1300:23456#20250308/0930-1600:23456";
     CHECK(reason(at(12, 45), at(13, 0)) == closed(at(13, 0)));
+
+    // The hours end within the bar of 13:45, and Monday, at UTC-4, opens behind it.
+    n.session = "0845-1346:23456";
+    const auto monday = at(8, 45) + 3 * kDayMs - 3600000;
+    CHECK(reason(at(13, 30), monday) == gap("2025-03-07 13:45", " The hours 0845-1346 end 1 minute into the "
+        "missing bar. If trading ends at 13:45, write this window as 0845-1345E0845-1346."));
+    n.session = "0845-1345E0845-1346:23456";
+    CHECK(reason(at(13, 30), monday).empty());
 }
 
 // True when startup admits the chart; the refusal is printed when it does not.

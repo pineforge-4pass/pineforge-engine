@@ -572,7 +572,20 @@ std::optional<int64_t> missing_bar(const SessionCalendar& calendar, const SymInf
 
 // The refusal of a gap: its `words`, then when the first `missing` bar opens by the
 // clock of the exchange, and the fields of a run that list a day off or a short day.
-std::string gap_text(const char* words, const SessionCalendar& calendar, std::optional<int64_t> missing);
+// Where the hours end within that bar, it also says how to write them if trading ends
+// with the bar before. Only a `live` run can be told that the market was closed.
+std::string gap_text(const char* words, const SessionCalendar& calendar, const Timeframe& tf,
+                     std::optional<int64_t> missing, SessionDayMemo& memo, bool live = true);
 
 }  // inline namespace native_calendar_v2
 }  // namespace pineforge::native_calendar
+
+namespace pineforge {
+inline namespace native_run_spec_v4 { struct NativeRunSpec; }
+inline namespace native_driver_v5 {
+
+// The text of a gap in the warmup of a run, between its bars at `previous` and `next`.
+std::string warmup_gap_text(const char* words, const NativeRunSpec& spec, int64_t previous, int64_t next);
+
+}  // inline namespace native_driver_v5
+}  // namespace pineforge

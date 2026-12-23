@@ -50,6 +50,16 @@ bool timestamp_delta_overflows(std::int64_t previous, std::int64_t current) noex
         && current > std::numeric_limits<std::int64_t>::max() + previous;
 }
 
+// The hours and the dates that the run lists, as a look for a missing bar reads them.
+SymInfo listed_days(const NativeRunSpec& spec, const native_calendar::SessionCalendar& calendar) {
+    SymInfo symbol;
+    symbol.timezone = calendar.timezone();
+    symbol.session = calendar.literal();
+    symbol.session_corrections = spec.session_corrections;
+    symbol.session_holidays = spec.session_holidays;
+    return symbol;
+}
+
 }  // namespace
 
 bool native_bar_structurally_valid(const Bar& bar) noexcept {
@@ -107,14 +117,8 @@ NativeInputPreflightResult preflight_native_inputs(
         // (IntervalStretch): the next one, and up to when there are any.
         constexpr std::int64_t none = std::numeric_limits<std::int64_t>::min();
         std::int64_t next_open = 0, length = 0, through = none;
-        // The gap check reads the hours and the dates that the run lists.
         SymInfo symbol;
-        if (policy != NativeInputPolicy::Batch) {
-            symbol.timezone = parsed_session->timezone();
-            symbol.session = parsed_session->literal();
-            symbol.session_corrections = spec.session_corrections;
-            symbol.session_holidays = spec.session_holidays;
-        }
+        if (policy != NativeInputPolicy::Batch) symbol = listed_days(spec, *parsed_session);
         for (int i = 0; i < n; ++i) {
             const Bar& bar = bars[i];
             if (!preflight_bar_structurally_valid(spec, bar, policy)) {
@@ -209,6 +213,17 @@ std::optional<native_calendar::SessionCalendar> run_calendar(const NativeRunSpec
     auto calendar = native_calendar::parse_session(spec.session, spec.timezone);
     if (calendar && spec.restart_periods_each_year) calendar = calendar->restarting_periods_each_year();
     return calendar;
+}
+
+std::string warmup_gap_text(const char* words, const NativeRunSpec& spec, std::int64_t previous,
+                            std::int64_t next) {
+    const auto calendar = run_calendar(spec);
+    const auto tf = native_calendar::parse_timeframe(spec.input_tf);
+    if (!calendar || !tf) return words;
+    native_calendar::SessionDayMemo memo;
+    const auto missing = native_calendar::missing_bar(*calendar, listed_days(spec, *calendar), *tf, previous, next,
+                                                      memo);
+    return native_calendar::gap_text(words, *calendar, *tf, missing, memo, false);
 }
 
 }  // inline namespace native_driver_v5

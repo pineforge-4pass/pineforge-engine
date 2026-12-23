@@ -3899,7 +3899,43 @@ std::optional<int64_t> missing_bar(const SessionCalendar& calendar, const SymInf
     return std::nullopt;
 }
 
-std::string gap_text(const char* words, const SessionCalendar& calendar, std::optional<int64_t> missing) {
+// Where a window ends within the bar that opens at `missing`: that window, and the same one
+// with its end as an extended close, which gives the minutes that are left to the bar
+// before. Empty for any other bar, and where the window has none before it.
+static std::string short_bar_text(const SessionCalendar& calendar, const Timeframe& tf, int64_t missing,
+                                  const std::tm& local, SessionDayMemo& memo) {
+    const auto bar = interval_containing(calendar, tf, missing, memo);
+    const SessionDay* day = memo_session_day_containing(calendar, missing, memo.state(calendar));
+    if (!bar || !day || bar->open_ms != missing || local.tm_sec) return {};
+    const int64_t traded = bar->last_traded_close_ms - missing;
+    if (traded <= 0 || traded >= fixed_bucket_ms(tf)) return {};
+    const int64_t left = traded / kMsPerMinute;
+    const int opens = local.tm_hour * 60 + local.tm_min;
+    const auto clock = std::to_string(10000 + local.tm_hour * 100 + local.tm_min).substr(1);  // 1345
+    const auto& hours = calendar.on_day(day_number(day->trading_date));
+    std::string_view rest = hours.literal();
+    for (const SessionWindow& w : hours.windows()) {
+        auto window = rest.substr(0, rest.find_first_of(",US:"));
+        rest.remove_prefix(std::min(rest.size(), window.size() + 1));
+        trim(window);
+        // Midnight as a close is 0000 or 2400.
+        const int end = w.extended_end_minutes();
+        if ((end ? end : 1440) - opens != left
+            || left >= session_grid_policy::window_minutes(w.start_minutes(), end, w.start_day_offset(),
+                                                           w.end_day_offset())) continue;
+        const std::string given(window);
+        const auto close = given.find('-') + 1;
+        auto extended = std::string(given).replace(close, 4, clock);
+        if (given.find('E') == given.npos) extended += 'E' + given.substr(0, 4) + '-' + given.substr(close, 4);
+        return " The hours " + given + " end " + std::to_string(left) + (left == 1 ? " minute" : " minutes")
+            + " into the missing bar. If trading ends at " + clock.substr(0, 2) + ':' + clock.substr(2)
+            + ", write this window as " + extended + '.';
+    }
+    return {};
+}
+
+std::string gap_text(const char* words, const SessionCalendar& calendar, const Timeframe& tf,
+                     std::optional<int64_t> missing, SessionDayMemo& memo, bool live) {
     if (!missing) return words;
     std::tm local{};
     decompose_ms_local(*missing, calendar.timezone(), local);
@@ -3907,8 +3943,9 @@ std::string gap_text(const char* words, const SessionCalendar& calendar, std::op
     return std::string(words) + ": the first missing bar opens at " + std::to_string(local.tm_year + 1900) + '-'
         + two(local.tm_mon + 1) + '-' + two(local.tm_mday) + ' ' + two(local.tm_hour) + ':' + two(local.tm_min)
         + (local.tm_sec ? ':' + two(local.tm_sec) : "") + " (" + calendar.timezone() + "). If the market was "
-        "closed, call stream_advance_time with the opening time of your next bar, or add a day off to the "
-        "run's session_holidays, or a short day with its hours to its session_corrections.";
+        "closed, " + (live ? "call stream_advance_time with the opening time of your next bar, or " : "")
+        + "add a day off to the run's session_holidays, or a short day with its hours to its session_corrections."
+        + short_bar_text(calendar, tf, *missing, local, memo);
 }
 
 }  // inline namespace native_calendar_v2

@@ -601,7 +601,9 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
         if (result.error == pineforge::NativeInputPreflightError::InSessionGap) {
             const auto calendar = pineforge::native_calendar::parse_session(spec.session, spec.timezone);
             if (!calendar || pineforge::native_calendar::in_session(*calendar, timestamp))
-                throw std::runtime_error("native warmup has an in-session gap");
+                throw std::runtime_error(pineforge::warmup_gap_text(
+                    "native warmup has an in-session gap", times,
+                    bars[static_cast<std::size_t>(result.index) - 1].timestamp, timestamp));
         }
         throw std::runtime_error(std::string(alignment) + ". The market is closed at timestamp " +
                                  std::to_string(timestamp) +

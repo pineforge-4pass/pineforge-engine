@@ -4745,8 +4745,8 @@ bool NativeExecutionConsumer::preflight_bars(NativeStrategyHost& engine, const B
         timestamped(" overlaps the previous input slot", "overlaps_previous_slot");
         break;
     case NativeInputPreflightError::InSessionGap:
-        timestamped(" follows an in-session gap", "in_session_gap");
-        break;
+        timestamped(warmup_gap_text(" follows an in-session gap", *spec, bars[result.index - 1].timestamp,
+                                    bars[result.index].timestamp).c_str(), "in_session_gap"); break;
     case NativeInputPreflightError::CalendarFailure:
         refuse("native calendar parse failed during input preflight");
         break;
@@ -12739,10 +12739,10 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
             && (input_tf_.unit() == native_calendar::TimeframeUnit::Month
                 || native_calendar::opens_a_day(calendar_, engine.syminfo_, before, calendar_memo_))) {
             processing_input_ = false;
-            const auto missing = native_calendar::missing_bar(calendar_, engine.syminfo_, input_tf_,
-                before, bar.timestamp, calendar_memo_, quiet);
             present_refusal(engine, native_calendar::gap_text("native confirmed bar timestamp is out of order "
-                "or off the input grid", calendar_, missing).c_str(), RunFailureCode::stream_input_rejected);
+                "or off the input grid", calendar_, input_tf_, native_calendar::missing_bar(calendar_,
+                    engine.syminfo_, input_tf_, before, bar.timestamp, calendar_memo_, quiet), calendar_memo_)
+                .c_str(), RunFailureCode::stream_input_rejected);
             return false;
         }
     }
@@ -12788,8 +12788,8 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
             if (missing >= quiet && !native_calendar::closed_until(calendar_, engine.syminfo_, missing, previous,
                                                                    bar.timestamp, calendar_memo_)) {
                 processing_input_ = false;
-                present_refusal(engine, native_calendar::gap_text("native stream has an in-session gap",
-                                    calendar_, missing).c_str(), RunFailureCode::stream_input_rejected);
+                present_refusal(engine, native_calendar::gap_text("native stream has an in-session gap", calendar_,
+                    input_tf_, missing, calendar_memo_).c_str(), RunFailureCode::stream_input_rejected);
                 return false;
             }
             if (missing > std::numeric_limits<std::int64_t>::max() - step) {
@@ -12877,8 +12877,8 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
                 processing_input_ = false;
                 const auto missing = native_calendar::missing_bar(calendar_, engine.syminfo_, input_tf_,
                     last_accepted_input_->open_ms, bar.timestamp, calendar_memo_, quiet);
-                present_refusal(engine, native_calendar::gap_text("native stream has an in-session gap",
-                                    calendar_, missing).c_str(), RunFailureCode::stream_input_rejected);
+                present_refusal(engine, native_calendar::gap_text("native stream has an in-session gap", calendar_,
+                    input_tf_, missing, calendar_memo_).c_str(), RunFailureCode::stream_input_rejected);
                 return false;
             }
         }

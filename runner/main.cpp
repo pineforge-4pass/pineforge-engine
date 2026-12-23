@@ -1249,7 +1249,7 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
                     ? ": " + at + " does not follow " + std::to_string(cursor.bar_timestamp)
                     : ": the market is closed at " + at;
             }
-            throw InputGap(pineforge::native_calendar::gap_text(words.c_str(), *c.input_calendar, missing));
+            throw InputGap(pineforge::native_calendar::gap_text(words.c_str(), *c.input_calendar, *c.input_clock, missing, c.input_calendar_memo));
         }
         if (!c.chart_clock) {
             give(b);
