@@ -77,9 +77,10 @@ struct Case {
     bool every_tick;           // also with a calculation at every tick
     Days days = {};
     std::vector<Stamp> own = {};  // the chart's own bars
-    Stamp high = 0;               // the row at which the order fills
+    Stamp high = 0;               // the row that reaches the order's price
     Stamp end = 0;                // series_end_ms
     bool magnified = false;
+    bool fills = false;           // whether the order fills there
 };
 
 // The opens of the bars that a C++ strategy calculates.
@@ -175,7 +176,7 @@ bool run(const Case& c, bool every_tick) {
     if (every_tick)
         same("bars in the report", std::to_string(script.history_tick_coverage().size()),
              std::to_string(c.opens.size()));
-    same("lots held", std::to_string(script.live_position_size()), std::to_string(c.high ? 1.0 : 0.0));
+    same("lots held", std::to_string(script.live_position_size()), std::to_string(c.fills ? 1.0 : 0.0));
     return ok;
 }
 
@@ -272,7 +273,7 @@ int main() {
     const std::vector<Stamp> four_hours{at(7, 930), at(7, 1330), at(8, 930), at(8, 1330)};
     const Case cases[] = {
         // The rows stop inside a bar, and nothing says that it is over: it does
-        // not run. A waiting order fills in its rows all the same.
+        // not run, and the order does not fill in its rows.
         {"half a day", "60", "1D", all_day, rows(60, at(7, 0), at(8, 1200)), {at(7, 0)}, true,
          {}, {}, at(8, 600)},
         {"three days of a week", "60", "1W", all_day, rows(60, at(7, 0), at(17, 0)), {at(7, 0)}, true},
@@ -321,7 +322,7 @@ int main() {
         // The rows go on behind the end of the run. The bar that holds it is
         // the last one and has its later rows too: the order fills at 20:00.
         {"an end inside a day", "60", "1D", all_day, rows(60, at(7, 0), at(10, 0)), {at(7, 0), at(8, 0)}, true,
-         {}, {}, at(8, 2000), at(8, 1100)},
+         {}, {}, at(8, 2000), at(8, 1100), false, true},
         // The bars open on the 1st, the 4th and the 7th.
         {"an end inside three days", "60", "3D", all_day, rows(60, at(1, 0), at(10, 0)), {at(1, 0), at(4, 0)},
          true, {}, {}, 0, at(5, 0)},

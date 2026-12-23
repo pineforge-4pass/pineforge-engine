@@ -425,7 +425,14 @@ def require(value, names, version, pattern):
 
 
 def require_namespace_functions(value, names, version):
-    found = namespace_functions(value)
+    # A call in the body of another function is no declaration.
+    depth, outside = 0, []
+    for character in blank_compound_bodies(value):
+        depth -= character == '}'
+        if depth == 0:
+            outside.append(character)
+        depth += character == '{'
+    found = namespace_functions(''.join(outside))
     for name in names:
         if name not in found:
             raise ValueError(name + " must be a namespace-scope declaration in " + version)

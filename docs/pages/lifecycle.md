@@ -69,8 +69,8 @@ run_backtest(s, bars, n, &r);
 A chart bar is calculated when it is over, and so is the last one. An unfinished
 bar is not calculated, on every timeframe, with and without a range. So a run
 that joins the chart's bars from smaller ones needs all rows of the last bar.
-Where they stop inside it, those rows still move the price, and a waiting order
-can fill in them, but the script does not run on that bar.
+Where they stop inside it, the run ends with the bar before: the script does not
+run on the unfinished one, and no order fills in its rows.
 
 The last bar is over in each of these cases:
 

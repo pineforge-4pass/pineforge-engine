@@ -34,29 +34,29 @@ def declare(requests=(), **fields):
         orders=["entry:market"], intrabar_persistence=False))
 
 
-def run_live(root, runner, library, config, ledger, mode, events):
+def run_live(root, runner, library, config, ledger, mode, events, rows=BARS):
     warmup, feed = root / "warmup.csv", root / "feed.jsonl"
-    write_csv(warmup, BARS[:WARMUP])
+    write_csv(warmup, rows[:WARMUP])
     feed.write_text("".join(json.dumps(event) + "\n" for event in events))
     command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed,
                "--ledger", ledger, "--mode", mode] + config_args(config)
     return subprocess.run(list(map(str, command)), text=True, capture_output=True)
 
 
-def history(root, oracle, library, config):
+def history(root, oracle, library, config, rows=BARS):
     """The report of a run over all bars."""
     bars, settings = root / "all.csv", root / "config.json"
-    write_csv(bars, BARS)
+    write_csv(bars, rows)
     settings.write_text(json.dumps(config))
     report = checked(oracle_command(oracle, library, bars, settings, root / "actions.jsonl", "15"))
     assert report["trades_len"] > 0, "a run over history without a trade"
     return report
 
 
-def live(root, runner, library, config, name, mode="bars", events=CONFIRMED, notices=()):
+def live(root, runner, library, config, name, mode="bars", events=CONFIRMED, notices=(), rows=BARS):
     """The report of a live run that prints each of `notices`."""
     ledger = root / f"{name}.sqlite"
-    result = run_live(root, runner, library, config, ledger, mode, events)
+    result = run_live(root, runner, library, config, ledger, mode, events, rows)
     assert result.returncode == 0, (name, result.stderr)
     for notice in notices:
         assert f"pineforge-live: notice: {notice}" in result.stderr, (name, result.stderr)
@@ -175,8 +175,11 @@ def open_market(root, runner, oracle, library):
         config["session"] = hours
         report = taken(root, runner, oracle, library, config, f"open-{hours[:4]}")
         assert report["trades"] != in_utc["trades"], "the same trades as with the hours of UTC"
-    config["session"] = "0930-1600:23456"
-    refused(root, runner, library, config, "with-a-close", "request.security")
+    # A market with a close takes the request, too.
+    rows, config = chart_rows("15", session=True), config_for("15", session=True)
+    report = history(root, oracle, library, config, rows)
+    events = [dict(type="bar", bar=bar) for bar in rows[WARMUP:]]
+    equal(report, live(root, runner, library, config, "with-a-close", events=events, rows=rows), "with a close")
 
 
 def record(root, runner, oracle, library):

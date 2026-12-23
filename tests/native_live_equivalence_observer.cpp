@@ -26,6 +26,11 @@ public:
         const auto bar = &SourceReadback::current_bar_;
         return host.*bar;
     }
+    // An order counts the bars of the input. A report leaves out those before the script's first bar.
+    static int exit_bar(const Host& host, std::size_t index) {
+        const auto trades = &SourceReadback::trades_;
+        return (host.*trades).exit_bar_index_at(index);
+    }
 };
 
 Host* host_of(void* state) {
@@ -154,7 +159,8 @@ extern "C" int equivalence_export_actions(void* state, const char* path) {
                  ++index) {
                 const auto trade = host->get_report_trade(static_cast<int>(index));
                 if (exported[index] || trade.open_at_end ||
-                    trade.exit_price != applied->resolved_price || trade.exit_bar_index != applied->interval_index()) continue;
+                    trade.exit_price != applied->resolved_price ||
+                    SourceReadback::exit_bar(*host, index) != applied->interval_index()) continue;
                 if (const auto* opening = std::get_if<pineforge::execution::OpeningExposure>(&applied->scope)) {
                     if (trade.entry_incarnation != opening->incarnation) continue;
                 }
