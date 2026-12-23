@@ -1427,6 +1427,9 @@ public:
     };
     static std::optional<ListedDay> listed_day(int64_t date, const std::string& tz,
                                                const std::string& session);
+    // Whether a bar that opens at `ms` comes behind the early close of a listed day,
+    // while the usual hours still run. Such a bar has no day.
+    static bool behind_early_close(int64_t ms, const std::string& tz, const std::string& session);
     // Borrow the symbol's own lists, without a daily feed or its openings.
     static TradingCalendarScope scheduled(const std::string& tz, const std::string& session);
 private:

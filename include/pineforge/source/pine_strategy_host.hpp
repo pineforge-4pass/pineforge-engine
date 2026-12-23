@@ -2658,9 +2658,9 @@ public:
                                              int call_site,
                                              const std::string& account_currency,
                                              std::int64_t at_ms);
-    // UTC midnight of the trading date. A served daily feed dates the bars it
-    // covers. Other bars take the date of their listed day's local close, or
-    // their session date if the symbol calendar has no day holding them.
+    // UTC midnight of the trading date. A served daily feed dates the bars it covers.
+    // Other bars take the date of their listed day's local close, or their session date
+    // if no listed day holds them. Behind an early close a bar shorter than a day has na.
     std::int64_t pine_time_tradingday_calendar(std::int64_t bar_ms) const;
 
     // A sum of zero has no average, even with lots still open.

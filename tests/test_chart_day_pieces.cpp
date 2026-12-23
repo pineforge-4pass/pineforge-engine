@@ -104,13 +104,14 @@ bool missing_day() {
     if (!read(chart, result, {start, start + 5 * step, start + day, start + day + step,
                               start + day + 2 * step, start + 2 * day})) return false;
     // Rule: an unowned bar has no daily open or change; made-up dates and prices.
-    // Behind it the next day begins all the same: recorded on TradingView with early and
-    // late bars, timeframe.change(tf) is true exactly where time(tf) opens.
-    // expectation corrected: 0 -> 1, because that day was compared with the unowned bar.
+    // Behind it the next day begins without a change. Recorded on TradingView with bars behind
+    // an early close, on a chart of the regular hours.
+    // expectation corrected: 1 -> 0, because the value before was taken from a recording with
+    // early and late bars, whose hours hold each of them.
     const auto& rows = chart.rows;
-    if (is_na(rows[4].open) && !rows[4].change && rows[5].change
+    if (is_na(rows[4].open) && !rows[4].change && !rows[5].change
         && rows[3].confirmed == 43 && rows[4].confirmed == 43) return true;
-    std::cerr << "FAIL: expected missing open, changes 0/1, confirmed 43/43; got "
+    std::cerr << "FAIL: expected missing open, changes 0/0, confirmed 43/43; got "
               << rows[4].open << ", " << rows[4].change << '/' << rows[5].change << ", "
               << rows[3].confirmed << '/' << rows[4].confirmed << '\n';
     return false;
@@ -196,10 +197,13 @@ bool short_friday(const std::string& scenario, Gap gap, int days_off) {
                       << ", got " << row.open << '\n';
             ok = false;
         }
-        // Monday starts a new day behind every gap: timeframe.change() is true where time()
-        // opens. It starts a new group only after a whole number of groups.
+        // Monday starts a new day, and a new group after a whole number of groups. Behind a
+        // bar that came after Friday's early close timeframe.change("D") doesn't show the
+        // day: recorded on TradingView by day, and the night goes by the same rule.
+        // expectation corrected: 1 -> 0 there, because the bar before has no day.
+        const bool no_day_before = gap == Gap::AfterClose || night;
         for (std::size_t i = 0; i < periods.size(); ++i) {
-            const bool want = row.at == monday && before % (i + 1) == 0;
+            const bool want = row.at == monday && before % (i + 1) == 0 && !(i == 0 && no_day_before);
             if (row.changed[i] == want) continue;
             std::cerr << name << " FAIL at " << row.at << ": expected " << periods[i]
                       << " change " << want << ", got " << row.changed[i] << '\n';

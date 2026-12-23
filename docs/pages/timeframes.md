@@ -106,6 +106,12 @@ there. On a day with the hours `1100-1600`, `time("240")` gives 11:00 and then
 `timeframe.change()` and a chart that the run joins from shorter bars still count
 them from the usual opening.
 
+A chart can have a few bars behind the close of a day that ends early, while the
+usual hours still run. As recorded on TradingView, such a bar belongs to no day:
+`time("D")`, `time_close("D")` and `time_tradingday` are `na` there, and
+`timeframe.change("D")` is false on it and on the first bar of the next day.
+Periods of two or more days, such as `"2D"`, go on over it.
+
 One example each, for a market whose Monday begins on Friday evening. `F` and a
 number after a time count the days before the trading date:
 

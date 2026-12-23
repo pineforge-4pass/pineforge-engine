@@ -6270,7 +6270,9 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
         };
         const auto before = opening(prev_ms), now = opening(curr_ms);
         // A bar outside the hours has no opening and begins nothing. Behind it a
-        // day is new if it opened since.
+        // day is new if it opened since. Behind a bar that came after an early
+        // close the next day opens without a change. Recorded on TradingView.
+        if (is_na(before) && days.behind_early_close(prev_ms, tz, session)) return false;
         return !is_na(now) && (is_na(before) ? prev_ms < now : before != now);
     }
     if (period && (period->unit() == Unit::Week || period->unit() == Unit::Month)) {
@@ -6613,7 +6615,12 @@ std::optional<std::int64_t> source::PineStrategyHost::due_after(std::int64_t ope
 }
 
 std::int64_t source::PineStrategyHost::pine_time_tradingday_calendar(std::int64_t bar_ms) const {
-    return scoped_trading_days().trading_day_ms(bar_ms);
+    const auto days = scoped_trading_days();
+    // Behind an early close a bar has no trading day, as it has no time("D"). Recorded
+    // on TradingView. A bar of a day or longer has one, whatever time it shows.
+    if (!tf_is_daily_or_higher(clock_frame(session_timeframe()))
+        && days.behind_early_close(bar_ms, syminfo_.timezone, syminfo_.session)) return na<std::int64_t>();
+    return days.trading_day_ms(bar_ms);
 }
 
 std::size_t source::PineStrategyHost::RequestCallerIds::frozen_numbers() const noexcept {

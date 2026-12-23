@@ -2666,6 +2666,15 @@ static int64_t joined_close_ms(int64_t bar_ms, const std::string& tz, const std:
     return own_close;
 }
 
+// Whether a chart bar within a day has no period of `tf`, a day or several. Behind an
+// early close the day is over and several days go on. Recorded on TradingView.
+static bool outside_days(int64_t bar_ms, const std::string& tf, const std::string& chart_tf,
+                         const std::string& tz, const std::string& session) {
+    using Days = internal::TradingCalendarScope;
+    return !tf_is_daily_or_higher(chart_tf) && !Days::holds_chart_open(bar_ms, tz, session)
+        && (tf_multiplier(tf) == 1 || !Days::behind_early_close(bar_ms, tz, session));
+}
+
 int64_t timeframe_time(int64_t bar_ms,
                   const std::string& tf_in,
                   const std::string& session,
@@ -2711,9 +2720,7 @@ int64_t timeframe_time(int64_t bar_ms,
             return open;
         };
         if (cp == CalendarPeriod::DAY) {
-            if (!tf_is_daily_or_higher(chart_tf)
-                && !internal::TradingCalendarScope::holds_chart_open(bar_ms, sym_tz, sym_session))
-                return na<int64_t>();
+            if (outside_days(bar_ms, tf, chart_tf, sym_tz, sym_session)) return na<int64_t>();
             if (const auto day = internal::TradingCalendarScope::input_day(bar_ms, sym_tz, sym_session);
                 day && tf_multiplier(tf) == 1)
                 return day->open;
@@ -2780,9 +2787,7 @@ int64_t timeframe_time_close(int64_t bar_ms,
     const CalendarPeriod cp = calendar_period_for(tf);
     if (symbol_clock_applies(sess, cp)) {
         if (cp == CalendarPeriod::DAY) {
-            if (!tf_is_daily_or_higher(chart_tf)
-                && !internal::TradingCalendarScope::holds_chart_open(bar_ms, sym_tz, sym_session))
-                return na<int64_t>();
+            if (outside_days(bar_ms, tf, chart_tf, sym_tz, sym_session)) return na<int64_t>();
             if (const auto end = internal::TradingCalendarScope::listed_close(bar_ms, tf, sym_tz, sym_session))
                 return *end;
         }
@@ -3284,6 +3289,14 @@ std::optional<internal::TradingCalendarScope::ListedDay> internal::TradingCalend
     if (row == days->end() || row->first >= usual.close_ms
         || session_trading_date(row->second, tz, session) != date) return std::nullopt;
     return ListedDay{{row->first, row->second}, usual.close_ms};
+}
+
+bool internal::TradingCalendarScope::behind_early_close(
+        int64_t ms, const std::string& tz, const std::string& session) {
+    if (holds_chart_open(ms, tz, session)) return false;
+    const auto filed = corrected_day(ms, tz, session);
+    const auto day = listed_day(filed ? filed->date : recurring_date(ms, tz, session), tz, session);
+    return day && day->bounds.close <= ms && ms < day->usual_close;
 }
 
 bool internal::TradingCalendarScope::corrects_days(const std::string& tz, const std::string& session) {
