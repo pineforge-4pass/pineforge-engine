@@ -647,7 +647,22 @@ bool source::PineStrategyHost::request_ends_without_row(
         NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
         !trading_days.daily_feed() || session_grid_policy::night_leg_first(
             chart_day_partition_.session, chart_day_partition_.tz, opening));
-    return known && !aggregator.close_ahead(opening, *known);
+    if (!known || aggregator.close_ahead(opening, *known)) return false;
+    // The hours don't know every day with trading. While history holds a later row of this
+    // bar, such as one of a weekend date in its week, the bar isn't over. Behind its warmup
+    // a live run has the hours alone.
+    const auto rows = scheduler_.retained_input();
+    const auto* next = std::lower_bound(rows.begin(), rows.end(), *known,
+        [](const Bar& row, std::int64_t at) { return row.timestamp < at; });
+    // On a chart within the day a request of days takes no row outside the hours.
+    if (aggregator.calendar_period() == CalendarPeriod::DAY && script_tf_seconds_ > 0
+        && script_tf_seconds_ < kSecPerDay)
+        next = std::find_if(next, rows.end(), [&](const Bar& row) {
+            return internal::TradingCalendarScope::holds_chart_open(
+                row.timestamp, syminfo_.timezone, syminfo_.session);
+        });
+    return next == rows.end()
+        || aggregator.bucket_open_ms(next->timestamp) != aggregator.bucket_open_ms(*known - 1);
 }
 
 // The requested bar in progress ends with the inputs it has, exactly as a
