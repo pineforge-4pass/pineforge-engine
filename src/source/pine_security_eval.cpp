@@ -1577,12 +1577,6 @@ internal::TradingSessions trading_sessions(const internal::TradingSessions& list
     return days;
 }
 
-// Whether a spelling names the listing `key` by its ticker alone: it has no
-// exchange prefix and equals the key's ticker byte for byte.
-bool names_by_ticker(const std::string& written, const std::string& key) {
-    return source::ticker_id_prefix(written).empty() && source::ticker_id_ticker(key) == written;
-}
-
 bool parse_fact_number(const std::string& text, double& value) {
     if (text.empty()) return false;
     std::size_t used = 0;
@@ -2845,15 +2839,16 @@ bool installed_exactly(const std::vector<NativeInstrumentFeed>& feeds,
 }
 
 // The listings a spelling without an exchange prefix can name: every installed
-// key whose pro_name fact is that key itself and whose ticker equals the
-// spelling byte for byte (names_by_ticker), in key order. A spelling with a
-// prefix meets none, and a spelling in other letter case than the listing's
-// own meets none.
+// key whose pro_name fact is that key itself and whose ticker is the spelling,
+// both with letter case ignored, in key order. A spelling with a prefix meets
+// none.
 std::vector<std::string> pro_name_listings(
         const std::map<std::string, source::SymbolFacts>& facts, const std::string& written) {
     std::vector<std::string> found;
+    if (!source::ticker_id_prefix(written).empty()) return found;
     for (const auto& [key, listing] : facts) {
-        if (listing.pro_name == key && names_by_ticker(written, key)) found.push_back(key);
+        if (same_ignoring_letter_case(listing.pro_name, key)
+            && same_ignoring_letter_case(source::ticker_id_ticker(key), written)) found.push_back(key);
     }
     return found;
 }
@@ -2870,14 +2865,12 @@ const std::string* written_field(const source::SymbolFacts* facts, const std::st
 }  // namespace
 
 // The installed key a spelling names when letter case is ignored, the doors'
-// test: the exact key first; then, for a spelling with an exchange prefix (it
-// holds a ':'), the installed key equal to it when letter case is ignored. Any
-// other spelling, and a spelling no key matches, comes back as written. The
-// doors refuse to install a key this names another listing for
+// test: the exact key first, then the installed key equal to it when letter
+// case is ignored. A spelling no key matches comes back as written. The doors
+// refuse to install a key this names another listing for
 // (listing_case_duplicate), so at most one listing can match.
 std::string source::PineStrategyHost::listing_in_other_case(const std::string& key) const {
-    if (key.find(':') == std::string::npos || symbol_facts_.count(key) != 0)
-        return key;
+    if (symbol_facts_.count(key) != 0) return key;
     const auto& feeds = installed_symbol_feeds();
     for (const auto& feed : feeds) {
         if (feed.instrument == key) return key;
@@ -2892,16 +2885,16 @@ std::string source::PineStrategyHost::listing_in_other_case(const std::string& k
 }
 
 // The one step from the symbol a script writes to the listing it reads. A
-// listing is the key its feed or its facts were installed under. In order:
-// (1) the exact installed key; (2) for a spelling with an exchange prefix, the
-// installed key equal to it when letter case is ignored; (3) for a spelling
-// without a prefix, the one installed key whose pro_name fact is that key
-// itself and whose ticker part is the spelling byte for byte, so a bare ticker
-// in its listing's own letter case reaches its ticker's pro_name listing; (4)
-// otherwise the spelling itself, with no fallback to the chart. When (3) meets
-// more than one listing it names none: the spelling comes back, and a request
-// site refuses it (request_symbol_key). The same step for every site and
-// spelling; it reads the installed keys and changes nothing.
+// listing is the key its feed or its facts were installed under. Letter case
+// never tells two names apart. In order: (1) the exact installed key; (2) the
+// installed key equal to the spelling when letter case is ignored; (3) for a
+// spelling without an exchange prefix, the one installed key whose pro_name
+// fact is that key itself and whose ticker part is the spelling, so a bare
+// ticker reaches its ticker's pro_name listing; (4) otherwise the spelling
+// itself, with no fallback to the chart. When (3) meets more than one listing
+// it names none: the spelling comes back, and a request site refuses it
+// (request_symbol_key). The same step for every site and spelling; it reads
+// the installed keys and changes nothing.
 std::string source::PineStrategyHost::resolve_symbol_key(const std::string& written) const {
     const std::string named = listing_in_other_case(written);
     if (named != written || installed_exactly(installed_symbol_feeds(), symbol_facts_, written)) return named;
@@ -2938,7 +2931,7 @@ std::string source::PineStrategyHost::request_symbol_key(const std::string& writ
 // (run_foreign_site_bar), as the chart's currency is read for a conversion.
 bool source::PineStrategyHost::chart_reads_bare_ticker() const {
     const SymInfo& chart = foreign_context_ != nullptr ? foreign_context_->syminfo : syminfo_;
-    return chart_pro_name_.empty() || chart_pro_name_ == chart.tickerid;
+    return chart_pro_name_.empty() || same_ignoring_letter_case(chart_pro_name_, chart.tickerid);
 }
 
 bool source::PineStrategyHost::names_chart_symbol(const std::string& written) const {

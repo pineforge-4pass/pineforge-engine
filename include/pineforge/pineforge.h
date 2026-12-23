@@ -1945,7 +1945,7 @@ PF_API int strategy_set_native_security_feed(pf_strategy_t s,
 
 #ifdef PINEFORGE_HAS_SYMBOL_FEED_V1
 /** Copy another symbol's own bars of one timeframe, keyed by the symbol string
- *  @p key (a request finds it as written or, with an exchange prefix, ignoring letter case) and by
+ *  @p key (letter case never matters: a request finds it in any, a second key in another is refused) and by
  *  @p timeframe ("15", "60", "1D", ...; "D" and "1D" are one key).
  *
  *  Each bar carries its own close, @p close_ms[i]: after its open
@@ -1983,7 +1983,7 @@ PF_API int strategy_set_symbol_feed_column(pf_strategy_t s, const char* key,
 
 #ifdef PINEFORGE_HAS_SYMBOL_FACTS_V1
 /** Set one fact of the symbol a request site names by @p key: @p field is
- *  one of @c "canonical" (or @c "tickerid"), @c "pro_name" (the full id of the pro_name listing of the key's ticker; a key whose pro_name is itself is the listing a request of its bare ticker, in the key's own letter case, reads), @c "valid" (@c "true" / @c "false"), @c "type",
+ *  one of @c "canonical" (or @c "tickerid"), @c "pro_name" (the full id of the pro_name listing of the key's ticker; a key whose pro_name is itself is the listing a request of its bare ticker reads), @c "valid" (@c "true" / @c "false"), @c "type",
  *  @c "timezone", @c "session", @c "currency", @c "country", @c "mintick" or @c "pointvalue".
  *  The last two take positive finite decimals and read na when omitted.
  *  @c "trading_hours" takes local hours such as "1700-1600" or "24x7".

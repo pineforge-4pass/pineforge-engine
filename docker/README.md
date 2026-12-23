@@ -796,8 +796,8 @@ docker run --rm \
   pineforge > report.json
 ```
 
-- A symbol key is the exact string the script passes at run time, exchange
-  prefix and suffix included: `BINANCE:ETHUSDT`, `ETHUSDT` and
+- A symbol key is the string the script passes at run time, exchange prefix and
+  suffix included, in any letter case: `BINANCE:ETHUSDT`, `ETHUSDT` and
   `BINANCE:ETHUSDT.P` are three symbols. For `input.symbol` it is the input's
   value (its default, or the `PINEFORGE_INPUTS` override). A string naming the
   chart's own market reads the chart when the chart's syminfo sets `tickerid` and
@@ -817,7 +817,7 @@ docker run --rm \
 - `syminfo` is the symbol's catalog object, flat or `{"syminfo": {...}}`. As for the
   chart, every text and every number in it, and in a `syminfo_metadata` object inside it, is a
   fact of the symbol, which `syminfo.*` reads inside the request; `tickerid` is set
-  as its `canonical` fact, which no `syminfo.*` reads, and the optional `pro_name` as its `pro_name` fact: a key whose `pro_name` is itself is the listing a request of its bare ticker, written in the key's own letter case, reads, and an entry without `pro_name` installs no such fact, as before (the chart's own `tickerid` and `pro_name` go to the engine too).
+  as its `canonical` fact, which no `syminfo.*` reads, and the optional `pro_name` as its `pro_name` fact: a key whose `pro_name` is itself is the listing a request of its bare ticker reads, and an entry without `pro_name` installs no such fact, as before (the chart's own `tickerid` and `pro_name` go to the engine too).
   Inside the request `syminfo.tickerid` is always the key and `syminfo.ticker`
   the record's `ticker`, or without one what stands behind the first `:` of its
   symbol. `mintick` and `pointvalue` take positive finite numbers. Every number

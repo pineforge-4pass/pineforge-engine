@@ -115,11 +115,11 @@ true until the next one ends.
 A `request.security` of **another** symbol reads that symbol's own bars; no
 aggregation of the chart can produce them. The host installs them before the
 run, keyed by the symbol string and by the timeframe, each bar with its own
-close; a request finds them under the exact string the script passes or, for a
-spelling with an exchange prefix, under the one installed key equal to it when
-letter case is ignored, or, for a bare ticker written in its listing's own
-letter case, under the one installed key whose `pro_name` fact is that key
-itself (`strategy_set_symbol_facts(s, key, "pro_name", key)`; two such keys of
+close. Letter case never matters in a symbol's name: a request finds the bars
+under the exact string the script passes or, without such a key, under the one
+installed key equal to it when letter case is ignored. A bare ticker with no key
+of its own is found under the one key of that ticker whose `pro_name` fact is the
+key itself (`strategy_set_symbol_facts(s, key, "pro_name", key)`; two such keys of
 one ticker refuse the request):
 
 ```c
