@@ -97,11 +97,32 @@ void joined_charts() {
         {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14},
         {15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28}});
 }
+
+void beside_chart() {
+    // Only the first and last three-minute bars have minute prints. The
+    // middle close cannot stand in for a missing minute.
+    const std::vector<Bar> chart{
+        {11, 15, 10, 13, 3, monday},
+        {13, 20, 12, 18, 4, monday + 3 * minute},
+        {18, 21, 16, 19, 3, monday + 6 * minute}};
+    const std::vector<Bar> finer{
+        {11, 15, 11, 14, 1, monday},
+        {14, 14, 10, 12, 1, monday + minute},
+        {12, 13, 12, 13, 1, monday + 2 * minute},
+        {18, 18, 16, 17, 1, monday + 6 * minute},
+        {17, 21, 17, 20, 1, monday + 7 * minute},
+        {20, 20, 19, 19, 1, monday + 8 * minute}};
+    Twins host(chart, "1");
+    if (!host.set_aux_security_feed(finer.data(), static_cast<int>(finer.size()), "1"))
+        throw std::runtime_error("NOT COMPARED: minute feed installed 0/1: " + host.last_error());
+    host.check("3", "3", {{14, 12, 13}, {}, {17, 20, 19}});
+}
 } // namespace
 
 int main() {
     try {
         joined_charts();
+        beside_chart();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
