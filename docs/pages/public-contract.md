@@ -294,8 +294,8 @@ The selected-window path is **PUBLIC for walk-forward use** through the
 A walk-forward driver such as the HPO native layer may submit successive
 non-overlapping windows over one chart, for example `[T0, T1)` followed by
 `[T1, T2)`. Each window is one independent request. The CLI creates a fresh
-strategy state for its request in `_make_state` (`docker/run_json.py:5826`)
-inside `_selected_run` (`docker/run_json.py:5726`).
+strategy state for its request in `_make_state` (`docker/run_json.py:4565`)
+inside `_selected_run` (`docker/run_json.py:4460`).
 
 ### Public request and capability surface
 
@@ -303,22 +303,22 @@ These are the selected-window options declared by the CLI:
 
 | Option | Contract | Declaration |
 | --- | --- | --- |
-| `--report-policy selected-window/v1` | Opt into the selected-window report policy. | `add_argument` (`docker/run_json.py:6287`) |
-| `--window-start-ms` | Start T in Unix milliseconds. A period cut by T is omitted. | `add_argument` (`docker/run_json.py:6290`) |
-| `--window-end-ms` | End E in Unix milliseconds; T < E. The bar that opens last before E is whole. | `add_argument` (`docker/run_json.py:6292`) |
-| `--preroll-bars` | Requested warm-up N in script bars, zero or more. | `add_argument` (`docker/run_json.py:6294`) |
-| `--fed-start-ms` | Frozen start F of the supplied primary feed; F <= T. | `add_argument` (`docker/run_json.py:6296`) |
-| `--capabilities-json` | With `--so LIB`, report runtime support without reading OHLCV or running a strategy. | `add_argument` (`docker/run_json.py:6298`) |
-| `--validate-window-only` | Validate and plan the request; return `report_window` with `applied: false`, without executing a strategy. | `add_argument` (`docker/run_json.py:6307`) |
-| `--run-phase-fd` | Inherited AF_UNIX SOCK_STREAM descriptor N >= 3 for phase transport v1. | `add_argument` (`docker/run_json.py:6304`) |
-| `--request-feed-inventory` | Accepted and not read: a range works with every request. | `add_argument` (`docker/run_json.py:6307`) |
-| `--report-shape` | This build offers `full/v1` for selected-window requests. | `add_argument` (`docker/run_json.py:6310`) |
-| `--curve-point-budget` | Refused by this build, which does not offer a compact shape. | `add_argument` (`docker/run_json.py:6318`) |
-| `--results-digest` | Refused by this build, which does not offer a results digest. | `add_argument` (`docker/run_json.py:6321`) |
+| `--report-policy selected-window/v1` | Opt into the selected-window report policy. | `add_argument` (`docker/run_json.py:5001`) |
+| `--window-start-ms` | Start T in Unix milliseconds. A period cut by T is omitted. | `add_argument` (`docker/run_json.py:5004`) |
+| `--window-end-ms` | End E in Unix milliseconds; T < E. The bar that opens last before E is whole. | `add_argument` (`docker/run_json.py:5006`) |
+| `--preroll-bars` | Requested warm-up N in script bars, zero or more. | `add_argument` (`docker/run_json.py:5008`) |
+| `--fed-start-ms` | Frozen start F of the supplied primary feed; F <= T. | `add_argument` (`docker/run_json.py:5010`) |
+| `--capabilities-json` | With `--so LIB`, report runtime support without reading OHLCV or running a strategy. | `add_argument` (`docker/run_json.py:5012`) |
+| `--validate-window-only` | Validate and plan the request; return `report_window` with `applied: false`, without executing a strategy. | `add_argument` (`docker/run_json.py:5021`) |
+| `--run-phase-fd` | Inherited AF_UNIX SOCK_STREAM descriptor N >= 3 for phase transport v1. | `add_argument` (`docker/run_json.py:5018`) |
+| `--request-feed-inventory` | Accepted and not read: a range works with every request. | `add_argument` (`docker/run_json.py:5021`) |
+| `--report-shape` | This build offers `full/v1` for selected-window requests. | `add_argument` (`docker/run_json.py:5024`) |
+| `--curve-point-budget` | Refused by this build, which does not offer a compact shape. | `add_argument` (`docker/run_json.py:5026`) |
+| `--results-digest` | Refused by this build, which does not offer a results digest. | `add_argument` (`docker/run_json.py:5029`) |
 
 An execution request supplies the policy, all four window arguments and
 explicit `--input-tf` and `--script-tf` values, as checked by
-`validate_request` (`docker/selected_window_report.py:201`), together with the
+`validate_request` (`docker/selected_window_report.py:200`), together with the
 strategy library and the chart. The selected interval is
 `[T, E)`; preroll precedes T, as the configuration header documents.
 
@@ -372,7 +372,7 @@ is absent. TradingView's cap is 15,000. A value
 of `0` selects unlimited. Older strategy libraries keep their built-in
 lookback policy and must be rebuilt to accept a supplied limit.
 A caller embedding a strategy library can use
-`pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h:2535`)
+`pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h:2607`)
 before creating the strategy.
 
 The arrays, matrices and maps of a converted script end where TradingView's
@@ -385,11 +385,11 @@ variables, the C functions and the errors.
 
 Before relying on the CLI path, probe the library with
 `docker/run_json.py --so LIB --capabilities-json`. The probe is
-`_capabilities_main` (`docker/run_json.py:5709`); its support decision is
-`_runtime_supports_selected_window` (`docker/run_json.py:5680`), which checks
+`_capabilities_main` (`docker/run_json.py:4431`); its support decision is
+`_runtime_supports_selected_window` (`docker/run_json.py:4402`), which checks
 the selected-window ABI, execution observer, phase transport and planner.
 The capability record is built by
-`capabilities_record` (`docker/selected_window_report.py:772`).
+`capabilities_record` (`docker/selected_window_report.py:762`).
 Require `capabilities.selected_window_wire_version == 1`,
 `capabilities.report_policy == "selected-window/v1"`, `full/v1` in
 `capabilities.report_shapes`, and a
@@ -398,7 +398,7 @@ understands. This tree declares `["1.3"]` on a supported runtime and `[]`
 otherwise; see the [capability table](../../docker/README.md#selected-window-contract-revision)
 for revision history. The revision is declared in the probe, not in each
 report. The probe also sets `selected_window_bars_bin_version`
-(`docker/run_json.py:5721`) to 1 when a range takes a binary chart, and to 0
+(`docker/run_json.py:4446`) to 1 when a range takes a binary chart, and to 0
 otherwise.
 
 ### Options that 2.0.0 removed {#removed_options}
@@ -487,15 +487,15 @@ The policy and report shape follow the [report schema](report-schema.md),
 including its [revision 3.1 clarification](../design/selected-window-wire-v1.3-revision-3.1.md).
 The report carries the window bounds and coverage, feed identity, and requested,
 available, used and trimmed preroll with its timestamps and shortfall, assembled
-by `build_report_window` (`docker/selected_window_report.py:475`). These warm-up
+by `build_report_window` (`docker/selected_window_report.py:465`). These warm-up
 bars precede the window and are counted separately. The lookback declaration
 is `unknown` in this build, so the requested preroll is not a proof of sufficient
 warm-up. The same `report_window` appears at the top level, in `applied_runtime`
 and in `fingerprint.provenance.runtime`, held by
-`check_report_placements` (`docker/selected_window_report.py:723`).
+`check_report_placements` (`docker/selected_window_report.py:713`).
 The selected curve has one anchor at T with initial capital and zero open
 profit, then one point per window script bar, held by
-`check_selected_curve` (`docker/selected_window_report.py:625`).
+`check_selected_curve` (`docker/selected_window_report.py:615`).
 
 An executed success is a complete report with `report_window.applied: true`
 and harness exit status 0. A validation-only plan has `applied: false` and
@@ -503,7 +503,7 @@ does not establish execution success. Request or execution failures have a
 nonzero harness status and the typed `code` / `args` failure line described in
 @ref run_failure_codes. If stdout cannot take a whole report, the harness
 returns 1 with the reason on stderr and no second JSON document, as enforced by
-`_write_report` (`docker/run_json.py:5626`).
+`_write_report` (`docker/run_json.py:4348`).
 
 **Functions and flags are append-only.** No published function or flag above
 is removed or renamed within a major version; new ones are added. The C layout rules above

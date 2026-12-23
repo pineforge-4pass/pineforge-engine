@@ -35,9 +35,9 @@ fields from the writer and the sink request:
 | --- | --- |
 | `schema` | Format identifier `"pf-report-sink"` (`src/report_sink_writer.cpp:227`, `docker/pf_sink.py:179`). |
 | `version` | Wire version `1` (`src/report_sink_writer.cpp:227`, `docker/pf_sink.py:181`). |
-| `run_id` | Caller identifier from `--run-id`, default empty, passed to the native sink descriptor (`docker/run_json.py:6135`, `docker/run_json.py:7445`, `src/report_sink_writer.cpp:228`). |
+| `run_id` | Caller identifier from `--run-id`, default empty, passed to the native sink descriptor (`docker/run_json.py:4874`, `docker/run_json.py:6191`, `src/report_sink_writer.cpp:228`). |
 | `engine` | Compiled `PINEFORGE_VERSION_STRING` (`src/report_sink_writer.cpp:142`); the reader validates it as a string (`docker/pf_sink.py:183`). |
-| `records` | Ordered descriptors for record kinds enabled in that run (`src/report_sink_writer.cpp:230`, `docker/pf_sink.py:188`). |
+| `records` | Ordered descriptors for record kinds enabled in that run (`src/report_sink_writer.cpp:123`, `docker/pf_sink.py:188`). |
 | `records[].type` | One-character record kind (`tables` at `src/report_sink_format.hpp:108-116`, `docker/pf_sink.py:190`). |
 | `records[].fields` | Positional column names (`src/report_sink_writer.cpp:244`, `docker/pf_sink.py:205`). |
 | `records[].types` | Matching wire types, including nullable `?` suffixes (`src/report_sink_writer.cpp:244`, `docker/pf_sink.py:205`). |
@@ -103,7 +103,7 @@ version string, and the header's `run_id` and `engine` as written. Capture
 passes a fixed `--run-id` and verifies it was preserved, recording
 `run_id_deterministic: true`. Readers must treat `run_id` as opaque and
 must not depend on that particular value. The tests freeze `time.time`
-inside their own harness (`tests/test_run_json_sink_fd.py:1289`); there is
+inside their own harness (`tests/test_run_json_sink_fd.py:1288`); there is
 no fixed-clock CLI option in `run_json.py`, so this direct subprocess leaves
 the clock unchanged. Its elapsed time is stdout metadata, outside the sink.
 
