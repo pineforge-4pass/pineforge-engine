@@ -2525,19 +2525,20 @@ static bool wall_clock_day_bar(int64_t bar_ms, const std::string& tz,
 
 static int64_t chart_period_close_ms(int64_t bar_ms, const std::string& tz,
                                      const std::string& session, CalendarPeriod period) {
+    static const std::string kDay = "1D", kWeek = "1W", kMonth = "1M";
+    // A listed day excludes its close. Read the last instant inside the
+    // session, unless the next session opens at the stamp itself.
+    const auto before = bar_ms == std::numeric_limits<int64_t>::min() ? bar_ms : bar_ms - 1;
+    const auto listed = internal::TradingCalendarScope::listed_close(before, kDay, tz, session);
+    const auto day_end = listed ? *listed : session_period_close_ms(before, tz, session, CalendarPeriod::DAY);
+    const bool closing = day_end == bar_ms
+        && session_period_open_ms(bar_ms, tz, session, CalendarPeriod::DAY) != bar_ms;
+    if (closing && period == CalendarPeriod::DAY) return day_end;
     int64_t day_open = 0;
     int64_t day_close = 0;
     if (period == CalendarPeriod::DAY && wall_clock_day_bar(bar_ms, tz, session, day_open, day_close))
         return day_close;
-    // A raw label at the exchange close belongs to the ending session
-    // unless the next session opens at that very instant.
-    int64_t at = bar_ms;
-    if (session_period_close_ms(bar_ms - 1, tz, session, CalendarPeriod::DAY) == bar_ms
-        && session_period_open_ms(bar_ms, tz, session, CalendarPeriod::DAY) != bar_ms) {
-        at = bar_ms - 1;
-    }
-    const int64_t covered = session_covered_instant_ms(at, tz, session);
-    static const std::string kDay = "1D", kWeek = "1W", kMonth = "1M";
+    const int64_t covered = session_covered_instant_ms(closing ? before : bar_ms, tz, session);
     const auto& unit = period == CalendarPeriod::DAY ? kDay : period == CalendarPeriod::WEEK ? kWeek : kMonth;
     if (const auto end = internal::TradingCalendarScope::listed_close(covered, unit, tz, session)) return *end;
     // A list that trades a Saturday or Sunday is read by the session's own
@@ -2555,7 +2556,7 @@ static int64_t chart_period_close_ms(int64_t bar_ms, const std::string& tz,
     // A period whose last traded close is the stamp itself was over when the
     // stamp opened the next session; a close stamp keeps its own period.
     int64_t close = session_period_last_traded_close_ms(covered, tz, session, period);
-    if (at != bar_ms ? close < bar_ms : close <= bar_ms) {
+    if (closing ? close < bar_ms : close <= bar_ms) {
         close = session_period_last_traded_close_ms(
             session_period_close_ms(covered, tz, session, period), tz, session, period);
     }

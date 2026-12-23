@@ -5203,8 +5203,7 @@ int64_t source::PineStrategyHost::chart_bar_close_ms(int64_t stamp) const {
     if (!foreign_context_) use.emplace(clock.symbol, syminfo_.session, syminfo_.timezone);
     const auto& frame = clock_frame(script_tf_);
     if (period != CalendarPeriod::NONE || frame != script_tf_) {
-        return pineforge::pine_time_close(stamp, frame, "", "", frame,
-                                          syminfo_.timezone, syminfo_.session);
+        return pine_time_close(stamp, frame, "", "", frame, syminfo_.timezone, syminfo_.session);
     }
     return pineforge::detail::symbol_session_time_close(stamp, script_tf_, syminfo_.session,
                                                         syminfo_.timezone, script_tf_);
@@ -6263,11 +6262,29 @@ std::int64_t source::PineStrategyHost::pine_time_close(
         const auto trading_days = scoped_trading_days();
         return pine_time_close(bar_ms, tf, session, tz, chart_tf, sym_tz, sym_session);
     }
-    const auto own = pineforge::pine_time_close(bar_ms, tf, session, tz, chart_tf, sym_tz, sym_session);
-    const auto& asked = tf.empty() ? chart_tf : tf;
+    const auto& chart = clock_frame(chart_tf);
+    const auto own = pineforge::pine_time_close(bar_ms, tf, session, tz, chart, sym_tz, sym_session);
+    const auto& asked = tf.empty() ? chart : clock_frame(tf);
     if (is_na(own) || sym_tz != syminfo_.timezone || sym_session != syminfo_.session) return own;
     if (!shows_text_period(bar_ms, asked, session, tz)) return na<std::int64_t>();
-    return counted_time(bar_ms, asked, session, tz, chart_tf, 0, true).value_or(own);
+    const auto end = counted_time(bar_ms, asked, session, tz, chart, 0, true).value_or(own);
+    if (!session.empty() || !tf_is_daily_or_higher(chart) || !tf_is_daily(asked)
+        || tf_multiplier(asked) != 1 || hours_end_requests() || is_na(end) || end <= bar_ms)
+        return end;
+
+    // When the bars themselves end the day, an input in the next session
+    // establishes the last one in this session. A cut off feed does not.
+    const auto& input = foreign_context_ ? foreign_context_->tf : input_tf_;
+    if (!internal::tf_is_shorter_than_day(input)) return end;
+    const auto bars = calendar_input();
+    const auto next = std::lower_bound(bars.begin(), bars.end(), end,
+        [](const Bar& bar, std::int64_t t) { return bar.timestamp < t; });
+    if (next == bars.begin() || next == bars.end()) return end;
+    const auto last = std::prev(next)->timestamp;
+    if (last < session_period_open_ms(end - 1, sym_tz, sym_session, CalendarPeriod::DAY)) return end;
+    const auto close = session_intraday_bucket_end_ms(last, internal::tf_to_clock_seconds(input),
+                                                       sym_tz, sym_session);
+    return close >= bar_ms && close < end ? close : end;
 }
 
 // The bars show which listed holidays were traded, and which evening beside a

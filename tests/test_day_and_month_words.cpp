@@ -154,9 +154,77 @@ bool days_in_minutes() {
     ok &= read_days(examples[1], "15", "1440");
     return ok;
 }
+
+class CloseReader final : public source::PineStrategyHost {
+public:
+    struct Close {
+        Stamp stamp, bar, asked;
+    };
+    std::vector<Close> rows;
+    Stamp label = 0;
+
+    CloseReader() {
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("0930-1600");
+    }
+
+    void on_source_bar(const Bar& bar) override {
+        const auto& tf = session_timeframe();
+        const auto read = [&](Stamp at) {
+            return pine_time_close(at, tf, "", "", tf, syminfo_.timezone, syminfo_.session);
+        };
+        rows.push_back({bar.timestamp, time_close(), read(bar.timestamp)});
+        if (bar.timestamp < label && label < bar.timestamp + kMsPerDay)
+            rows.push_back({label, chart_bar_close_ms(label), read(label)});
+    }
+};
+
+bool close_at(CloseReader& host, const std::string& name, bool ready, const std::vector<Bar>& bars,
+              const char* input, const char* chart, Stamp stamp, Stamp want) {
+    if (ready) host.run(bars.data(), static_cast<int>(bars.size()), input, chart);
+    if (ready && !host.last_run_status() && host.last_error().empty()) {
+        for (const auto& row : host.rows) {
+            if (row.stamp != stamp) continue;
+            if (row.bar == want && row.asked == want) return true;
+            std::cerr << "FAIL " << chart << ' ' << name << " at " << stamp << ": expected both closes at "
+                      << want << ", got " << row.bar << " and " << row.asked << '\n';
+            return false;
+        }
+    }
+    std::cerr << "NOT COMPARED " << chart << ' ' << name << ": expected a bar at " << stamp
+              << " without error, got setup " << ready << ", " << host.rows.size() << " bars and '"
+              << host.last_error() << "'\n";
+    return false;
+}
+
+bool close_stamps() {
+    // Monday and Wednesday end at 16:00. Tuesday ends at 13:00.
+    const auto early = at(1, 8, 13), usual = at(1, 9, 16);
+    const std::vector<Bar> labels{bar_at(at(1, 7, 16)), bar_at(early), bar_at(usual)};
+    CloseReader listed, corrected, regular;
+    const bool set = listed.set_symbol_calendar({{at(1, 7, 9, 30), at(1, 7, 16)},
+                                                {at(1, 8, 9, 30), early}, {at(1, 9, 9, 30), usual}});
+    bool ok = close_at(listed, "all days", set, labels, "1D", "1D", early, early);
+    ok &= close_at(corrected, "Tuesday's hours", corrected.add_session_correction(20300108, "0930-1300"),
+                   labels, "1D", "1D", early, early);
+    ok &= close_at(regular, "usual hours", true, labels, "1D", "1D", usual, usual);
+    // With no list the last half hour and the following session show
+    // where trading stopped. Only a type whose bars end the day uses it.
+    const auto bars = bars_of({"an early stop", "UTC", "0930-1600",
+                               {{at(1, 7, 9, 30), at(1, 7, 16)}, {at(1, 8, 9, 30), early},
+                                {at(1, 9, 9, 30), usual}}}, 30);
+    CloseReader observed, scheduled;
+    observed.set_syminfo_type("stock");
+    scheduled.set_syminfo_type("cfd");
+    observed.label = scheduled.label = early;
+    ok &= close_at(observed, "last half hour", true, bars, "30", "1D", early, early);
+    ok &= close_at(scheduled, "usual end", true, bars, "30", "1D", early, at(1, 8, 16));
+    return ok;
+}
 }  // namespace
 
 int main() {
     bool ok = days_in_minutes();
+    ok &= close_stamps();
     return ok ? 0 : 1;
 }
