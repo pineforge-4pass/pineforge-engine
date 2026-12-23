@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -129,6 +130,28 @@ bool check(const char* label, const char* hours, const Days& days,
     }
     return true;
 }
+
+// A daily chart in New York whose bars are stamped at midnight there (5:00 UTC) or in UTC. The
+// days go from 9:30 to 16:00. Day 2 is a day off that traded: it counts for day 3, and one bar
+// holds both. The stamp of that bar lies inside the listed day, each other one beside its day.
+// Every bar behind the first changes the day.
+bool check_daily_bars(int stamped) {
+    const auto opens = [](int d) { return at(d, 14) + hour / 2; };
+    const Days days{{opens(1), at(1, 21)}, {opens(2), at(3, 21)}, {opens(4), at(4, 21)}};
+    std::vector<Bar> bars;
+    for (const int d : {1, 3, 4}) bars.push_back({100.0, 100.0, 100.0, 100.0, 1.0, at(d, stamped)});
+    Chart chart;
+    chart.set_syminfo_timezone("America/New_York");
+    chart.set_syminfo_session("0930-1600:23456");
+    const bool told = chart.set_symbol_calendar(days);
+    chart.run(bars.data(), static_cast<int>(bars.size()), "1D", "1D");
+    std::string changes;
+    for (const auto& read : chart.reads) changes += read.day_changes ? '1' : '0';
+    if (told && chart.last_error().empty() && changes == "011") return true;
+    std::fprintf(stderr, "FAIL daily bars stamped at %d:00 UTC: day changes expected 011 got %s '%s'\n",
+                 stamped, changes.c_str(), chart.last_error().c_str());
+    return false;
+}
 }  // namespace
 
 int main() {
@@ -142,5 +165,6 @@ int main() {
     const Days shorter{{at(1, 9) + hour / 2, at(1, 16)}, {at(2, 10) + hour / 2, at(2, 13) + hour / 2},
                        {at(3, 9) + hour / 2, at(3, 16)}};
     const bool left_out = check("with bars beside a listed day", "0930-1600", shorter, stock_hours(), false);
-    return listed && plain && left_out ? 0 : 1;
+    const bool at_midnight = check_daily_bars(5), at_midnight_utc = check_daily_bars(0);
+    return listed && plain && left_out && at_midnight && at_midnight_utc ? 0 : 1;
 }

@@ -6261,8 +6261,10 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
             const auto before = date(prev_ms), now = date(curr_ms);
             if (before && now) return *before != *now;
             // The list says when its own days open. A bar inside the hours that none of
-            // them holds has the usual opening, so the dates tell the two apart, too.
-            if ((before || now) && !symbol_calendar().empty() && in_hours(before ? curr_ms : prev_ms))
+            // them holds has the usual opening, so the dates tell the two apart, too. A
+            // bar of a day or longer can be stamped beside its day, as at midnight.
+            if ((before || now) && !whole_days && !symbol_calendar().empty()
+                && in_hours(before ? curr_ms : prev_ms))
                 return days.date_in_force(prev_ms, tz, session) != days.date_in_force(curr_ms, tz, session);
         }
         static const std::string none;
