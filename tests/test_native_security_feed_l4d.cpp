@@ -1411,7 +1411,10 @@ void check_later_input_tape(const LaterInputForm& form, bool gaps) {
     // chart bar's body reads the first of its periods, so the bars of the
     // others follow the body. A chart bar its supplied bars do not complete is
     // calculated when a later supplied bar is accepted. With none the run's
-    // last chart bar is never calculated, and nothing asks for those bars.
+    // last chart bar is never calculated, and its bars go to no request.
+    // expectation corrected: the first period of such a chart bar -> no
+    // evaluation at all, because a run over history hands no input to its
+    // requests behind the last bar that the script runs on.
     // expectation corrected: one publication per chart bar on its last supplied
     // bar -> one per requested period, because test_ltf_lookahead_first_bucket.cpp
     // records that the body reads the first period, and TradingView doesn't
@@ -1422,11 +1425,9 @@ void check_later_input_tape(const LaterInputForm& form, bool gaps) {
     std::size_t calculated = 0;
     for (std::size_t c = 0; c < charts.size(); ++c) {
         const ChartBar& chart = charts[c];
-        const bool runs = chart.accepted_ms >= chart.close_ms || c + 1 < charts.size();
-        const std::size_t end = runs ? chart.last + 1 : chart.first + kPeriodBars;
-        for (std::size_t i = chart.first; i < end; ++i)
+        if (chart.accepted_ms < chart.close_ms && c + 1 == charts.size()) break;
+        for (std::size_t i = chart.first; i <= chart.last; ++i)
             fine.push_back({bars[i].close, (i - chart.first) % kPeriodBars == kPeriodBars - 1});
-        if (!runs) break;
         fine_before_chart.push_back(chart.first + kPeriodBars);
         ++calculated;
     }
@@ -1522,11 +1523,14 @@ void check_later_input_tape(const LaterInputForm& form, bool gaps) {
         LATER_INPUT_CHECK(host.fine_before_chart[i] == fine_before_chart[i]);
     }
 
-    // Site 0: every period complete within the supplied bars is evaluated
-    // exactly once and in order, the aggregates included.
+    // Site 0: every period complete by the end of the last calculated chart
+    // bar is evaluated exactly once and in order, the aggregates included.
+    // expectation corrected: by the end of the supplied bars -> by that chart
+    // bar's end, for the reason given at site 2.
+    const std::int64_t last_ms = calculated < charts.size() ? charts[calculated - 1].close_ms : feed_end;
     std::vector<Bar> evaluated;
     for (std::size_t i = 0; i < series.size(); ++i) {
-        if (closes[i] <= feed_end) evaluated.push_back(series[i]);
+        if (closes[i] <= last_ms) evaluated.push_back(series[i]);
     }
     at = -1;
     LATER_INPUT_CHECK(host.period_evaluated.size() == evaluated.size());
