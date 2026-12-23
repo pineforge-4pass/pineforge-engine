@@ -217,6 +217,10 @@ follows the same rule as every other chart: bars of the closed market are refuse
 - In a run by confirmed bars the same call says that nothing traded up to its time. No bar before that
   time is missing then, for example in a daily pause that the session doesn't name. The call makes no
   bar, calculates nothing and moves no order; a bar that opens before the time said is refused.
+- Finer bars complete a chart bar when one of them reaches the end of its period. On `0930-1600` that is
+  16:30 for the 60-minute bar of 15:30 and the next opening for a daily bar. So the run calculates such a
+  bar, with the fills in it, at the first bar of the next session or when it ends. A pushed bar of the
+  chart's own timeframe is calculated at once.
 
 ## One tick versus a contiguous replay
 
