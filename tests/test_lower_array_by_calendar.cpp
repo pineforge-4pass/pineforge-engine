@@ -7,6 +7,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -117,12 +118,60 @@ void beside_chart() {
         throw std::runtime_error("NOT COMPARED: minute feed installed 0/1: " + host.last_error());
     host.check("3", "3", {{14, 12, 13}, {}, {17, 20, 19}});
 }
+
+void weeks_from_days() {
+    // Price n closes January n. On a continuous clock the two Sundays
+    // end each pair of weeks. On weekdays alone the Fridays do.
+    const auto all = rows(28, day);
+    Twins(all, "1W").check("1D", "2W", {{7, 14}, {21, 28}});
+    for (bool holiday : {false, true}) {
+        std::vector<Bar> days;
+        std::vector<std::pair<std::int64_t, std::int64_t>> sessions;
+        for (int d = 0; d < 28; ++d) {
+            // With the second Friday off, Thursday the 11th ends the week.
+            if (d % 7 >= 5 || (holiday && d == 11)) continue;
+            const auto open = monday + d * day + 9 * 60 * minute;
+            const double price = d + 1;
+            days.push_back({price, price, price, price, 1, open});
+            sessions.emplace_back(open, open + 3 * 60 * minute);
+        }
+        Twins host(days, "1W");
+        host.set_syminfo_session("0900-1200:23456");
+        if (holiday && !host.set_symbol_calendar(sessions))
+            throw std::runtime_error("NOT COMPARED: calendar installed 0/1");
+        host.check("1D", "2W", {{5, holiday ? 11.0 : 12.0}, {19, 26}});
+    }
+}
+
+void days_from_hours() {
+    // Three hourly bars per day, Monday through Friday. The last hour
+    // closes the day even on the final day of the chart bar.
+    std::vector<Bar> hours;
+    for (int d = 0; d < 5; ++d) {
+        for (int h = 0; h < 3; ++h) {
+            const double price = 3 * d + h + 1;
+            hours.push_back({price, price, price, price, 1, monday + d * day + (9 + h) * 60 * minute});
+        }
+    }
+    Twins host(hours, "1D");
+    host.set_syminfo_session("0900-1200:23456");
+    host.check("60", "1W", {{3, 6, 9, 12, 15}});
+
+    // Tuesday's middle hour was open but has no print. Only that day
+    // lacks a complete set of hourly bars.
+    hours.erase(hours.begin() + 4);
+    Twins missing(hours, "1D");
+    missing.set_syminfo_session("0900-1200:23456");
+    missing.check("60", "1W", {{3, 9, 12, 15}});
+}
 } // namespace
 
 int main() {
     try {
         joined_charts();
         beside_chart();
+        weeks_from_days();
+        days_from_hours();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

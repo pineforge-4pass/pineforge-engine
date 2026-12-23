@@ -13,6 +13,7 @@
  */
 
 #include "../engine_internal.hpp"
+#include "../native_calendar_memo.hpp"
 #include "../native_execution_consumer.hpp"
 #include "../native_feed_period.hpp"
 #include "../session_grid_policy.hpp"
@@ -1097,6 +1098,26 @@ std::size_t source::PineStrategyHost::publish_lower_tf_rows(
     return publish_lower_tf_range(state, pine, rows, publish);
 }
 
+// Missing prints within trading hours spoil a group. A session break or
+// a day off leaves no hole. Daily rows are already whole trading dates.
+bool source::PineStrategyHost::missing_lower_tf_input(
+        TimeframeAggregator& aggregator, const std::string& requested,
+        const std::string& input, const Bar* first, const Bar* end) const {
+    const auto seconds = aggregator.input_seconds();
+    if (seconds <= 0 || seconds >= kSecPerDay || first == end || !session_flag_calendar_) return false;
+    const auto& frame = aggregator.request_frames(requested, input).input;
+    if (!frame) return false;
+    native_calendar::SessionDayMemo memo;
+    for (auto row = first + 1; row != end; ++row) {
+        const auto previous = row[-1].timestamp;
+        if (row->timestamp - previous <= seconds * 1000) continue;
+        const auto missing = native_calendar::missing_bar(*session_flag_calendar_, syminfo_,
+                                                           *frame, previous, row->timestamp, memo);
+        if (missing && (symbol_calendar_.empty() || symbol_calendar_day(*missing))) return true;
+    }
+    return false;
+}
+
 template<class Rows>
 std::size_t source::PineStrategyHost::publish_lower_tf_range(
         SecurityEvalState& state, PineSecurityEvalState& pine, const Rows& rows, bool publish) {
@@ -1109,12 +1130,16 @@ std::size_t source::PineStrategyHost::publish_lower_tf_range(
     // Each child belongs to the interval
     // (open, close] containing its close. The final traded millisecond
     // locates that interval on the session clock.
-    const auto bucket = [&](const Bar& child) {
-        const auto close = timeframe_time_close(child.timestamp, state.evaluator_input_tf,
+    const auto input_close = [&](const Bar& child) {
+        return timeframe_time_close(child.timestamp, state.evaluator_input_tf,
             "", "", state.evaluator_input_tf, syminfo_.timezone, syminfo_.session);
-        return state.aggregator.bucket_open_ms(close - 1);
+    };
+    const auto bucket = [&](const Bar& child) {
+        const auto close = input_close(child);
+        return state.aggregator.bucket_open_ms(is_na(close) ? child.timestamp : close - 1);
     };
     const auto count = static_cast<std::size_t>(pine.lower_tf_input_aggregation_ratio);
+    const bool calendar = count > 1 && state.aggregator.calendar_period() != CalendarPeriod::NONE;
     // All elements of the batch share a caller. A nested callback can
     // advance the catalog, so only extend a still-adjacent run in place.
     std::optional<PineRequestDeliveryScope> scope;
@@ -1134,33 +1159,45 @@ std::size_t source::PineStrategyHost::publish_lower_tf_range(
     for (auto it = rows.begin(); it != rows.end();) {
         Bar bar = *it++;
         auto open = bar.timestamp;
+        std::size_t grouped = 1;
         if (count > 1) {
             open = bucket(bar);
-            // A session can put more than one full group's worth of
-            // inputs in this interval. Consume only one group at a time.
-            auto needed = count - 1;
-            while (needed && it != rows.end() && bucket(*it) == open) {
+            // A day or week takes every row of its period. A fixed interval
+            // can hold more than one full group; take one at a time.
+            while ((calendar || grouped < count) && it != rows.end() && bucket(*it) == open) {
                 bar.high = std::max(bar.high, it->high);
                 bar.low = std::min(bar.low, it->low);
                 bar.close = it->close;
                 bar.volume += it->volume;
                 ++it;
-                --needed;
+                ++grouped;
             }
-            if (needed && it == rows.end()) {
-                // Keep the existing per-chart cut for exact ratios. Otherwise
-                // the same bucket at the exclusive chart end is still open;
-                // a short group that already ended is missing input.
+            if (calendar && it == rows.end()) {
+                // A chart can end halfway through a week. Carry its rows
+                // forward until the last trading session of that week ends.
+                const auto* chart = publish ? scheduler_.current_script_bar() : nullptr;
+                const auto end = chart ? chart_bar_close_ms(chart->timestamp) : input_close(*std::prev(it));
+                const auto close = pine_time_close(bar.timestamp, state.tf, "", "", state.tf,
+                                                   syminfo_.timezone, syminfo_.session);
+                if (is_na(end) || is_na(close) || close > end) {
+                    consumed -= grouped;
+                    break;
+                }
+            } else if (!calendar && grouped < count && it == rows.end()) {
                 const auto* chart = scheduler_.current_script_bar();
                 if (!publish || (chart && script_tf_seconds_ % pine.lower_tf_seconds != 0
                     && state.aggregator.bucket_open_ms(chart_bar_close_ms(chart->timestamp)) == open))
-                    consumed -= count - needed;
+                    consumed -= grouped;
             }
-            if (needed) continue;
+            if (calendar) {
+                const auto* end = rows.data() + (it - rows.begin());
+                if (missing_lower_tf_input(state.aggregator, state.tf, state.evaluator_input_tf,
+                                           end - grouped, end)) continue;
+            } else if (grouped < count) continue;
         }
         if (outside_request_data(open) || open < pine.first_bar_ms) continue;
         ++state.feed_count;
-        state.current_sub_bar_count = static_cast<int>(count);
+        state.current_sub_bar_count = static_cast<int>(grouped);
         const auto slot = state.eval_complete_count++;
         if (!publish || state.sec_id != sec_id) {
             scope.reset();

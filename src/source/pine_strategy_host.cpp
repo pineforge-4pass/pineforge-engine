@@ -3997,8 +3997,23 @@ void source::PineRuntimeSecurityCursor::feed(
             next, std::nullopt, completed_only, *dates, timezone, session);
     }();
     if (read_ahead || (!aggregate.sub_bar_count && period_ == CalendarPeriod::DAY)) return;
-    if (aggregate.earlier_completion) publish(aggregate.earlier_completion->bar, true);
-    publish(aggregate.bar, aggregate.is_complete);
+    const auto deliver_group = [&](const Bar& bar, bool complete, int count) {
+        if (owner && lower_array && complete && !parent.requested_body && !owner->foreign_context_
+            && aggregator.calendar_period() != CalendarPeriod::NONE && aggregator.input_seconds() < kSecPerDay) {
+            const auto inputs = owner->scheduler_.retained_input();
+            if (event.index < inputs.size() && inputs[event.index].timestamp == event.bar.timestamp) {
+                // A boundary input can complete the preceding period too.
+                const auto end = event.index + (bar.timestamp == aggregator.current().timestamp);
+                if (count > 1 && static_cast<std::size_t>(count) <= end
+                    && owner->missing_lower_tf_input(aggregator, timeframe, owner->input_tf_,
+                        inputs.data() + end - count, inputs.data() + end)) return;
+            }
+        }
+        publish(bar, complete);
+    };
+    if (aggregate.earlier_completion)
+        deliver_group(aggregate.earlier_completion->bar, true, aggregate.earlier_completion->sub_bar_count);
+    deliver_group(aggregate.bar, aggregate.is_complete, aggregate.sub_bar_count);
     // An input can end a longer period only by opening the next one, which it shows too.
     if (aggregate.is_complete && aggregator.is_active()
         && aggregate.bar.timestamp != aggregator.current().timestamp && longer())

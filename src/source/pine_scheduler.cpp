@@ -587,8 +587,19 @@ void PineStrategyHost::feed_rows_beside_chart(PineRuntimeSecurityCursor& cursor,
         if (at < aux_security_bars_.size()) next = aux_security_bars_.timestamp(at);
         const auto result = aggregate_request_input(cursor.aggregator, row, security_input_tf_,
             cursor.timeframe, next, std::nullopt, true, symbol_calendar_, cursor.timezone, cursor.session);
-        if (result.earlier_completion) publish(result.earlier_completion->bar, true);
-        if (result.is_complete) publish(result.bar, true);
+        const auto deliver_group = [&](const Bar& bar, int count) {
+            if (cursor.lower_array && count > 1 && cursor.aggregator.calendar_period() != CalendarPeriod::NONE) {
+                const auto after = at - (bar.timestamp != cursor.aggregator.current().timestamp);
+                const auto* last = aux_security_bars_.data() + after;
+                if (static_cast<std::size_t>(count) <= after
+                    && missing_lower_tf_input(cursor.aggregator, cursor.timeframe, security_input_tf_,
+                                              last - count, last)) return;
+            }
+            publish(bar, true);
+        };
+        if (result.earlier_completion)
+            deliver_group(result.earlier_completion->bar, result.earlier_completion->sub_bar_count);
+        if (result.is_complete) deliver_group(result.bar, result.sub_bar_count);
     }
     // A requested bar can be over by the chart bar's end without its last row.
     if (!cursor.lower_array && request_bar_ended(cursor.aggregator, cursor.timeframe,

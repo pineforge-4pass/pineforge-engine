@@ -1825,6 +1825,8 @@ private:
     // Whether the request took the bar. One before its first bar is left out.
     bool feed_whole_request_row(SecurityEvalState&, PineSecurityEvalState&, Bar);
     void publish_lower_tf_arrays();
+    bool missing_lower_tf_input(TimeframeAggregator&, const std::string& requested,
+                                const std::string& input, const Bar* first, const Bar* end) const;
     // Return the number of consumed inputs. History can end a batch
     // with the beginning of a group that the next batch will finish.
     std::size_t publish_lower_tf_rows(SecurityEvalState&, PineSecurityEvalState&,
