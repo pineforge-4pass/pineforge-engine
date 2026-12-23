@@ -647,7 +647,11 @@ bool source::PineStrategyHost::request_ends_without_row(
         NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
         !trading_days.daily_feed() || session_grid_policy::night_leg_first(
             chart_day_partition_.session, chart_day_partition_.tz, opening));
-    if (!known || aggregator.close_ahead(opening, *known)) return false;
+    // An official bar can be stamped ahead of its day, as at midnight, and so in the week, the
+    // month or the quarter before. It names its own day all the same.
+    const bool stamped = state.native_feed_index >= 0 && aggregator.calendar_period() != CalendarPeriod::NONE;
+    if (!known || aggregator.close_ahead(stamped ? internal::official_bar_day_ms(opening, syminfo_.timezone,
+            syminfo_.session, nullptr, 0, report_scratch_directory()) : opening, *known)) return false;
     // The hours don't know every day with trading. While history holds a later row of this
     // bar, such as one of a weekend date in its week, the bar isn't over. Behind its warmup
     // a live run has the hours alone.

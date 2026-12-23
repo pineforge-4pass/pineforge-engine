@@ -4603,9 +4603,15 @@ void source::PineStrategyHost::scheduler_feed_chart_security(
     const auto ended = [&](const SecurityEvalState& state) {
         const bool finer = pine_security_state(state.sec_id).calling_close_completes_partial;
         if (!finer && !last_row_missing) return false;
-        const auto chart_open = scheduler_.current_script_bar()->timestamp;
-        return (finer && request_bar_ended(state.aggregator, state.tf, chart_open))
-            || (last_row_missing && request_ends_without_row(state, chart_open));
+        auto chart_open = scheduler_.current_script_bar()->timestamp;
+        if (finer && request_bar_ended(state.aggregator, state.tf, chart_open)) return true;
+        if (!last_row_missing) return false;
+        // Beside the exchange's daily bars a joined day has the stamp of one, and that can lie at
+        // the close of the day before. It names its own day all the same.
+        if (has_native_daily_feed() && calendar_period_for(script_tf_) != CalendarPeriod::NONE)
+            chart_open = internal::official_bar_day_ms(chart_open, syminfo_.timezone, syminfo_.session, nullptr, 0,
+                                                       report_scratch_directory());
+        return request_ends_without_row(state, chart_open);
     };
     if (!scheduler_uses_aux_security_feed()
         && std::none_of(security_eval_states_.begin(), security_eval_states_.end(),
@@ -5616,7 +5622,13 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
         auto it = input_from(before);
         if (it != input.end() || own_from(before)) {
             auto prior = own_before(before);
-            if (it != input.begin()) prior = std::max(prior, chart_open_of(std::prev(it)->timestamp));
+            // Behind a listed day off the stamp of a row can lie before the opening of its bar.
+            while (it != input.begin()) {
+                const auto opening = chart_open_of((--it)->timestamp);
+                if (opening >= before) continue;
+                prior = std::max(prior, opening);
+                break;
+            }
             if (!is_na(prior)) {
                 const std::int64_t slot = missing_slot(prior, na<std::int64_t>(), before);
                 return is_na(slot) ? prior : slot;
@@ -5799,9 +5811,24 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
         const auto at = chart_open_past(open, past_close(open, tf_close_of(inside)));
         open = adjacent_open(at, next_chart_open, std::greater<>{});
     }
-    for (int k = 0; k < timeframe_bars_back && !is_na(open); ++k) {
-        open = adjacent_open(chart_open_before(open), chart_open_before, std::less<>{});
+    if (close && daily_chart && timeframe_bars_back > 0) {
+        // The first daily bar of a week or a month can be stamped before that period opens, as at
+        // midnight. Its instant lies in the period before then, but it has the close of its own.
+        // So the period before is the one of the nearest chart bar with another close.
+        for (int k = 0; k < timeframe_bars_back; ++k) {
+            const auto later_close = tf_close_of(inside), opening = tf_open_of(inside);
+            if (is_na(later_close)) return later_close;
+            // The opening of the same period leads past most of its bars at once.
+            if (!is_na(opening) && tf_close_of(opening) == later_close) inside = opening;
+            for (auto end = later_close; is_na(end) || end == later_close; end = tf_close_of(inside)) {
+                inside = chart_open_before(inside);
+                if (is_na(inside) || later_close - inside > 800LL * 1440 * kTimeOffsetMinuteMs) return na<int64_t>();
+            }
+        }
+        return tf_close_of(inside);
     }
+    for (int k = 0; k < timeframe_bars_back && !is_na(open); ++k)
+        open = adjacent_open(chart_open_before(open), chart_open_before, std::less<>{});
     if (is_na(open)) return na<int64_t>();
     return close ? tf_close_of(inside) : open;
 }
