@@ -805,6 +805,57 @@ void late_ends_chosen() {
     require(observed == expected, "expected " + expected + ", got " + observed);
 }
 
+// From Monday, 1 January 2024, to Monday the 15th, which stops after three hours. No bar
+// comes on Wednesday the 3rd, on Tuesday the 9th and at the weekends.
+const std::vector<int> two_empty_days{6, 6, 0, 6, 6, 0, 0, 6, 0, 6, 6, 6, 0, 0, 3};
+
+std::string counted_text(int days, const char* first) {
+    return "[{\"args\":{\"days\":" + std::to_string(days) + ",\"first_day\":\"" + first
+        + "\",\"hint\":\"if the market was closed on it, name it in session_holidays\","
+          "\"requested_tf\":\"8D\"},\"code\":\"weekday_without_bars_counted\"}]";
+}
+
+// Where the hours end a day, because of a list or the kind of the symbol, a request for
+// several days counts a weekday without a bar, too. The run says so once, whether the
+// timeframe is known before it or chosen during it.
+void counted_weekdays() {
+    const struct {
+        const char* name;
+        const char* type;
+        const char* hours;
+        std::vector<int> holidays;
+        bool short_day;  // the last day is listed with its hours
+        std::string expected;
+    } rows[] = {
+        {"no list", "cfd", six_hours, {}, false, counted_text(2, "2024-01-03")},
+        {"one of them listed as off", "cfd", six_hours, {20240109}, false, counted_text(1, "2024-01-03")},
+        {"both listed as off", "cfd", six_hours, {20240103, 20240109}, false, "[]"},
+        {"round the clock", "crypto", "24x7", {}, false, counted_text(2, "2024-01-03")},
+        {"no list, only days with bars count", "stock", six_hours, {}, false, "[]"},
+        {"another day listed", "stock", six_hours, {}, true, counted_text(2, "2024-01-03")},
+    };
+    std::string wrong;
+    for (const auto& row : rows)
+        for (const bool chosen : {false, true}) {
+            SecurityHost host({{0, "8D"}, {1, "2D"}});
+            if (chosen) {
+                host.requests.clear();
+                host.chosen = "8D";
+            }
+            set_hours(host, row.type, row.hours);
+            for (const int day : row.holidays)
+                require(host.add_session_holiday(day), "a day off was refused");
+            if (row.short_day)
+                require(host.add_session_correction(20240115, "0900-1200"), "a short day was refused");
+            run_success(host, hours_of(two_empty_days, 9));
+            const auto observed = warnings(host).text;
+            if (observed != row.expected)
+                wrong += std::string("\n  ") + row.name + (chosen ? ", chosen during the run" : "")
+                    + ": expected " + row.expected + ", got " + observed;
+        }
+    require(wrong.empty(), "the weekdays without a bar are not told right:" + wrong);
+}
+
 class UnboundQueryHost final : public BacktestEngine {
 public:
     UnboundQueryHost() : BacktestEngine(NativeConsumerBindTag{}) {
@@ -912,7 +963,7 @@ int main(int argc, char** argv) {
         {"native_without_quantity_step", native_without_quantity_step},
         {"late_ends", late_ends}, {"late_ends_of_another_symbol", late_ends_of_another_symbol},
         {"late_ends_live", late_ends_live}, {"late_ends_chosen", late_ends_chosen},
-        {"c_contract", c_contract},
+        {"counted_weekdays", counted_weekdays}, {"c_contract", c_contract},
     };
     int failures = 0;
     bool selected = false;

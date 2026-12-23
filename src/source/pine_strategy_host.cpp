@@ -4176,6 +4176,25 @@ void capture_run_warnings(
     }
 }
 
+// Several days are counted by the hours here, so a weekday counts without a bar, too. The run
+// says so once: the bars alone don't show whether the market was closed.
+void warn_of_counted_weekdays(const BacktestEngine& host, const std::string& timeframe,
+                              const source::WeekdaysWithoutBars& without) noexcept {
+    try {
+        const auto day = native_calendar::native_civil_date(without.first);
+        char first[48];
+        std::snprintf(first, sizeof first, "%04lld-%02d-%02d", static_cast<long long>(day.year),
+                      day.month, day.day);
+        std::string args = "{\"days\":" + std::to_string(without.count) + ",\"first_day\":\"" + first
+            + "\",\"hint\":\"if the market was closed on it, name it in session_holidays\",\"requested_tf\":";
+        internal::canonical_json::append_json_string(args, timeframe);
+        NativeExecutionConsumer::bound(host).record_live_run_warning(
+            -1, "weekday_without_bars_counted", args + '}');
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<BacktestEngine&>(host));
+    }
+}
+
 }  // namespace
 
 std::shared_ptr<TimeframeAggregator::PeriodSource> source::PineStrategyHost::counted_date_source(
@@ -4186,7 +4205,11 @@ std::shared_ptr<TimeframeAggregator::PeriodSource> source::PineStrategyHost::cou
         if (auto* run = detail::timeframe_change_state(*this)) feeds.live = &run->live_days;
     }
     const auto trading_days = scoped_trading_days();
-    auto fallback = make_multi_day_period_source(feeds);
+    WeekdaysWithoutBars without;
+    auto fallback = make_multi_day_period_source(feeds, {}, &without);
+    // A list of all trading days counts by itself, and so do the days of another symbol.
+    if (without.count && feeds.days > 1 && symbol_calendar_.empty() && !foreign_context_
+        && !scheduler_.retains_stream()) warn_of_counted_weekdays(*this, timeframe, without);
     const auto tf = native_calendar::parse_timeframe(timeframe);
     if (!fallback || !tf) return fallback;
     using Source = TimeframeAggregator::PeriodSource;

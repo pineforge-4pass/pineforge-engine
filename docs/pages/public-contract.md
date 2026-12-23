@@ -232,6 +232,12 @@ A short day listed with #strategy_add_syminfo_session_correction brings the valu
 on the day itself and does not count. A live run goes on counting, so a later read
 can give a higher number.
 
+`weekday_without_bars_counted` appears once per historical run, at site -1, when the run
+counts several days, as for `8D`, and a weekday counted by its hours had no bar. Its
+arguments are the integer `days`, the first of them, `first_day` (`yyyy-mm-dd`),
+`requested_tf` and `hint`. A day on which the market was closed belongs in the list of
+days off (#strategy_add_syminfo_session_holiday).
+
 `bars_outside_named_hours` appears once per historical or live run,
 on the first intraday chart bar that opens outside every window of the
 run's `session` on a trading day. Its only argument, `session`, is the

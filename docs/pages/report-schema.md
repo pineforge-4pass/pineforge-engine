@@ -504,6 +504,14 @@ A bar of another symbol ends at the close that was given with it, so a short day
 needs its real close there. A live run goes on counting. Hours round the clock never
 give this warning, nor does a request with lookahead on.
 
+`weekday_without_bars_counted` appears once when a run over history counts several days,
+for a request, a chart or a call with a timeframe such as `8D`, and no bar came on a
+weekday that the hours name. That day counts all the same where the hours end the days:
+with a list of days off or of short days, and on the types `forex`, `cfd` and `crypto`.
+If the market was closed, name the day in `session_holidays`. `args` holds `days`
+(integer), how many days that were; `first_day` (string, `yyyy-mm-dd`), the first of
+them; `requested_tf` (string), the timeframe that met it first; and `hint` (string).
+
 `bars_outside_named_hours` appears once when an intraday chart bar opens
 outside every window of the run's `session` on a trading day.
 `args.session` is the session string the run used. With `0930-1600`,
