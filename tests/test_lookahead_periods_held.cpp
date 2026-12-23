@@ -160,10 +160,12 @@ void run_beside_finer_feed(bool lent) {
 }
 
 // The chart's last bar has two of its four inputs, so the script doesn't run on
-// it, and the run has let go of the periods. The request still takes both inputs
-// one by one: with lookahead it shows a period that grows with each of them.
+// it, and the run has let go of the periods. Nobody reads the request there, so
+// neither of the two reaches it.
 void run_behind_last_bar() {
-    constexpr std::size_t kWhole = 99, kInputs = 4, kLeft = 2;
+    // expectation corrected: 2 evaluations -> 0, because no input behind the script's
+    // last bar goes to a request any more.
+    constexpr std::size_t kWhole = 99, kInputs = 4, kLeft = 2, kEvaluations = 0;
     std::vector<Bar> bars;
     for (std::size_t i = 0; i < kWhole * kInputs + kLeft; ++i) {
         const double close = 100.0 + static_cast<double>(i);
@@ -172,11 +174,11 @@ void run_behind_last_bar() {
     }
     LookaheadHost host;
     host.run(bars.data(), static_cast<int>(bars.size()), "15", "60");
-    const bool right = host.last_error().empty() && host.reads.size() == kWhole && host.behind == kLeft;
+    const bool right = host.last_error().empty() && host.reads.size() == kWhole && host.behind == kEvaluations;
     if (!right) ++failures;
     std::printf("%s unfinished last bar: %zu bars of the script, expected %zu, then %zu evaluations, "
                 "expected %zu; %s\n", right ? "ok  " : "FAIL", host.reads.size(), kWhole, host.behind,
-                kLeft, host.last_error().c_str());
+                kEvaluations, host.last_error().c_str());
 }
 
 }  // namespace

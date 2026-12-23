@@ -578,6 +578,9 @@ void PineScheduler::input(
         prior_input_script_open_ms_ = context.script_interval.open_ms;
         return;
     }
+    // Behind the script's last bar come only the inputs of an unfinished one. No bar of the
+    // script reads a request there, and what the requests had read ahead is gone.
+    if (!retained_.is_stream && at_or_after_source_end()) return;
     std::optional<std::int64_t> next_input_ms;
     if (context.input_index >= 0
         && context.input_index + 1 < static_cast<int>(retained_.bars.size())) {

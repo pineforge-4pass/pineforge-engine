@@ -43,6 +43,7 @@ struct Feed {
     int known = 3;             // the rows that a live run on finished bars begins with
     std::vector<Bar> minutes{};  // rows of one minute beside those of five
     const char* beside = "5";    // the timeframe of `fives`, where it is another one
+    const char* chart = nullptr;  // the chart's timeframe, where its bars are joined from the rows
 };
 
 // A live run begins inside the first outer bar. Then each row comes as a finished bar, as
@@ -155,7 +156,7 @@ bool play(Host& host, const Feed& feed, Way way) {
             feed.minutes.data(), static_cast<int>(feed.minutes.size()), "1")) return false;
     if (way == Way::Batch || way == Way::FormingEnd) {
         if (way == Way::FormingEnd) host.set_realtime_tail(true, count);
-        host.run(rows.data(), count, feed.timeframe, feed.timeframe);
+        host.run(rows.data(), count, feed.timeframe, feed.chart ? feed.chart : feed.timeframe);
         return true;
     }
     std::size_t at = way == Way::Bars ? static_cast<std::size_t>(feed.known) : 3;
@@ -277,6 +278,12 @@ int main() {
               {"2 4 6 8 10 12 13", "15 17 19 21 23 25 26", "28"}}, {half_hours(29), "30", "0930-1600"});
     each_way({"an array of three rows each", hour, {"15", false, false, true}, {"3 6 9 12", "15 18 21 24"}},
              {bars_of(24, 5), "5"});
+
+    // On a chart of hours the rows end inside the eighth hour, which the script doesn't run on.
+    // Its two rows belong to the second four hours, and the run ends without an error.
+    run({"rows that end inside a chart bar", {"240", true}, {"15", false, false, true},
+         {count_up(1, 16), count_up(17, 30)}},
+        {bars_of(30, 15), "15", "24x7", {}, 3, {}, "5", "60"}, Way::Batch);
 
     // A live run knows its first three rows from the start. From then on it shows what has
     // come of a bar with lookahead, and takes every trade. An array cannot change what it
