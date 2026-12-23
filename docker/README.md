@@ -108,6 +108,10 @@ docker run --rm \
   pineforge > report.json
 ```
 
+A container started with `--read-only` needs a folder on a disk, because a run
+writes its temporary files there and refuses a folder in memory such as
+`--tmpfs /tmp`. Add `--mount type=volume,dst=/var/tmp -e TMPDIR=/var/tmp`.
+
 Mount points (provide exactly one of `strategy.pine` / `strategy.cpp`):
 
 | Host path        | Container path        | Required | Notes                             |
