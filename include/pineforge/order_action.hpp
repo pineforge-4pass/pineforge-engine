@@ -30,6 +30,7 @@ struct TradeWork {
     std::uint64_t rechecked = 0; // repeated calls that asked each lot whether its exit stands
     std::uint64_t asked = 0; // lots, calls, ended calls and the orders of a name gone over
     std::uint64_t listed = 0; // rows of the host's list of open lots gone over
+    std::uint64_t queued = 0; // waiting orders gone over to find the one with a ticket
     inline static thread_local TradeWork* active = nullptr;
     // Looks at a lot while the waiting closes of ended lots are put to sleep.
     std::uint64_t spent_looks = 0;

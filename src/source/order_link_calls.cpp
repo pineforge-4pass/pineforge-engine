@@ -124,11 +124,9 @@ void OrderLink::Run::call_order(const std::string& id, Command send) {
     struct Peer { order_machine::storage::Text id; order_machine::Ticket place; };
     order_machine::storage::Rows<Peer> peers(order_pool);
     if (before) {
-        const auto& orders = machine.orders();
-        const auto target = std::find_if(orders.begin(), orders.end(),
-            [before](const auto& order) { return order.place == before; });
-        if (target != orders.end() && target->team && target->terms.group.kind == order_machine::Group::Cancel) {
-            for (const auto& order : orders)
+        const auto* target = machine.order_at(before);
+        if (target && target->team && target->terms.group.kind == order_machine::Group::Cancel) {
+            for (const auto& order : machine.orders())
                 if (order.place != before && order.team && order.terms.group == target->terms.group)
                     peers.push_back({order_pool->save(order.terms.key), order.place});
         }

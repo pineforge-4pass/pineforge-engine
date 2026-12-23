@@ -2046,6 +2046,11 @@ public:
     }
     std::size_t exit_count() const { return exits_; }
     const std::vector<Order>& orders() const { return state_.orders; }
+    // The waiting order with this ticket, null without one.
+    const Order* order_at(Ticket ticket) const {
+        const auto row = row_of(ticket);
+        return row < orders().size() ? &orders()[row] : nullptr;
+    }
     bool has_waiting_call() const {
         return std::any_of(first_possible_call(), orders().end(),
             [](const Order& order) { return order.margin; });
@@ -2220,6 +2225,8 @@ private:
     mutable RowsByName<Lot> lots_by_name_;
     mutable RowsByName<Cover> calls_by_name_;
     mutable RowsByName<Order> orders_by_name_;
+    // Where the last search for a ticket ended: a first guess for the next one, no more.
+    mutable std::size_t found_ = 0;
     template<class Row, class Use>
     static void each_in(const Scope& scope, const std::vector<Row>& rows, RowsByName<Row>& table, Use& use) {
         const auto goes_on = [&](std::size_t place) -> bool {
@@ -2344,6 +2351,7 @@ private:
     Ticket join(const Group& group, Ticket place);
     void leave(const Group& group, Ticket team, const Round* round = nullptr);
     std::vector<Order>::iterator previous(Ticket ticket);
+    std::size_t row_of(Ticket ticket) const; // the number of orders without one
     void displace(std::vector<Order>::iterator old, Ticket continuing,
                   Outcomes& result);
     static bool member(Address target, const Order& old, const Order& next);

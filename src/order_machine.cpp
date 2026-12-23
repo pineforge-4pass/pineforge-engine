@@ -1450,8 +1450,39 @@ void Machine::rest_limits() {
 std::vector<Order>::iterator Machine::previous(Ticket ticket) {
     if (!ticket && !standing_.unnumbered && standing_.counted == orders().size())
         return state_.orders.end();
-    return std::find_if(state_.orders.begin(), state_.orders.end(),
-                        [ticket](const Order& old) { return !old.margin && old.place == ticket; });
+    return state_.orders.begin() + static_cast<std::ptrdiff_t>(row_of(ticket));
+}
+
+std::size_t Machine::row_of(Ticket ticket) const {
+    const auto& rows = orders();
+    const auto sought = [&](std::size_t row) {
+        count_work(&order_action::TradeWork::queued);
+        return rows[row].place == ticket && !rows[row].margin;
+    };
+    const auto search = [&]() -> std::size_t {
+        // A call asks for its order a few times. A script sends its orders again as they
+        // stand, one behind the other, or takes the oldest one first and moves it.
+        for (const auto row : {found_, found_ + 1, std::size_t{0}})
+            if (row < rows.size() && sought(row)) return row;
+        // The rows stand in the order of their tickets. Only one that was put back, or that
+        // took a new ticket where it stands, can lead this search astray.
+        std::size_t row = 0, end = rows.size();
+        while (row < end) {
+            const auto middle = row + (end - row) / 2;
+            count_work(&order_action::TradeWork::queued);
+            if (rows[middle].place < ticket) row = middle + 1;
+            else end = middle;
+        }
+        if (row < rows.size() && sought(row)) return row;
+        for (row = 0; row < rows.size() && !sought(row);) ++row;
+        return row;
+    };
+    const auto row = search();
+    assert(rows.begin() + static_cast<std::ptrdiff_t>(row)
+           == std::find_if(rows.begin(), rows.end(), [ticket](const Order& old) {
+                  return old.place == ticket && !old.margin;
+              }));
+    return found_ = row;
 }
 
 Outcomes Machine::refuse(Ticket ticket, const std::string& key) {
