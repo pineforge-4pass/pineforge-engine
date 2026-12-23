@@ -5583,20 +5583,18 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
     if (is_na(prev_ms) || on_first_bar()) return false;
     using Unit = native_calendar::TimeframeUnit;
     const auto period = native_calendar::parse_timeframe(tf);
-    // Every day count needs two held opens. Only a single day can be
-    // compared directly by date; larger periods use the partition below.
-    if (period && period->unit() == Unit::Day
+    // On an intraday chart a single day needs two opens within trading hours.
+    // Longer periods continue through closed hours until the next period opens.
+    if (period && period->unit() == Unit::Day && period->count() == 1
         && tz == syminfo_.timezone && session == syminfo_.session) {
         const auto days = scoped_trading_days(true);
         // Most bars follow another one of the same day.
-        if (period->count() == 1 && days.within_one_day(prev_ms, curr_ms)) return false;
+        if (days.within_one_day(prev_ms, curr_ms)) return false;
         if (!tf_is_daily_or_higher(session_timeframe())
             && (!days.holds_chart_open(prev_ms, tz, session)
                 || !days.holds_chart_open(curr_ms, tz, session))) return false;
-        if (period->count() == 1) {
-            if (const auto before = days.held_trading_date(prev_ms)) {
-                if (const auto now = days.held_trading_date(curr_ms)) return *before != *now;
-            }
+        if (const auto before = days.held_trading_date(prev_ms)) {
+            if (const auto now = days.held_trading_date(curr_ms)) return *before != *now;
         }
     }
     if (period && (period->unit() == Unit::Week || period->unit() == Unit::Month)) {
