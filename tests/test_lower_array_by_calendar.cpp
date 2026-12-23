@@ -1,0 +1,109 @@
+// Each chart bar reads the same closes whether the request names its
+// timeframe at registration or chooses it while the script runs.
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include <cstdint>
+#include <iostream>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+using namespace pineforge;
+using Array = std::vector<double>;
+using Arrays = std::vector<Array>;
+
+constexpr std::int64_t monday = 1'704'067'200'000; // 2024-01-01 00:00 UTC
+constexpr std::int64_t minute = 60'000;
+constexpr std::int64_t day = 1440 * minute;
+
+std::vector<Bar> rows(int count, std::int64_t step) {
+    std::vector<Bar> bars;
+    for (int i = 0; i < count; ++i) {
+        const double price = i + 1;
+        bars.push_back({price, price, price, price, 1, monday + i * step});
+    }
+    return bars;
+}
+
+struct Twins final : source::PineStrategyHost {
+    const std::vector<Bar>& inputs;
+    const std::string requested;
+    std::optional<source::PineRuntimeSecurityCursor> cursor;
+    std::size_t next = 0;
+    Array written, chosen;
+    Arrays registered, runtime;
+
+    Twins(const std::vector<Bar>& bars, const std::string& tf) : inputs(bars), requested(tf) {
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("24x7");
+        register_security_lower_tf_eval(0, requested, "");
+    }
+
+    void clear_security(int) override { written.clear(); }
+
+    void evaluate_security(int id, const Bar& bar, bool publish) override {
+        if (!publish) return;
+        const auto index = security_lower_tf_sub_bar_index(id);
+        if (index == 0) written.clear();
+        written.push_back(bar.close);
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (!cursor) cursor.emplace(make_runtime_security_cursor(requested, false, false, true));
+        const auto end = chart_time_close();
+        while (next < inputs.size() && inputs[next].timestamp < end) {
+            cursor->feed({inputs[next], next, next + 1}, [&](const Bar& bar, bool complete) {
+                if (complete) chosen.push_back(bar.close);
+            }, [&] { chosen.clear(); });
+            ++next;
+        }
+        registered.push_back(written);
+        runtime.push_back(chosen);
+    }
+
+    void check(const char* input, const char* chart, const Arrays& expected) {
+        run(inputs.data(), static_cast<int>(inputs.size()), input, chart);
+        const auto label = requested + " on " + chart;
+        if (!last_error().empty() || registered.size() != expected.size() || next != inputs.size())
+            throw std::runtime_error("NOT COMPARED: " + label + " error '" + last_error()
+                + "'/empty, chart bars " + std::to_string(registered.size()) + "/"
+                + std::to_string(expected.size()) + ", inputs " + std::to_string(next)
+                + "/" + std::to_string(inputs.size()));
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            const auto where = label + " chart bar " + std::to_string(i);
+            if (registered[i].size() != expected[i].size() || runtime[i].size() != expected[i].size())
+                throw std::runtime_error("NOT COMPARED: " + where + " registered/chosen/expected sizes "
+                    + std::to_string(registered[i].size()) + "/" + std::to_string(runtime[i].size())
+                    + "/" + std::to_string(expected[i].size()));
+            for (std::size_t j = 0; j < expected[i].size(); ++j) {
+                if (registered[i][j] != expected[i][j] || runtime[i][j] != expected[i][j])
+                    throw std::runtime_error("FAIL: " + where + " element " + std::to_string(j)
+                        + " registered/chosen/expected " + std::to_string(registered[i][j]) + "/"
+                        + std::to_string(runtime[i][j]) + "/" + std::to_string(expected[i][j]));
+            }
+        }
+    }
+};
+
+void joined_charts() {
+    // January starts on Monday. Close n is the date in January. Each pair
+    // of days or weeks starts a fresh array, including the second pair.
+    const auto four = rows(4, day);
+    Twins(four, "1D").check("1D", "2D", {{1, 2}, {3, 4}});
+    const auto january = rows(28, day);
+    Twins(january, "1D").check("1D", "2W", {
+        {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14},
+        {15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28}});
+}
+} // namespace
+
+int main() {
+    try {
+        joined_charts();
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

@@ -3908,13 +3908,28 @@ void source::PineRuntimeSecurityCursor::feed(
     }
     const auto previous_input = prior_input;
     if (!event.has_row && !calling) return;
+    const auto begins_chart = [&] {
+        if (prior_input == std::numeric_limits<std::int64_t>::min()) return true;
+        if (owner && lower_array && !parent.requested_body && chart_timeframe == owner->script_tf_) {
+            // Use the chart's partition, including its count of trading dates.
+            // An input can start a new day or week inside the same chart bar.
+            const auto& frame = owner->chart_clock_.frame;
+            if (frame && frame->is_calendar() && frame->count() > 1) {
+                const auto& run = NativeExecutionConsumer::bound(*owner);
+                const auto before = run.script_calendar_interval(prior_input);
+                const auto now = run.script_calendar_interval(event.bar.timestamp);
+                if (before && now) return before->open_ms != now->open_ms;
+                return owner->tf_change(prior_input, event.bar.timestamp, chart_timeframe, timezone, session);
+            }
+        }
+        return pineforge::tf_change(prior_input, event.bar.timestamp, chart_timeframe, timezone, session);
+    };
     // The bar of a registered request calls the ones inside it. It can hold several days,
     // begin inside a row or bring none. The event behind the rows opens it then.
     const bool opens = calling
         ? chart_open < calling->open_ms && (!event.has_row
             || session_covered_instant_ms(event.bar.timestamp, timezone, session) >= calling->open_ms)
-        : prior_input == std::numeric_limits<std::int64_t>::min()
-            || pineforge::tf_change(prior_input, event.bar.timestamp, chart_timeframe, timezone, session);
+        : begins_chart();
     if (opens) {
         chart_open = event.has_row ? event.bar.timestamp : calling->open_ms;
         if (calling) chart_open = std::max(chart_open, calling->open_ms);
