@@ -619,6 +619,10 @@ struct Reversals final : source::PineStrategyHost {
         set_broker_state_hash_recording(true);
     }
     bool every_row;
+    // It trades on the bars before this one.
+    int last = std::numeric_limits<int>::max();
+    // Each look for a closed row by its number.
+    std::uint64_t lookups() const { return trades_.read_cache_stats().lookup_probe_count; }
     std::size_t base = 0, seals = 0;
     // Each block of decoded rows that the ledger has asked for, and the table of them.
     std::uint64_t blocks() const { return trades_.read_cache_stats().allocation_attempt_count; }
@@ -633,12 +637,34 @@ struct Reversals final : source::PineStrategyHost {
         if (every_row) source::ReportSinkEquityTestAccess::drain(*this, receipt(*this).count_t);
         observe();
         const int i = pine_bar_index();
+        if (i >= last) return;
         // Eight cuts keep this cycle's tail live through retirement.
         // Turn the ninth unit into the next nine-unit position.
         if (i % 9 == 0) strategy_entry("turn", (i / 9) % 2 == 0, missing, missing, 9);
         else strategy_close("turn", {}, 1.0);
     }
 };
+
+// At each script bar the run looks for closed rows that may go into the report. When all of
+// them have gone, and while no other trade closes, it has nothing to look at.
+void quiet_bars_look_at_no_row() {
+    Directory directory;
+    const auto lookups = [&](int quiet) {
+        Reversals host(false);
+        host.last = 4 * 9;
+        const auto bars = tape(host.last + quiet);
+        install(host, directory.file());
+        host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);
+        require(host.last_error().empty(), latched_error(host));
+        require(host.closed_trade_count() == 4 * 9 - 1,
+                "expected nine closes in each of four cycles, without the last turn");
+        return host.lookups();
+    };
+    const auto few = lookups(1000), more = lookups(4000);
+    require(few > 0 && few == more,
+            "looks at closed rows: " + std::to_string(few) + " with 1,000 quiet bars, "
+            + std::to_string(more) + " with 4,000");
+}
 
 void seal_cadence() {
     Directory directory;
@@ -970,6 +996,10 @@ void sealed_setter_refusal(Directory& directory, const Options& options, bool re
 
 int main(int argc, char** argv) {
 #if defined(__linux__)
+    if (argc == 2 && std::strcmp(argv[1], "quiet") == 0) {
+        quiet_bars_look_at_no_row();
+        return 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "cadence") == 0) {
         seal_cadence();
         return 0;

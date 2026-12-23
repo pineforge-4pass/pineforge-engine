@@ -22,6 +22,7 @@ version number follows semantic versioning over the surfaces the
 - Changed: a bar on which nothing can trade asks the order book once and opens no round. Results are unchanged.
 - Changed: a price that reaches no waiting order no longer reads the order index. A run with orders that wait for a long time takes less time. Results are unchanged.
 - Changed: a run with finer bars makes their digest only when it records state hashes. Results are unchanged.
+- Changed: a run that writes its report while it runs, for a script that never reads its closed trades by number, no longer makes a new store of decoded trades each time it gives closed trades up, and it looks for closed trades to give up once after each close, not at every bar. Results are unchanged.
 - Changed: with the bar magnifier on, a run that puts the magnifier's bars together from smaller ones asks the calendar once for each stretch of trading hours. It asked for every chart bar and every magnifier bar, several times over. Results are unchanged.
 - Changed: a request that reads the bars of the script's own chart, and a native program's declared series, ask the calendar at the edges of a period and no longer at every bar. Values are unchanged.
 - Changed: a request with lookahead finds the chart bars of its periods without asking the calendar about each one. Values are unchanged.

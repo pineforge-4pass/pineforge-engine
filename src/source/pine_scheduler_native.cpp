@@ -752,7 +752,7 @@ void PineScheduler::publish_calculation(const Bar& bar, PineStrategyHost& host) 
     auto& consumer = detail::run_consumer(host);
     if (consumer.streams_closed_rows(host)
         && (is_last_tick() || !(host.config_.calc_on_every_history_tick || host.stream_is_realtime()))
-        && consumer.begin_closed_row_seal(bar.timestamp)) {
+        && consumer.begin_closed_row_seal(bar.timestamp, host.trades_.size())) {
         const auto next = consumer.closed_rows_sealable(host.trades_, host.adapter_.exit_phase_final_,
             host.trades_.size(), bar.timestamp, std::nullopt);
         const auto pending = next - host.trades_.base();

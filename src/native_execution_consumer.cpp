@@ -4336,7 +4336,8 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     engine.runtime_contexts().reset();
     engine.reset_trade_percent_prefix();
     closed_trade_prefix_ = {};
-    closed_trade_seal_bar_.reset();
+    closed_trade_seal_bar_ = std::numeric_limits<std::int64_t>::min();
+    closed_rows_searched_ = 0;
     closed_trade_report_.reset();
     for (std::size_t index = 0; index < sealed_exit_phase_basis_.size(); ++index)
         sealed_exit_phase_basis_[index] = index;
@@ -15060,6 +15061,8 @@ void NativeExecutionConsumer::rewind_closed_rows(std::size_t first) const {
     if (first < base)
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                        "closed-row rewind precedes the sealed prefix");
+    // A changed row can have another exit time.
+    closed_rows_searched_ = 0;
     if (first >= closed_rows_digested_) return;
     const std::size_t checkpoint_base = closed_rows_digested_ - closed_row_prefix_.size();
     if (first > checkpoint_base) {
@@ -16619,6 +16622,8 @@ std::size_t NativeExecutionConsumer::closed_rows_sealable(
         if (row.exit_time >= script_bar_open
             || (mutable_entry && row.entry_incarnation == *mutable_entry)) break;
     }
+    // Only the last block and the row before it are left. They stay until another trade closes.
+    if (next == keep_from) closed_rows_searched_ = rows.size();
     return next;
 }
 

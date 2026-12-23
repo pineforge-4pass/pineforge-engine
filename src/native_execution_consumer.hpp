@@ -836,10 +836,12 @@ public:
     };
     bool streams_closed_rows(const BacktestEngine& engine) const noexcept;
     const std::string& report_scratch_directory(const BacktestEngine& engine) const noexcept;
-    bool begin_closed_row_seal(std::int64_t script_bar_open) noexcept {
-        if (closed_trade_seal_bar_ && *closed_trade_seal_bar_ == script_bar_open) return false;
+    // Once at each script bar. When every row that may go has been found, not again before
+    // another trade has closed.
+    bool begin_closed_row_seal(std::int64_t script_bar_open, std::size_t closed) noexcept {
+        if (closed_trade_seal_bar_ == script_bar_open) return false;
         closed_trade_seal_bar_ = script_bar_open;
-        return true;
+        return closed != closed_rows_searched_;
     }
     std::size_t closed_rows_final() const noexcept { return closed_rows_final_; }
     std::size_t resident_closed_row_checkpoints() const noexcept {
@@ -2556,7 +2558,9 @@ private:
         return values;
     }();
     ClosedTradePrefix closed_trade_prefix_;
-    std::optional<std::int64_t> closed_trade_seal_bar_;
+    std::int64_t closed_trade_seal_bar_ = std::numeric_limits<std::int64_t>::min();
+    // The size of the ledger when every row that may go had been found.
+    mutable std::size_t closed_rows_searched_ = 0;
     // Report output only: neither this fold nor ClosedTradeReport participates
     // in StateFold, closed_rows_digest or the source host extension hash.
     // Persistent state advances at seal only; finalization folds a COPY.

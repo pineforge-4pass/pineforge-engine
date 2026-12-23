@@ -9395,6 +9395,7 @@ if(TARGET test_trade_seal_l8c AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(test_trade_seal_l8c PRIVATE
         "-Wl,--wrap=_ZN9pineforge11report_sink11ScratchFileC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS_6detail12ScratchStoreE")
     add_test(NAME test_closed_row_cadence COMMAND test_trade_seal_l8c cadence)
+    add_test(NAME test_closed_row_quiet_bars COMMAND test_trade_seal_l8c quiet)
 endif()
 # --- lane closed-trade-seal-differential end ---
 
