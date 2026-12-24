@@ -464,10 +464,7 @@ class OffIdentity(unittest.TestCase):
                 if value is not None:
                     syminfo[field] = value
             if knobs["syminfo_metadata"]:
-                # A corpus file may still give a setting of 1.x. This tree's runner refuses
-                # it, so both sides get the names of today.
-                syminfo.update(cls.input_contract._take_old_setting_names(
-                    knobs["syminfo_metadata"]))
+                syminfo.update(knobs["syminfo_metadata"])
             if syminfo:
                 syminfo_path = cls.work / f"syminfo-{index}.json"
                 syminfo_path.write_text(json.dumps(syminfo), encoding="utf-8")

@@ -14,9 +14,9 @@
 // "A share's bar stamped at 16:00 is that of the day which ends there" (docs/pages/mtf.md), so the one at 13:00 is the
 // whole short day, and no trade behind an early close. A request loses none of them and isn't cut in two there, nor in
 // front of a Saturday that trades: two months are one bar, with lookahead and without it the same one, and it opens no
-// earlier than its first day. Three days are three bars each time, for they are counted "for the next date that trades"
-// (the same page). It is so on a chart of days and on one of weeks, whether a list of all trading days names the early
-// closes, or an entry for the date, or both. The dates and the prices are made up: a day trades at its number.
+// earlier than its first day. Three days are three bars each time. It is so on a chart of days and on one of weeks,
+// whether a list of all trading days names the early closes, or an entry for the date, or both. The dates and the
+// prices are made up: a day trades at its number.
 
 namespace {
 using namespace pineforge;

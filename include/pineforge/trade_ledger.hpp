@@ -36,7 +36,7 @@ class StrategyTrades;
 // kCacheStringBytes of decoded string bytes per row. A size that somebody sets
 // is a fixed byte allowance with associative eviction, independent of retained
 // history. A run without one keeps the newest rows and as many more as its
-// readers come back to, up to the default allowance (set_cache_auto).
+// readers come back to, up to the most that it may take (set_cache_auto).
 // Wider rows retain their numeric records in the cache and use scratch only
 // for string reads.
 // Owning Trade values still belong to readers.
@@ -132,13 +132,13 @@ public:
     void set_scratch_directory(const std::string&);
     const std::string& scratch_directory() const;
     // Configure before the first append/spill; clear() preserves policy intent.
-    // The provisional default byte cap, taken as readers need it. A run has this
-    // when nobody has set a size. It keeps the newest rows, three pages of them
-    // at first, and two pages of older rows for a reader who passes by. One who
-    // walks again over rows that had to go gets all pages from there on kept;
-    // one who time and again reads further back than what stays gets twice as
-    // many. No row that is kept moves for that.
-    void set_cache_auto();
+    // At most so many bytes, taken as readers need them. A run has this when nobody has set a size for its
+    // ledger: up to the provisional default, or up to the ledger's share of one limit for all stores. It keeps
+    // the newest rows, three pages of them at first, and two pages of older rows for a reader who passes by.
+    // One who walks again over rows that had to go gets all pages from there on kept; one who time and again
+    // reads further back than what stays gets twice as many. No row that is kept moves for that. Where there
+    // isn't room for these five pages, rows fill what there is, as with a size that somebody sets.
+    void set_cache_auto(size_type most = kDefaultLedgerCacheMaxBytes);
     // Inclusive bytes for entry payload, tags, packed replacement ranks and
     // the directory. All size_type values [0,SIZE_MAX] are valid. Zero or less
     // than one complete entry+pointer bypasses; otherwise round down to the
@@ -179,7 +179,7 @@ public:
     // so a ledger that gives its rows up caches a new row only when it leaves the window of
     // descriptors before anybody has read it.
     // After set_cache_auto() all pages are whole. Row n lies in the page of its number, and only the
-    // newest pages and up to two older ones are here at a time, never more than the default allows.
+    // newest pages and up to two older ones are here at a time, never more than the size allows.
     // The fixed base (with the zero-row read workspace), directory and entry pages count once.
     size_type cache_resident_bytes() const;
     enum class CacheBypassReason : std::uint32_t { none, allocation_failed };

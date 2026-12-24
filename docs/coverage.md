@@ -54,15 +54,15 @@
 | Color                       | Supported                                                                  | `pine_color` constants plus `new_color`, `r`, `g`, `b`, `t` helpers.                                                                                                                                                                                                                                                                                                |
 | `na` / `is_na`              | Supported                                                                  | Generic `na<T>()` and `is_na(...)` for double / integer / bool, plus null-ID detection for `PineMap<K,V>`.                                                                                                                                                                                                                                                           |
 | Logging / runtime errors    | Supported                                                                  | `pine_log_info / warning / error`, `pine_runtime_error` (throws).                                                                                                                                                                                                                                                                                                   |
-| Maps                        | Supported within explicit codegen boundaries                               | `map.hpp` provides ordered `PineMap<K,V>` handles, Pine alias/copy/null semantics, typed missing values, a pair limit for each map ([50,000 in a converted script, or your own number](pages/memory-management.md#memory_script_ends)), and primitive-only rollback snapshots. Generated strategies use this runtime for supported string-key/primitive-value maps; unsupported map history, nested map-bearing matrices, and ambiguous specializations fail closed. |
+| Maps                        | Supported within explicit codegen boundaries                               | `map.hpp` provides ordered `PineMap<K,V>` handles, Pine alias/copy/null semantics, typed missing values, a pair limit for each map ([50,000 in a converted script, or your own number](pages/memory-management.md#memory_script_ends)), and primitive-only rollback snapshots. Generated strategies use this runtime for the maps of a script. A key is a string, a number, a bool, a color or an enum; a value is of any type that an array holds, a type of the script included. A map whose values are arrays, maps or matrices is refused. A map has a history (`m[1]`); a request that can't run the lines of the script on its own bars refuses that. |
 | Arrays / UDTs               | **No runtime module** (Pine surface still supported via consumer compiler) | Pine arrays and UDTs work through transpiler-emitted `std::vector<T>` and generated C++ structs. Recursive snapshotting for UDTs or collections containing map/reference handles remains a codegen/type-system responsibility.                                                                                                                                        |
-| Drawing / plotting / alerts | Drawings as data; no plotting or alert module | `drawing.hpp` keeps `line` / `box` / `label` / `linefill` / `chart.point` geometry as data that trading logic reads back; visual setters are accepted no-ops. Plots, tables, polylines and alerts: PineForge's transpiler parses-and-skips these so the strategy still compiles and runs, but no visual side-effects are emitted.                                                                                                                                                                            |
+| Drawing / plotting / alerts | Drawings as data; no plotting or alert module | `drawing.hpp` keeps `line` / `box` / `label` / `linefill` / `chart.point` geometry as data that trading logic reads back; visual setters are accepted no-ops. Plots and alerts: PineForge's transpiler parses-and-skips these so the strategy still compiles and runs, but no visual side-effects are emitted. Tables and polylines aren't drawn either, but a script can ask which of them stand (`na()`, `table.all`, `polyline.all`).                                                                                                                                                                            |
 
 
 ## Public C ABI
 
 `<pineforge/pineforge.h>` is the **single canonical consumer header**. It has
-exactly 131 public `PF_API` declarations: 111 of the 125 runtime implementations (the other fourteen are declared in `execution_observer.h`, `selected_window.h`, `report_sink.h`, `memory_plan.h` and `bar_csv.h`) and twenty
+exactly 131 public `PF_API` declarations: 111 of the 127 runtime implementations (the other sixteen are declared in `execution_observer.h`, `selected_window.h`, `report_sink.h`, `memory_plan.h` and `bar_csv.h`) and twenty
 per-strategy generated exports. Every compiled PineForge strategy `.so` exports
 that public set, except that `strategy_declares_bar_magnifier` is exported only
 by a script that declares `use_bar_magnifier = true` and the three [outputs](outputs.md) exports only by a module that records outputs; older modules lack the six
@@ -136,7 +136,7 @@ single `.hpp`):
 
 | Module             | Header                   | Source                                                                                                                                                                                                                                   | Pine-facing role                                                                                                                                              |
 | ------------------ | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Public C ABI       | `pineforge.h`            | `c_abi.cpp` (+ layout `static_assert`s) | 131 public `PF_API` declarations: 111 of the 125 runtime implementations plus twenty per-strategy generated exports. `memory_plan.h` adds `strategy_memory_plan_v1`, which names the bytes of a run before it starts. `bar_csv.h` adds `pf_bar_csv_read_v1`, which reads bars out of CSV text. `strategy_set_aux_security_feed_borrowed_v1` installs a finer feed without copying it. `strategy_set_chart_bars` takes the chart's own bars for a run whose input is finer than the chart. `strategy_set_account_currency_fx_scalar` installs the host-supplied scalar account-currency rate. `strategy_set_currency_rate_series` installs the rates of one pair of currencies. `strategy_configure_native_fx_curve_v1` stages the additive native FX curve. `strategy_set_scratch_tables_v1` selects the scratch-table backend. `strategy_set_scratch_live_order_ids_limit_v1` (`include/pineforge/pineforge.h`) optionally limits active order IDs in bounded scratch; zero sets no separate limit. `strategy_release_run_results_v1` (`include/pineforge/pineforge.h`) releases completed-run scratch after the last result read. `strategy_set_cache_policy_v1` selects optional resident cache allowances. `report_sink.h` adds the T-summary query `strategy_report_sink_summary_v1`, and `pf_report_rows_take_v1`, which turns the lines of a report file into JSON rows. `pf_report_cache_stats` reads run-wide command-cache and ledger diagnostics. `pf_output_series_limit_set_checked` and `pf_output_series_limit_failure` configure and report the creation-time recorded-series limit. `pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h`) sets the maximum bars back for series-length TA before the strategy is created. `pf_array_elements_limit_set_checked`, `pf_matrix_elements_limit_set_checked` and `pf_map_pairs_limit_set_checked` set where [each array, matrix and map ends](pages/memory-management.md#memory_script_ends). |
+| Public C ABI       | `pineforge.h`            | `c_abi.cpp` (+ layout `static_assert`s) | 131 public `PF_API` declarations: 111 of the 127 runtime implementations plus twenty per-strategy generated exports. `memory_plan.h` adds `strategy_memory_plan_v1`, which names the bytes of a run before it starts, and `pf_heap_files_v1` and `pf_heap_files_own_limit_v1`, which say whether a run whose memory is used up [goes on in files](pages/memory-management.md#memory_heap), and take a limit that the host has set for itself. `bar_csv.h` adds `pf_bar_csv_read_v1`, which reads bars out of CSV text. `strategy_set_aux_security_feed_borrowed_v1` installs a finer feed without copying it. `strategy_set_chart_bars` takes the chart's own bars for a run whose input is finer than the chart. `strategy_set_account_currency_fx_scalar` installs the host-supplied scalar account-currency rate. `strategy_set_currency_rate_series` installs the rates of one pair of currencies. `strategy_configure_native_fx_curve_v1` stages the additive native FX curve. `strategy_set_scratch_tables_v1` selects the scratch-table backend. `strategy_set_scratch_live_order_ids_limit_v1` (`include/pineforge/pineforge.h`) optionally limits active order IDs in bounded scratch; zero sets no separate limit. `strategy_release_run_results_v1` (`include/pineforge/pineforge.h`) releases completed-run scratch after the last result read. `strategy_set_cache_policy_v1` selects optional resident cache allowances. `report_sink.h` adds the T-summary query `strategy_report_sink_summary_v1`, and `pf_report_rows_take_v1`, which turns the lines of a report file into JSON rows. `pf_report_cache_stats` reads run-wide command-cache and ledger diagnostics. `pf_output_series_limit_set_checked` and `pf_output_series_limit_failure` configure and report the creation-time recorded-series limit. `pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h`) sets the maximum bars back for series-length TA before the strategy is created. `pf_array_elements_limit_set_checked`, `pf_matrix_elements_limit_set_checked` and `pf_map_pairs_limit_set_checked` set where [each array, matrix and map ends](pages/memory-management.md#memory_script_ends). |
 | Engine             | `engine.hpp`             | `engine_run.cpp`, `engine_stream.cpp`, `engine_execution.cpp`, `engine_orders.cpp`, `engine_path_resolve.cpp`, `engine_trade_accessors.cpp`, `engine_security.cpp`, `engine_report.cpp`, `native_execution_consumer.cpp` | One-shot and continuous lifecycle, native request matching/settlement, orders, reports, inputs / syminfo, magnifier, TF aggregation, and `request.security` plumbing.                  |
 | Engine internals   | `engine_internal.hpp`    | (private cross-TU header)                                                                                                                                                                                                                | `pineforge::internal::*` types and helpers shared between engine `.cpp` partitions; not part of the public ABI.                                               |
 | Technical analysis | `ta.hpp`                 | `ta_moving_averages.cpp`, `ta_oscillators.cpp`, `ta_volatility_trend.cpp`, `ta_extremes_volume.cpp`, `ta_misc.cpp`                                                                                                                       | Official `ta.*` functions and series variables backed by stateful runtime classes with `compute` / `recompute`, plus `pivot_point_levels(...)` free function. |
@@ -576,6 +576,8 @@ Every other Pine math function is the consumer compiler's responsibility
 Six come from the Pine adapter, because a C library ends in another digit than
 TradingView now and then: `math.asin`, `math.acos`, `math.atan`, `math.cos`, `math.tan`
 and `math.log10` (`<pineforge/source/pine_math.hpp>`).
+A few results still do, such as those of `math.exp(-0.6)` and `math.cos(823974.5)`. It shows only
+where a script prints every digit or asks whether two numbers are equal.
 
 ### The numbers of `math.random`
 
@@ -751,12 +753,13 @@ For an array the cursor hands the bars before the chart bar over as incomplete: 
 move the expression's history on and are no elements. A symbol without a feed stops
 the run on the first bar that reads it.
 
-`request.security_lower_tf(...)` is supported for same-symbol lower
-timeframes that are a whole multiple of the handed-in bars. It returns an
+`request.security_lower_tf(...)` is supported for lower
+timeframes that are a whole multiple of the handed-in bars, for the chart's
+symbol and for another one. It returns an
 array whose elements are ordered earliest-to-latest within the chart bar,
-matching Pine v6's documented return shape. PineForge currently supports
-numeric and bool element arrays; tuple, UDT, color, and string element
-arrays are rejected by the transpiler.
+matching Pine v6's documented return shape. The elements are numbers, bools,
+strings, colors or objects of a type of the script whose fields are such values
+or objects of them; a tuple gives an array for each of its parts.
 
 `validate_security_timeframes(input_tf)` runs at the start of `run(...)`
 and throws when:
@@ -860,6 +863,8 @@ counts whose seconds exceed `int`. This flag is not a feed key: `"3551W"`
 and `"M"` can supply different prices.
 Any other text, such as `"4H"`, `"1.5D"` or `"0"`, is refused:
 `Cannot parse resolution '4H'. - Invalid format`. In a Pine script this stops the run.
+`timeframe.in_seconds()` has other words there, which come from the converted script:
+`Invalid value of the 'period' argument ('4H') in the 'timeframe.in_seconds()' function.`
 `tf_multiplier`, `tf_is_intraday / _daily / _weekly / _monthly / _seconds`
 are inline string predicates.
 
@@ -904,6 +909,12 @@ a daily chart at its last traded close (the private fixture set `time_close_func
 A 24-hour session's day in a zone with daylight saving runs from one
 wall-clock open to the next, 23 or 25 hours across a switch
 (the private fixture set `dst_day_close`).
+
+A timezone beside an empty session, as in `time("D", "", "America/New_York")`,
+reads the symbol's usual hours in that timezone as if the call had written them,
+so neither its holidays nor its early closes count. Hours with a night apart in
+front of the day stay on the symbol's clock
+(`tests/test_hours_beside_a_zone.cpp`).
 
 Over several days, as in `time("2D", "0930-1600")`, a session argument counts
 its own days: every weekday that the text names, holidays too, from 1 January
@@ -1045,12 +1056,12 @@ supports it via the consumer compiler's emitted code*.
   In a converted script it is 50,000 unless
   [a setting](pages/memory-management.md#memory_script_ends) says otherwise.
   Arenas grow in fixed steps and bucket tables scale with capacity.
-  The transpiler now emits this
-  runtime for supported string-key/primitive-value maps, including typed and
+  The transpiler emits this runtime for the maps of a script: keys of every
+  simple type and enums, values of any type that an array holds, typed and
   inferred `na`, UDF/UDT parameter and return propagation, once-only receiver
-  evaluation, pair iteration, and supported checkpoint alias/rebind behavior.
-  Public runtime snapshots remain deliberately limited to primitive values;
-  the transpiler rejects map-bearing history, nested map-bearing matrices,
+  evaluation, pair iteration, a history, and supported checkpoint alias/rebind
+  behavior. Public runtime snapshots remain deliberately limited to primitive
+  values; the transpiler rejects maps of arrays, maps or matrices,
   incompatible inferred specializations, and other ambiguous paths instead of
   silently emitting incorrect C++.
 
@@ -1231,11 +1242,10 @@ this runtime delivers the surface listed above. Run
 against `libpineforge.a` and diff each probe's `engine_trades.csv`
 against the TradingView export shipped beside it;
 `python3 scripts/verify_corpus.py --all` grades the shipped trade lists by
-the canonical rubric. Its strict profile declares limits for count + entry-price +
-exit-price + P&L within `1.0% / 0.01% / 0.01% / 1.0%`; a strategy whose
-source assigns `trail_points`, `trail_offset` or `trail_price` (outside
-comments) gets the production profile, with
-the same count and entry limits, exit within 0.02%, and P&L within 1%.
+the canonical rubric: no trade missing or extra, every size the same, the entry and the
+exit price at most half a price step off, and the profit at most what half a step is
+worth for the size of the trade
+([Grading profiles and sweep limits](#grading-profiles-and-sweep-limits)).
 The entry, exit and P&L gates are graded per strategy at the 90th percentile, not every trade.
 
 For a trade list from the chart service, `inputs.json` can store the served chart
@@ -1247,21 +1257,21 @@ range and an explicit cut made by the reference producer.
   inclusive range. A trade can enter and
   exit on that bar. A position still open after it has an open row at
   that bar's opening time and closing price, with no exit name. No later
-  bar contributes a fill.
+  entry is listed.
 - Whoever cuts a reference list records `tv_trades_cut_end_ms` in
   `inputs.json`. This optional integer is a UTC timestamp in Unix
   milliseconds. The list contains only trades that ended strictly before
   that instant. The key works with or without either range.
 
 The requested range comes from `metrics.json` beside the trade list, or
-the file named by `tv_metrics_json`. The runner and verifier read `from`
-and `to` in `rangeProvenance.requestedRange`, `wsProvenance.requestedRange`
-or `range.requested`. A stored timestamp in milliseconds takes
-precedence over the corresponding top-level date, read at midnight UTC.
-Without a served range, the run includes the bar opening at the requested
-end. Without either end the run reaches the last loaded bar. An earlier
-`ohlcv_end_ms` limits the run in either case. Both runners use the same
-inclusive `ohlcv_start_ms` and `ohlcv_end_ms` bounds.
+the file named by `tv_metrics_json`. The verifier does not read it. Both
+runners read `from` and `to` in `rangeProvenance.requestedRange`,
+`wsProvenance.requestedRange` or `range.requested`. A `to` in
+milliseconds takes precedence over the top-level date `to`, read at
+midnight UTC. The run includes the bar opening at the requested end, or
+else at the served end, or else at the latest time in the trade list.
+Only `scripts/run_parity_jailed.py` reads `ohlcv_end_ms`, an inclusive
+end that replaces these. `ohlcv_start_ms` is inclusive in both runners.
 
 The runner gives the engine the end of a run as
 [`series_end_ms`](pages/lifecycle.md). The last chart bar is the one that
@@ -1287,10 +1297,10 @@ feed interval before the first reference entry to the last one. If the
 run begins with the price file and enters before the first reference
 entry, the runner says so and names the settings that give a start.
 
-Beside a returned start, the requested start only filters the list.
-Earlier fills still affect the account. The verifier applies the later
-of the served and requested starts to both lists and reports the rows
-it removes. An entry exactly at that start stays on the list.
+Beside a returned start, the requested start only filters the runner's
+list. Earlier fills still affect the account. The verifier compares the
+entries of both lists from the first matched pair, or from the served
+start if that is earlier, and no entry after the served end.
 
 `Trade #` starts at 1 in engine order. `Cumulative PnL` sums the listed
 profits in that order. The CSV prints the newest pair first.
@@ -1301,31 +1311,41 @@ each removed row on both sides.
 
 ### Grading profiles and sweep limits
 
-The declared profile limits in
-[`scripts/verify_corpus.py`](../scripts/verify_corpus.py) are:
+There is one rule, with a trailing stop or without. The verifier in this repository,
+[`scripts/verify_corpus.py`](../scripts/verify_corpus.py), grades the open corpus and any
+folder of your own by it, and so does the judge of the sweep behind the
+[scoreboard](../README.md#validation-scoreboard). It counts in steps of the market: a
+price step is the smallest change of its price, a quantity step the smallest change of a
+size. A strategy is `excellent` within these limits:
 
-| Profile | Count delta (declared) | Entry-price p90 | Exit-price p90 | P&L p90 |
-| ------- | ---------------------- | --------------- | -------------- | ------- |
-| Strict | 1.0% | < 0.01% | < 0.01% | < 1.0% |
-| Trail / production | 1.0% | < 0.01% | < 0.02% | < 1.0% |
+| What is compared | Limit |
+| ---------------- | ----- |
+| Trades | none missing, none extra |
+| Size of every trade | at most half a quantity step apart |
+| Entry price, p90 | at most half a price step apart |
+| Exit price, p90 | at most half a price step apart |
+| P&L, p90 | at most what half a price step is worth for the size of the trade |
 
-For both profiles, an `excellent` grade requires exact gated trade-count
-parity; the declared 1.0% count limit does not permit missing or extra
-trades for that grade. The entry, exit and P&L gates require each strategy's
-90th-percentile (p90) delta to be strictly below the corresponding limit.
-The verifier computes p90 by sorting the deltas and linearly interpolating
-at index `(n - 1) * 0.90`. Exit and P&L are per-strategy gates, not
-requirements that every trade pass; P&L deltas include the verifier's
-near-zero, rounding, quantity-normalization and exit-drift adjustments.
+Both prices and the P&L have to keep their limit at each strategy's 90th percentile
+(p90), not in every trade. The verifier computes p90 by sorting the deltas and linearly
+interpolating at index `(n - 1) * 0.90`. P&L deltas include its rounding,
+quantity-normalization and exit-drift adjustments.
 
-For the sweep, each probe's profile is selected automatically from its
-strategy source by `detect_parity_profile`: after comments are removed,
-a `trail_points`, `trail_offset` or `trail_price` assignment selects
-production; otherwise it selects strict. The standalone verifier also
-supports an explicit `parity_profile` override in `inputs.json`.
-The sweep applies trail / production limits to 341 of its 7,989 probes
-(58 distinct strategies) and strict limits to
-the other 7,648 probes.
+A strategy of the open corpus takes the steps from the corpus's `market.json`. One that
+runs on other prices names all three in its `inputs.json`, as `mintick`, `point_value` and
+`qty_step`. If one is missing there, or if a strategy on the corpus's prices names another
+step than `market.json`, the check stops and names the strategy.
+
+A folder of your own names its steps in the same way. A corpus without that file, and a
+folder outside a corpus, are judged in percent where a step is missing, and the result
+says so: prices less than 0.01% apart, the P&L less than 1%, and only equal sizes are the
+same.
+
+`parity_profile` in `inputs.json`, `strict` or `production`, is a name only now; both
+have these limits. Up to 1.16.0 the limits were in percent for every market, and
+`production`, the profile of a strategy with a trailing stop, had 0.02% for its exits.
+
+308 strategies of the open corpus are among the sweep's probes, too.
 
 One probe, `corpus/validation/anomaly-equity-mirror-strategy-equity-01`,
 declares `expected_tier: anomaly` in its `inputs.json`: it pins the 1× equity
@@ -1333,7 +1353,7 @@ margin boundary, where TradingView's own admissions are not deterministic,
 and grades `anomaly` instead of failing the sweep.
 
 The benchmark under [benchmarks/](../benchmarks/) grades PineForge, [PyneCore](https://github.com/PyneSys/pynecore)
-and vectorbt with the same rubric; [PineTS](https://github.com/LuxAlgo/PineTS)
-runs indicators only. Over its 201 slots (refreshed 2026-09-22) PineForge
-grades 200 excellent and 1 strong, PyneCore 133 excellent
-([benchmarks/results/summary.md](../benchmarks/results/summary.md)).
+and vectorbt with the verifier's rubric; [PineTS](https://github.com/LuxAlgo/PineTS)
+runs indicators only. Its page has today's table of the public 100. Over its 201 slots
+(refreshed 2026-09-29) PineForge graded 201 excellent, PyneCore 137, by the limits of that time, in
+percent ([summary-2026-09-29.md](../benchmarks/results/summary-2026-09-29.md)).

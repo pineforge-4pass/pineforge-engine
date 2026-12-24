@@ -72,6 +72,9 @@ struct Scene {
     bool alone = false;
     // In a live run each row is one trade, and the history has whole bars of the chart.
     bool by_trades = false;
+    // Where the exchange's own daily bars beside the rows are stamped, or "" without them. They have one bar for
+    // the Friday and the Saturday.
+    const char* file = "";
 
     bool weeks() const { return std::string(chart) == "W" || std::string(chart) == "M"; }
     // Whether the Saturday goes on into Monday behind a night, and the Friday with it.
@@ -83,7 +86,8 @@ struct Scene {
     std::string name() const {
         return std::string(live ? "live" : "all rows at once") + ", " + market.hours + ", chart " + chart
             + (by_trades ? " made of trades" : std::string(" of rows of ") + rows) + ", a Friday off, " + words[told]
-            + (trades_on_saturday ? ", and a Saturday with rows" : "") + (alone ? ", alone" : "");
+            + (trades_on_saturday ? ", and a Saturday with rows" : "") + (alone ? ", alone" : "")
+            + (*file ? std::string(", beside daily bars stamped at the ") + file : "");
     }
 };
 
@@ -235,6 +239,16 @@ bool check(const Scene& scene) {
     // The usual hours without the days that they name.
     if (scene.told == WithSaturday)
         taken = taken && run.add_session_correction(20320131, hours.substr(0, hours.find(':')).c_str());
+    std::vector<Bar> file;
+    for (std::size_t i = 0; *scene.file && i < count; ++i) {
+        const Bar& row = tape.rows[i];
+        if (!i || tape.dates[i] != tape.dates[i - 1]) file.push_back(row);
+        file.back().high = file.back().close = row.close;
+        if (scene.file == std::string("closes"))
+            file.back().timestamp = (row.timestamp / (1440 * minute) * 1440 + scene.market.closes) * minute;
+    }
+    if (!file.empty())
+        taken = taken && run.set_native_security_feed("D", file.data(), static_cast<int>(file.size()));
     if (!live) {
         run.run(tape.rows.data(), static_cast<int>(count), rows, chart);
     } else if (scene.by_trades) {
@@ -377,6 +391,10 @@ bool over_history() {
                 for (const char* chart : {"D", "60", "W", "M"}) ok = check({*market, trades, told, chart}) && ok;
                 ok = check({*market, trades, told, "60", false, "60", true}) && ok;
                 for (const char* chart : {"1D", "W"}) ok = check({*market, trades, told, chart, false, "1D"}) && ok;
+                if (told != ByDate) continue;
+                for (const char* file : {"openings", "closes"})
+                    for (const char* chart : {"D", "60"})
+                        ok = check({*market, trades, told, chart, false, "60", false, false, file}) && ok;
             }
     return ok;
 }

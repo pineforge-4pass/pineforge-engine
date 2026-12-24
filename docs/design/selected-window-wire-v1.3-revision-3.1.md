@@ -160,7 +160,7 @@ on the writer adjusts the last equity mark by the difference between
 closing equity (`final` at `docker/run_json.py:3664`). It reports overflow
 when the `compounded` result is not finite (`docker/run_json.py:3669-3674`).
 When the library exports `strategy_initial_capital`, the writer reads it
-through `_read_strategy_initial_capital` (`docker/run_json.py:8424-8430`)
+through `_read_strategy_initial_capital` (`docker/run_json.py:8425-8431`)
 and uses a finite positive result as `E0`.
 That export removes the proof requirement from the selected-window anchor and
 ordinary first mark. An older library without `strategy_initial_capital`, or a

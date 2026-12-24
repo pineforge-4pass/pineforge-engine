@@ -746,6 +746,17 @@ const std::vector<Scene> scenes{
      [](Host& h, const std::string& filled) {
         if (filled == "out") h.send("next", Host::reduce(1, Trail{0, std::nullopt}));
     }},
+    // So do two that are sent together where the way halts, as in a program by itself. Red before: the second one waited for
+    // what the first would leave, and sold at 101.
+    {"two trails that are sent where a stop sells", fifo, down_from_110, [](Host& h, int bar) {
+        if (bar == 0) h.send("in", Host::order(no::Transact{3}));
+        if (bar == 2) h.send("out", Host::reduce(1, Stop{105}));
+    }, "1 in 0/3@100, 3 out 1/0@105, 3 one 1/0@105, 3 two 1/0@105, holds 0, 1 in 100>105 out 3=5, "
+       "1 in 100>105 one 3=5, 1 in 100>105 two 3=5",
+     [](Host& h, const std::string& filled) {
+        if (filled != "out") return;
+        for (const char* label : {"one", "two"}) h.send(label, Host::reduce(1, Trail{0, std::nullopt}));
+    }},
     {"a lot bought at once there, and an order far away", fifo, down_from_110, [](Host& h, int bar) {
         if (bar == 0) { h.send("stop", h.of_cohort(Stop{115})); h.send("in", Host::order(no::Transact{1})); }
         if (bar == 2) h.send("out", h.of_lot("in", Host::reduce(1, Trail{0, std::nullopt})));
@@ -1477,6 +1488,71 @@ const std::vector<Scene> calls_stand{
         if (bar == 0) h.enter("a", -3);
         if (bar == 1) { h.send("own", Host::flatten()); takes_profit(h, ""); h.enter("b", 2); }
     }, "1 a 0/-3@110, 2 own 3/0@120, 2 b 0/2@120, holds 2, -3 a 110>120 own 2=-30"},
+    // The host turns the position with two orders. The exit stands as behind the one of the first scene.
+    {"an exit of every lot, and the host turns the position with two orders", fifo, steps, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", -3);
+        if (bar == 1) {
+            h.send("flat", Host::order(no::Transact{3}));
+            h.send("own", Host::order(no::Transact{2}));
+            takes_profit(h, "");
+        }
+    }, "1 a 0/-3@110, 2 flat 3/0@120, 2 own 0/2@120, 4 x 2/0@140, holds 0, -3 a 110>120 flat 2=-30, "
+       "2 own 120>140 x 4=40"},
+    {"the same with two orders sent behind the call", fifo, steps, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", -3);
+        if (bar != 1) return;
+        takes_profit(h, "");
+        h.send("flat", Host::order(no::Transact{3}));
+        h.send("own", Host::order(no::Transact{2}));
+    }, "1 a 0/-3@110, 2 flat 3/0@120, 2 own 0/2@120, 4 x 2/0@140, holds 0, -3 a 110>120 flat 2=-30, "
+       "2 own 120>140 x 4=40"},
+    {"the same, and both trade at once", any, steps, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", -3);
+        if (bar != 1) return;
+        takes_profit(h, "");
+        h.send("flat", Host::flatten());
+        h.at_once("flat");
+        h.send("own", Host::order(no::Transact{2}));
+        h.at_once("own");
+    }, "1 a 0/-3@110, 1 flat 3/0@110, 1 own 0/2@110, 3 x 2/0@130, holds 0, -3 a 110>110 flat 1=0, "
+       "2 own 110>130 x 3=40"},
+    // With all closed at once the call could not be made: at the next opening the other order still waits.
+    {"the host closes all at once and opens at the next opening", fifo, steps, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", -3);
+        if (bar != 1) return;
+        takes_profit(h, "");
+        h.send("flat", Host::flatten());
+        h.at_once("flat");
+        h.send("own", Host::order(no::Transact{2}));
+    }, "1 a 0/-3@110, 1 flat 3/0@110, 2 own 0/2@120, holds 2, -3 a 110>110 flat 1=0"},
+    // Under ANY the host takes a part of the lot that the script closes. The exit of the other lot stands as before,
+    // and so it did in version 1.16.0.
+    {"a close of one lot, an exit of the other, and the host cuts the first", any, falls, [](Host& h, int bar) {
+        if (bar == 0) { h.enter("a", 3); h.enter("b", 3); }
+        if (bar != 2) return;
+        h.strategy_close("a");
+        h.leave("x", "b", none, 105);
+        h.send("own", Host::order(no::Transact{-1}));
+        h.at_once("own");
+    }, "1 a 0/3@110, 1 b 0/3@110, 2 own 1/0@120, 3 close 2/0@115, 3 x 3/0@105, holds 0, 1 a 110>120 own 2=10, "
+       "2 a 110>115 close 3=10, 3 b 110>105 x 3=-15"},
+    {"the same with an exit that was called a bar earlier", any, falls, [](Host& h, int bar) {
+        if (bar == 0) { h.enter("a", 3); h.enter("b", 3); }
+        if (bar == 1) h.leave("x", "b", none, 105);
+        if (bar != 2) return;
+        h.strategy_close("a");
+        h.send("own", Host::order(no::Transact{-1}));
+        h.at_once("own");
+    }, "1 a 0/3@110, 1 b 0/3@110, 2 own 1/0@120, 3 close 2/0@115, 3 x 3/0@105, holds 0, 1 a 110>120 own 2=10, "
+       "2 a 110>115 close 3=10, 3 b 110>105 x 3=-15"},
+    {"the same, and the host's order trades at the next opening", any, falls, [](Host& h, int bar) {
+        if (bar == 0) { h.enter("a", 3); h.enter("b", 3); }
+        if (bar != 2) return;
+        h.send("own", Host::order(no::Transact{-1}));
+        h.strategy_close("a");
+        h.leave("x", "b", none, 105);
+    }, "1 a 0/3@110, 1 b 0/3@110, 3 own 1/0@115, 3 close 2/0@115, 3 x 3/0@105, holds 0, 1 a 110>115 own 3=5, "
+       "2 a 110>115 close 3=10, 3 b 110>105 x 3=-15"},
 };
 
 // The way halts where it first comes to the start of a trail, and what waits has one more turn there. The tick is 1, and
@@ -1494,6 +1570,34 @@ void one_and_its_trail(Host& h, int bar, double units, Trail trail) {
     if (bar == 0) h.enter("a", units);
     if (bar == 1) h.send("trail", Host::reduce(1, trail));
 }
+
+// Nor is such an order asked with the tick of a price anywhere else, but always with the price as it is.
+constexpr Setup scaled{false, false, false, 0, 0, 1, false, false, false, false, true};
+constexpr Setup scaled_trades{false, false, false, 0, 0, 1, false, false, true, false, true};
+const Prices down_past_97{{98.75, 98.75, 98.75, 98.75}, {97.25, 97.25, 97.25, 97.25}, {97.25, 97.25, 96.75, 97.25}};
+const Prices up_past_99{{98.5, 98.5, 98.5, 98.5}, {98.5, 98.5, 98.5, 98.5}, {98.5, 99.25, 98.5, 98.5}};
+const Prices up_on_one_tick{{101.75, 101.75, 101.75, 101.75}, {101.75, 101.75, 101.75, 101.75},
+                            {101.75, 102.25, 101.75, 101.75}};
+const Prices opens_at_the_half{{4, 4, 4, 4}, {4, 4, -1.5, -1.5}, {-0.5, -0.5, -2, -2}, {-2, 1, -2, 1}};
+const Prices turns_at_the_half{{4, 4, 4, 4}, {4, 4, -1.5, -1.5}, {-1.5, -0.5, -2, -2}, {-2, 1, -2, 1}};
+const Prices still_at_a_half{{-2, -2, -2, -2}, {-3.5, -3.5, -3.5, -3.5}, {-3.5, -3.5, -3.5, -3.5}};
+const Prices turns_beyond_zero{{4, 4, 4, 4}, {4, 4, 1, 1}, {1, 1, -0.25, 1}};
+const Prices turns_at_zero{{4, 4, 4, 4}, {4, 4, -2, -2}, {-2, 0, -4.5, -4.5}};
+const Prices down_to_a_start{{4, 4, 4, 4}, {4, 4, 4, 4}, {4, 4, 3, 3}, {3, 3, 0.5, 2}};
+const Prices high_short_of_101{{100, 100, 100, 100}, {100, 100, 100, 100}, {100, 100.75, 100, 100}};
+const Prices opens_short_of_101{{100, 100, 100, 100}, {100, 100, 100, 100}, {100.75, 100.75, 100, 100}};
+const Prices jumps_short_of_101{{100, 100, 100, 100}, {100, 100, 100, 100}, {99, 100.75, 99, 99}};
+const Prices back_up_to_100{{100, 100, 100, 100}, {100, 100, 98.75, 98.75}, {98.75, 100, 98.75, 98.75}};
+void one_and_its_close(Host& h, int bar, double units, no::Trigger trigger) {
+    if (bar == 0) h.enter("a", units);
+    if (bar == 1) h.send("own", Host::reduce(1, std::move(trigger)));
+}
+void beside_a_trail_from_101(Host& h, int bar, no::Trigger trigger) {
+    one_and_its_close(h, bar, 3, std::move(trigger));
+    if (bar != 1) return;
+    h.names.insert("x");
+    h.strategy_exit("x", "a", none, none, none, 5, 101, none, {}, 1);
+}
 const std::vector<Scene> between_two_ticks{
     {"the trail of a short that starts where the way turns", fifo, down_to_a_half,
      [](Host& h, int bar) { one_and_its_trail(h, bar, -1, Trail{0, 99.5}); },
@@ -1510,6 +1614,96 @@ const std::vector<Scene> between_two_ticks{
     {"a start below zero, and the way goes on up", fifo, up_through_zero,
      [](Host& h, int bar) { one_and_its_trail(h, bar, 1, Trail{0, -0.75}); },
      "1 a 0/1@4, 2 trail 1/0@0.5, holds 0, 1 a 4>0.5 trail 2=-3.5"},
+
+    // "A later print that jumps over the limit fills it at the limit's own price" (the same page). Red before: at a trade
+    // on the tick of the limit, or on the tick of the trade before, the order paid the price of that trade.
+    {"a limit to buy that a single trade jumps over on its own tick", trades, down_past_97, [](Host& h, int bar) {
+        if (bar == 0) h.send("own", Host::order(no::Transact{1}, Limit{97}));
+    }, "2 own 0/1@97, holds 1"},
+    {"a limit to sell that a single trade jumps over on its own tick", trades, up_past_99, [](Host& h, int bar) {
+        if (bar == 0) h.send("own", Host::order(no::Transact{-1}, Limit{99}));
+    }, "2 own 0/-1@99, holds -1"},
+    {"a limit between two single trades on one tick", trades, up_on_one_tick, [](Host& h, int bar) {
+        if (bar == 0) h.send("own", Host::order(no::Transact{-1}, Limit{101.9}));
+    }, "2 own 0/-1@101.9, holds -1"},
+    // A print at -0.5 counts for the tick of -1: "A half goes away from zero in the first step" (docs/order-machine.md,
+    // "Prices on ticks"). A level there counts for the tick of 0. Each of these prices comes to the level and goes no
+    // farther. Red before: nobody looked at the order there, and it traded at a later price or not at all.
+    {"a stop at half a tick below zero where a bar opens", scaled, opens_at_the_half,
+     [](Host& h, int bar) { one_and_its_close(h, bar, -1, Stop{-0.5}); },
+     "1 a 0/-1@4, 2 own 1/0@-0.5, holds 0, -1 a 4>-0.5 own 2=4.5"},
+    {"a stop there where the way turns", scaled, turns_at_the_half,
+     [](Host& h, int bar) { one_and_its_close(h, bar, -1, Stop{-0.5}); },
+     "1 a 0/-1@4, 2 own 1/0@-0.5, holds 0, -1 a 4>-0.5 own 2=4.5"},
+    {"a stop there at a single trade", scaled_trades, opens_at_the_half,
+     [](Host& h, int bar) { one_and_its_close(h, bar, -1, Stop{-0.5}); },
+     "1 a 0/-1@4, 2 own 1/0@-0.5, holds 0, -1 a 4>-0.5 own 2=4.5"},
+    {"the start of a trail there where the way turns", scaled, turns_at_the_half,
+     [](Host& h, int bar) { one_and_its_close(h, bar, 1, Trail{0.25, -0.5}); },
+     "1 a 0/1@4, 2 own 1/0@-0.75, holds 0, 1 a 4>-0.75 own 2=-4.75"},
+    {"a limit behind a stop there where the way turns", scaled, turns_at_the_half,
+     [](Host& h, int bar) { one_and_its_close(h, bar, -1, no::StopLimit{-0.5, -1}); },
+     "1 a 0/-1@4, 2 own 1/0@-1, holds 0, -1 a 4>-1 own 2=5"},
+    {"a limit at three ticks and a half below zero on a still bar", scaled, still_at_a_half, [](Host& h, int bar) {
+        if (bar == 1) h.send("own", Host::order(no::Transact{-1}, Limit{-3.5}));
+    }, "2 own 0/-1@-3.5, holds -1"},
+    // The way runs past an order at 0 unseen. That one has its turn at the next halt, and a limit pays its own level.
+    // Red before: where the way turned beyond 0, but on its tick, the limit paid that price.
+    {"a limit at zero, and the way turns between two ticks beyond it", fifo, turns_beyond_zero,
+     [](Host& h, int bar) { one_and_its_close(h, bar, -1, Limit{0}); },
+     "1 a 0/-1@4, 2 own 1/0@0, holds 0, -1 a 4>0 own 2=4"},
+    // "A stop at exactly 0 hides the stops behind it, whether the script or the program has sent it. A stop whose level
+    // the price has passed unseen trades at the price where the bar's path stops next" (the same page). Red before: the
+    // way halted at -0.25, and both traded there.
+    {"a stop between two ticks behind one at zero", fifo, past_zero, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+        if (bar == 1) { h.send("own", Host::reduce(1, Stop{0})); h.send("far", Host::reduce(1, Stop{-0.25})); }
+    }, "1 a 0/3@4, 2 own 1/0@-4, 2 far 1/0@-4, holds 1, 1 a 4>-4 own 2=-8, 1 a 4>-4 far 2=-8"},
+    // Red before: behind the trade at 0.25 the way halted at 0 for what counts in ticks, and the stop there traded.
+    {"a stop at zero behind one between two ticks", fifo, past_zero, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+        if (bar == 1) { h.send("own", Host::reduce(1, Stop{0.25})); h.send("far", Host::reduce(1, Stop{0})); }
+    }, "1 a 0/3@4, 2 own 1/0@0.25, 2 far 1/0@-4, holds 1, 1 a 4>0.25 own 2=-3.75, 1 a 4>-4 far 2=-8"},
+    // Its stop lies at 0 where the way turns. Red before: it traded there as the way left that price.
+    {"a trail without a distance, and the way turns at zero", fifo, turns_at_zero,
+     [](Host& h, int bar) { one_and_its_close(h, bar, 1, Trail{0, std::nullopt}); },
+     "1 a 0/1@4, 2 own 1/0@-4.5, holds 0, 1 a 4>-4.5 own 2=-8.5"},
+    // The way has run past nothing that was sent behind 0. Such a limit pays the price at its turn, as in a program by
+    // itself. Red before: it paid its own level, which the price had left before it was sent.
+    {"a limit that the host sends when the way is behind zero", fifo, past_zero, [](Host& h, int bar) {
+        if (bar == 1) h.send("own", Host::order(no::Transact{1}, Limit{-0.75}));
+    }, "2 own 0/1@-0.75, 2 later 0/1@-4, holds 2", [](Host& h, const std::string& filled) {
+        if (filled == "own") h.send("later", Host::order(no::Transact{1}, Limit{-0.25}));
+    }},
+    // The script's trail starts at 101, and 100.75 counts for that tick. The price itself never comes to 101. A native
+    // order keeps its level "between two ticks, and the price it trades at isn't rounded to a tick" (the same page). Red
+    // before: the limits sold at 101, and the trails had 101 as their best price and sold at 100.75.
+    {"a limit behind a high that starts the script's trail on the next tick", fifo, high_short_of_101,
+     [](Host& h, int bar) { beside_a_trail_from_101(h, bar, Limit{100.875}); }, "1 a 0/3@100, holds 3"},
+    {"a trail at such a high", fifo, high_short_of_101,
+     [](Host& h, int bar) { beside_a_trail_from_101(h, bar, Trail{0.25, std::nullopt}); },
+     "1 a 0/3@100, 2 own 1/0@100.5, holds 2, 1 a 100>100.5 own 2=0.5"},
+    {"a trail at such an opening", fifo, opens_short_of_101,
+     [](Host& h, int bar) { beside_a_trail_from_101(h, bar, Trail{0.25, std::nullopt}); },
+     "1 a 0/3@100, 2 own 1/0@100.5, holds 2, 1 a 100>100.5 own 2=0.5"},
+    {"a limit behind such a trade that jumps over another limit", trades, jumps_short_of_101, [](Host& h, int bar) {
+        beside_a_trail_from_101(h, bar, Limit{100.875});
+        if (bar == 1) h.send("first", Host::reduce(1, Limit{100}));
+    }, "1 a 0/3@100, 2 first 1/0@100, holds 2, 1 a 100>100 first 2=0"},
+    // This limit pays 99.75 where the way comes to 98.75. "The trail of a child counts the limit's own price first all the
+    // same" (the same page), and that hasn't reached 100. Red before: 99.75 counted for that tick, and the trail sold at
+    // 98.75.
+    {"a trail that starts just above the limit of its entry", a_tick_more, back_up_to_100, [](Host& h, int bar) {
+        if (bar != 0) return;
+        h.send("in", Host::order(no::Transact{1}, Limit{99.75}));
+        h.send("own", h.after("in", Host::reduce(1, Trail{0, 100})));
+    }, "1 in 0/1@99.75, 2 own 1/0@100, holds 0, 1 in 99.75>100 own 2=0.25"},
+    // A start of 0 is none, and the trail runs from its call on. Red before: a start within a tick of 0 was none, too, and
+    // this trail closed at once at 4.
+    {"a trail that starts at three quarters of a tick", fifo, down_to_a_start,
+     [](Host& h, int bar) { one_and_its_close(h, bar, -1, Trail{1, 0.75}); },
+     "1 a 0/-1@4, 3 own 1/0@1.5, holds 0, -1 a 4>1.5 own 3=2.5"},
+
     // An order of the script counts in ticks. It has no turn at 99.5, and at 100 it comes behind the host's at 99.75.
     {"a stop of the script on the tick behind such a start", fifo, opens_below, [](Host& h, int bar) {
         if (bar == 0) h.enter("a", -3);

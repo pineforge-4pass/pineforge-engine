@@ -36,13 +36,14 @@ def with_close(rows):
     return [bar + struct.pack("<q", row[5] + MINUTE) for bar, row in zip(packed(rows), rows)]
 
 
-def load(runner, work, chart, feed=None):
+def load(runner, work, chart, feed=None, timeframe="1", syminfo=None, **parts):
     """Read the files in the runner's load-only mode: its result and the rows it holds."""
     options = []
     if feed is not None:
-        index = work / "index.json"
-        index.write_text(json.dumps({"symbols": {KEY: {"feeds": {"1": str(feed)}}}}),
-                         encoding="utf-8")
+        index, entry = work / "index.json", {"feeds": {timeframe: str(feed)}}
+        if syminfo:
+            entry["syminfo"] = syminfo
+        index.write_text(json.dumps({"symbols": {KEY: entry}, **parts}), encoding="utf-8")
         options = ["--symbol-feeds", index]
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("PINEFORGE_", "PF_"))}
@@ -221,8 +222,13 @@ def refusals(runner, work):
                                  f"--symbol-feeds: {KEY}: invalid close", "feed_time_out_of_range"),
         "the same time twice": (HEADER + GOOD + GOOD,
                                 "timestamps must increase", "feed_not_increasing"),
-        "a close behind the next row": (HEADER + GOOD + "1500,1,2,0.5,1.5,3\n",
-                                        "invalid close time", "feed_close_time_invalid"),
+        "a close ahead of the row": ("time_close," + HEADER + "1000," + GOOD,
+                                     "invalid close time", "feed_close_time_invalid"),
+        # expectation corrected: "invalid close time" named neither the file nor the way out.
+        "a close behind the next row": (
+            HEADER + GOOD + "1500,1,2,0.5,1.5,3\n",
+            f"{path}: bar 1 closes behind the opening of the next one. If the timeframe is right, put the time "
+            "at which each bar closes into a column time_close, in Unix milliseconds", "feed_close_time_invalid"),
         "a bad price behind rows in the wrong order": (
             HEADER + NEXT + GOOD + "121000,x,2,0.5,1.5,3\n",
             f"--symbol-feeds: {path} line 4: not a number", "feed_value_not_number"),
@@ -238,6 +244,71 @@ def refusals(runner, work):
     got = refusal(runner, work, plain, absent)
     assert got == (f"--symbol-feeds: {KEY}: {absent}: No such file or directory",
                    "symbol_feeds_refused", "feed_unreadable"), got
+
+
+def long_bars(runner, work):
+    """The days, weeks and months of another symbol without a close of their own last as long as their
+    timeframe. If that market closes earlier and the engine can't tell when, one line on standard error
+    says so."""
+    chart, path, binary = work / "chart.csv", work / "feed.csv", work / "feed.bin"
+    chart.write_text(HEADER + GOOD, encoding="utf-8")
+    day = 1440 * MINUTE
+    monday = 1736173800000  # 6 January 2025, 09:30 in New York
+    every_day = [monday + i * day for i in range(19)]
+    weekdays = [at for i, at in enumerate(every_day) if i % 7 < 5]
+    new_york = {"timezone": "America/New_York"}
+    share, night = {"session": "0930-1600", **new_york}, {"session": "1800-1700", **new_york}
+    early_and_late = {"session": "0400-2000", "session_kind": "extended", "regular_hours": "0930-1600", **new_york}
+    midnights = [at - 870 * MINUTE for at in weekdays]  # in UTC
+    a_day = ("day", "24 hours")
+    for name, frame, syminfo, opens, length, said in (
+            # The hours end a day that is stamped when they open.
+            ("days of a share", "1D", share, weekdays, None, None),
+            ("days beside early and late trading", "1D", early_and_late, weekdays, None, None),
+            ("days that open in the evening", "1D", night, [at - 930 * MINUTE for at in weekdays], None, None),
+            ("days at midnight", "1D", share, midnights, None, a_day),
+            ("days at midnight, the timeframe without a number", "D", share, midnights, None, a_day),
+            ("days beside regular hours that open later", "1D", {**early_and_late, "regular_hours": "1000-1600"},
+             weekdays, None, a_day),
+            ("hours without their zone", "1D", {"session": "0930-1600"}, weekdays, None, a_day),
+            ("days without hours, none on weekends", "1D", None, weekdays, None, a_day),
+            ("weeks", "1W", share, every_day[:15:7], None, ("week", "7 days")),
+            ("a month", "1M", share, [monday], None, ("month", "a whole month")),
+            ("two days", "2D", share, every_day[:5:2], None, ("bar", "48 hours")),
+            ("two weeks", "2W", share, every_day[:15:14], None, ("bar", "14 days")),
+            ("three months", "3M", share, [monday], None, ("bar", "3 whole months")),
+            ("closes in the file", "1D", share, weekdays, 390 * MINUTE, None),
+            ("a market that never closes", "1D", {"session": "24x7"}, every_day, None, None),
+            ("whole days from midnight", "1D", {"session": "0000-2400"}, weekdays, None, None),
+            ("whole days from the evening on", "1D", {"session": "1700-1700"}, weekdays, None, None),
+            ("days without hours, all of them", "1D", None, every_day, None, None),
+            ("weeks without hours", "1W", None, every_day[:15:7], None, None),
+            ("minutes", "30", share, weekdays, None, None),
+            ("no rows", "1D", share, [], None, None)):
+        path.write_text("time_close," + HEADER + "".join(
+            f"{'' if length is None else at + length},{at},1,2,0.5,1.5,3\n" for at in opens), encoding="utf-8")
+        expected = "" if said is None else (
+            f"pineforge-run: {KEY} {'1D' if frame == 'D' else frame}: the file gives no earlier close, so each "
+            f"{said[0]} counts as {said[1]} long and can show a {said[0]} late. Put the time at which each bar "
+            "closes into a column time_close, in Unix milliseconds.\n")
+        files = [path]
+        if opens:
+            made = subprocess.run([runner, "csv2bin", "--feed", "--symbol", KEY, "--tf", frame, path, binary],
+                                  capture_output=True)
+            assert (made.returncode, made.stderr) == (0, b""), f"NOT COMPARED: {name}: {made.stderr!r}"
+            files.append(binary)
+        for file in files:
+            result, held = load(runner, work, chart, file, frame, syminfo)
+            assert result.returncode == 0, f"NOT COMPARED: {name}, {file.suffix}: {result.stderr!r}"
+            assert len(held["feed"]) == len(opens), f"NOT COMPARED: {name}, {file.suffix}"
+            got = "".join(line for line in result.stderr.decode().splitlines(True) if "time_close" in line)
+            assert got == expected, (name, file.suffix, result.stderr)
+    # The run knows the hours of the chart's own days.
+    path.write_text(HEADER + "".join(f"{at},1,2,0.5,1.5,3\n" for at in weekdays), encoding="utf-8")
+    chart.write_text("time_close," + HEADER + f"{monday + MINUTE},{monday},1,2,0.5,1.5,3\n", encoding="utf-8")
+    result, _ = load(runner, work, chart, chart, own_feeds={"1D": str(path)})
+    assert result.returncode == 0, f"NOT COMPARED: {result.stderr!r}"
+    assert b"time_close" not in result.stderr, result.stderr
 
 
 def pipe(runner, work):
@@ -319,5 +390,5 @@ if __name__ == "__main__":
         if case in ("sums", "notes"):
             {"sums": sums, "notes": notes}[case](runner, work, module)
         else:
-            {"rows": rows, "border": border, "refusals": refusals, "pipe": pipe,
+            {"rows": rows, "border": border, "refusals": refusals, "long_bars": long_bars, "pipe": pipe,
              "once": once}[case](runner, work)

@@ -44,7 +44,8 @@ from aggregate import quantile  # noqa: E402  (speed.md's own quantile)
 README = "benchmarks/README.md"
 RESULTS = "benchmarks/results"
 SPEED = f"{RESULTS}/speed.md"
-SUMMARY = f"{RESULTS}/summary.md"
+SUMMARY = f"{RESULTS}/summary-2026-09-29.md"  # the headline's refresh; summary.md is the public 100 of today
+PINNED_SUMMARY = f"{RESULTS}/summary.md"  # what the older tables' commits call theirs
 SELECTION = f"{RESULTS}/selection.json"
 RAW = f"{RESULTS}/raw"
 MANIFEST = f"{RAW}/manifest.json"
@@ -556,7 +557,7 @@ def previous_table(tree, m):
        r"lower; among them are `(?P<a>\d+)`, `(?P<b>\d+)` and `(?P<c>\d+)`, which raised a "
        r"`RuntimeError` on (?P<pc_old_again>[\d.]+) and now run\.")
 def tier_changes(tree, m):
-    before = labels_of(tree.pinned(PREV_TABLE, SUMMARY))
+    before = labels_of(tree.pinned(PREV_TABLE, PINNED_SUMMARY))
     now = labels_of(tree.text(SUMMARY))
     moved = {e: [k for k in now if tier(now[k][e]) != tier(before[k][e])] for e in ("PineForge", "PyneCore")}
     pf_up = [k for k in moved["PineForge"]
@@ -612,7 +613,7 @@ def june_table(tree, m):
 @claim(r"that table graded a different (?P<population>\d+)-strategy population .*?PyneCore moved "
        r"from (?P<old>[\d.]+) to (?P<new>[\d.]+) in between\.")
 def june_population(tree, m):
-    summary = tree.pinned(JUNE_TABLE, SUMMARY)
+    summary = tree.pinned(JUNE_TABLE, PINNED_SUMMARY)
     return {"population": len(re.findall(r"^\| \d+-\S+ \| (?:strict|production) \|", summary, re.M)),
             "old": field(r"PyneCore (\d+\.\d+\.\d+)", tree.pinned(JUNE_TABLE, README),
                          f"{JUNE_TABLE}:{README}"),

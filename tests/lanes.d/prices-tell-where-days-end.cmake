@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_prices_tell_where_days_end)
+pineforge_add_unit_test(test_prices_tell_where_days_end)

@@ -58,12 +58,12 @@ void install(BacktestEngine& host, const Feed& feed, int symbols, bool copied, b
     }
 }
 
-std::uint64_t feed_bytes(BacktestEngine& host) {
+std::uint64_t feed_bytes(BacktestEngine& host, const char* chart = "1", std::int64_t bars = kRows) {
     pf_memory_plan_input_v1 input{};
     input.struct_size = sizeof input;
     input.version = 1;
-    input.chart_bars = kRows;
-    input.input_tf = input.script_tf = "1";
+    input.chart_bars = bars;
+    input.input_tf = input.script_tf = chart;
     pf_memory_plan_v1 plan{};
     plan.struct_size = sizeof plan;
     plan.version = 1;
@@ -117,6 +117,22 @@ bool openings() {
               << ", evenings=" << evenings << " expected at least " << 520 * times << '\n';
     return false;
 }
+
+// Beside a finer feed the run keeps the chart's bars as a feed of their own. A chart of days or longer
+// can have them once more, with the stamps from which on the finer rows are theirs.
+bool beside_a_finer_feed(const Feed& feed) {
+    Host host;
+    BacktestEngine& handle = host;
+    require(strategy_set_aux_security_feed(&handle, feed.bars.data(), kRows, "1") == 0,
+            "NOT COMPARED finer feed refused: " + host.last_error());
+    const auto kept = [&](const char* chart) { return feed_bytes(handle, chart) - feed_bytes(handle, chart, 0); };
+    constexpr std::uint64_t once = kRows * sizeof(Bar);
+    const auto hours = kept("60"), days = kept("D");
+    if (hours == once && days == 2 * once) return true;
+    std::cerr << "FAIL beside a finer feed " << kRows << " bars of an hour count " << hours << " bytes and of a day "
+              << days << ", expected " << once << " and " << 2 * once << '\n';
+    return false;
+}
 } // namespace
 
 int main() try {
@@ -132,6 +148,7 @@ int main() try {
             for (const int symbols : {0, 1, 2, 5, 10})
                 ok &= row(feed, symbols, copied, columns);
     ok &= openings();
+    ok &= beside_a_finer_feed(feed);
     return ok ? 0 : 1;
 } catch (const std::exception& error) {
     heap::recording = false;

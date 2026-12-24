@@ -41,6 +41,7 @@ from validate_corpus_sha import strategy_target  # noqa: E402
 
 CORPUS = ROOT / 'corpus'
 VALIDATION = CORPUS / 'validation'
+MINUTE_BARS = CORPUS / 'data' / 'ohlcv_ETH-USDT-USDT_1m.csv'
 BUILD = ROOT / 'build-macos-parity'
 LINUX, MAC = 'Linux', 'Darwin'  # platform.system()
 NAMES = {LINUX: 'Linux', MAC: 'the Mac'}
@@ -129,13 +130,21 @@ def build(names: list[str], strategies: dict, jobs: int, log: Path) -> None:
 
 
 def run_one(name: str, library: str, trades_out: Path) -> tuple[str, dict]:
+    """Run one strategy as scripts/run_corpus.sh runs it: from the bar before
+    the first recorded trade where nothing says when the recorded run began, and
+    with the finer bars for the bar magnifier unless its notes set the samples."""
     trades = VALIDATION / name / 'engine_trades.csv'
     trades.unlink(missing_ok=True)
+    notes = VALIDATION / name / 'inputs.json'
+    own_samples = notes.is_file() and '"magnifier_' in notes.read_text(encoding='utf-8')
     command = [sys.executable, '-B', 'scripts/run_strategy.py',
-               f'corpus/validation/{name}', '--so-name', library]
+               f'corpus/validation/{name}', '--so-name', library,
+               '--disable-trading-before-window']
     result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
                             errors='replace',
-                            env={**os.environ, 'PINEFORGE_CORPUS_PARITY': '1'})
+                            env={**os.environ, 'PINEFORGE_CORPUS_PARITY': '1',
+                                 'PINEFORGE_RUN_MAGNIFIER_FEED':
+                                     '' if own_samples else str(MINUTE_BARS)})
     if result.returncode or not trades.is_file():
         return name, {'status': 'run failed',
                       'message': tail(result.stdout + result.stderr)

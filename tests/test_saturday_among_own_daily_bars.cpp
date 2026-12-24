@@ -11,9 +11,10 @@
 // out, such as a Saturday that trades to make up for a day off. With a night ahead of the day, as in
 // 1500-0500,0845-1345, it lies where the hours have Monday's bar in every other week: stamped at its opening it
 // says Friday's evening. Nobody tells the run of the date, but the time of the next bar does, since that one
-// opens before Monday is over. "Each of these bars closes on its own date then" (docs/pages/mtf.md), by
+// opens before Monday is over. "So each of the two closes on its own date" (docs/pages/mtf.md), by
 // time_close and by time_close("D"). The bar behind it begins a day with the next evening, by time("D") and by
-// timeframe.change("D"), which is "true exactly where time(tf) shows a new opening" (the same page).
+// timeframe.change("D"), which is "true exactly where time(tf) shows a new opening" (the same page). "But the date
+// is still Monday's" (the same page), and time_tradingday says so on the Saturday's bar.
 // Another symbol goes by the chart's bar, as recorded on TradingView: without lookahead by its close, with
 // lookahead by its opening, and an array holds the bars that close inside it. So the Saturday's bar shows no
 // price of Monday.
@@ -72,13 +73,18 @@ Tape tape_of(const Market& market, Stamped stamped, Stamp until, bool monday_off
         const Stamp opens = local(before, market.evening);
         const Stamp stamp = stamped == Stamped::at_the_opening ? opens
             : stamped == Stamped::at_midnight ? local(date, 0) : date * whole_day;
-        const Stamp counts_for = date == saturday && date == until ? date + 2 : date;
-        const Stamp closes = local(counts_for, market.closes);
+        // expectation corrected: the Saturday's own date -> Monday's, because TradingView gives such a Saturday to
+        // Monday, recorded around eight of them (test_saturday_behind_a_night.cpp).
+        const Stamp counts_for = date == saturday && !monday_off ? date + 2 : date;
+        const Stamp closes = local(date == until ? counts_for : date, market.closes);
         const Stamp hours_over = closes / hour * hour;  // the last full hour of UTC by then
         const double price = 100 + static_cast<double>(tape.bars.size());
         tape.bars.push_back({price, price, price, price, 1, stamp});
-        tape.want.push_back({stamp, closes, opens, closes, !tape.want.empty(), stamp, hours_over - hour,
-                             opens / whole_day * whole_day, (hours_over - stamp) / hour, counts_for});
+        // expectation corrected in the hour with lookahead and in the count of the hours inside: from the stamp on ->
+        // from the opening on, because it goes "with lookahead by its opening" (above), and a bar "stamped at midnight
+        // carries only a date" (docs/pages/timeframes.md). By midnight that date has traded for hours.
+        tape.want.push_back({stamp, closes, opens, closes, !tape.want.empty(), opens, hours_over - hour,
+                             opens / whole_day * whole_day, (hours_over - opens) / hour, counts_for});
         before = date;
     }
     return tape;

@@ -377,18 +377,18 @@ void test_reversal_bracket_binding_survives_freeze() {
 // to enter_market_from_flat as an ordinary FIXED quantity and it was floored
 // again.
 //
-// round 8/9 family R (docs/pine-adapter-kernel-notes.md, section 1): this
+// The money rule (docs/pine-adapter-kernel-notes.md, section 1): this
 // lot is worth 0.1 units of account (0.0001 x 1000), so the broker sizes it
 // on ten-digit money — sig10(6279.0000001) = 6279.0, and the RAW double
 // floor of 6.279 / 0.0001 = 62789.99999999999 is 6.2789, one lot below the
-// nudged result (famr-rev-everybar; synthetic cent-lot quotient
+// nudged result (synthetic cent-lot quotient
 // 100000.00999999998 -> 100000.00, not 100000.01). That binary floor was the
-// frozen quantity here until TradingView's tape of the same quotient moved
+// frozen quantity here until a TradingView recording of the same quotient moved
 // it to the shortest-decimal floor; the dispatch invariant — the frozen value
 // reaches the position, lot and ledger UNCHANGED — is unaffected. The
-// explicit-qty controls (I/K) are not default-sized and keep 6.2790. Tape:
-// tests/fixtures/margin_call_rules/sizing/sizing-decimal-floor-oracle-control
-// (synthetic shortest decimal 0.0003 at step 0.0001) keeps all three
+// explicit-qty controls (I/K) are not default-sized and keep 6.2790. The
+// recorded control, in the private fixture set margin_call_rules
+// (synthetic shortest decimal 0.0003 at step 0.0001), keeps all three
 // lots rather than two from a binary quotient below 3. The cent-lot
 // input above still floors below its next grid point.
 class FrozenDispatchBoundaryProbe : public pineforge::source::PineStrategyHost {

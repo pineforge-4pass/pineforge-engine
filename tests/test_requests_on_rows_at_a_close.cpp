@@ -9,13 +9,15 @@
 #include <utility>
 #include <vector>
 
-// A file can stamp each daily bar at the close in front of its day: a Monday's on the Sunday or,
-// where a night opens the day, on the Friday. Such a stamp lies in no trading day. A request of
-// several weeks or months counts the row for the session that opens next, also where the run is told
-// all trading days. So a requested bar holds every row of its weeks or months: the first ones make no
-// bar of their own, and none stays in the bar before. Its time is the opening of its first day, as time()
-// says on its bars. Without lookahead a bar shows from its last row on, with lookahead from its first one.
-// A bar that began before the file is left out. The dates and the prices are made up.
+// A file can stamp each daily bar at the close in front of its day: a Monday's on the Sunday. Such a
+// stamp lies in no trading day. A request of several weeks or months counts the row for the session that
+// opens next, also where the run is told all trading days. Where a night opens the day apart from it, a
+// Monday's stamp would be Friday's close, as in a file that stamps each day at its own close. There a row
+// counts for the day that ends at its stamp (docs/pages/mtf.md). So a requested bar holds every row of its
+// weeks or months: the first ones make no bar of their own, and none stays in the bar before. Its time is
+// the opening of its first day, as time() says on its bars. Without lookahead a bar shows from its last row
+// on, with lookahead from its first one. A bar that began before the file is left out. The dates and the
+// prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -33,10 +35,13 @@ constexpr bool weekday(Stamp date) { return (date - january4 + 7) % 7 < 5; }
 struct Market {
     const char* name;
     const char* hours;
-    int opens, closes;    // in minutes from midnight of the trading date
-    int monday;           // by how many days a Monday opens earlier than another date
-    bool lookahead_only;  // without lookahead a night apart from the day dates such a row by itself
+    int opens, closes;  // in minutes from midnight of the trading date
+    int monday;         // by how many days a Monday opens earlier than another date
+    bool own_close;     // whether a row is stamped at the close of its own day
 };
+// expectation corrected: with a night apart from the day a row counted for the session behind its stamp with lookahead,
+// and by itself without -> for the day that ends at its stamp both ways, because "a day counts as the date on which it
+// trades, whether your file stamps it at its opening or at its close [...] in every request" (docs/pages/mtf.md).
 constexpr Market markets[]{
     {"a day market", "0930-1600:23456", 570, 960, 0, false},
     {"a market that trades over midnight", "1700-1600:23456", -420, 960, 0, false},
@@ -139,7 +144,8 @@ bool check(const Market& market) {
         if (date < first_date || date > last_date) continue;
         dates.push_back(date);
         const auto price = static_cast<double>(dates.size());
-        rows.push_back({price, price, price, price, 1, instant(market, date, market.closes - 1440)});
+        const Stamp stamp = market.own_close ? list.back().second : instant(market, date, market.closes - 1440);
+        rows.push_back({price, price, price, price, 1, stamp});
     }
     Reader reader(market);
     const bool told = reader.set_symbol_calendar(list);
@@ -151,7 +157,6 @@ bool check(const Market& market) {
     }
     bool ok = true;
     for (std::size_t i = 0; i < requests; ++i) {
-        if (market.lookahead_only && !ahead(i)) continue;
         const auto name = std::string(market.name) + ", \"" + timeframes[i / 2] + '"' + (ahead(i) ? ", lookahead" : "");
         std::size_t wrong = 0, first = 0;
         for (std::size_t bar = 0; bar < rows.size(); ++bar) {

@@ -63,6 +63,15 @@ startup from `--profile` or `PINEFORGE_RUN_JSON_PROFILE` (CLI wins; default
 the host used the jailed profile and native arena admission succeeded;
 unjailed runs report `false` even with an attached arena.
 
+The marker records the checked host profile and successful native admission.
+It is not independent OS jail proof or a fresh backend query at report time;
+off Linux admission accepts any attached arena. Neither arena sizes nor
+`PF_SCRATCH_ARENA_JAILED=1` sets it. Consumers requiring the policy must
+require exact `"jailed"` and boolean `true`, refusing absent or malformed
+values. Older reports remain readable by the replay converter without
+inferring these fields. Capabilities, validation-only documents and failure
+lines carry neither field.
+
 In the jailed profile, `--limit-live-order-ids N` sets an optional maximum
 for simultaneously active order IDs. Zero removes
 this limit. To keep the
@@ -112,12 +121,6 @@ a day then begins with the first early bar. A requested day, week or month and
 `session.ismarket` go by the `regular_hours`, as do `session.ispremarket`,
 `session.ispostmarket`, `session.isfirstbar_regular` and
 `session.islastbar_regular`. Without them every bar counts as a regular one.
-
-When a run has ended well, its warnings of a wrong or untold day
-(`bars_outside_named_hours`, `bars_on_unnamed_day`, `days_stamped_at_a_close`
-and `weekday_without_bars_counted`) also stand on the screen (stderr), one line
-each with the words of `args.hint`; `--diagnostic-max-bytes` counts them like
-every other message.
 Setting `extended_hours` alone does not do this.
 A chart of days, weeks or months that is joined from shorter bars leaves out the bars
 outside the session. The warning then also has `args.bars`, how many of them there were,
@@ -125,14 +128,72 @@ and `args.hint`. With `session_kind` `extended` the chart holds every bar, and s
 without the warning on hours with a night apart from the day, such as
 `1500-0500,0845-1345`.
 
-The marker records the checked host profile and successful native admission.
-It is not independent OS jail proof or a fresh backend query at report time;
-off Linux admission accepts any attached arena. Neither arena sizes nor
-`PF_SCRATCH_ARENA_JAILED=1` sets it. Consumers requiring the policy must
-require exact `"jailed"` and boolean `true`, refusing absent or malformed
-values. Older reports remain readable by the replay converter without
-inferring these fields. Capabilities, validation-only documents and failure
-lines carry neither field.
+`bars_stamped_at_their_end` appears once, in the place of `bars_outside_named_hours`,
+if the script reads another symbol and the chart's bars of minutes or hours carry the
+time of their end: none opens with the session, the last one of a day stands at the
+close, and the first one stands one bar behind the opening. Every bar then saw the
+other symbol one bar ahead, so the results can't be trusted. Give each bar the time of
+its opening: take its own length off. The last bar of a day can be shorter than the
+others. `args.first_time` (`hh:mm`) is where the first bar of a day stands and
+`args.minutes_late` how many minutes that is behind the opening of `args.session`.
+In hours without a close, such as `24x7`, the stamps don't show it: compare a bar of
+the file with the exchange's chart. The prices of a finer feed
+([below](#auxiliary-bars-for-the-chart-symbol-pineforge_aux_security_feed)) show it on
+any hours, also without another symbol. The times of the chart's bars are one bar late
+then, and requests show prices from behind a bar's close; `args` has no `first_time`
+and no `minutes_late`.
+
+`other_symbol_beside_daily_bars` appears once if the script reads another symbol
+without lookahead, the chart's bars last longer than an hour and the run was told
+no day off and no short day. Such bars don't show that the market closed early on
+a day, and on it the script saw prices of the other symbol up to the usual close.
+Name days off in `session_holidays` and short days with their hours in
+`session_corrections` ([below](#instrument-metadata-pineforge_syminfo)). Once a day
+is named the warning is gone, so name all of them. `args.session` gives the hours the
+run used, `args.symbol` the first other symbol, and `args.hint` also says if an order of
+the script can fill in that same bar. The warning doesn't appear in hours without a
+close, or if both symbols have the same hours in the same time zone.
+
+`other_symbol_stamped_late` appears once if the script reads another symbol's days, weeks or
+months with lookahead and their stamps lie inside its trading day, such as at midnight beside
+the hours `1800-1700`. The script then saw each bar only from its stamp on, `args.minutes_late`
+behind the opening `args.opens`, because a file can also cut its bars there. Stamp each bar at
+its opening, or give each of its days a `time_close`. `args.symbol`, `args.timeframe` and
+`args.stamp` name the first such bar, and `args.session` gives the hours of that symbol.
+
+`other_symbol_stamped_early` appears once if the script reads another symbol's days, weeks or
+months with lookahead, a bar of them is stamped while that market is shut, such as at 17:00
+beside the hours `1800-1700`, and a chart bar opens before the market does. One of a day or
+longer counts only if it ends before that, too. The script then saw the bar from its stamp
+on, `args.minutes_early` ahead of the opening `args.opens`. Stamp each bar
+at its opening to see it only from there on. The other `args` are those of
+`other_symbol_stamped_late`.
+
+`days_cut_elsewhere` appears once if a request reads the exchange's own bars of days,
+weeks or months, the midnight of another place, such as 16:00 UTC for Taiwan, cuts them
+inside the trading hours, and the run can't read them so. The script could then see a
+price up to a day, a week or a month too early, so the results can't be trusted. Where
+the prices of the run's own bars show the cut, each bar lasts from its stamp to the next
+one, and nothing warns. If no price and no volume shows which hours such a bar holds, as
+in a file from another source, the results may be right: `args.hint` says how the run
+reads the file. Leave the file out, and the run makes its days, weeks and months
+from the chart's own bars. Or cut the file where the hours open. `args.cut_at` is the
+time at which the file cuts its bars, `args.timeframe` that of the file, `args.session`
+gives the hours the run used, and `args.hint` names the opening. The code also appears if
+the opening prices show that such a clock has written the stamps alone and the run counts
+the bars for another trading day. And it appears if the run's own daily bars are cut like
+that and the exchange's own week or month ends inside one of them: it shows a day too early
+then. Hand in days, weeks and months that begin where the hours open.
+
+When a run has ended well, its warnings of a wrong or untold day
+(`bars_on_unnamed_day`, `bars_outside_named_hours`, `bars_stamped_at_their_end`,
+`chart_bars_stamped_ahead`, `days_cut_elsewhere`, `days_stamped_at_a_close`,
+`exchange_bars_stamped_at_a_close`, `other_symbol_beside_daily_bars`,
+`other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`,
+`other_symbol_stamped_late`, `weekday_without_bars_counted` and
+`whole_session_on_day_off`) also
+stand on the screen (stderr), one line each with the words of `args.hint`;
+`--diagnostic-max-bytes` counts them like every other message.
 
 For direct `run_json.py --report-sink-fd N` execution, these diagnostics stay
 in the small success JSON on stdout; native `pf-report-sink/v1` records go to
@@ -172,10 +233,11 @@ Pine translation, and compiles the copy. The local opt-out skips only the
 digest check. Empty or whitespace-only source, a finding from the allowlist,
 or an allowlist check that cannot run stops the request before compilation.
 
-The container compiles the strategy first, whatever limit is set for the run. That took 700 to 850 MB and
-about 10 seconds for the 312 strategies that we measured. Give it 1 GiB. `PINEFORGE_MEMORY_PLAN=1` prints how
-much memory the run itself needs, in the place of the run. `PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES=auto` then
-keeps the run and its files inside the container. See
+The container compiles the strategy first, whatever limit is set for the run. The largest of 29 public
+strategies took 512 MiB and 7 seconds for that. In a container of less than 1 GiB the compiler clears up its
+memory earlier, and there the same strategy took 384 MiB and 13 seconds. A longer script needs more.
+`PINEFORGE_MEMORY_PLAN=1` prints how much memory the run itself needs, in the place of the run.
+`PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES=auto` then keeps the run and its files inside the container. See
 [the size of a container](../docs/pages/memory-management.md#memory_container).
 
 ### Check the compiled strategy before loading
@@ -629,7 +691,8 @@ with other hours. For a US share over November and December 2025:
  "session_corrections": [[20251128, "0930-1300"], [20251224, "0930-1300"]]}
 ```
 
-Give both lists for all of the run, or neither. Without a list a day ends with
+The word `DAYOFF` in the place of a date's hours, such as `[20250109, "DAYOFF"]`, makes it a day
+off, too. Give both lists for all of the run, or neither. Without a list a day ends with
 its last bar; on the types `"crypto"`, `"forex"` and `"cfd"`, and in hours without a
 close between two days, such as `1700-1700`, a day that stops early
 shows its daily value with the first bar of the next trading day instead.
@@ -764,8 +827,8 @@ for both runners to agree.
   the loaded chart feed starts on that bar, it writes no
   `security_range_start_ms`, so the requested series start on the origin's
   date, as for any caller that declares its origin. When the feed starts
-  elsewhere, or when pinned request data (`PINEFORGE_REQUESTS_ROOT`) is the
-  only request feed, it gives the time of the first loaded bar. A probe's own
+  elsewhere, it gives the time of the chart's first loaded bar, also when a
+  magnified run reads finer bars that begin later. A probe's own
   `security_range_start_ms` or `series_origin_ms` wins, and the loaded feed
   is left as it is.
 - A flat origin declaration echoes `{"series_origin_ms": <v>}` in
@@ -803,6 +866,46 @@ calculating at the first bar of your range, start your feed at that bar and set
 `series_origin_ms` to its open time in epoch milliseconds. Declaring the
 start does not trim the feed. If TradingView uses earlier bars, include that
 history in the feed and leave `series_origin_ms` unset.
+
+TradingView has bars from before the chart's first one, also for the script's
+requests. A run has only those that you hand in, so a 200-day average on a chart
+of minutes is `na` until 200 days have passed. From 2.0.0 on you can hand in a file
+from further back for each timeframe that the script requests on the chart's symbol,
+in `symbols/symbols.json`:
+
+```json
+{"symbols": {}, "own_feeds": {"1D": "chart-1D.csv", "1W": "chart-1W.csv"}}
+```
+
+and name the first day of these files in `syminfo.json`, here 1 January 2020:
+
+```json
+{"type": "crypto", "mintick": 0.01, "timezone": "Etc/UTC", "session": "24x7",
+ "syminfo_metadata": {"security_range_start_ms": 1577836800000}}
+```
+
+```bash
+docker run --rm \
+  -v $(pwd)/strategy.pine:/in/strategy.pine:ro \
+  -v $(pwd)/chart-15.csv:/in/ohlcv.csv:ro \
+  -v $(pwd)/symbols:/in/symbols:ro \
+  -v $(pwd)/syminfo.json:/in/syminfo.json:ro \
+  -e PINEFORGE_SYMBOL_FEEDS=/in/symbols/symbols.json \
+  -e PINEFORGE_SYMINFO=/in/syminfo.json \
+  pineforge > report.json
+```
+
+Without `security_range_start_ms` the requests start with the chart's first day,
+whatever the files hold. Days from before the chart make no weeks or months: give
+those a file of their own. With this setting a feed of finer bars (below) brings the
+history of every longer timeframe, too. The other way, in older versions as well, is a
+longer chart: hand in its bars from further back, and say with
+`PINEFORGE_TRADE_START_MS` where trading begins. The earlier bars calculate and place
+no orders.
+
+Give a run no more history than TradingView had. A function such as `ta.highest`
+that a bar can skip, behind `and` or in an `if`, remembers the bars that reached it,
+so more history can change later trades, too.
 
 TradingView includes the bar that opens at the end time of a backtest range.
 For example, on a continuous 15-minute chart, an end time of 00:00 UTC includes
@@ -870,10 +973,14 @@ docker run --rm \
   empty volume is a symbol that publishes none), paths relative to the index.
   Each bar's close is its open plus the timeframe (calendar months for `M`),
   right for a 24x7 symbol; give a session-bound symbol a `time_close` column
-  (unix ms; an empty cell falls back to open plus timeframe). Bars before the
+  (unix ms; an empty cell falls back to open plus timeframe). Without one a day
+  that is stamped when its `session` opens ends with these hours, and a short day
+  of `session_corrections` with its own. Its other bars can show too late, and
+  one line on standard error names each such file. Bars before the
   chart's first bar are delivered as history on it; bars after its last are
   never read. A header-only feed installs the symbol without bars: its requests
-  read na on every bar (a symbol with no bars in the window).
+  read na on every bar (a symbol with no bars in the window). If a symbol doesn't exist,
+  give it such a feed, too.
 - `syminfo` is the symbol's catalog object, flat or `{"syminfo": {...}}`. As for the
   chart, every text and every number in it, and in a `syminfo_metadata` object inside it, is a
   fact of the symbol, which `syminfo.*` reads inside the request; `tickerid` is set
@@ -1171,34 +1278,43 @@ read-only mounts; the image performs no network I/O at run time.
     "needs_aggregation": false,
     "bar_magnifier":     false,
     "magnifier_samples": 4,
-    "magnifier_dist":    "endpoints"
+    "magnifier_dist":    "endpoints",
+    "magnifier_volume_weighted": false,
+    "trade_start_ms":    null,
+    "chart_tz":          ""
   },
-  "elapsed_seconds":   0.0042,
+  "elapsed_seconds":   0.0031,
   "summary": {
-    "total_trades":   50,
-    "wins":           17,
-    "losses":         33,
-    "win_rate_pct":   34.0,
-    "net_pnl":        569.97,
-    "avg_trade":      11.3994,
+    "total_trades":   45,
+    "wins":           15,
+    "losses":         30,
+    "win_rate_pct":   33.3333,
+    "net_pnl":        584.48,
+    "avg_trade":      12.9884,
     "best_trade":     1149.00,
     "worst_trade":    -1111.97,
-    "max_drawdown":   -4045.15,
+    "max_drawdown":   -2978.05,
     "bars_processed": 672
   },
   "trades": [
     {
       "n":            1,
       "side":         "long",
-      "entry_time":   1777488300000,
-      "exit_time":    1777505400000,
-      "entry_price":  75242.42,
-      "exit_price":   75771.20,
+      "entry_time":   1777533300000,
+      "exit_time":    1777545900000,
+      "entry_price":  75806.01,
+      "exit_price":   76043.02,
       "qty":          1,
-      "pnl":          528.78,
-      "pnl_pct":      0.7028,
-      "max_runup":    846.48,
-      "max_drawdown": 17.42
+      "pnl":          237.01,
+      "pnl_pct":      0.3127,
+      "max_runup":    533.37,
+      "max_drawdown": 23.45,
+      "commission":   0,
+      "entry_bar_index":   52,
+      "exit_bar_index":    66,
+      "open_at_end":       false,
+      "entry_incarnation": 1,
+      "entry_commission":  0
     }
   ],
   "diagnostics": {
@@ -1214,6 +1330,12 @@ read-only mounts; the image performs no network I/O at run time.
   }
 }
 ```
+
+Engine 2.0.0 gives this for the tutorial's strategy and prices, here with rounded numbers
+and the first of its 46 trades alone. `total_trades` in `summary` counts closed trades, so
+it says 45: the 46th is still open when the data end and has `open_at_end` true. A report
+also holds `metrics`, `equity_curve` and the [`fingerprint`](#backtest-fingerprint); the
+[report schema](../docs/pages/report-schema.md) names every key.
 
 This run was given a strategy and a price file and nothing else. So it warns that it
 took the facts of the symbol by default. Name them (`PINEFORGE_SYMINFO`), and the

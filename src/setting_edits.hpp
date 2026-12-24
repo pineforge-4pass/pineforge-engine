@@ -42,6 +42,8 @@ class SettingEdits {
         std::function<void(Sink*)> apply;
     };
     std::vector<Edit> edits_;
+    // So many wait there. New keys behind them go to the stream.
+    static constexpr std::size_t kListed = CacheDefaults::default_order_bytes / sizeof(Edit);
     std::uint64_t position_ = 0;
     bool full_ = false;
 
@@ -99,6 +101,11 @@ public:
         return edits_.size() + (stream_ ? stream_->active : 0);
     }
     bool empty() const noexcept { return !size(); }
+    // What the list takes at most: under three places for each setting, as a full list doubles beside its old block,
+    // and a block for the call that installs it, with the setting's name, its host, a key and a text.
+    static constexpr std::size_t list_bytes() noexcept {
+        return kListed * (3 * sizeof(Edit) + 2 * sizeof(void*) + 2 * sizeof(std::string));
+    }
     // What the ordered stream holds in memory: a window of its rows and one of their values.
     static constexpr std::size_t stream_bytes() noexcept { return sizeof(Stream); }
 
@@ -166,8 +173,7 @@ public:
                         std::is_same_v<Values, std::string>) && ...)) {
             // Once full, new keys stay on scratch even after an input clear.
             // A resident key never needs an index lookup on overwrite.
-            constexpr auto slots = CacheDefaults::default_order_bytes / sizeof(Edit);
-            if (edits_.size() >= slots) full_ = true;
+            if (edits_.size() >= kListed) full_ = true;
             if (!target.fields || (keyed && key != "mincontract" && full_
                                     && std::none_of(edits_.begin(), edits_.end(), matches))) {
                 if (!stream_) stream_ = std::make_unique<Stream>(directory, io);

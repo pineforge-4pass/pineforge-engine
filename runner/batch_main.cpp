@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch_memory.hpp"
+#include <pineforge/detail/waiting_pages.hpp>
 #include <pineforge/detail/work_files.hpp>
 #include <pineforge/timeframe.hpp>
 #include <cerrno>
@@ -24,11 +25,47 @@ void write_all(int fd, string_view bytes) {
         bytes.remove_prefix(static_cast<std::size_t>(written));
     }
 }
+bool is_file(int fd) {
+    struct stat info{};
+    return !::fstat(fd, &info) && S_ISREG(info.st_mode);
+}
 #ifdef PINEFORGE_TEST_PROGRAM
 void diagnostic(const string& message) {
     if (const auto fd = std::getenv("PF_BATCH_DIAGNOSTIC_FD"))
         write_all(std::stoi(fd), message + "\n");
 }
+#ifdef __linux__
+// A test hears which files this program sends to a disk. Nothing in it takes memory, which can be used up.
+static int tell_sent(int fd, int result) {
+    const int error = errno;
+    const char* const out = std::getenv("PF_BATCH_DIAGNOSTIC_FD");
+    char link[32], text[4096] = "to the disk ";
+    const auto head = std::strlen(text);
+    std::snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    const auto name = out ? ::readlink(link, text + head, sizeof text - head - 1) : -1;
+    if (name > 0) {
+        const auto size = head + static_cast<std::size_t>(name);
+        text[size] = '\n';
+        if (::write(std::atoi(out), text, size + 1) < 0) std::abort();
+    }
+    errno = error;
+    return result;
+}
+extern "C" int __real_fdatasync(int);
+extern "C" int __real_sync_file_range(int, off64_t, off64_t, unsigned);
+extern "C" int __wrap_fdatasync(int fd) { return tell_sent(fd, __real_fdatasync(fd)); }
+extern "C" int __wrap_sync_file_range(int fd, off64_t from, off64_t size, unsigned how) {
+    return tell_sent(fd, __real_sync_file_range(fd, from, size, how));
+}
+// It also brings the files in which a system shows a container.
+static void take_test_container() {
+    using pineforge::detail::WaitingPages;
+    const auto group = std::getenv("PF_BATCH_TEST_GROUP");
+    if (!group) return;
+    static WaitingPages pages(group);
+    WaitingPages::of_container() = pages.limited() ? &pages : nullptr;
+}
+#endif
 
 Clock::Clock() {
     const auto script = std::getenv("PF_BATCH_CLOCK");
@@ -288,14 +325,26 @@ std::optional<std::uint64_t> system_limit() {
     return container_limit("/sys/fs/cgroup");
 #endif
 }
-// Where the files of a run are memory, a limit for the program alone can't keep the whole inside,
-// so it is refused. A run without a limit gets one line there when the system has set one for its
-// container. Only a run that could take the limit of a container is looked at.
-void look_at_files(const Options& o) {
-    if (o.contained() || o.work_limited() || o.memory_plan || o.jailed || o.capabilities || o.validate_only ||
-        o.bench || o.replay || !o.metrics.empty() || !o.trade_text.empty() ||
-        std::getenv("PF_SCRATCH_ARENA_FD") || env("PF_RUN_QUOTA_MODE") == "managed") return;
-    const auto size = o.process_limited() ? std::nullopt : system_limit();
+// Whether this is no run that a container could hold: it starts none, or its files lie in an area or in a
+// quota of the host.
+bool takes_no_container(const Options& o) {
+    return o.memory_plan || o.jailed || o.capabilities || o.validate_only || std::getenv("PF_SCRATCH_ARENA_FD") ||
+        env("PF_RUN_QUOTA_MODE") == "managed";
+}
+// The same memory for a run that a container could hold. A size that the machine doesn't have is no limit.
+std::optional<std::uint64_t> found_limit(const Options& o) {
+    if (takes_no_container(o)) return std::nullopt;
+    const auto pages = static_cast<std::uint64_t>(::sysconf(_SC_PHYS_PAGES));
+    const auto size = system_limit();
+    return size && *size / static_cast<std::uint64_t>(::getpagesize()) < pages ? size : std::nullopt;
+}
+// Where the files of a run are memory, a limit for the program alone doesn't hold them. The run goes on,
+// and one line says so. A container that the system has limited would end it without a word. So there the
+// container holds both, as if the caller had named it, and the caller's number stays the most that the
+// program gets. A run without a limit only gets a line about its container.
+void look_at_files(Options& o) {
+    if (o.contained() || !o.disks.empty() || o.work_limit || o.uncountable() || takes_no_container(o)) return;
+    const auto size = o.process_limited() ? o.found_limit : system_limit();
     if (!o.process_limited() && !size) return;
     auto place = string("with ") + files_option + " memory";
     if (!o.in_memory) {
@@ -304,15 +353,70 @@ void look_at_files(const Options& o) {
             // The engine takes the same one by itself, and says so when there is none.
             try { folder = scratch(); } catch (const Failure&) { return; }
         }
-        if (!files_in_memory(folder)) return;
+        if (!files_in_memory(folder).value_or(false)) return;
         place = "in " + folder;
     }
-    if (o.process_limited())
-        invalid_request("error: --process-memory-limit holds the program alone, and " + place +
-                        " the files of this run are memory too; set " + container_option + " in its place", 2);
-    std::fprintf(stderr, "pineforge-run: the container has %s, and the files of this run count in it, because "
-                 "they are memory too; %s auto, or %s=auto, keeps the run and its files inside\n",
-                 in_mib(*size).c_str(), container_option, container_name);
+    if (!o.process_limited()) {
+        std::fprintf(stderr, "pineforge-run: the container has %s, and the files of this run count in it, because "
+                     "they are memory too; %s auto, or %s=auto, keeps the run and its files inside\n",
+                     in_mib(*size).c_str(), container_option, container_name);
+        return;
+    }
+    if (size) {
+        o.container_limit = size;
+        // The files have a limit now, so nobody compares them with their plan.
+        o.work_limit_auto = false;
+        ::unsetenv(work_limit_variable);
+    }
+    const auto holds = size ? "its container of " + in_mib(*size) + " holds both"
+                            : string("they come on top of it; ") + container_option + " in its place holds both";
+    std::fprintf(stderr, "pineforge-run: --process-memory-limit holds the program alone, and %s the files of this "
+                 "run are memory too, so %s\n", place.c_str(), holds.c_str());
+}
+// Where the program that watches a report channel keeps its copy: the first of these folders that
+// Python can write to.
+string channel_folder() {
+    for (const string& folder : {env("TMPDIR"), env("TEMP"), env("TMP"), string("/tmp"), string("/var/tmp")})
+        if (!folder.empty() && !::access(folder.c_str(), W_OK | X_OK)) return folder;
+    return ".";
+}
+// The disks that hold every file of a run with a memory limit. No file there takes memory of its
+// container. None of them when one file is memory, or when nothing tells and the user has not said that
+// it is a disk either: then all files count in the container.
+std::set<dev_t> disks_of(const Options& o) {
+    namespace fs = std::filesystem;
+    if (o.jailed || o.in_memory || std::getenv("PF_SCRATCH_ARENA_FD")) return {};
+    const bool said = env(files_variable) == "disk";
+    std::set<dev_t> disks;
+    const auto on_disk = [&](const string& folder) {
+        dev_t device{};
+        const auto in_memory = files_in_memory(folder, &device);
+        if (!in_memory && !said && o.contained() && !o.memory_plan)
+            std::fprintf(stderr, "pineforge-run: nothing tells whether files in %s lie on a disk, so the files of this "
+                         "run count in the container; if it is a disk, say so with %s disk, or %s=disk\n",
+                         folder.c_str(), files_option, files_variable);
+        disks.insert(device);
+        return !in_memory.value_or(!said);
+    };
+    std::set<string> folders;
+    for (const auto& file : {o.sink, o.totals})
+        if (!file.empty()) folders.insert(fs::absolute(file).parent_path().string());
+    if (!o.directory.empty()) folders.insert(o.directory);
+    if (o.directory.empty() || o.rows_out) {
+        // The engine takes this one by itself, and says so when there is none.
+        try { folders.insert(scratch()); } catch (const Failure&) { return {}; }
+    }
+    if (const auto commands = env("PINEFORGE_COMMAND_SCRATCH_DIR"); !commands.empty()) folders.insert(commands);
+    if (o.channel || o.supervised) folders.insert(channel_folder());
+    for (const auto& folder : folders) if (!on_disk(folder)) return {};
+    // The report can go into a file too. What a plan prints is no report.
+    struct stat report{};
+    if (!o.memory_plan && !::fstat(o.output, &report) && S_ISREG(report.st_mode) && !disks.count(report.st_dev)) {
+        std::error_code error;
+        const auto file = fs::read_symlink("/proc/self/fd/" + std::to_string(o.output), error);
+        if (error || !on_disk(file.parent_path().string()) || !(said || disks.count(report.st_dev))) return {};
+    }
+    return disks;
 }
 // The file is written when the run is over, so all that can stand in its way is looked at first.
 void check_trade_text(const Options& o) {
@@ -650,6 +754,8 @@ Options options(int argc, char** argv, int output, bool supervised,
     o.overrides = pairs(overrides, "overrides");
     if (o.directory.empty() && !o.jailed && !o.capabilities && !o.memory_plan && o.sink_fd < 0)
         o.directory = o.in_memory ? memory_folder() : scratch();
+    o.found_limit = found_limit(o);
+    if (o.process_limited() || o.container_limit || o.found_limit) o.disks = disks_of(o);
     look_at_files(o);
     return o;
 }
@@ -658,6 +764,9 @@ Options options(int argc, char** argv, int output, bool supervised,
 
 int main(int argc, char** argv) {
     using namespace pineforge::batch;
+#if defined(PINEFORGE_TEST_PROGRAM) && defined(__linux__)
+    take_test_container();
+#endif
     if (!place_work_files(argc,argv)) {
         std::perror("pineforge-run: --work-files");
         return 1;
@@ -727,7 +836,10 @@ int main(int argc, char** argv) {
         if (private_writer) private_writer->finish();
         if (!phases.enabled) clock.finish();
         publishing = true;
-        result.publish([&](string_view bytes) { write_all(output,bytes); });
+        result.publish([&, file = is_file(output)](string_view bytes) {
+            write_all(output,bytes);
+            check(!file || !pineforge::detail::pages_written(output,bytes.size()), "short report write");
+        });
         phases.advance(4);
         if (phases.enabled) clock.finish();
         closed = result.closed;

@@ -311,9 +311,9 @@ struct CacheDefaults {
     // replacement ranks and page pointers. Provisional source default: 64 MiB;
     // not measurement-selected/frozen. Valid [0,SIZE_MAX]; tiny values bypass.
     // Explicit ledger_rows takes precedence, preserving its installed range.
-    // The default is the most that a run can take: it begins with a few pages,
-    // and takes more when a reader comes back to rows that had to go. Any
-    // other number is filled as rows are read and booked.
+    // The default is the most that a run can take, and so is the ledger's share of one limit for all
+    // stores: a run begins with a few pages, and takes more when a reader comes back to rows that had
+    // to go. Any other number is filled as rows are read and booked.
     std::size_t ledger_cache_max_bytes = TradeLedger::kDefaultLedgerCacheMaxBytes;
 
     // Each allowance is shared by the tables in that part of the book.
@@ -380,10 +380,13 @@ struct CacheDefaults {
     // Native admission must invoke this on its frozen per-run policy copy.
     // No conversion of an omitted LedgerCachePolicy into a finite row cap.
     void apply_ledger_cache(TradeLedger& ledger) const {
+        // With one limit for all stores the number is the ledger's share of it.
+        const auto& stores = detail::StoreMemory::current();
+        const bool share = stores && stores->limited();
         if (!ledger_rows.automatic())
             ledger.set_cache_rows(ledger_cache_rows(ledger_rows));
-        else if (ledger_cache_max_bytes == TradeLedger::kDefaultLedgerCacheMaxBytes)
-            ledger.set_cache_auto();
+        else if (share || ledger_cache_max_bytes == TradeLedger::kDefaultLedgerCacheMaxBytes)
+            ledger.set_cache_auto(ledger_cache_max_bytes);
         else
             ledger.set_ledger_cache_max_bytes(ledger_cache_max_bytes);
         ledger.set_materialized_cache_bytes(materialized_cache_bytes);

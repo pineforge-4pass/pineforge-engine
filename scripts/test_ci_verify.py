@@ -2849,7 +2849,13 @@ class ProfileOptions(unittest.TestCase):
 class CTestTargetMapping(unittest.TestCase):
     """Exercise generated registries and real producers, including unbuilt commands."""
 
+    def needs(self, generator):
+        """A reader's machine may lack ninja: these builds are skipped there. Our own runs set CI and have to have it."""
+        if generator == 'Ninja' and shutil.which('ninja') is None and not os.environ.get('CI'):
+            self.skipTest('ninja is not on PATH (on Debian and Ubuntu: the package ninja-build)')
+
     def project(self, generator):
+        self.needs(generator)
         temporary = tempfile.TemporaryDirectory(prefix='ci-selected-build-')
         self.addCleanup(temporary.cleanup)
         source = Path(temporary.name) / 'source'
@@ -2898,6 +2904,7 @@ class CTestTargetMapping(unittest.TestCase):
         return result.stdout
 
     def archive_project(self, generator):
+        self.needs(generator)
         temporary = tempfile.TemporaryDirectory(prefix='ci-static-install-')
         self.addCleanup(temporary.cleanup)
         source = Path(temporary.name) / 'source'
@@ -3702,8 +3709,8 @@ class CAbiRuntimeInventory(unittest.TestCase):
         header = [name for relative in RUNTIME_HEADERS
                   for name in _pf_api_names(ROOT / 'include/pineforge' / relative)]
         runtime = _pf_api_names(ROOT / 'src/c_abi.cpp')
-        # Source rows: pineforge.h 131 + observer 3 + window 3 + sink 6 + plan 1 + bars from CSV 1;
-        # 125 c_abi.cpp definitions and twenty generated declarations.
+        # Source rows: pineforge.h 131 + observer 3 + window 3 + sink 6 + plan 3 + bars from CSV 1;
+        # 127 c_abi.cpp definitions and twenty generated declarations.
         # expectation corrected: 127 -> 128 and 107 -> 108, because the runtime
         # adds the export strategy_set_scratch_live_order_ids_limit_v1.
         # expectation corrected: 128 -> 129 and 108 -> 109, because the runtime
@@ -3739,8 +3746,11 @@ class CAbiRuntimeInventory(unittest.TestCase):
         # expectation corrected: 144 -> 145 and 124 -> 125, because pineforge.h
         # declares strategy_set_chart_bars: "Copy the chart's own bars for a run
         # whose input is finer than the chart."
-        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 145)
-        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 125)
+        # expectation corrected: 145 -> 147 and 125 -> 127, because memory_plan.h
+        # declares pf_heap_files_v1 and pf_heap_files_own_limit_v1: "its heap can
+        # go into files and the run goes on".
+        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 147)
+        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 127)
         self.assertEqual(len(EXPECTED_RUNTIME), EXPECTED_RUNTIME_IMPLEMENTATIONS)
         self.assertEqual(len(header), EXPECTED_PUBLIC_DECLARATIONS)
         self.assertEqual(len(header), len(set(header)))
@@ -3764,7 +3774,8 @@ class CAbiRuntimeInventory(unittest.TestCase):
                      'strategy_set_scratch_tables_v1',
                      'strategy_set_scratch_live_order_ids_limit_v1',
                      'strategy_set_cache_policy_v1', 'strategy_memory_plan_v1', 'pf_bar_csv_read_v1',
-                     'pf_report_rows_take_v1', 'strategy_stream_engine_layout_version',
+                     'pf_report_rows_take_v1', 'pf_heap_files_v1', 'pf_heap_files_own_limit_v1',
+                     'strategy_stream_engine_layout_version',
                      'pf_output_series_limit_set_checked',
                      'pf_output_series_limit_failure',
                      'pf_ta_lookback_limit_set_checked',
@@ -4875,13 +4886,40 @@ class DriverOrderingAndAggregation(unittest.TestCase):
         names.add('test_native_live_equivalence_split')
         if (ROOT / 'runner' / 'transport.cpp').is_file():
             names.add('test_native_live_websocket')
-        for name in sorted(names):
-            with self.subTest(row=name):
-                code, summary, scripted, _ = self.run_profile(
-                    'live-sanitizers', live_missing_test=name)
-                self.assertEqual(code, 1)
-                self.assertIn('live-test-inventory-required', failure_stages(summary))
-                self.assertNotIn('ctest', scripted.names())
+        for x86 in (True, False):
+            for name in sorted(names - (set() if x86 else {ci_verify.X86_LINUX_RUNNER_ROW})):
+                with self.subTest(row=name, x86=x86), mock.patch.object(
+                        ci_verify, 'on_x86_linux', return_value=x86):
+                    code, summary, scripted, _ = self.run_profile(
+                        'live-sanitizers', live_missing_test=name)
+                    self.assertEqual(code, 1)
+                    self.assertIn('live-test-inventory-required', failure_stages(summary))
+                    self.assertNotIn('ctest', scripted.names())
+
+    def test_live_profiles_ask_for_the_x86_row_where_the_runner_registers_it(self):
+        row = ci_verify.X86_LINUX_RUNNER_ROW
+        self.assertIn(row, ci_verify.runner_e2e_test_names(ROOT))
+        runner = (ROOT / 'runner' / 'CMakeLists.txt').read_text()
+        condition = ('CMAKE_SYSTEM_NAME STREQUAL "Linux"\n'
+                     '   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")')
+        self.assertEqual(runner.count(f'add_test(NAME {row} '), 1)
+        block = runner.split(f'add_test(NAME {row} ', 1)[0].rsplit('\nif(PINEFORGE_BUILD_TESTS', 1)[1]
+        self.assertIn(condition, block)
+        self.assertNotIn('\nendif()', block)
+        for system, machine, asked in (('Linux', 'x86_64', True), ('Linux', 'aarch64', False),
+                                       ('Darwin', 'x86_64', False)):
+            here = mock.Mock(sysname=system, machine=machine)
+            with mock.patch.object(ci_verify.os, 'uname', return_value=here):
+                self.assertEqual(ci_verify.on_x86_linux(), asked)
+        for profile in ('live-sanitizers', 'live-tsan'):
+            with self.subTest(profile=profile), mock.patch.object(
+                    ci_verify, 'on_x86_linux', return_value=False):
+                code, summary, _, build_dir = self.run_profile(profile, live_missing_test=row)
+                self.assertEqual(code, 0, summary['failures'])
+                inventory = next(stage for stage in summary['stages']
+                                 if stage['name'] == 'live-test-inventory-required')
+                self.assertIn(f'{row} is not asked for here, it is registered on x86 Linux alone',
+                              (build_dir / inventory['log']).read_text())
 
     def test_live_sanitizers_refuse_skips_and_unsupported_websockets(self):
         cases = [({'ctest_rows': LIVE_SANITIZERS_MIN_TESTS + 1,
@@ -6838,6 +6876,30 @@ class LiveProfilesWithFixturesAbsent(unittest.TestCase):
                      if item['stage'] == 'live-test-skips')
         self.assertIn('test_unpinned_runner_row', error)
         self.assertIn('not pinned private-fixture placeholders', error)
+
+    def test_only_off_x86_linux_may_the_row_of_its_export_be_skipped(self):
+        row = ci_verify.X86_LINUX_RUNNER_SKIP
+        runner = (ROOT / 'runner' / 'CMakeLists.txt').read_text()
+        self.assertIn(f'set_tests_properties({row} PROPERTIES TIMEOUT 0 SKIP_RETURN_CODE 77)', runner)
+        pinned = self.pinned_probe(65)
+        self.assertNotIn(row, pinned)
+        said = f'{row} leaves itself out here, it runs on x86 Linux alone'
+        for x86, others in ((False, []), (True, []), (False, ['test_unpinned_runner_row'])):
+            count = 98 + len(others)
+            with self.subTest(x86=x86, others=others), mock.patch.object(
+                    ci_verify, 'on_x86_linux', return_value=x86):
+                code, summary, _, build_dir = self.run_profile(
+                    'live-sanitizers', ctest_registered=count, ctest_rows=count,
+                    ctest_skipped=pinned + [row] + others)
+                if x86 or others:
+                    self.assertEqual(code, 1)
+                    self.assertEqual(failure_stages(summary), ['live-test-skips'])
+                    self.assertIn(row if x86 else others[0], summary['failures'][0]['error'])
+                else:
+                    self.assertEqual(code, 0, summary['failures'])
+                    log = (build_dir / 'ci-logs' / 'live-test-skips.log').read_text()
+                    self.assertIn('65 pinned private-fixture rows skipping', log)
+                    self.assertIn(said, log)
 
     def test_red_a_not_run_row_fails_with_the_pinned_skips(self):
         # Control (c): a row CTest could not start is refused beside the

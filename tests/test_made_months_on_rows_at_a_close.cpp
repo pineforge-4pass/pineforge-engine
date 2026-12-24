@@ -8,13 +8,12 @@
 #include <utility>
 #include <vector>
 
-// A file can stamp each daily bar at the end of its day, a share's at 16:00. On a chart that the run joins from such
-// days every request on it holds the same dates "as with each day stamped at its opening" (docs/pages/mtf.md). So
-// where a month begins with a Saturday, the bar of the Friday before is the last one of its own months. On a chart of
-// single days a request of several months counts the row for the session that opens next, and that Friday is the first
-// one of the months behind it. Without lookahead they show once they are over, on every chart, and a request that the
-// script makes while it runs shows the same bars as one in its text: that Friday alone is no bar of theirs. The dates
-// and the prices are made up: a day trades at its number.
+// A file can stamp each daily bar where its day opens, a share's at 09:30, or where it ends, at 16:00. A request for
+// two months holds the same days in both files, on every chart: where a month begins with a Saturday, the bar of the
+// Friday before is the last one of its own months. So the file that is stamped at its openings says here what the
+// other one has to show. Without lookahead the months show once they are over, and a request that the script makes
+// while it runs shows the same bars as one in its text. The dates and the prices are made up: a day trades at its
+// number.
 
 namespace {
 using namespace pineforge;
@@ -24,12 +23,13 @@ using Bars = std::vector<std::pair<int, int>>;  // the numbers of the first and 
 constexpr Stamp on(int month, int day) { return native_calendar::native_civil_days(2031, month, day); }
 constexpr Stamp at(Stamp date, int minutes) { return (date * 1440 + minutes) * 60'000; }
 
-// From a Monday to a Friday. The 1st of March is a Saturday. January and February begin before the data, and so they
-// read "na until the first whole one has closed" (CHANGELOG.md).
+// From a Monday to a Friday. January and February begin before the data, and so they read "na until the first whole
+// one has closed" (CHANGELOG.md). February has the days 1 to 20. The 1st of March is a Saturday, so March and April
+// have the days from Monday, the 21st one, on, and May and June those from the 64th on. The data end inside July.
 constexpr Stamp first = on(2, 3), last = on(7, 11);
+const Bars whole_ones{{21, 63}, {64, 106}};
 
-// The two months that hold this date, from 0 on.
-int months_of(Stamp date) { return (static_cast<int>(native_calendar::native_civil_date(date).month) - 1) / 2; }
+constexpr int opens = 570, closes = 960;  // 09:30 and 16:00, in minutes
 
 std::string words(const Bars& bars) {
     std::string text;
@@ -71,39 +71,31 @@ private:
     std::uint64_t fed_ = 0;
 };
 
-bool check(const char* chart, bool gaps, bool listed) {
+// Whether both requests show these bars where the file stamps each day at this minute.
+bool check(const char* chart, bool gaps, bool listed, int stamp) {
     std::vector<Bar> rows;
     std::vector<std::pair<Stamp, Stamp>> list;
-    Bars expected;
-    // A single day counts for the session behind its close.
-    const Stamp behind = chart == std::string("1D") ? 1 : 0;
-    auto months = months_of(first + behind);
     for (Stamp date = on(1, 1); date <= on(9, 30); ++date) {
         if ((date + 3) % 7 >= 5) continue;
-        list.emplace_back(at(date, 570), at(date, 960));
+        list.emplace_back(at(date, opens), at(date, closes));
         if (date < first || date > last) continue;
-        const int number = static_cast<int>(rows.size()) + 1;
-        const double price = number;
-        rows.push_back({price, price, price, price, 1, at(date, 960)});
-        if (months_of(date + behind) != months) expected.emplace_back(number, number);
-        else if (!expected.empty()) expected.back().second = number;
-        months = months_of(date + behind);
+        const auto price = static_cast<double>(rows.size() + 1);
+        rows.push_back({price, price, price, price, 1, at(date, stamp)});
     }
-    expected.pop_back();  // the data end inside the last ones
 
     Script script(gaps);
     const bool taken = !listed || script.set_symbol_calendar(list);
     if (taken) script.run(rows.data(), static_cast<int>(rows.size()), "1D", chart);
     const auto name = std::string("\"2M\"") + (gaps ? " with gaps" : "") + " on a chart of \"" + chart + '"'
-        + (listed ? ", all days listed" : "");
+        + (listed ? ", all days listed" : "") + ", days stamped at their " + (stamp == opens ? "opening" : "close");
     if (!taken || script.last_run_status() || !script.last_error().empty()) {
         std::cerr << "NOT COMPARED " << name << ": '" << script.last_error() << "'\n";
         return false;
     }
     bool ok = true;
     for (const auto& [bars, kind] : {std::pair{&script.written, ""}, std::pair{&script.made, ", made in the run"}}) {
-        if (*bars == expected) continue;
-        std::cerr << "FAIL " << name << kind << ": expected " << words(expected) << ", got " << words(*bars) << '\n';
+        if (*bars == whole_ones) continue;
+        std::cerr << "FAIL " << name << kind << ": expected " << words(whole_ones) << ", got " << words(*bars) << '\n';
         ok = false;
     }
     return ok;
@@ -114,6 +106,7 @@ int main() {
     bool ok = true;
     for (const char* chart : {"1D", "1W", "1M"})
         for (const bool gaps : {false, true})
-            for (const bool listed : {false, true}) ok &= check(chart, gaps, listed);
+            for (const bool listed : {false, true})
+                for (const int stamp : {opens, closes}) ok &= check(chart, gaps, listed, stamp);
     return ok ? 0 : 1;
 }

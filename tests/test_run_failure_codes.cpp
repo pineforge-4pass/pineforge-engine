@@ -260,6 +260,45 @@ void refused_begin_rows(const std::vector<pineforge::Bar>& minute) {
                    {"symbol_metadata_rejected", R"({"field":"session"})",
                     "Pine adapter produced invalid native run spec field session", 0, 0});
     }
+    // Hours with dates or weekdays are refused where one part has a typing error, whichever it is, and where none trade
+    // behind the last date. The text names the part as it was written and says what to write instead.
+    const std::string with_date = "' can't be read. Write a date and its hours as in 20251128/0930-1300, and no hours "
+                                  "behind the slash where nothing trades";
+    const struct {
+        const char *name, *hours;
+        std::string why;
+    } dated[]{
+        {"_ends", "0930-1600:23456#20300105/", "nothing trades from the last date on. Leave the last date out of the "
+                                               "hours, or write hours for it"},
+        {"_first_part", "0930-16oo#20300105/0930-1300#20300108/0930-1600",
+         "the part '0930-16oo' can't be read. Write hours as in 0930-1600"},
+        {"_middle_part", "0930-1600#20300105/0930-13oo#20300108/0930-1600", "the part '20300105/0930-13oo" + with_date},
+        {"_last_part", "0930-1600#20300105/0930-1300#20300108/0930-16oo", "the part '20300108/0930-16oo" + with_date},
+        {"_no_such_date", "0930-1600#20300230/0930-1300#20300401/0930-1600",
+         "the part '20300230/0930-1300" + with_date},
+        {"_weekday", "0930-1600:2345|0930-13oo:6",
+         "the part '0930-13oo:6' can't be read. Write hours as in 0930-1600"}};
+    for (const std::string key : {"session", "regular_hours", "extended_hours"})
+        for (const auto& row : dated) {
+            Handle h(rfc::kForged);
+            h.input("Case", "0");
+            if (key == "session") strategy_set_syminfo_session(h.s, row.hours);
+            else CHECK(strategy_set_syminfo_string(h.s, key.c_str(), row.hours) == 0);
+            const auto text = std::string("invalid session '") + row.hours + "': " + row.why;
+            expect_row((key + row.name).c_str(), h.run(minute, "1", "1"),
+                       {"symbol_metadata_rejected", R"({"field":"session"})", text.c_str(), 0, 0});
+        }
+    // So are the hours of a single date. The text names the date.
+    {
+        Handle h(rfc::kForged);
+        h.input("Case", "0");
+        CHECK(strategy_add_syminfo_session_correction(h.s, 20300104, "0930-1300") == 0);
+        CHECK(strategy_add_syminfo_session_correction(h.s, 20300107, "0930-13oo") == 0);
+        expect_row("hours_of_a_single_date", h.run(minute, "1", "1"),
+                   {"symbol_metadata_rejected", R"({"field":"session_corrections"})",
+                    "invalid session_corrections: the hours '0930-13oo' of 20300107 can't be read. Write hours as in "
+                    "0930-1300", 0, 0});
+    }
     {
         // Field 22 (QuantityGrid, lot_grid_rejected) has no C ABI road: the
         // setter keeps only a finite positive qty_step and drops the rest, so

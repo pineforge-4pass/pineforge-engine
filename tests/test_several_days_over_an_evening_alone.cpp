@@ -23,7 +23,13 @@
 //
 // The rows are of an hour, and the k-th one trades at k. Monday, 10 March 2031, begins a pair and a bar of three days.
 // An evening on the Wednesday lies between two pairs and inside three days, one on the Thursday the other way round.
-// The day behind it can be off, too, as with some holidays in India. The dates, the hours and the prices are made up.
+// The Friday's evening counted for the Saturday behind it, as if that one had traded, and the Saturday's for the
+// Sunday. The dates, the hours and the prices are made up.
+//
+// The day behind the evening can be off, too, as with some holidays in India. That is why a run lists all of them:
+// "Once one holiday is given ..., list all of the run's: requests of two or more days then count every other
+// scheduled day, with or without a bar" (docs/pages/public-contract.md). A listed day off that has traded says so as
+// well. If the run lists none, its bars tell the dates, also beside hours of a single date.
 //
 // "If the data begin with such an evening, its date counts unless the run lists it as a day off, since nothing else
 // tells what traded before it" (the same page). So begins the file of a share in New York that is cut at midnight UTC
@@ -37,7 +43,7 @@ using Stamp = std::int64_t;
 
 constexpr Stamp hour = 3'600'000;
 constexpr Stamp on(int month, int day) { return native_calendar::native_civil_days(2031, month, day); }
-constexpr Stamp first_date = on(3, 10), last_date = on(3, 28);
+constexpr Stamp first_date = on(3, 10), friday = on(3, 14), saturday = on(3, 15), last_date = on(3, 28);
 constexpr int evening_from = 18, evening_until = 20;
 
 struct Kind {
@@ -61,14 +67,26 @@ constexpr Told words[]{{", listed as off", true, false},
                        {", with hours of its own", false, true},
                        {", listed as off, with hours of its own", true, true}};
 
+// The date behind the evening: whether it is off, and whether the run is told so.
+struct Behind {
+    const char* name;
+    bool off, told;
+};
+constexpr Behind days_behind[]{{", in front of a day off", true, true},
+                               {", in front of a day off that nobody lists", true, false},
+                               {"", false, false}};
+
 struct Ask {
     int days;
-    bool ahead, made;  // with lookahead; made by the script while it runs, else known before
+    bool ahead, made;     // with lookahead; made by the script while it runs, else known before
+    bool inside = false;  // in the expression of a request for 240 minutes, which has lookahead as well
 };
 // Those that are known before the run come first.
 const std::vector<Ask> asks{{2, false, false}, {2, true, false}, {3, false, false}, {3, true, false},
-                            {5, false, false}, {5, true, false}, {2, false, true}, {2, true, true},
-                            {3, false, true}, {3, true, true}, {5, false, true}, {5, true, true}};
+                            {5, false, false}, {5, true, false}, {2, true, false, true}, {3, true, false, true},
+                            {2, false, true}, {2, true, true}, {3, false, true}, {3, true, true},
+                            {5, false, true}, {5, true, true}, {2, true, true, true}, {3, true, true, true}};
+constexpr const char* around = "240";
 std::string timeframe(const Ask& ask) { return std::to_string(ask.days) + "D"; }
 
 // The numbers of a bar's first and last row, and how many it has.
@@ -114,66 +132,107 @@ struct Script final : source::PineStrategyHost {
     void configure_security_evaluators() override {
         security_eval_states_.clear();
         for (std::size_t i = 0; i < asks.size() && !asks[i].made; ++i)
-            register_security_eval(static_cast<int>(i), timeframe(asks[i]), input_tf_, asks[i].ahead, false);
+            register_security_eval(static_cast<int>(i), asks[i].inside ? around : timeframe(asks[i]), input_tf_,
+                                   asks[i].ahead, false);
     }
     void evaluate_security(int id, const Bar& bar, bool complete) override {
         const auto at = static_cast<std::size_t>(id);
-        if (complete || asks[at].ahead) now[at] = rows_of(bar);
+        if (asks[at].inside) make(at);
+        else if (complete || asks[at].ahead) now[at] = rows_of(bar);
     }
     void on_source_bar(const Bar& bar) override {
-        auto& service = runtime_contexts();
         for (std::size_t i = 0; i < asks.size(); ++i) {
-            if (asks[i].made) {
-                const auto key = timeframe(asks[i]);
-                const auto handle = service.get_or_create({100 + i, key, service.active_context()}, [&] {
-                    return std::make_unique<Made>(make_runtime_security_cursor(key, asks[i].ahead, false, false));
-                });
-                service.advance(handle, runtime_security_frontier());
-                now[i] = dynamic_cast<Made&>(service.published(handle)).value;
-            }
+            if (asks[i].made && asks[i].inside) make_around(i);
+            else if (asks[i].made) make(i);
             if (now[i].count && (shown[i].empty() || shown[i].back().second != now[i]))
                 shown[i].emplace_back(static_cast<int>(bar.close), now[i]);
         }
     }
+    void make(std::size_t at) {
+        auto& service = runtime_contexts();
+        const auto key = timeframe(asks[at]);
+        const auto handle = service.get_or_create({100 + at, key, service.active_context()}, [&] {
+            return std::make_unique<Made>(make_runtime_security_cursor(key, asks[at].ahead, false, false));
+        });
+        service.advance(handle, runtime_security_frontier());
+        now[at] = dynamic_cast<Made&>(service.published(handle)).value;
+    }
+    void make_around(std::size_t at);
 };
+
+// A request that is made while the script runs and has another one in its expression.
+struct Around final : RuntimeContextEvaluator {
+    Script& script;
+    source::PineRuntimeSecurityCursor cursor;
+    std::size_t at;
+
+    Around(Script& host, source::PineRuntimeSecurityCursor made, std::size_t ask)
+        : script(host), cursor(std::move(made)), at(ask) {}
+    void consume(RuntimeContextService&, RuntimeContextHandle, const RuntimeContextEvent& event) override {
+        cursor.feed(event, [&](const Bar&, bool) {
+            const source::PineRuntimeSecurityScope body(script, cursor);
+            script.make(at);
+        }, [] {});
+    }
+    std::uint64_t storage_bytes() const noexcept override { return sizeof(*this); }
+};
+
+void Script::make_around(std::size_t at) {
+    auto& service = runtime_contexts();
+    const auto handle = service.get_or_create({200 + at, around, service.active_context()}, [&] {
+        return std::make_unique<Around>(*this, make_runtime_security_cursor(around, true, false, false), at);
+    });
+    service.advance(handle, runtime_security_frontier());
+}
 
 int written(Stamp date) {
     const auto civil = native_calendar::native_civil_date(date);
     return static_cast<int>(civil.year * 10000 + civil.month * 100 + civil.day);
 }
 
-// `behind`: whether the day behind the evening is off, without any trading then.
-bool check(const Kind& kind, Stamp evening, const Told& told, bool behind, const std::string& chart) {
-    // A chart of days takes every bar that it has.
-    const bool of_days = chart == "D", takes_evening = of_days || (kind.extended && !kind.regular);
+bool check(const Kind& kind, Stamp evening, const Told& told, const Behind& behind, const std::string& chart) {
     std::vector<Bar> input;
-    std::vector<Rows> dates;  // the rows that count for each date
-    Rows waiting;             // those of the evening, for the next one
-    for (Stamp date = first_date; date <= last_date; ++date) {
-        if ((date + 3) % 7 > 4 || (behind && date == evening + 1)) continue;
+    // The rows that count for each date: on this chart, and inside a request in minutes.
+    std::vector<Rows> dates_of[2];
+    Rows waiting[2];  // those of an evening that is no date, for the next one
+    for (Stamp date = std::min(evening, first_date); date <= last_date; ++date) {
         const bool late = date == evening, alone = late && !told.hours;
-        Rows held = alone ? Rows{} : std::exchange(waiting, {});
-        for (int at = late ? evening_from : kind.opens; at < (late ? evening_until : kind.closes); ++at) {
+        // expectation corrected: a day off that nobody lists is no date behind a listed one -> it counts without a bar,
+        // because the page says "every other scheduled day, with or without a bar".
+        const bool off = behind.off && date == evening + 1, counted = off && told.off && !behind.told;
+        if (!late && ((date + 3) % 7 > 4 || (off && !counted))) continue;
+        const auto first = input.size();
+        for (int at = late ? evening_from : kind.opens; !off && at < (late ? evening_until : kind.closes); ++at) {
             const auto number = static_cast<double>(input.size() + 1);
             input.push_back({number, number, number, number, 1, (date * 24 + at) * hour});
-            const bool counts = alone ? takes_evening : late || of_days || !kind.regular || (at >= 9 && at < 15);
-            if (!counts) continue;
-            if (!held.count++) held.first = static_cast<int>(number);
-            held.last = static_cast<int>(number);
         }
-        if (alone) waiting = held;
-        else dates.push_back(held);
+        for (const std::size_t inside : {0, 1}) {
+            // A chart of days takes every bar that it has. With the regular hours alone it has none of an evening with
+            // which the data begin.
+            const bool of_days = chart == "D" && !inside && !(alone && evening <= first_date && !kind.extended);
+            Rows held = alone ? Rows{} : std::exchange(waiting[inside], {});
+            for (auto row = first; row < input.size(); ++row) {
+                const auto at = input[row].timestamp / hour % 24;
+                const bool counts = of_days || (alone ? kind.extended && !kind.regular
+                                                      : late || !kind.regular || (at >= 9 && at < 15));
+                if (!counts) continue;
+                if (!held.count++) held.first = static_cast<int>(row + 1);
+                held.last = static_cast<int>(row + 1);
+            }
+            if (alone) waiting[inside] = held;
+            else dates_of[inside].push_back(held);
+        }
     }
 
     Script script(kind);
     bool ready = !told.off || script.add_session_holiday(written(evening));
     if (told.hours) ready = script.add_session_correction(written(evening), "1800-2000") && ready;
-    if (behind) ready = script.add_session_holiday(written(evening + 1)) && ready;
+    if (behind.told) ready = script.add_session_holiday(written(evening + 1)) && ready;
     if (kind.extended) ready = script.set_syminfo_string("session_kind", "extended") && ready;
     if (kind.regular) ready = script.set_syminfo_string("regular_hours", "0900-1500:23456") && ready;
     if (ready) script.run(input.data(), static_cast<int>(input.size()), "60", chart);
     const auto name = std::string(kind.name) + ", an evening alone on " + std::to_string(written(evening))
-        + told.name + (behind ? ", in front of a day off" : "") + ", chart " + chart;
+        + told.name + behind.name + ", chart " + chart;
     if (!ready || script.last_run_status() || !script.last_error().empty()) {
         std::cerr << "NOT COMPARED [" << name << "]: '" << script.last_error() << "'\n";
         return false;
@@ -182,19 +241,23 @@ bool check(const Kind& kind, Stamp evening, const Told& told, bool behind, const
     bool ok = true;
     for (std::size_t i = 0; i < asks.size(); ++i) {
         const auto days = static_cast<std::size_t>(asks[i].days);
+        const auto& dates = dates_of[asks[i].inside];
         const auto& shown = script.shown[i];
         if (days == 5) continue;  // none begins with the Monday
-        // The last bar can go on behind the rows.
-        for (std::size_t at = 0; (at + 2) * days <= dates.size(); ++at) {
+        // The last bar can go on behind the rows. With lookahead it shows from its second date on at the latest.
+        for (std::size_t at = 0; asks[i].ahead ? at * days + 1 < dates.size() : (at + 1) * days < dates.size(); ++at) {
             Rows want = dates[at * days];
-            for (std::size_t day = 1; day < days; ++day) {
-                want.last = dates[at * days + day].last;
-                want.count += dates[at * days + day].count;
+            for (auto date = at * days + 1; date < std::min((at + 1) * days, dates.size()); ++date) {
+                if (!dates[date].count) continue;
+                if (!want.count) want.first = dates[date].first;
+                want.last = dates[date].last;
+                want.count += dates[date].count;
             }
             const bool there = at < shown.size();
             const bool early = there && !asks[i].ahead && shown[at].first < want.last;
             if (there && !(shown[at].second != want) && !early) continue;
             std::cerr << "FAIL [" << name << "] " << timeframe(asks[i]) << (asks[i].ahead ? " with lookahead" : "")
+                      << (asks[i].inside ? std::string(" inside ") + around : "")
                       << (asks[i].made ? ", made while it runs" : "") << ", bar " << at + 1 << ": expected the rows "
                       << text(want) << ", got " << (there ? text(shown[at].second) : "none")
                       << (early ? " with the chart bar that ends with row " + std::to_string(shown[at].first) : "")
@@ -247,6 +310,7 @@ bool check_cut(const Kind& kind, const Cut& cut, const std::string& chart) {
 
     bool ok = true;
     for (std::size_t i = 0; i < asks.size(); ++i) {
+        if (asks[i].inside) continue;
         // The first and the last date of each bar. The count begins anew with a year, and before the file every weekday
         // counts.
         std::vector<std::pair<Stamp, Stamp>> bars;
@@ -292,19 +356,21 @@ int main() {
     for (const Kind& kind : shares)
         for (const Cut& cut : cuts)
             for (const char* chart : {"60", "D"}) ok &= check_cut(kind, cut, chart);
-    // The data begin with the evening of a day off that the run lists. With the regular hours alone a chart of days has
-    // no bar of it.
+    // The data can begin with such an evening, on a Saturday or on a day off that the run lists.
     for (const Kind& kind : kinds)
-        for (const bool behind : {true, false})
-            for (const std::string chart : {"60", "D"})
-                if (kind.extended || chart != "D") ok &= check(kind, first_date, words[0], behind, chart);
-    for (const Kind& kind : kinds)
-        for (const Stamp evening : {on(3, 12), on(3, 13)})
+        for (const Stamp evening : {first_date - 2, first_date, on(3, 12), on(3, 13), friday, saturday})
             for (const Told& told : words) {
-                // The regular hours have no row of an evening with hours of its own.
-                if (told.hours && kind.regular) continue;
-                for (const bool behind : {true, false})
+                // The regular hours have no row of an evening with hours of its own, and nobody lists a Saturday.
+                const bool weekend = (evening + 3) % 7 > 4, listed_alone = told.off && !told.hours;
+                if ((told.hours && kind.regular) || (weekend && *told.name) || (evening == first_date && !listed_alone))
+                    continue;
+                for (const Behind& behind : days_behind) {
+                    // A weekend lies behind the last two. In front of the first bar inside the hours a weekday counts
+                    // without a bar.
+                    if (behind.off && (weekend || evening == friday || (evening == first_date && !behind.told)))
+                        continue;
                     for (const char* chart : {"60", "D"}) ok &= check(kind, evening, told, behind, chart);
+                }
             }
     return ok ? 0 : 1;
 }

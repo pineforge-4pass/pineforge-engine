@@ -1102,7 +1102,7 @@ gates:
    differ from the pinned corpus tape.
 2. **Tiers.** `scripts/verify_corpus.py --all --quiet` must still print its
    pinned headline, currently
-   `Verified 312 strategies — excellent=303, strong=8, moderate=0, weak=0, minimal=0, anomaly=1, engine_only=0, missing=0`.
+   `Verified 312 strategies — excellent=312, strong=0, moderate=0, weak=0, minimal=0, anomaly=0, engine_only=0, missing=0`.
 
 Both always run, so one command reports both. Exit 0 is parity, 1 is drift, 2
 is "the check could not run" (no gitlink, wrong corpus commit, modified pinned
@@ -1111,13 +1111,13 @@ inputs).
 ### Why the baseline, and not the corpus's own trades
 
 The committed `corpus/validation/<probe>/engine_trades.csv` look like the
-oracle, and for a long time they were. They are not one now: pineforge-corpus
-442d497 re-transpiled every `generated.cpp` against the R4-D codegen **without
-re-running the tapes**, so what it commits is an older harness generation. At
-this engine, 0 of 312 tapes reproduce byte-for-byte — the harness appends an
-`Engine range-end` column (`run_strategy.py`, 11e61d41) and prints `Qty` at
-full precision — and only 98 of 312 still agree on every column the tape does
-record. A gate on those bytes would fail on every commit and prove nothing.
+oracle, and for a long time they were. They are the tapes of one run, whose
+engine commit `corpus/run_manifest.json` names. An engine change that moves a
+tape refreshes the baseline in its own commit, and the corpus follows only with
+its next one. Between the two, a gate on the corpus's bytes would fail on every
+commit and prove nothing. That has happened: after one change of the harness,
+which added a column and printed `Qty` at full precision, 0 of 312 tapes
+reproduced byte-for-byte.
 
 `scripts/corpus_parity_baseline.txt` is therefore the byte oracle: the sha256
 of every `engine_trades.csv` this engine produces at the recorded corpus
@@ -1133,11 +1133,11 @@ tapes, because those cannot go stale: every probe the corpus commits must
 produce a file, and its header must be the tape's header, optionally plus a
 column declared in `ALLOWED_EXTRA_COLUMNS`. An undeclared column is drift.
 
-The two gates are not redundant. A one-tick slippage change on a single probe
-moves its trades and its baseline hash while `verify_corpus.py` still reports
-`excellent=303, strong=8, moderate=0, anomaly=1`: the tier verifier grades against the
-TradingView tape with tolerances, so it cannot see a regression that stays
-inside them. The baseline can.
+The two gates are not redundant. A price one tick off in one trade of twenty
+moves a probe's baseline hash while `verify_corpus.py` still reports
+`excellent=312, strong=0`: the tier verifier grades prices and profits against the
+TradingView tape at each strategy's 90th percentile, so it cannot see a regression
+in fewer trades than one in ten. The baseline can.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -2314,7 +2314,7 @@ corpus OLD once no open branch lacks the job.
 
 `scripts/check_weak_strategy_names.py` is the preflight stage `weak-strategy-names`; its tests are the stage `weak-strategy-names-tests`. Both run in the `fast` and default `all` tiers.
 
-The library asks a strategy for optional functions, such as `strategy_declares_bar_magnifier`, through a weak reference. On Linux that reference is a null pointer when the strategy leaves the function out. The linker of macOS refuses it, and no Linux build shows that. `PF_LINKED` in `src/strategy_module_symbol.hpp` leaves the reference out on macOS. The stage reads `include/` and `src/` and exits 1 for a weak declaration without `PF_WEAK_STRATEGY_EXPORT`, for a use of such a function outside `PF_LINKED(...)`, and when it finds no such function at all.
+The library asks a strategy for optional functions, such as `strategy_declares_bar_magnifier`, through a weak reference. On Linux that reference is a null pointer when the strategy leaves the function out. The linker of macOS refuses it, and no Linux build shows that. `PF_LINKED` in `src/strategy_module_symbol.hpp` leaves the reference out on macOS. The stage reads `include/` and `src/` and exits 1 for a weak declaration without `PF_WEAK_STRATEGY_EXPORT` (a weak function that has its body there is a definition and passes), for a use of such a function outside `PF_LINKED(...)`, and when it finds no such function at all.
 
 ## Guard for tests that the kernel-only build cannot link
 
@@ -2322,4 +2322,4 @@ The library asks a strategy for optional functions, such as `strategy_declares_b
 
 With `PINEFORGE_BUILD_SOURCE_LAYER=OFF` the library holds the kernel alone. `tests/CMakeLists.txt` leaves out every name of `TEST_SOURCES` whose source reaches a header of the Pine layer, but a registration in `tests/lanes.d`, or one that stands behind that filter, is not filtered. Without `if(PINEFORGE_BUILD_SOURCE_LAYER)` around it such a test builds in every default profile and fails to link in the `kernel` profile, which no GitHub job builds. The stage reads the registrations as text, follows the quoted includes of each test source as the filter does, and exits 1 with the file and line of the registration, the include and the cure. It builds nothing, so it does not see a test that includes nothing of the Pine layer and still calls into it: run `python3 scripts/ci_verify.py kernel` for that before a push.
 
-The `live-tsan` profile does not register `test_csv_read_memory_*` and `test_native_live_report_memory_budgeted`: their bounds are those of the plain program, and ThreadSanitizer keeps memory of its own beside each byte. The other profiles run them.
+The `live-tsan` profile does not register `test_csv_read_memory_*`, `test_native_live_report_memory` and `test_native_live_report_memory_budgeted`: their bounds are those of the plain program, and ThreadSanitizer keeps memory of its own beside each byte. The other profiles run them.

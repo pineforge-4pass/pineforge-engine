@@ -591,8 +591,10 @@ RuntimeContextHandle RuntimeContextService::get_or_create(
 void RuntimeContextService::advance(RuntimeContextHandle handle, std::uint64_t frontier) {
     auto& p = impl();
     auto& e = p.entry(handle);
-    if (frontier > p.reach() || frontier < e.consumed)
+    if (frontier > p.reach() || (frontier < e.consumed && !p.asks_in(p.active)))
         throw std::out_of_range("runtime context accepted frontier");
+    // Rows that an earlier bar of this caller has read can't be taken back.
+    frontier = std::max(frontier, e.consumed);
     if (e.advancing) throw std::logic_error("runtime context replay cycle");
     if (e.failed) throw std::logic_error("runtime context replay previously failed");
     const auto previous = p.active;

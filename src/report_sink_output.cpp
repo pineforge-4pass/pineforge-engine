@@ -221,6 +221,10 @@ void Output::release() noexcept {
 // The file counts with the other work files of the run. A stream never comes here.
 // One window is always smaller than what may go in one piece.
 std::size_t Output::admit(std::size_t bytes) {
+    // The pages of a file without a name wait in memory for the disk.
+    if (nameless) {
+        if (const int error = detail::pages_written(descriptor, bytes)) io_error("write failed", error);
+    }
     if (!counted) {
         auto files = detail::ScratchFile::work_files();
         if (!files) return bytes;

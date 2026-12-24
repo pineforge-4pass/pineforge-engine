@@ -46,12 +46,25 @@ class ErrorLogGradesNa(unittest.TestCase):
         for csv in ("pineforge_trades.csv", "pynecore_trades.csv"):
             (self.slot / csv).write_text(TAPE)
 
+    def setUp_scratch(self) -> None:
+        self.scratch = self.scratch.with_name(self.scratch.name + "-next")
+
     def grade(self, engine: str, csv: str) -> "compare.Grade":
         return compare.grade(self.slot, engine, csv, self.scratch, {})
 
     def test_trade_list_without_error_log_is_graded(self) -> None:
         g = self.grade("PineForge", "pineforge_trades.csv")
         self.assertEqual(compare.label_of(g), "excellent")
+
+    def test_a_list_is_judged_in_the_steps_of_the_market(self) -> None:
+        # Half a tick is 0.005 and half a quantity step 0.00005.
+        for old, new, label in ((",3390,1,", ",3390.005,1,", "excellent"), (",3390,1,", ",3390.02,1,", "strong"),
+                                (",3390,1,3390,", ",3390,1.00005,3390,", "excellent"),
+                                (",3390,1,3390,", ",3390,1.0002,3390,", "weak")):
+            with self.subTest(new):
+                (self.slot / "pineforge_trades.csv").write_text(TAPE.replace(old, new))
+                self.setUp_scratch()
+                self.assertEqual(compare.label_of(self.grade("PineForge", "pineforge_trades.csv")), label)
 
     def test_pineforge_error_log_grades_na(self) -> None:
         (self.slot / "_pineforge_error.log").write_text(

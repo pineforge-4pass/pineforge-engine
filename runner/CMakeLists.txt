@@ -40,13 +40,13 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
         target_compile_definitions(pineforge-run-test PRIVATE PINEFORGE_TEST_PROGRAM
             PF_BATCH_PLANNER_PATH="${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:pineforge_window_plan>")
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            target_link_options(pineforge-run-test PRIVATE "-Wl,--exclude-libs,ALL")
+            target_link_options(pineforge-run-test PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,--wrap=fdatasync,--wrap=sync_file_range")
         endif()
         add_test(NAME test_batch_shipped_switches
             COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_shipped_switches.py
                 $<TARGET_FILE:pineforge-run> $<TARGET_FILE:pineforge-run-test> PF_BATCH_CLOCK
                 PF_BATCH_DIAGNOSTIC_FD PF_BATCH_TEST_ARRAY PF_BATCH_TEST_GROUP PF_BATCH_TEST_LOAD
-                PF_BATCH_TEST_SUPERVISOR)
+                PF_BATCH_TEST_NO_DISK PF_BATCH_TEST_SUPERVISOR)
         # Reuse the existing module without the auxiliary setter.
         if(TARGET run_json_stdout_strategy AND NOT PINEFORGE_LIVE_TSAN)  # Python loads the two modules below; it cannot load one built for ThreadSanitizer
             add_library(batch_aux_security_strategy MODULE
@@ -93,23 +93,24 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                 # A row symbols_N_B has N other symbols with B bars each, a row files_B_N a chart with B bars and N other symbols.
                 # A row names_N_L_C has N waiting orders and L lots with names of C characters.
                 # By hand: trades_100000, orders_10000, jailed_trades_100000, files_100000_10, times, names_100000_10000_40,
-                # names_told_100000_10000_40, and files_series_100000 with the library of limit_outputs.
+                # names_told_100000_10000_40, container_margin, and files_series_100000 with the library of limit_outputs.
                 foreach(case plan_bars plan_only plan_unknown plan_sums plan_refused counts_grid counts_symbols counts_refused
                              number_starts number_settings number_targets limit_refused limit_usage limit_missing limit_parts
-                             limit_minimum limit_at_once limit_throws limit_noexcept limit_files limit_own_files record entrypoint
-                             trades_25000 orders_1000 files_20000_2 symbols_0_100000 symbols_1_100000 symbols_2_100000
+                             limit_minimum limit_at_once limit_throws limit_noexcept limit_moves limit_files limit_own_files
+                             record entrypoint trades_25000 orders_1000 files_20000_2 symbols_0_100000 symbols_1_100000 symbols_2_100000
                              symbols_5_100000 symbols_10_100000 symbols_10_200000 container_auto container_options container_channel
                              jailed_grid jailed_area jailed_small_area jailed_report jailed_trades_20000 container_no_disk
                              jailed_symbols_1_100000 jailed_symbols_2_100000 jailed_symbols_5_100000 container_closed
                              jailed_symbols_10_100000 container_shares container_files container_smallest container_full
-                             uncounted_orders names_10000_1000_500)
+                             container_disk container_found container_binary container_moves container_written
+                             container_bars uncounted_orders names_10000_1000_500)
                     add_test(NAME test_batch_process_memory_${case}
                         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_process_memory.py
                             ${case} $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:batch_process_memory_strategy>
                             $<TARGET_FILE:run_json_stdout_strategy>)
                 endforeach()
-                # The same strategy, because it can stop itself.
-                foreach(case close hours counted failed lists)
+                # The same strategy, because it can stop itself and read another symbol.
+                foreach(case close hours counted failed lists daily_bars bar_ends)
                     add_test(NAME test_batch_day_warnings_${case}
                         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_day_warnings.py
                             ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_process_memory_strategy>)
@@ -190,7 +191,7 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
             add_test(NAME test_batch_untold_settings
                 COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_untold_settings.py
                     $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_cash_fee_strategy>)
-            foreach(case rows border refusals pipe sums notes)
+            foreach(case rows border refusals long_bars pipe sums notes)
                 add_test(NAME test_batch_csv_read_${case}
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_csv_read.py
                         ${case} $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:batch_aux_security_strategy>)
@@ -1016,24 +1017,23 @@ if(PINEFORGE_BUILD_TESTS)
         $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_market_example> interval-ratio-recovery)
     set_tests_properties(test_native_live_report_exact_ratio_recovery
         test_native_live_report_interval_ratio_recovery PROPERTIES TIMEOUT 0)
-    add_test(NAME test_native_live_report_memory COMMAND test_native_live_report_cli
-        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_report_example> memory)
-    set(_pf_live_memory_rows test_native_live_report_memory)
-    # The same flat-memory row under a finite --max-ledger-bytes (budgeted mode). Its bound is
-    # that of the plain program: ThreadSanitizer's own memory grows past it with the ledger.
+    # Flat memory, the second row under a finite --max-ledger-bytes (budgeted mode). Their bound is
+    # that of the plain program: ThreadSanitizer's own memory grows past it, so its build has no such rows.
     if(NOT PINEFORGE_LIVE_TSAN)
+        add_test(NAME test_native_live_report_memory COMMAND test_native_live_report_cli
+            $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_report_example> memory)
         add_test(NAME test_native_live_report_memory_budgeted COMMAND test_native_live_report_cli
             $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_report_example> memory-budgeted)
-        list(APPEND _pf_live_memory_rows test_native_live_report_memory_budgeted)
+        set(_pf_live_memory_rows test_native_live_report_memory test_native_live_report_memory_budgeted)
+        # The sanitizer and Debug builds run two sizes (PINEFORGE_REPORT_MEMORY_SIZES in the
+        # test); the other builds run its default three. LABELS memory-flat selects the rows.
+        if(CMAKE_BUILD_TYPE STREQUAL "Debug" OR PINEFORGE_ENABLE_SANITIZERS)
+            set_property(TEST ${_pf_live_memory_rows}
+                PROPERTY ENVIRONMENT "PINEFORGE_REPORT_MEMORY_SIZES=1000,10000")
+        endif()
+        set_tests_properties(${_pf_live_memory_rows} PROPERTIES
+            TIMEOUT 0 SKIP_RETURN_CODE 77 LABELS memory-flat)
     endif()
-    # The sanitizer and Debug builds run two sizes (PINEFORGE_REPORT_MEMORY_SIZES in the
-    # test); the other builds run its default three. LABELS memory-flat selects the rows.
-    if(CMAKE_BUILD_TYPE STREQUAL "Debug" OR PINEFORGE_LIVE_TSAN OR PINEFORGE_ENABLE_SANITIZERS)
-        set_property(TEST ${_pf_live_memory_rows}
-            PROPERTY ENVIRONMENT "PINEFORGE_REPORT_MEMORY_SIZES=1000,10000")
-    endif()
-    set_tests_properties(${_pf_live_memory_rows} PROPERTIES
-        TIMEOUT 0 SKIP_RETURN_CODE 77 LABELS memory-flat)
     add_test(NAME test_native_live_report_event_retention COMMAND test_native_live_report_cli
         $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_market_example> event-retention)
     set_tests_properties(test_native_live_report_event_retention PROPERTIES TIMEOUT 0)

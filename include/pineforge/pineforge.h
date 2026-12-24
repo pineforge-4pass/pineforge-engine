@@ -1565,13 +1565,14 @@ PF_API int strategy_pending_order_fill_qty(pf_strategy_t s, int index, double fi
  *  @p index is out of range. */
 PF_API int strategy_pending_order_level_resolved(pf_strategy_t s, int index);
 /** The price levels the @p index-th resting order would fire at (ABI v4).
- *  An entry, a plain order and an exit that waits for its entry show the
- *  prices of their call, also between two ticks; a stop-limit whose stop has
- *  been reached shows its limit alone. A distance has no level before its lot
- *  opens, also where #strategy_pending_order_level_resolved is 1, and neither
- *  has a trail whose start is given both as a price and as a distance.
- *  An exit on an open lot shows the ticks at which it works. Its distances
- *  count from the opening price of that lot: `limit = entry + dir *
+ *  An entry, a plain order and an exit on an open lot show their levels on a
+ *  tick; a stop-limit whose stop has been reached shows its limit alone. An
+ *  exit that waits for its entry shows the prices of its call, also between
+ *  two ticks. A distance has no level before its lot opens, also where
+ *  #strategy_pending_order_level_resolved is 1, and neither has a trail whose
+ *  start is given both as a price and as a distance.
+ *  The distances of an exit on an open lot count from the opening price of
+ *  that lot: `limit = entry + dir *
  *  profit_ticks * mintick`, `stop = entry - dir * loss_ticks * mintick`,
  *  `trail_activation = entry + dir * trail_points * mintick` (dir = +1 long,
  *  -1 short). A level between two ticks goes up to the next one where the
@@ -1815,7 +1816,8 @@ PF_API int strategy_set_syminfo_string(pf_strategy_t s, const char* key,
                                        const char* value);
 
 /** Append a local date and that day's session text. Return 0 on success,
- *  -1 for an invalid date, NULL handle or NULL session. */
+ *  -1 for an invalid date, NULL handle or NULL session. Hours that cannot be read refuse the run. The
+ *  text "DAYOFF" makes the date a holiday, as #strategy_add_syminfo_session_holiday does. */
 PF_API int strategy_add_syminfo_session_correction(pf_strategy_t s, int32_t yyyymmdd, const char* session);
 
 /** Append a local holiday. Return 0 on success, -1 for an invalid date or NULL handle. */
@@ -1914,8 +1916,9 @@ PF_API int strategy_set_account_currency_fx_series(
  *
  *  The feed is cut by the chart's own bars. The next ordinary
  *  #run_backtest_full call receives them as its input, with @c input_tf equal
- *  to @c script_tf, or its input is finer and #strategy_set_chart_bars holds
- *  them; the orders are then filled on the finer input. Chart OHLCV, broker
+ *  to @c script_tf, or its input is finer and the run joins them, unless
+ *  #strategy_set_chart_bars holds them; the orders fill on that input. One
+ *  kind of daily file is refused there (docs/pages/mtf.md). Chart OHLCV, broker
  *  fills, and @c bar_index never advance from @p bars, which advance only
  *  request.security evaluators. @p input_tf divides the chart's timeframe, or
  *  a day on a chart of months. Every auxiliary bar inside the chart must map
@@ -2075,19 +2078,19 @@ PF_API int strategy_set_recorded_series(pf_strategy_t s, const char* key,
  *
  *  A chart bar that opens at the time of one of them has its open, high, low,
  *  close and volume; the input gives only the path of the prices inside it. A
+ *  week or a month can have the stamp of its first day in the input, too. A
  *  chart bar without one is built from the input. With the bar magnifier on,
- *  a bar given here that has no input is a chart bar too. On a chart of
- *  several days each bar given here opens a chart bar, and the last one goes
- *  on to the end of the input.
- *  Each bar must hold what a bar of the run must: finite prices, a high and a
- *  low that enclose the open and the close, and a later time than the bar
- *  before it. The bars stay for later runs on the same handle until a later
- *  call replaces them; pass @p n == 0 to clear them. Historical runs only:
- *  stream_begin() fails closed while they are installed.
+ *  a bar given here without input is a chart bar too. On a chart of several
+ *  days each one opens a chart bar, with the day that its time names: where
+ *  the market opens that day earlier, as on the evening before midnight, the
+ *  chart bar opens then, and @c time says so. The last one holds as many days
+ *  as the timeframe says; what comes behind it is in the next bar. Each must
+ *  hold finite prices, a high and a low that enclose the open and the close,
+ *  and a later time than the one before. They stay until a call replaces or
+ *  clears them (@p n == 0). Historical runs only: stream_begin() fails closed.
  *
- *  @return 0 on success, -1 for a null strategy, a run in progress, bars it
- *          refuses (the reason in #strategy_get_last_error) or a host with no
- *          source layer. */
+ *  @return 0, or -1 for a null strategy, a run in progress, bars it refuses
+ *          (#strategy_get_last_error) or a host with no source layer. */
 PF_API int strategy_set_chart_bars(pf_strategy_t s, const pf_bar_t* bars, int n);
 #endif
 

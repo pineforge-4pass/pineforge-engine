@@ -2514,6 +2514,8 @@ private:
     void keep_spilled_rows(PointReader read, const void* reader) const noexcept;
     void let_spilled_rows_go() const noexcept;
     static std::uint64_t left_rows_bytes() noexcept;
+    // What a run has of its journal and its book before the first request.
+    static std::uint64_t head_bytes() noexcept;
     // A place among the rows that stood in the file at that point: the next one that is still
     // there (a table offset, 0 when none), the next of those that have left since, which of the
     // two comes first, and its priority. Behind the last row that is the largest number.

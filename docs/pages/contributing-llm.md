@@ -110,8 +110,8 @@ finding to report, not a step to take.
    same number of fragment rows. The identity check resolves prices against
    every TradingView entry key, including one-Signal and empty-Signal keys.
    Exact equality keeps its own key. Otherwise, an engine price can count
-   at a multi-Signal key only if it is the sole TradingView key within the
-   strict relative entry tolerance, less than 0.01%, with time and direction
+   at a multi-Signal key only if it is the sole TradingView key less than
+   0.01% away from it, with time and direction
    exact. Overlapping neighborhoods, missing identities and count mismatches
    refuse `Excellent`. Fragment consolidation, trade matching and all
    thresholds stay unchanged; a nearby extra entry must still fail the count

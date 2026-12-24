@@ -20,9 +20,10 @@
 // the data, which the request leaves out, also beside a listed holiday, for a daily
 // chart, whose own bars tell the weeks and months apart, for periods of two days, and
 // for a request that reads the chart's own bars, or reads ahead in them. The bars
-// between the edges don't take the whole step either. A request with rows of its own
-// whose buckets end inside a bar of the chart asks the calendar with every bar, but
-// reads no time frame from its text again. The dates and prices are made up.
+// between the edges don't take the whole step either, also where the run joins the
+// chart from them. A request with rows of its own whose buckets end inside a bar of
+// the chart asks the calendar with every bar, but reads no time frame from its text
+// again. The dates and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -104,6 +105,7 @@ struct Request {
     bool daily = false;    // the chart has one bar a day
     bool served = false;   // the exchange's daily bars are there as well
     bool holiday = false;  // the first Wednesday is one, without bars
+    bool joined = false;   // the run joins the bars of the chart from these
 };
 
 // What the hours from the first to the last bar of the chart ask, with bars of `minutes`
@@ -125,7 +127,7 @@ std::optional<Asked> run(const Request& request, int minutes) {
     const int start = request.evenings && !request.periods ? 1 : 0;
     const auto chart = traded_bars(bars_of(width, start, request.evenings));
     const auto finer = traded_bars(
-        bars_of(minutes, request.evenings || request.own_row ? start : friday, request.evenings));
+        bars_of(minutes, request.evenings || request.own_row || request.joined ? start : friday, request.evenings));
     // The list goes on after the last bar: a week that ends it has no known end.
     SessionDates days;
     each_day(friday, weeks + 1, [&](std::int64_t midnight) {
@@ -139,9 +141,11 @@ std::optional<Asked> run(const Request& request, int minutes) {
         && (!request.own_row || host.set_native_security_feed(request.timeframe, &row, 1))
         && (!request.served
             || host.set_native_security_feed("D", official.data(), static_cast<int>(official.size())))
-        && (request.own
+        && (request.own || request.joined
             || host.set_aux_security_feed(finer.data(), static_cast<int>(finer.size()), std::to_string(minutes)));
-    if (taken) host.run(chart.data(), static_cast<int>(chart.size()), name, name);
+    const auto& bars = request.joined ? finer : chart;
+    const auto input = request.joined ? std::to_string(minutes) : name;
+    if (taken) host.run(bars.data(), static_cast<int>(bars.size()), input, name);
     // A period that is read whole with its first bar is put together from the chart's bars.
     const int read = request.reads == Reads::ended ? minutes : width;
     const int traded = closes - opens + (request.evenings ? night - dusk : 0);
@@ -262,5 +266,24 @@ int main() {
             << " with bars of one, expected no more\n";
     }
     ok = ok && same;
+    // The chart joins its bars by questions of its own, so the whole steps alone are compared there.
+    constexpr struct { const char* timeframe; int periods; } asked[] = {{"1440", 10}, {"D", 10}, {"2D", 5}, {"W", 2}};
+    for (const bool listed : {true, false}) {
+        for (const auto& [timeframe, periods] : asked) {
+            // Two days are counted from the year's first one, and the list begins later.
+            if (listed && timeframe == std::string("2D")) continue;
+            Request joined{timeframe, periods, listed, Reads::ended, false, false};
+            joined.joined = true;
+            const auto five = run(joined, 5), one = run(joined, 1);
+            const bool same = five && one && one->steps <= five->steps;
+            if (five && one) {
+                (same ? std::cout : std::cerr)
+                    << (same ? "" : "FAIL ") << timeframe << (listed ? "" : ", no list")
+                    << ", on a chart that the run joins: whole steps: " << five->steps << " with bars of five minutes, "
+                    << one->steps << " with bars of one, expected no more\n";
+            }
+            ok = ok && same;
+        }
+    }
     return ok ? 0 : 1;
 }

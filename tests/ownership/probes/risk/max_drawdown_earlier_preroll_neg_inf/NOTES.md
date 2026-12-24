@@ -6,7 +6,7 @@ failure `strategy_value_invalid`, `field=risk.max_drawdown`, `reason=nonfinite`.
 
 The raw value is `-math.exp(close * 10.0)`. Every feed close is 100, so
 `close * 10.0` is 1000, above log(DBL_MAX) ~709.783. The documented lowering
-`math.exp` -> `std::exp` (docs/pine_v6_coverage_detail.md:612) therefore
+`math.exp` -> `std::exp` (row `math.exp()` of docs/pine_v6_coverage_detail.md) therefore
 produces positive infinity on the supervisor's x86-64 double toolchain;
 unary minus produces negative infinity.
 The expression uses a runtime series and finite literals. P0's seed

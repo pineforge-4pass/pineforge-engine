@@ -76,9 +76,9 @@ git clone https://github.com/pineforge-4pass/pineforge-engine.git
 cd pineforge-engine
 git submodule update --init corpus benchmarks/assets
 
-cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build build -j 4
-ctest --test-dir build --output-on-failure
+ctest --test-dir build -j 4 --output-on-failure
 ```
 
 You need CMake ≥ 3.16 (3.20 for `ctest --test-dir`), a C++17 compiler whose standard
@@ -89,10 +89,13 @@ feed is a Git LFS object, so install Git LFS (`git lfs install`) before the
 submodule update; `ci_preflight.py` needs actionlint 1.7.12 and ShellCheck;
 the `kernel` profile of `ci_verify.py` also builds the native live runner,
 which needs SQLite3, libcurl 8.14.1 or later and OpenSSL. On Debian/Ubuntu also
-install `tzdata-legacy` (`sudo apt-get install -y tzdata-legacy`): noble split
+install `ninja-build`, `python3-pytest`, `jq`, `strace` and `tzdata-legacy`
+(`sudo apt-get install -y ninja-build python3-pytest jq strace tzdata-legacy`): noble split
 the backward zone links out of `tzdata`, and `test_native_calendar` resolves
-`US/Eastern`, `Japan` and `GB`.
-Linux hosts running `test_run_json_jailed_nofile_e2e` require `strace` with permission to trace child processes (ptrace).
+`US/Eastern`, `Japan` and `GB`. Without `ninja` some rows of `test_ci_verify` are skipped.
+Without `pytest` about a hundred rows of the runner fail, and without `jq` two of the preflight.
+`test_arena_bound_runtime` reads the build's `compile_commands.json`.
+Linux hosts running `test_entrypoint_compile_limits` or `test_run_json_jailed_nofile_e2e` require `strace` with permission to trace child processes (ptrace).
 
 > **The stale-test-binary trap.** `cmake --build build --target pineforge`
 > rebuilds only the static library. Test executables are separate targets that
@@ -189,18 +192,18 @@ fails if any probe's `engine_trades.csv` no longer hashes to what
 first differing rows — or if `scripts/verify_corpus.py` no longer prints its
 pinned tier headline.
 
-**"Moved" means any byte changed**: a one-tick slippage difference moves a
-probe's baseline hash while the tier headline stays `excellent=311`. Both
-matter. The baseline, not the corpus's committed trades, is the oracle: the
-tapes `pineforge-corpus` committed were written by an older harness and no
-longer reproduce.
+**"Moved" means any byte changed**: a price one tick off in one trade of twenty
+moves a probe's baseline hash while the tier headline stays `excellent=312`. Both
+matter. The baseline, not the corpus's committed trades, is the oracle:
+`pineforge-corpus` holds the tapes of the run that its `run_manifest.json` names,
+and an engine change can move a tape before the corpus has its next commit.
 
 An `excellent` grade also requires distinct-entry identity parity wherever
 TradingView has two or more distinct, non-empty entry Signals at one exact
 time, price and direction. Compare engine incarnation counts, not fragment
 row counts. Use every TradingView entry key to resolve prices: an exact
 match keeps its own key, even if that key has only one Signal or none; a
-non-exact price must be within the strict entry tolerance of only one key
+non-exact price must be less than 0.01% away from one key alone
 to count there. Overlap with another key, missing identities and count
 mismatches refuse `excellent`. Fragment consolidation and all other gates
 remain unchanged. See `scripts/verify_corpus.py` for the rule itself,

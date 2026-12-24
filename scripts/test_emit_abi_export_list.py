@@ -149,8 +149,13 @@ class ExportListTests(unittest.TestCase):
         # expectation corrected: 144 -> 145 and 124 -> 125, because pineforge.h
         # declares strategy_set_chart_bars: "Copy the chart's own bars for a run
         # whose input is finer than the chart."
-        self.assertEqual(len(runtime), 145)
-        self.assertEqual(len(implemented_names), 125)
+        # expectation corrected: 145 -> 147 and 125 -> 127, because memory_plan.h
+        # declares pf_heap_files_v1 and pf_heap_files_own_limit_v1: "its heap can
+        # go into files and the run goes on".
+        self.assertEqual(len(runtime), 147)
+        self.assertEqual(len(implemented_names), 127)
+        self.assertIn(["pf_heap_files_v1", "memory_plan.h", "yes"], runtime)
+        self.assertIn(["pf_heap_files_own_limit_v1", "memory_plan.h", "yes"], runtime)
         self.assertIn(["pf_bar_csv_read_v1", "bar_csv.h", "yes"], runtime)
         self.assertIn(["pf_report_rows_take_v1", "report_sink.h", "yes"], runtime)
         self.assertIn(["pf_array_elements_limit_set_checked", "pineforge.h", "yes"], runtime)
@@ -203,8 +208,10 @@ class ExportListTests(unittest.TestCase):
         # strategy_set_currency_rate_series, declared in pineforge.h.
         # expectation corrected: 124 -> 125, because the runtime also defines
         # strategy_set_chart_bars, declared in pineforge.h.
+        # expectation corrected: 125 -> 127, because the runtime also defines
+        # pf_heap_files_v1 and pf_heap_files_own_limit_v1, declared in memory_plan.h.
         # Each runtime definition gets one yes row.
-        self.assertEqual(yes_count, 125)
+        self.assertEqual(yes_count, 127)
         self.assertEqual(yes_count, len(implemented_names))
         for symbol, header, _ in runtime + native:
             with self.subTest(symbol=symbol, header=header):

@@ -182,6 +182,61 @@ bool check(const std::string& name, const std::string& chart, const Feeds& feeds
     }
     return ok;
 }
+
+// The run's rows can be the requested weeks or months themselves, on a chart that it joins from them. Then nothing has
+// to be put together, and the request has each row with its own prices, beside the exchange's days, too. A request that
+// is written in the script always read them so, and one that is made during the run did before it took the prices of
+// these days. Its bar was the first day of the week then.
+bool own_rows(const std::string& timeframe) {
+    const bool weeks = timeframe == "W";
+    const std::string chart = weeks ? "2W" : "3M";
+    const int joined_rows = weeks ? 2 : 3;
+    // The days from Monday, 30 March, on which six weeks begin, or from 1 April, on which six months do.
+    const std::vector<int> begins = weeks ? std::vector<int>{0, 7, 14, 21, 28, 35, 42}
+                                          : std::vector<int>{0, 30, 61, 91, 122, 153, 183};
+    std::vector<Bar> rows, days;
+    for (std::size_t row = 0; row + 1 < begins.size(); ++row)
+        for (int at = begins[row]; at < begins[row + 1]; ++at) {
+            const auto opening = date(weeks ? 2 : 4) + at * day + 9 * hour;
+            if (opening / day % 7 == 2 || opening / day % 7 == 3) continue;  // a Saturday or a Sunday
+            days.push_back(official(1000, days.size(), opening));
+            const double price = 100 + 10 * static_cast<double>(row);
+            if (rows.size() == row) rows.push_back({price, price + 3, price - 3, price + 1, 5, opening});
+        }
+    const auto last = [=](int n) { return joined_rows * n + joined_rows - 1; };
+    const std::vector<Asked> asked{
+        {timeframe, rows, last},
+        {timeframe, rows, last, false, true},
+        {timeframe, rows, [=](int n) { return joined_rows * n; }, true},
+    };
+    Host host(asked, rows);
+    const auto bars = rows.size() / static_cast<std::size_t>(joined_rows);
+    const bool taken = host.set_native_security_feed("D", days.data(), static_cast<int>(days.size()));
+    if (taken) host.run(rows.data(), static_cast<int>(rows.size()), "1" + timeframe, chart);
+    if (!taken || !host.last_error().empty() || host.known.front().reads.size() != bars) {
+        std::cerr << "NOT COMPARED rows of 1" << timeframe << " on a chart of " << chart << ": expected " << bars
+                  << " chart bars without error, got " << host.known.front().reads.size() << ", error='"
+                  << host.last_error() << "'\n";
+        return false;
+    }
+    bool ok = true;
+    for (std::size_t i = 0; i < asked.size(); ++i)
+        for (const bool during : {false, true}) {
+            const auto& reads = during ? host.made[i].reads : host.known[i].reads;
+            for (std::size_t n = 0; n < bars; ++n) {
+                const int shown = asked[i].shows(static_cast<int>(n));
+                const auto want = text(rows[static_cast<std::size_t>(shown)], shown);
+                if (reads[n] == want) continue;
+                std::cerr << "FAIL rows of 1" << timeframe << " on a chart of " << chart
+                          << " beside the exchange's days, " << timeframe << (asked[i].ahead ? ", lookahead" : "")
+                          << (asked[i].gaps ? ", gaps" : "") << (during ? ", made during the run" : "")
+                          << ", chart bar " << n << ": expected '" << want << "', got '" << reads[n] << "'\n";
+                ok = false;
+                break;
+            }
+        }
+    return ok;
+}
 }  // namespace
 
 int main() {
@@ -263,5 +318,6 @@ int main() {
         {"W", own_weeks, [](int n) { return n < 30 ? 0 : 1; }, true},
         {"M", {{112, 141, 112, 141, 30, 0}}, [](int n) { return n < 12 ? -1 : 0; }, true},
     });
+    for (const char* const timeframe : {"W", "M"}) ok = own_rows(timeframe) && ok;
     return ok ? 0 : 1;
 }

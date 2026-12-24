@@ -690,6 +690,50 @@ def validation_worker(candidate_fd, result_fd, operation):
     return 0
 
 
+class WaitingPages:
+    """The copy of a report waits in memory until the disk has it, and in a container with a limit that
+    counts like the programs. So it goes to the disk each time that an eighth of the room beside them was
+    written, and the memory of the container is looked at only behind that. The run keeps to the same
+    rule: run_json.py, include/pineforge/detail/waiting_pages.hpp."""
+
+    def __init__(self, root="/sys/fs/cgroup"):
+        self.root, self.limit, self.since, self.room = root, None, 0, 0
+        self.newer = os.path.exists(f"{root}/memory.max")
+        try:
+            with open(f"{root}/memory.max" if self.newer else f"{root}/memory/memory.limit_in_bytes") as file:
+                limit = int(file.read())
+            if limit < os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"):
+                self.limit = limit
+                self.look()
+        except (OSError, ValueError):  # the system has set none
+            pass
+
+    def look(self):
+        """The room beside the programs. Where nobody tells, they count with half of the container."""
+        try:
+            with open(f"{self.root}/memory.stat" if self.newer else f"{self.root}/memory/memory.stat") as file:
+                sizes = {word: int(size) for word, size in map(str.split, file)}
+            held = sum(sizes.get(word, 0) for word in (("anon", "shmem", "kernel") if self.newer else ("rss", "shmem")))
+        except (OSError, ValueError):
+            held = self.limit // 2
+        self.room = max(0, self.limit - held)
+
+    def wrote(self, file, count):
+        """So many bytes more went into this file. A page that is lost is an error like a failed write."""
+        self.since += count
+        if self.limit is None or self.since < max(self.room // 8, 1 << 20):
+            return
+        self.since = 0
+        if self.room < 2 << 30:  # with more of it the system itself is in time
+            file.flush()
+            try:
+                os.fdatasync(file.fileno())
+            except OSError as error:
+                if error.errno in (errno.EIO, errno.ENOSPC, errno.EDQUOT):
+                    raise
+        self.look()
+
+
 class Channel:
     def __init__(self, limit, *, absent=False):
         self.observed = self.accepted = self.written = 0
@@ -1407,6 +1451,7 @@ class Supervisor:
         in_memory = os.environ.get("PINEFORGE_WORK_FILES") == "memory"
         self.spool = (os.fdopen(os.memfd_create("pineforge-work"), "w+b") if in_memory
                       else tempfile.TemporaryFile(mode="w+b"))
+        pages = WaitingPages()
         self.artifacts_removed = False
         diagnostic_pending, relay_pending, receipt = bytearray(), bytearray(), bytearray()
         diagnostic_since = None
@@ -1668,6 +1713,7 @@ class Supervisor:
                                 candidate.accept(accepted)
                                 if self.spool.write(accepted) != len(accepted):
                                     raise OSError("short candidate spool write")
+                                pages.wrote(self.spool, len(accepted))
                                 self.charged += len(accepted)
                                 if allowance is not None and len(data) > allowance:
                                     candidate.truncated = True

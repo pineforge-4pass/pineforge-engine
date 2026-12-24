@@ -1,4 +1,5 @@
 #include <pineforge/matrix.hpp>
+#include <pineforge/detail/heap_files.hpp>
 #include <pineforge/detail/matrix_buffer.hpp>
 #include <pineforge/run_failure.hpp>
 #include <algorithm>
@@ -71,7 +72,10 @@ struct NumericMatrix::Storage {
         const auto bytes = detail::matrix_bytes(count, sizeof(double));
         if (!count || (count <= budget->policy.matrix_cells && charge.acquire(budget, bytes))) {
             if (result) dense.swap(*result);
-            else dense.resize(r, c);
+            else {
+                detail::HeapFiles::prepare(bytes); // Eigen asks malloc
+                dense.resize(r, c);
+            }
         } else {
             detail::ScratchFile::check_extent(bytes, 0);
             file = std::make_unique<detail::ScratchFile>();
@@ -218,6 +222,7 @@ struct NumericMatrix::Storage {
         constexpr auto maximum = std::numeric_limits<std::size_t>::max();
         detail::ScriptCacheCharge result;
         result.pin(budget, bytes >= maximum ? maximum : static_cast<std::size_t>(bytes));
+        if (bytes < maximum) detail::HeapFiles::prepare(static_cast<std::size_t>(bytes));
         return result;
     }
     const Eigen::MatrixXd& read_dense(DenseInput& input) const {

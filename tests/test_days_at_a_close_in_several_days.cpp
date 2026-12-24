@@ -8,12 +8,12 @@
 #include <utility>
 #include <vector>
 
-// Where a file stamps each daily bar at the end of its day, as at 16:00 beside 0930-1600, a request for several
-// days counts the bar for the next date that trades (docs/pages/mtf.md): Friday's for Monday, or for a Saturday
-// with a bar of its own, and the one in front of a day off for the date behind it. So a request for "3D" holds
-// three bars each time, and timeframe.change("3D") is true on every third one, as in 1.16.0: whether the run is
-// told nothing, one day off or all trading days, over history and live. A live run can't know a Saturday ahead
-// of its bar. TradingView has no such stamps. The dates and the prices are made up: a day trades at its number.
+// "A day counts as the date on which it trades, whether your file stamps it at its opening or at its close"
+// (docs/pages/mtf.md). So where a file stamps each daily bar at the end of its day, as at 16:00 beside 0930-1600, a
+// request for "3D" holds the same dates as on TradingView, whose days are stamped at their opening, and
+// timeframe.change("3D") is true on the first of them. A Saturday with a bar of its own is such a date, and a day off
+// is none: whether the run is told nothing, one day off or all trading days, over history and live. The dates and the
+// prices are made up: a day trades at its number.
 
 namespace {
 using namespace pineforge;
@@ -42,11 +42,6 @@ struct Run {
 
     bool trades(Stamp date) const {
         return date == saturday ? weekend : weekday(date) < 5 && date != day_off;
-    }
-    Stamp next(Stamp date) const {
-        do ++date;
-        while (!trades(date));
-        return date;
     }
     // Names the period of a date by its place among the dates of the year that trade.
     Stamp period(Stamp date) const {
@@ -97,7 +92,7 @@ bool check(const Run& run) {
         const double price = number;
         rows.push_back({price, price, price, price, 1, listed.back().second});
         if (date <= warmup) known = rows.size();
-        const auto now = run.period(run.next(date));
+        const auto now = run.period(date);
         const bool begins = now != before;
         wanted.push_back({begins ? number : wanted.back().first, begins && number > 1});
         before = now;

@@ -8,12 +8,12 @@
 //   macd_line, macd_signal, macd_hist,
 //   bb_basis, bb_upper, bb_lower
 //
-// Build via the corpus CMake setup with -DPINEFORGE_BUILD_BENCHMARKS=ON
-// (see benchmarks/CMakeLists.txt) or directly:
-//   c++ -std=c++17 -O2 \
-//       -I../include \
+// benchmarks/run_all.sh builds it. By hand, from benchmarks/, on Linux
+// (on a Mac: -Wl,-force_load,../build/lib/libpineforge.a in place of the
+// last line but one):
+//   c++ -std=c++17 -O2 -ffp-contract=off -I../include \
 //       runners/run_pineforge_canonical.cpp \
-//       -L../build/lib -Wl,-force_load,../build/lib/libpineforge.a \
+//       -Wl,--whole-archive ../build/lib/libpineforge.a -Wl,--no-whole-archive -ldl -pthread \
 //       -o runners/run_pineforge_canonical
 #include <pineforge/ta.hpp>
 

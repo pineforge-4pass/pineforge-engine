@@ -9,6 +9,7 @@
 #include "report_replay.hpp"
 #include "report_scratch.hpp"
 #include "report_sink_writer.hpp"
+#include "setting_edits.hpp"
 
 #include <pineforge/detail/scratch_defaults.hpp>
 #include <pineforge/detail/scratch_file.hpp>
@@ -184,7 +185,7 @@ void count_program(const NativeRunSpec* spec, MemoryParts& parts) noexcept {
     // their places and rows. One that has left stays in it until the next price, when another
     // can already run in its place.
     const auto requests = std::min<std::uint64_t>(made, native_order::ResidentRows::book);
-    const auto orders = plus(
+    parts.order_tables = plus(
         times(growing_slots(made), order_machine::OrderQueue::row_bytes + sizeof(order_machine::Band)
                                        + sizeof(order_machine::State::AtMarket)
                                        + order_machine::Children::row_bytes + kNumberBytes
@@ -194,13 +195,12 @@ void count_program(const NativeRunSpec* spec, MemoryParts& parts) noexcept {
         times(growing_slots(times(made, 2)), 2 * sizeof(order_machine::Ticket)),
         times(made, order_machine::Machine::member_bytes()), turn_bytes(made),
         times(growing_slots(requests), sizeof(std::optional<native_order::LiveRequest>) + kRequestPlaceBytes));
-    parts.order = plus(orders, times(requests, sizeof(native_order::RequestDefinition) + 4 * sizeof(void*)));
+    parts.order = times(requests, sizeof(native_order::RequestDefinition) + 4 * sizeof(void*));
     // A close that names openings has a list of them, another one goes by a roster, and a look for
     // their lots lists the places. A lot counts once in each of the three.
-    parts.position = times(growing_slots(parts.lots),
-                           sizeof(order_machine::Lot) + sizeof(order_machine::Account::Lot)
-                               + 3 * sizeof(order_machine::Ticket));
-    parts.living = plus(orders, parts.position);
+    parts.lot_tables = times(growing_slots(parts.lots),
+                             sizeof(order_machine::Lot) + sizeof(order_machine::Account::Lot)
+                                 + 3 * sizeof(order_machine::Ticket));
     // Every order and lot is named by its number. The label and the comment of an order can be
     // long, and a closed trade leaves them like the names of a script.
     Living all;
@@ -239,12 +239,11 @@ detail::MemoryParts NativeExecutionConsumer::memory_parts(
         return parts.cuts ? std::min(each, plus(times(parts.cuts, plus(lots, events)), events,
                                                 parts.made_exits)) : each;
     };
-    const auto held = plus(times(growing_slots(lots), sizeof(PyramidEntry)),
-                           times(growing_slots(times(lots, 2)), sizeof(order_machine::OpenedLot)));
+    parts.lot_tables = plus(parts.lot_tables, times(growing_slots(lots), sizeof(PyramidEntry)),
+                            times(growing_slots(times(lots, 2)), sizeof(order_machine::OpenedLot)));
     const auto lot_names = times(times(lots, 2), text_block(parts.label_bytes));
-    parts.living = plus(parts.living, held);
     parts.names = plus(parts.names, lot_names);
-    parts.position = plus(parts.position, held, lot_names,
+    parts.position = plus(parts.position, lot_names,
         times(listed(Rows::events), sizeof(std::uint64_t)),
         times(listed(Rows::decoded), sizeof(native_order::RequestHandle)),
         times(times(lots, 3), sizeof(std::uint64_t))); // while the fill settles
@@ -254,9 +253,8 @@ detail::MemoryParts NativeExecutionConsumer::memory_parts(
     // orders that waited there, until somebody asks for the digest. Once a lot
     // is cut the openings of all of them are with it, three words each.
     if (spec && spec->report_policy == NativeReportPolicy::KernelRecorded) {
-        const auto point = plus(report_digest_bytes(), times(times(lots, 3), sizeof(std::uint64_t)));
-        parts.order = plus(parts.order, point);
-        parts.living = plus(parts.living, point);
+        parts.order_tables = plus(parts.order_tables, report_digest_bytes(),
+                                  times(times(lots, 3), sizeof(std::uint64_t)));
         // Behind the last point it can mark the lots that are still open.
         if (spec->report_open_position_at_end) parts.fixed = plus(parts.fixed, lot_marks_bytes());
     }
@@ -309,12 +307,25 @@ detail::MemoryParts NativeExecutionConsumer::memory_parts(
     fixed = plus(fixed, sizeof(*this), sizeof(AdmissionPolicies), sizeof(PendingWindows),
         sizeof(CacheDefaults::LinkWindows), sizeof(MemoryPlan), sizeof(StoreMemory),
         sizeof(ScratchRun), sizeof(ListLimits),
-        CacheDefaults::default_order_bytes, // settings changed during a stream
+        input_hooks_ ? SettingEdits::list_bytes() : 0, // settings changed during a stream
         CacheDefaults::calendar_text_bytes, CacheDefaults::calendar_context_bytes,
         CacheDefaults::calendar_argument_bytes, session_argument_bytes(),
         2 * Text::chunk_bytes + Text::time_work_bytes + Text::path_bytes,
         // The metric fold, its curve reader, two curve writers and one window.
         5 * report_sink::kScratchBlockBytes);
+    // What every run opens at its begin and holds to its end: the heads of its journal and of the driver's
+    // windows, the queue of a program's orders with the five pools of its machine, which a script's run has
+    // too, and two memories of the chart's trading days: by its hours, and as if they were open on every day.
+    fixed = plus(fixed, native_order::WorkingRequestCore::head_bytes(), window_heads_bytes(),
+        sizeof(NativeOrderLink), 5 * sizeof(order_machine::storage::Pool),
+        2 * native_calendar::day_memory_bytes(std::max(spec ? spec->session.size() : 0, kSessionChars)));
+    // The names of a trace that the run finds in memory.
+    if (engine.trace_enabled()) {
+        const auto traced = traced_names(cache_policy_config_.name_cache_bytes);
+        fixed = plus(fixed, times(traced, plus(node_bytes<decltype(engine.trace_name_index_)>,
+                                               text_heap(traced_name_chars))),
+                     times(growing_slots(traced), sizeof(void*)));
+    }
     // A host without work files gets its order tables as one block, held for the whole run.
     auto tables = engine.scratch_table_config_;
     if (tables.backend == ScratchTableBackend::bounded_memory) {
@@ -344,6 +355,14 @@ detail::MemoryParts NativeExecutionConsumer::memory_parts(
     names = plus(names, times(plus(engine.inputs_.bucket_count(),
                                    engine.syminfo_metadata_.bucket_count()), sizeof(void*)));
     fixed = plus(fixed, times(names, 2)); // the setting and the run's own
+
+    // The orders' tables come first in what the tables take of the memory.
+    const auto counted = plus(parts.order_tables, parts.lot_tables);
+    parts.living = tables_in_memory(counted);
+    const auto of_orders = std::min(parts.order_tables, parts.living);
+    parts.order = plus(parts.order, of_orders);
+    parts.position = plus(parts.position, parts.living - of_orders);
+    parts.live_files = plus(parts.live_files, counted - parts.living);
     return parts;
 }
 
@@ -384,14 +403,16 @@ void NativeExecutionConsumer::count_names(const BacktestEngine& engine, LiveMemo
     living.names(bytes, order_machine::Run::revision(*book));
 }
 
+// Names that find no room even then take more than their share, and the run goes on. Until some of
+// them are gone each new table lies in the work file. So the tables are looked through only when the
+// book has changed since the last count.
 void NativeExecutionConsumer::settle_names(NativeStrategyHost& engine, LiveMemory& living) {
+    const auto* book = named_book();
+    if (!book || living.counted(order_machine::Run::revision(*book))) return;
     count_names(engine, living);
     if (!living.crowded()) return;
     order_machine::Run::make_room(*named_book());
     ::pineforge::detail::make_room(engine.pyramid_entries_);
-    if (!living.crowded()) return;
-    fail(engine, NativeFailure{NativeFailureCode::Allocation, NativeFailureOperation::Callback});
-    render_exception(engine, std::bad_alloc());
 }
 
 std::string NativeExecutionConsumer::names_failure(const BacktestEngine& engine,

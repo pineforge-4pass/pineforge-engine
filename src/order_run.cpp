@@ -153,7 +153,7 @@ void Run::prices(double price, Machine::Visit visit, double end, LegAt leg_at) {
         // have been asked up to the tick before. What its fill brings them has its turn at the next.
         const auto keeps = [&](const Order& order) { return order.terms.as_sent && trades_here_(order); };
         double asked = leg.from;
-        std::optional<double> owed;
+        std::optional<double> owed; // that one, but none at Market::unseen: the way doesn't halt for a level there
         const auto nearer = [&](const std::optional<double>& a, const std::optional<double>& b) {
             return !a || (b && (up ? *b < *a : *b > *a)) ? b : a;
         };
@@ -179,14 +179,16 @@ void Run::prices(double price, Machine::Visit visit, double end, LegAt leg_at) {
         // it hears of that has a look there, as on a way that halts for it (travel()). Then the way leaves anew.
         const auto trails = [&](const Order& order) { return order.trailing() && trades_here_(order); };
         const auto leave_price = [&] {
-            for (bool sent = true; sent;) {
+            for (bool again = true; again;) {
                 host_.halts_at(price); // a trail that has just met its lots has its side now
                 const auto level = machine_.next(here, price, true);
                 if ((level != here && level != machine_.mark(here)) || leg_at(*level).to != *level) return;
                 host_.looks_again(); // only what comes from here on has yet to look
-                deliver(machine_.depart(price, at_turn_, trails));
+                const auto fills = machine_.depart(price, at_turn_, trails);
+                deliver(fills);
                 if (rounds_behind(price)) asked = here;
-                for (sent = false; host_.looks_again(); sent = true) {
+                // A trail behind these has waited for the units that they leave.
+                for (again = !fills.empty(); host_.looks_again(); again = true) {
                     once_more(price);
                     if (rounds_behind(price)) asked = here;
                 }
@@ -215,20 +217,20 @@ void Run::prices(double price, Machine::Visit visit, double end, LegAt leg_at) {
             asked = up ? std::max(asked, passed) : std::min(asked, passed);
             const double tick = between ? machine_.tick_beside(*level, up) : end;
             if (!between) owed.reset();
-            else if (!fills.empty() && (up ? tick < end : tick > end)) owed = tick;
+            else if (!fills.empty() && (up ? tick < end : tick > end) && tick != machine_.market_.unseen) owed = tick;
             deliver(fills);
             if (rounds_behind(price)) asked = here;
             if (trades_here_) leave_price();
         }
         // A start at the destination gets its halt before the chart print.
         if (farther && first == end && machine_.start_at(end))
-            deliver(machine_.between(end, &leg, at_turn_, trades_here_));
+            deliver(machine_.between(end, &leg, at_turn_, trades_here_, {},
+                                     /*counted=*/trades_here_ && (up ? price < end : end < price)));
     }
     // The last stretch of such a host begins at the last halt.
     if (trades_here_ && !arrive(price, here != price, /*ends=*/true)) leg.from = here;
-    machine_.state_.here = first;
     deliver(machine_.halt(price, visit, leg, at_turn_, trades_here_,
-                          visit == Machine::Visit::Opening ? announced() : std::nullopt));
+                          visit == Machine::Visit::Opening ? announced() : std::nullopt, first));
     // A fill there can have sent the way back. Then the rest of it comes once more.
     if (rounds_behind(price)) prices(price, visit, end, leg_at);
 }

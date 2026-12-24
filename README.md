@@ -41,13 +41,17 @@ from there.
 ## Validation scoreboard
 
 **Measured <!-- pf:scoreboard.date -->2026-12-10<!-- /pf -->** on engine <!-- pf:scoreboard.engineCommit|short-code -->`3c492b11`<!-- /pf --> with codegen <!-- pf:scoreboard.codegenCommit|short-code -->`b6561907`<!-- /pf -->: <!-- pf:scoreboard.excellent|int -->10,927<!-- /pf --> of <!-- pf:scoreboard.graded|int -->10,938<!-- /pf --> comparisons with TradingView are graded excellent and <!-- pf:scoreboard.strong|int -->7<!-- /pf --> strong; <!-- pf:scoreboard.belowStrong|int -->4<!-- /pf --> are below that. <!-- pf:scoreboard.anomaliesExcluded|int -->18<!-- /pf --> more are held out as anomalies on TradingView's side.
+This line is renewed when a release's baseline is recorded; the numbers of 2.0.0
+are in its [release notes](https://github.com/pineforge-4pass/pineforge-engine/releases).
 
 One comparison is one strategy on one market and timeframe: the list of trades that
 TradingView exports, against the trades of the same script here on the same prices.
-Excellent means that no trade is missing and none is extra, and that in nine trades out
-of ten the entry and exit prices differ by less than 0.01% and the profit by less than 1%;
-a strategy with a trailing stop has 0.02% for its exits
+Excellent means that no trade is missing and none is extra, that every trade has the same
+size, and that in nine trades out of ten the entry and the exit price are at most half a
+price step off, and the profit at most what half a step is worth for the size of the trade
 ([the exact limits](docs/coverage.md#grading-profiles-and-sweep-limits)).
+A price step is the smallest change of a market's price, such as one cent for a US share.
+Numbers up to 1.16.0 were graded with 0.01% of the price and 1% of the profit.
 
 ## Release and C ABI
 
@@ -76,14 +80,16 @@ build on a Mac with Apple silicon and macOS 26 or newer
 commands below, a C++17 compiler whose standard library has floating-point
 `std::to_chars` and `std::from_chars` (libstdc++ from GCC 11 or later, or libc++
 20 or later), and Python 3 for tests. CMake looks for Eigen 3.3 or newer and
-downloads Eigen if needed. On Debian and Ubuntu, the tests also need `tzdata-legacy`.
+downloads Eigen if needed. On Debian and Ubuntu, the tests also need `ninja-build`,
+`python3-pytest`, `jq`, `strace` and `tzdata-legacy`.
 
 From the repository root:
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPINEFORGE_BUILD_TESTS=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPINEFORGE_BUILD_TESTS=ON \
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build build -j 4
-ctest --test-dir build --output-on-failure --no-tests=error
+ctest --test-dir build -j 4 --output-on-failure --no-tests=error
 ```
 
 The configure and build options come from

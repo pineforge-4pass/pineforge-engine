@@ -16,8 +16,16 @@
 // opening. So the exchange's bar of the next day took the place of the one before, and on the last chart bar of a day
 // a request for "D" without lookahead showed the prices of a day that had not begun.
 //
-// Tuesday, 29 April 2031, is told as off, and its first rows count for Wednesday. Thursday opens early, and with it
-// the month of May. The k-th row trades at k. The hours, the dates and the prices are made up.
+// So it was where the day in front has hours of its own, as a short day has: the next one was counted for that day.
+//
+// On a chart of four hours the last bar of the day in front goes on to the usual opening, and so it holds the first row
+// of the early day. With lookahead a request shows the period in which the chart bar opens, and that is the day in
+// front. The hours that a short day has of its own put that row into another cell. So a request that the script makes
+// while it runs began a chart bar with it, and showed the prices of the whole day to come.
+//
+// Tuesday, 29 April 2031, is told as off, and its first rows count for Wednesday, or Wednesday closes early by an
+// entry of its own, or both, or the list alone says that it does. Thursday opens early, and with it the month of May.
+// The k-th row trades at k. The hours, the dates and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -28,15 +36,22 @@ constexpr double exchange_volume = 1000;  // no bar of the run's rows has as muc
 constexpr Stamp on(int month, int day) { return native_calendar::native_civil_days(2031, month, day); }
 constexpr Stamp off = on(4, 29), behind_it = off + 1, early = off + 2;
 
-// The usual hours of a date, in minutes from the midnight before it, how much earlier the first of May opens, and when
-// the trading on the day off stops.
+// The usual hours of a date, in minutes from the midnight before it, how much earlier the first of May opens, when the
+// trading on the day off stops, and the short hours with their close.
 struct Market {
     const char* hours;
     int opens, night_ends, day_opens, closes;
     int ahead, stops;
+    const char* short_hours;
+    int closes_early;
 };
-constexpr Market markets[]{{"1800-1700:23456", 1080, 2460, 2460, 2460, 60, 2160},
-                           {"1900-0745,0830-1320:23456", 1140, 1905, 1950, 2240, 180, 1905}};
+constexpr Market markets[]{{"1800-1700:23456", 1080, 2460, 2460, 2460, 60, 2160, "1800-1500", 2340},
+                           {"1900-0745,0830-1320:23456", 1140, 1905, 1950, 2240, 180, 1905, "1900-0745,0830-1130",
+                            2130}};
+
+// What the day in front of the early one has: a beginning on a day off, hours of its own, or both. Or the list alone
+// closes it early.
+enum class Before { day_off, short_day, both, short_by_list };
 
 struct Ask {
     const char* timeframe;
@@ -114,7 +129,9 @@ struct Period {
     int month;
 };
 
-bool check(const Market& market, bool exchange, const std::string& chart) {
+bool check(const Market& market, Before before, bool exchange, const std::string& chart) {
+    const bool is_off = before == Before::day_off || before == Before::both, is_short = before != Before::day_off;
+    const bool has_entry = is_short && before != Before::short_by_list;
     std::vector<Bar> rows, file;
     std::vector<std::pair<Stamp, Stamp>> list;
     std::vector<Period> days, months;
@@ -124,7 +141,8 @@ bool check(const Market& market, bool exchange, const std::string& chart) {
         if ((date + 3) % 7 > 4) continue;
         const Stamp midnight = (date - 1) * 1440;
         const int opens = market.opens - (date == early ? market.ahead : 0);
-        const int closes = date == off ? market.stops : market.closes;
+        const int closes = is_off && date == off ? market.stops
+            : is_short && date == behind_it ? market.closes_early : market.closes;
         auto opening = (midnight + opens) * minute;
         auto first = rows.size() + 1;
         for (int at = opens; date >= on(4, 1) && date < on(6, 10) && at < closes; at += 60) {
@@ -132,12 +150,12 @@ bool check(const Market& market, bool exchange, const std::string& chart) {
             const auto number = static_cast<double>(rows.size() + 1);
             rows.push_back({number, number, number, number, 1, (midnight + at) * minute});
         }
-        if (date == off) {
+        if (is_off && date == off) {
             opened = opening;
             begun = first;
             continue;
         }
-        if (date == behind_it) {
+        if (is_off && date == behind_it) {
             opening = opened;
             first = begun;
         }
@@ -153,10 +171,14 @@ bool check(const Market& market, bool exchange, const std::string& chart) {
     }
 
     Script script(market.hours);
-    const bool ready = script.add_session_holiday(20310429) && script.set_symbol_calendar(list)
+    const bool ready = (!is_off || script.add_session_holiday(20310429))
+        && (!has_entry || script.add_session_correction(20310430, market.short_hours))
+        && script.set_symbol_calendar(list)
         && (!exchange || script.set_native_security_feed("D", file.data(), static_cast<int>(file.size())));
     if (ready) script.run(rows.data(), static_cast<int>(rows.size()), "60", chart);
-    const auto name = std::string(market.hours) + ", chart " + chart
+    const auto name = std::string(market.hours) + (is_off ? ", behind a day off" : "")
+        + (is_short ? ", behind a short day" : "") + (is_short && !has_entry ? " by the list alone" : "") + ", chart "
+        + chart
         + (exchange ? ", with the exchange's own days" : "");
     if (!ready || script.last_run_status() || !script.last_error().empty() || script.reads.empty()) {
         std::cerr << "NOT COMPARED [" << name << "]: expected a run, got " << script.reads.size()
@@ -201,7 +223,8 @@ bool check(const Market& market, bool exchange, const std::string& chart) {
 int main() {
     bool ok = true;
     for (const Market& market : markets)
-        for (const bool exchange : {false, true})
-            for (const char* chart : {"60", "D"}) ok &= check(market, exchange, chart);
+        for (const Before before : {Before::day_off, Before::short_day, Before::both, Before::short_by_list})
+            for (const bool exchange : {false, true})
+                for (const char* chart : {"60", "240", "D"}) ok &= check(market, before, exchange, chart);
     return ok ? 0 : 1;
 }

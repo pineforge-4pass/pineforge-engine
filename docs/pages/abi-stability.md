@@ -216,15 +216,17 @@ name.
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`,
 `request_currency_rate` and `request_bar_in_currency` share the
-`currency_conversion` lookup (`src/source/pine_strategy_host.cpp:6132`). For two
+`currency_conversion` lookup (`src/source/pine_strategy_host.cpp:6440`). For two
 different currencies it reads the pair as the call names it, else the pair
-turned round, whose rate it divides by, at the chart bar's open; a request with
-`currency =` reads at the open of the requested bar. The lookup never makes a
+turned round, whose rate it divides by, at the chart bar's open, and inside
+`request.security` at the open of the requested bar. For the close of a week or a
+month on a shorter chart `currency =` reads at the open of its last day. The lookup never makes a
 rate out of two pairs, and never substitutes the ledger's 1.0 fallback for a
 missing one. If the lookup fails, the direct conversion helpers stop the run
 with `currency_conversion_rate_unavailable`, as does a required
-`request.currency_rate` ([run-failure codes](@ref run_failure_codes)). A request with
-`ignore_invalid_currency` returns `na` and warns instead. Generated
+`request.currency_rate` ([run-failure codes](@ref run_failure_codes)). With
+`ignore_invalid_currency`, and for a requested bar that opens before the pair's first
+rate, it returns `na` and warns instead. Generated
 `strategy.convert_to_account` and `strategy.convert_to_symbol` calls that use
 `strategy_convert_identity_or_warn` return the converted amount where the lookup
 has an answer, else the input value, or `na` on a bar
@@ -255,13 +257,15 @@ both remained at 5.
 
 The counts below describe the current API, including recorded outputs and the report sink; recorded outputs are not part of 1.4.0.
 
-The stable inventory contains 145 compiled-strategy `PF_API` declarations
-(125 implementations in `src/c_abi.cpp` plus twenty generated declarations)
+The stable inventory contains 147 compiled-strategy `PF_API` declarations
+(127 implementations in `src/c_abi.cpp` plus twenty generated declarations)
 and 46 native-host declarations. A module supplies the generated symbols it
 supports; a script that declares
 `use_bar_magnifier = true` also exports `strategy_declares_bar_magnifier`, and a
 module that records outputs its three outputs exports. `nm -gU` also reports libc++'s
-`std::piecewise_construct`; no project-internal C++ symbol is exported. The grouped table below is a guide,
+`std::piecewise_construct`. On Linux `nm -D` shows a weak `operator new` too: it lets a run
+whose memory is used up [go on in files](@ref memory_heap), and a program's own definition
+goes before it. No project-internal C++ symbol is exported. The grouped table below is a guide,
 not the complete inventory:
 
 | Symbol | Group |
@@ -334,6 +338,8 @@ not the complete inventory:
 | `strategy_set_trade_totals_fd_v1` | Trade totals in report order |
 | `pf_report_rows_take_v1` | Rows and recorded values of a report file as JSON text, with those of a replay's file (`report_sink.h`) |
 | `strategy_memory_plan_v1` | Bytes a run needs, read before it starts (`memory_plan.h`, @ref memory_before) |
+| `pf_heap_files_v1` | Whether a run whose memory is used up can go on in files, and what has gone there (`memory_plan.h`, @ref memory_heap) |
+| `pf_heap_files_own_limit_v1` | The former limit behind one that the host has set for itself (`memory_plan.h`, @ref memory_heap) |
 | `pf_bar_csv_read_v1` | Bars out of CSV text (`bar_csv.h`) |
 
 The optional metrics group is separate from those stable inventory counts.
@@ -385,7 +391,7 @@ are unchanged. Uncertified hosts and Off requests do not call admission or
 preparation.
 
 Sixteen per-strategy exports include the five create/run/free lifecycle
-functions. The 125 runtime implementations, including the
+functions. The 127 runtime implementations, including the
 closed-trade incarnation accessor, are force-linked into each strategy library,
 so consumers resolve the same complete ABI from the strategy `.so`. All
 additions remain covered by the minor-version append-only guarantee.

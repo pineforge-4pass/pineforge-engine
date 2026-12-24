@@ -1,3 +1,4 @@
+import argparse
 import base64
 import contextlib
 import ctypes
@@ -7,6 +8,7 @@ import math
 import sys
 from pathlib import Path
 
+import pf_bars
 import pytest
 import run_json  # docker/ is on sys.path in the engine test env
 
@@ -613,6 +615,78 @@ def test_month_close_edges(tmp_path, opens, closes):
     lib = fake_lib()
     run_json.install_symbol_feeds(lib, ST, run_json.load_symbol_feeds(p))
     assert feed_calls(lib)[0][4] == closes
+
+
+MONDAY = 1736173800000  # 6 January 2025, 09:30 in New York
+EVERY_DAY = [MONDAY + i * DAY for i in range(19)]
+WEEKDAYS = [t for i, t in enumerate(EVERY_DAY) if i % 7 < 5]
+MIDNIGHTS = [t - 870 * 60_000 for t in WEEKDAYS]  # in UTC
+NEW_YORK = {"timezone": "America/New_York"}
+SHARE = {"session": "0930-1600", **NEW_YORK}
+EARLY_AND_LATE = {"session": "0400-2000", "session_kind": "extended", "regular_hours": "0930-1600", **NEW_YORK}
+A_DAY = ("day", "24 hours")
+
+
+@pytest.mark.parametrize("tf,syminfo,opens,length,said", [
+    ("1D", SHARE, WEEKDAYS, None, None),
+    ("1D", EARLY_AND_LATE, WEEKDAYS, None, None),
+    ("1D", {"session": "1800-1700", **NEW_YORK}, [t - 930 * 60_000 for t in WEEKDAYS], None, None),
+    ("1D", SHARE, MIDNIGHTS, None, A_DAY),
+    ("D", SHARE, MIDNIGHTS, None, A_DAY),
+    ("1D", {**EARLY_AND_LATE, "regular_hours": "1000-1600"}, WEEKDAYS, None, A_DAY),
+    ("1D", {"session": "0930-1600"}, WEEKDAYS, None, A_DAY),
+    ("1D", None, WEEKDAYS, None, A_DAY),
+    ("1W", SHARE, EVERY_DAY[:15:7], None, ("week", "7 days")),
+    ("1M", SHARE, [MONDAY], None, ("month", "a whole month")),
+    ("2D", SHARE, EVERY_DAY[:5:2], None, ("bar", "48 hours")),
+    ("2W", SHARE, EVERY_DAY[:15:14], None, ("bar", "14 days")),
+    ("3M", SHARE, [MONDAY], None, ("bar", "3 whole months")),
+    ("1D", SHARE, WEEKDAYS, 390 * 60_000, None),
+    ("1D", {"session": "24x7"}, EVERY_DAY, None, None),
+    ("1D", {"session": "0000-2400"}, WEEKDAYS, None, None),
+    ("1D", {"session": "1700-1700"}, WEEKDAYS, None, None),
+    ("1D", None, EVERY_DAY, None, None),
+    ("1W", None, EVERY_DAY[:15:7], None, None),
+    ("30", SHARE, WEEKDAYS, None, None),
+    ("1D", SHARE, [], None, None),
+], ids=["at-the-opening", "beside-early-and-late", "in-the-evening", "at-midnight", "D-at-midnight",
+        "other-regular-hours", "no-zone", "no-hours-no-weekends", "weeks", "month", "two-days",
+        "two-weeks", "three-months", "closes-in-the-file", "24x7", "from-midnight", "from-the-evening",
+        "no-hours-every-day", "weeks-no-hours", "minutes", "no-rows"])
+def test_long_bars_of_another_symbol_are_named(tmp_path, capsys, tf, syminfo, opens, length, said):
+    """A file without closes gives each day 24 hours. One line on standard error says so where the market
+    closes earlier and the engine can't tell when, for the binary form of the file as well. The hours end
+    a day that is stamped when they open."""
+    rows = [("" if length is None else t + length, t, 1, 2, 0.5, 1.5, 3) for t in opens]
+    (tmp_path / "f.csv").write_text(csv_text(rows, "time_close,timestamp,open,high,low,close,volume"))
+    files = ["f.csv"]
+    if opens:
+        pf_bars.convert_csv(tmp_path / "f.csv", tmp_path / "f.bin", symbol="NASDAQ:AAPL", tf=tf, feed=True)
+        files.append("f.bin")
+    expected = "" if said is None else (
+        f"run_json: NASDAQ:AAPL {'1D' if tf == 'D' else tf}: the file gives no earlier close, so each {said[0]} "
+        f"counts as {said[1]} long and can show a {said[0]} late. Put the time at which each bar closes into a "
+        "column time_close, in Unix milliseconds.\n")
+    for file in files:
+        entry = {"feeds": {tf: file}, **({"syminfo": syminfo} if syminfo else {})}
+        assert capsys.readouterr().err == "", file
+        assert run_symbols(index(tmp_path, {"NASDAQ:AAPL": entry})) == [len(opens)]
+        assert capsys.readouterr().err == expected, file
+
+
+def run_symbols(path):
+    """The rows of each feed that a run reads."""
+    with contextlib.ExitStack() as stack:
+        symbols = run_json._run_symbol_feeds(argparse.Namespace(symbol_feeds=path, verify_bin="full"), stack)
+        return [feed["n"] for one in symbols for feed in one["feeds"]]
+
+
+def test_the_charts_own_days_are_not_named(tmp_path, capsys):
+    """The run knows the hours of these."""
+    text = csv_text([(t, 1, 2, 0.5, 1.5, 3) for t in WEEKDAYS])
+    path = index(tmp_path, '{"symbols": {}, "own_feeds": {"1D": "f.csv"}}', {"f.csv": text})
+    assert run_symbols(path) == [len(WEEKDAYS)]
+    assert capsys.readouterr().err == ""
 
 
 def test_a_utf8_bom_is_read(tmp_path):

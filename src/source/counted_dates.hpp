@@ -19,12 +19,13 @@
 
 namespace pineforge::source {
 
-/// Beyond the list, the dates that the feeds hold count if no holiday and no
-/// hours of single dates are listed and no bar spans several dates, else the
-/// scheduled ones.
-inline bool held_dates_count(const MultiDayFeeds& feeds, const SymInfo& symbol,
+/// Beyond the list, the dates that the feeds hold count if the run was told no
+/// day off and no bar spans several dates, else the scheduled ones. Hours for a
+/// single date list no day off. That date itself counts, held or not
+/// (has_own_hours).
+inline bool held_dates_count(const MultiDayFeeds& feeds, const SessionHolidays& told,
                              const std::string& input_tf) {
-    return symbol.session_holidays.empty() && symbol.session_corrections.empty()
+    return told.empty()
         && (feeds.daily_chart || feeds.n_aux || !tf_is_daily_or_higher(input_tf));
 }
 
@@ -40,9 +41,9 @@ class CountedDates final : public TimeframeAggregator::PeriodSource {
 
 public:
     CountedDates(const OwnedAllocator<CountedDates>& allocation, const Market& market,
-                 native_calendar::Timeframe tf, std::shared_ptr<Source> ordinary)
+                 native_calendar::Timeframe tf, std::shared_ptr<Source> ordinary, bool by_daily_bars = false)
         : allocation_(allocation), market_(market), tf_(std::move(tf)), ordinary_(std::move(ordinary)),
-          last_bar_(market_.last_bar()) {}
+          last_bar_(market_.last_bar()), by_daily_bars_(by_daily_bars) {}
     bool stamp_at(int64_t ms, int64_t& stamp, bool& last) override {
         [[maybe_unused]] const auto scope = market_.scope();
         ms = filed_open(ms);
@@ -69,6 +70,10 @@ public:
         return ordinary_->traded_behind(stamp);
     }
     bool note_live(int64_t ms) override { return market_.note_live(ms); }
+    std::optional<int64_t> last_date(int64_t ms) override {
+        [[maybe_unused]] const auto scope = market_.scope();
+        return ordinary_->last_date(filed_open(ms));
+    }
     int64_t last_stamp() const override { return ordinary_->last_stamp(); }
     std::size_t stamps_held() const override { return ordinary_->stamps_held(); }
     void observe_owned_storage(OwnedStorage& out) const override {
@@ -85,7 +90,8 @@ private:
     // before that trading still belongs to the day before.
     int64_t filed_open(int64_t ms) const {
         const auto &tz = market_.symbol().timezone, &session = market_.symbol().session;
-        const auto day = Days::corrected_day(ms, tz, session);
+        const auto told = Days::corrected_day(ms, tz, session);
+        const auto day = told || !by_daily_bars_ ? told : Days::day_off_by_bar(ms, tz, session);
         if (!day || !day->carried) return ms;
         return Days::early_open(ms, tz, session, day).value_or(day->bounds.open) <= ms ? day->filed_at : ms;
     }
@@ -96,7 +102,8 @@ private:
         if (open <= last_bar_ || !Days::corrects_days(tz, session)) return open;
         const auto at = session_covered_instant_ms(open, tz, session);
         const auto early = Days::early_open(at, tz, session, Days::corrected_day(at, tz, session));
-        return std::min(open, early.value_or(open));
+        const auto first = std::min(open, early.value_or(open));
+        return by_daily_bars_ ? multi_day_detail::opens_with_day_off(first, open, tz, session) : first;
     }
     bool listed(int64_t ms, int64_t& open, int64_t& next) {
         const SessionDates& dates = market_.trading_days();
@@ -134,6 +141,7 @@ private:
     native_calendar::Timeframe tf_;
     std::shared_ptr<Source> ordinary_;
     int64_t last_bar_;
+    bool by_daily_bars_;  // as in MultiDayFeeds
     std::pair<int64_t, int64_t> behind_list_{};  // the close of the list's last day, and the next opening
 };
 

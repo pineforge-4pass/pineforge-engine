@@ -25,12 +25,20 @@
 // for a request that the script makes while it runs, where the run is told of the Saturday, for the days
 // of another symbol, and in a live run. Where only the rows show the Saturday, it goes on into Monday's bar:
 // recorded on TradingView, one daily bar runs from Friday's evening over the Saturday to Monday's close, and
-// the new week and the new month open with it. The requests end with that bar. Where hours name their days
-// and nobody tells of the Saturday, a chart's week or month still shows the exchange's own week or month,
-// although that one ends with the Saturday. If Monday is off there, the Saturday's evening opens Tuesday's
-// bar, and the Saturday's chart bar shows the Saturday's own bar. The dates and the prices are made up: a
-// row trades at its number, and a longer bar closes with its last row. So are the Saturday's rows by day:
-// within the day TradingView has no bar there, and Monday's date is the only one that fits those on both sides.
+// the new week and the new month open with it. The requests end with that bar.
+// The exchange's own weeks, months or quarters can lie beside the chart alone, without its days. Then nobody tells
+// the run of the Saturday, and the chart's week ends with Friday. But the file's next bar opens behind the
+// Saturday, so its week isn't over yet. The chart bar that ends with that Friday shows the week before, and the
+// file's own week comes with the next chart bar. It is the same for a month and for a quarter that end so, and
+// where the run joins the chart from the exchange's days.
+// expectation corrected: the exchange's own week, with the Saturday's close -> the week before, because that price
+// was shown a day early. Sources: a week or a month on file "ends with the last chart bar that these cover, so no
+// script sees a price before its chart has it" (docs/pages/mtf.md), and the release 1.16.0, which shows the week
+// before on such a chart bar, whether or not the hours name their days.
+// If Monday is off there, the Saturday's evening opens Tuesday's bar, and the Saturday's chart bar shows the
+// Saturday's own bar. The dates and the prices are made up: a row trades at its number, and a longer bar closes
+// with its last row. So are the Saturday's rows by day: within the day TradingView has no bar there, and Monday's
+// date is the only one that fits those on both sides.
 
 namespace {
 using namespace pineforge;
@@ -57,6 +65,7 @@ struct Weekend {
     bool evening;  // its evening trades for Monday. Else Monday has its day part alone.
     bool whole;    // it has its last row
     bool monday = true;  // Monday trades. Else the evening is Tuesday's, and no list says so.
+    Stamp from = first;  // the first date of the rows
 };
 // Friday the 12th of July opens two days, and the 30th of August ends them.
 constexpr Weekend weekends[]{{"a Saturday", on(7, 13), false, true},
@@ -64,6 +73,8 @@ constexpr Weekend weekends[]{{"a Saturday", on(7, 13), false, true},
                              {"a Saturday without its last row", on(7, 13), true, false},
                              {"a Saturday that ends its month", on(8, 31), false, true}};
 constexpr Weekend before_a_day_off{"a Saturday whose evening is Tuesday's", on(7, 13), true, true, false};
+// The rows have the year's first quarter as well, from its first date on.
+constexpr Weekend behind_a_quarter{"a Saturday that ends its quarter", on(6, 29), true, true, true, on(1, 1)};
 
 enum Told { Nothing, OwnHours, AllDays, tellings };
 constexpr const char* told_names[]{"nobody says so", "hours of its own", "all trading days listed"};
@@ -77,18 +88,22 @@ struct Setup {
     std::string chart;
     bool live = false;
     Stamped stamped = at_the_opening;  // the exchange's own bars, over history
-    bool named = false;                // the hours name their days, and the exchange has bars of the chart alone
-    bool rows_alone = false;           // or none
+    bool named = false;                // the hours name their days
+    bool rows_alone = false;           // the exchange has none
     bool short_file = false;           // its weeks or months end with the first one
+    bool alone = false;                // it has those of the chart's own timeframe alone
+    bool by_day = false;               // the run joins the chart from days
 
     // Whether only the rows show the Saturday. It is one day with Monday then, if that one trades.
     // expectation corrected: a bar of its own -> Monday's bar, because one daily bar over both dates is recorded.
     bool goes_on() const { return told == Nothing && (live || rows_alone) && weekend.monday; }
     std::string session() const { return std::string(hours.text) + (named ? ":23456" : ""); }
+    std::string file() const { return chart.front() == '1' ? chart.substr(1) : chart; }
     std::string name() const {
-        return std::string(weekend.name) + ", chart " + chart + ", " + session() + ", " + told_names[told]
+        return std::string(weekend.name) + ", chart " + chart + (by_day ? " of days, " : ", ") + session() + ", "
+            + told_names[told]
             + (live ? ", live" : rows_alone ? ", rows alone" : std::string(", stamped ") + stamp_names[stamped])
-            + (short_file ? ", in a file that ends early" : "");
+            + (short_file ? ", in a file that ends early" : "") + (alone ? ", no days on file" : "");
     }
 };
 
@@ -107,8 +122,9 @@ Tape tape_of(const Setup& setup) {
     const auto saturday = setup.weekend.saturday;
     const auto& hours = setup.hours;
     Tape tape;
-    Stamp before = first - 3;
-    for (Stamp date = first; date <= last + 7; ++date) {
+    const Stamp begins = setup.weekend.from;
+    Stamp before = begins - (weekday(begins) == 1 ? 3 : 1);
+    for (Stamp date = begins; date <= last + 7; ++date) {
         if ((weekday(date) > 5 && date != saturday) || (date == saturday + 2 && !setup.weekend.monday)) continue;
         const bool night = before != saturday || setup.weekend.evening;
         const auto part = [&](Stamp from, int minutes) {
@@ -134,8 +150,8 @@ Tape tape_of(const Setup& setup) {
     return tape;
 }
 
-// The day, the two days, the week or the month that holds a date. Two days count the dates from Monday to
-// Friday, from the year's first one on, a Tuesday.
+// The day, the two days, the week, the month or the quarter that holds a date. Two days count the dates from
+// Monday to Friday, from the year's first one on, a Tuesday.
 Stamp period_of(const std::string& timeframe, Stamp date) {
     if (timeframe == "2D") {
         Stamp dates = 0;
@@ -145,7 +161,8 @@ Stamp period_of(const std::string& timeframe, Stamp date) {
     if (timeframe.back() == 'D') return date;
     if (timeframe.back() == 'W') return date - (weekday(date) - 1);
     const auto civil = native_calendar::native_civil_date(date);
-    return native_calendar::native_civil_days(civil.year, civil.month, 1);
+    const int months = timeframe == "3M" ? 3 : 1;
+    return native_calendar::native_civil_days(civil.year, civil.month - (civil.month - 1) % months, 1);
 }
 
 // The last day of each period that is over with the rows.
@@ -190,9 +207,9 @@ bool tell(source::PineStrategyHost& host, const Setup& setup, const Tape& tape) 
 }
 
 bool play(source::PineStrategyHost& host, const Setup& setup, const Tape& tape) {
-    const auto& rows = tape.rows;
+    const auto rows = setup.by_day ? own_bars(tape, "D", at_the_opening) : tape.rows;
     if (!setup.live) {
-        host.run(rows.data(), static_cast<int>(rows.size()), "60", setup.chart);
+        host.run(rows.data(), static_cast<int>(rows.size()), setup.by_day ? "1D" : "60", setup.chart);
     } else {
         if (!host.stream_begin(rows.data(), static_cast<int>(tape.live), "60", setup.chart)) return false;
         for (auto i = tape.live; i < rows.size(); ++i)
@@ -268,11 +285,11 @@ private:
 
 // Whether a request is compared here. The count of two days begins before the rows do, and hours of its own
 // give the Saturday a number. Live, a pair with lookahead isn't known to its end, and nobody has told that
-// the week goes on behind Friday. On hours that name their days only the exchange's own week and month know
-// of the Saturday, and one that the script asks for while it runs is put together from the rows.
+// the week goes on behind Friday. On hours that name their days and without the exchange's days only the bars
+// of the chart's own timeframe know of the Saturday.
 bool compared(std::size_t request, const Setup& setup) {
     const auto& asked = requests[request % known];
-    if (setup.named) return !asked.timeframe && (request < known || setup.chart == "1D");
+    if (setup.named || setup.alone) return !asked.timeframe;
     const std::string timeframe = asked.timeframe ? asked.timeframe : setup.chart;
     if (timeframe == "2D") return setup.chart == "1D" && setup.told == Nothing && !(asked.lookahead && setup.live);
     return timeframe != "W" || (setup.chart == "1D" && !setup.live);
@@ -280,12 +297,16 @@ bool compared(std::size_t request, const Setup& setup) {
 
 bool check(const Setup& setup) {
     const auto tape = tape_of(setup);
-    const auto bars = ends_of(tape, setup.chart);
+    auto bars = ends_of(tape, setup.chart);
+    // Without the exchange's days the chart bar ends with the Friday, and the Saturday is in the next one.
+    if (setup.alone)
+        for (auto& end : bars)
+            if (tape.days[end].date == setup.weekend.saturday) --end;
     Chart chart(setup);
     bool taken = tell(chart, setup, tape);
-    for (const auto& own : {std::string("D"), setup.chart.substr(1)}) {
+    for (const auto& own : {std::string("D"), setup.file()}) {
         if (setup.live || setup.rows_alone) break;
-        if (setup.named && setup.chart != "1D" && own == "D") continue;
+        if (setup.alone && own == "D") continue;
         auto feed = own_bars(tape, own, setup.stamped);
         if (setup.short_file && own != "D") feed.resize(1);
         taken = taken && chart.set_native_security_feed(own, feed.data(), static_cast<int>(feed.size()));
@@ -381,10 +402,15 @@ int main() {
     for (const auto& hours : markets)
         for (const bool rows_alone : {false, true})
             ok &= check({before_a_day_off, hours, Nothing, "1D", false, at_the_opening, true, rows_alone});
+    const auto check_alone = [&](const Weekend& weekend, const Hours& hours, const char* chart) {
+        for (const bool named : {false, true})
+            for (const bool by_day : {false, true})
+                ok &= check({weekend, hours, Nothing, chart, false, at_the_opening, named, false, false, true, by_day});
+    };
+    for (const auto& hours : markets) check_alone(behind_a_quarter, hours, "3M");
     for (const auto& weekend : weekends)
         for (const auto& hours : markets) {
-            for (const std::string chart : {"1W", "1M"})
-                ok &= check({weekend, hours, Nothing, chart, false, at_the_opening, true});
+            for (const char* const chart : {"1W", "1M"}) check_alone(weekend, hours, chart);
             for (int told = Nothing; told < tellings; ++told) {
                 const auto said = static_cast<Told>(told);
                 for (const std::string chart : {"1D", "1W", "1M"}) {

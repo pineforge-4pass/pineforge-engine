@@ -31,6 +31,31 @@ inline std::int32_t parse_session_date(std::string_view text) noexcept {
     return valid_session_date(date) ? date : 0;
 }
 
+// Whether the hours of a date are the word DAYOFF, in any case and with blanks around it or not. A list of single days
+// can write a day off so.
+inline bool names_day_off(std::string_view hours) noexcept {
+    constexpr std::string_view word = "DAYOFF", blanks = " \t\r\n";
+    const auto first = hours.find_first_not_of(blanks);
+    if (first == hours.npos || hours.find_last_not_of(blanks) - first + 1 != word.size()) return false;
+    for (std::size_t i = 0; i < word.size(); ++i) {
+        const char letter = hours[first + i];
+        if ((letter >= 'a' && letter <= 'z' ? letter - 'a' + 'A' : letter) != word[i]) return false;
+    }
+    return true;
+}
+
+// Puts the dates which that word calls a day off among the days off, wherever a symbol's dates come in.
+inline void take_days_off(SessionCorrections& corrections, SessionHolidays& holidays) {
+    for (auto row = corrections.begin(); row != corrections.end();) {
+        if (!names_day_off(row->second)) {
+            ++row;
+            continue;
+        }
+        holidays.push_back(row->first);
+        row = corrections.erase(row);
+    }
+}
+
 // The days that a symbol lists, as far as `counts` takes their dates.
 template<class Sink, class Symbol, class Counts>
 inline void hash_listed_days(Sink& f, const Symbol& symbol, const Counts& counts) {
@@ -135,8 +160,10 @@ int64_t timeframe_time_close(int64_t bar_ms,
 // window's open, the last cut at its close (time("240", "1800-1700") on
 // OANDA:XAUUSD opens at 18:00 ET, time(timeframe.period, "0930-1600") on
 // BINANCE:BTCUSDT 60 at 09:30), na outside every window.
-// For D/W/M with a `tz` and no session the five-argument forms read that zone, these the symbol's clock.
-// "2D" without a session argument is a single day here: only a run counts it (PineStrategyHost::pine_time).
+// With a `tz` and no session these forms read the symbol's usual hours in that zone, as if the call had written
+// them: neither its holidays nor its early closes count. Hours with a night apart in front of the day, as in
+// "1500-0500,0845-1345", stay on the symbol's clock. For D/W/M the five-argument forms read the zone's own days.
+// "2D" without a session or a `tz` is a single day here: only a run counts it (PineStrategyHost::pine_time).
 //
 // Feature macro: generated code tests this to decide whether the trailing
 // (sym_tz, sym_session) pair exists (`PF_PINE_TIME_SESSION_DAY_ARGS(tz, s)`

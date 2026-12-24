@@ -24,7 +24,7 @@ void PineStrategyHost::load_runtime_requests(save::Reader& in) {
     request_next_runtime_instance_ = in.number<std::uint64_t>();
     contexts.reset(); // the start has played one bar, and with it began requests of its own
     contexts.begin_live();
-    for (const Bar& row : scheduler_.retained_input()) contexts.append_live(row);
+    for (const Bar& row : rows_at_openings()) contexts.append_live(row);  // the later ones were saved so
     for (std::size_t left = in.count(); left; --left) {
         Bar row{};
         save::read(in, row);
@@ -109,9 +109,10 @@ bool PineStrategyHost::load_host_state(save::Reader& in, const Bar* history, int
     if (in.count() != pine_security_states_.size())
         throw save::Refused("the script has another number of requests");
     for (auto& [number, request] : pine_security_states_) save::read(in, request);
-    // The start has counted the days of a request over its own one bar.
+    // The start has counted the days of a request over its own one bar, and nothing told it where a bar on file ends.
     const auto trading_days = scoped_trading_days();
     for (auto& state : security_eval_states_) {
+        if (!pine_security_state(state.sec_id).lookahead_on) install_late_ends(state.aggregator, state.tf);
         if (!state.aggregator.several_days()) continue;
         state.aggregator.set_native_period_source(nullptr);
         install_trading_periods(state.aggregator, state.tf);

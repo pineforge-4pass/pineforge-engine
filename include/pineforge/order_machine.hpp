@@ -1687,7 +1687,7 @@ struct Leg {
     // met at once; an unpriced stop or trail distance is never met.
     double level = 0; // Trail: activation on the winning side
     bool from_opening = false; // level is a distance from the lot's opening price
-    double offset = 0; // Trail: distance behind the best price; NaN leaves the stop unpriced
+    double offset = 0; // Trail: distance behind the best price, below zero beyond it; NaN leaves the stop unpriced
     Ticket client_terms = 0; // Equal numbers identify equal terms for the client.
 };
 
@@ -4478,6 +4478,14 @@ private:
     bool may_bound(const Order& order) const;
     // The ticks that leave it alone, see Standing::levels.
     Band leaves_alone(const Order& order) const;
+    // The tick from which on a price has to look at this level. Between two ticks a print exactly there can count for
+    // the tick beside that of the level: a half goes up for a level and away from zero for a print.
+    double index_tick(const Price& due, Side side, bool as_sent) const {
+        const double tick = order_action::tick_index(due.level, market_.tick);
+        if (!as_sent) return tick; // the level lies on it
+        const double print = print_tick(due.level);
+        return due.reached_above(side) ? std::min(tick, print) : std::max(tick, print);
+    }
     void removing(const Order& order);
     void leave_index(const Order& order); // for one whose row stays, so nobody hears of it
     // Once removing() knows of an order, its row leaves the queue here, and its level with it.
@@ -4653,7 +4661,7 @@ private:
     // Gives the band an edge just before a level in ticks, or before the one that an order
     // waits for. The ticks that leave this order alone come back. None if it takes any price.
     void cut_band(bool up, double ticks);
-    std::optional<Band> cut_band(const Price& due, Side side);
+    std::optional<Band> cut_band(const Price& due, Side side, bool as_sent = false);
     bool may_reach(double price) const;
     // Where the first order stands that can have a turn at this price, from the front or from
     // a slot on. None ahead of it can. With a start, one can have it there or at this price.
@@ -4876,7 +4884,8 @@ private:
     void call_again(const detail::Borrowed<void(const CallRow&, Steps)>& follow = {},
                     const detail::Borrowed<bool(Ticket)>& twice = {});
     // Such an order has closed the last lot ahead of the turn of a close of all lots. That one takes what the next such
-    // order opens before it. At its turn it ends if there is nothing, like one that is called without a lot.
+    // order opens before it. At its turn it ends if there is nothing, like one that is called without a lot. An exit
+    // for all lots stands in the same way, up to the turn of an order of the script or the end of the round.
     // Asked at every price, and mostly there is no call at all.
     bool closes_idle() const { return !state_.cover.empty() && calls_idle(); }
     bool calls_idle() const;
@@ -4986,9 +4995,11 @@ private:
     // On the way to this price, not farther than `to`, the account looks at the starts of the trails that a host
     // has sent beside a script. The start of an exit there brings a look for both.
     void pass_starts(Round&, double price, double to, const Eligible&);
+    // `first`: the first price at which something is met on the rest of this leg, or its end.
     Fills halt(double price, Visit visit, const PriceLeg& leg, const AtTurn&, const Eligible&,
-               std::optional<std::uint64_t> announced);
-    Fills between(double price, PriceLeg* leg, const AtTurn&, const Eligible&, std::optional<double> onward = {});
+               std::optional<std::uint64_t> announced, double first);
+    Fills between(double price, PriceLeg* leg, const AtTurn&, const Eligible&, std::optional<double> onward = {},
+                  bool counted = false); // see Round::counted
     // The whole way to this price and the halt there, if nobody has a turn on it and no trail
     // starts: the trails follow a better price, and the account looks. False: it has to be walked.
     bool pass(double price, Visit visit, const PriceLeg& leg);

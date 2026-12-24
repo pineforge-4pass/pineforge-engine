@@ -94,6 +94,13 @@ def test_program_capabilities(runner):
     assert "options" not in capabilities("TEST_NO_FEEDS_SO")
 
 
+def test_program_finds_a_library_in_the_current_folder(runner):
+    module = Path(os.environ["TEST_FEEDS_SO"])
+    result = subprocess.run([runner, "--so", module.name, "--capabilities-json"], cwd=module.parent,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 

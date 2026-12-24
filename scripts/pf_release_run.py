@@ -40,7 +40,7 @@ DEFAULT_IMAGE = os.environ.get(
     "PINEFORGE_RELEASE_IMAGE", "ghcr.io/pineforge-4pass/pineforge-release:latest")
 # The reviewed engine-step/v1 producer from this tree: docker/entrypoint.sh.
 # An older installed producer could ignore BUILD_ONLY and execute bars.
-_BUILD_ONLY_ENTRYPOINT_SHA256 = "83b0478713dffa16173c799b4d4a57e5ee5ef68c5cb2cc6861407c23176478a2"
+_BUILD_ONLY_ENTRYPOINT_SHA256 = "a4464c433bf3690e44d024b915dcbacfab2d7ad084b05da4efe8b5886dcb0f58"
 # Earlier producers support build-only, but omit the auxiliary feed flags.
 _PREVIOUS_BUILD_ONLY_ENTRYPOINTS = (
     "f02db119a172d142fd7b6ce1346c140e5f1c43da392964d35775aad9efac6c7e",
@@ -425,7 +425,6 @@ def run_release(
     chart_tz: str = "",
     syminfo: dict | None = None,
     strict_metadata: bool = False,
-    metadata_warning_state: dict | None = None,
     bench: bool = False,
     warmup: int = 3,
     repeats: int = 20,
@@ -530,14 +529,10 @@ def run_release(
         if line == reader_protocol:
             reader_protocol = ""
         elif (line.startswith("warning: --runner docker does not apply syminfo key(s):")
-              and not forwarded_warning
-              and (metadata_warning_state is None
-                   or not metadata_warning_state.get("emitted"))):
+              and not forwarded_warning):
             sys.stderr.write(line + "\n")
             sys.stderr.flush()
             forwarded_warning = True
-            if metadata_warning_state is not None:
-                metadata_warning_state["emitted"] = True
 
     if (proc.returncode == 0 and requested_keys and reader_protocol
             and not forwarded_warning):
@@ -549,12 +544,8 @@ def run_release(
         if strict_metadata:
             raise ReleaseRunError(
                 "error: " + text + "; use --runner ctypes")
-        if (metadata_warning_state is None
-                or not metadata_warning_state.get("emitted")):
-            sys.stderr.write(text + "\n")
-            sys.stderr.flush()
-            if metadata_warning_state is not None:
-                metadata_warning_state["emitted"] = True
+        sys.stderr.write(text + "\n")
+        sys.stderr.flush()
 
     if proc.returncode != 0:
         if strict_metadata and proc.stdout.strip():

@@ -1462,12 +1462,12 @@ class MatchedTradeQuantityMismatchTests(unittest.TestCase):
         self.assertFalse(row["qty_ok"])
         self.assertEqual(row["qty_mismatch_count"], 1)
         self.assertEqual(row["qty_mismatches"], expected)
-        self.assertIn("pair 1 (tv=1, eng=3)", result.notes)
+        self.assertIn("pair 1 (tv=1.0, eng=3.0)", result.notes)
         output = StringIO()
         with redirect_stdout(output):
             _print_verification(result)
         self.assertIn("Qty mismatches:", output.getvalue())
-        self.assertIn("pair 1 (tv=1, eng=3)", output.getvalue())
+        self.assertIn("pair 1 (tv=1.0, eng=3.0)", output.getvalue())
 
     def test_quantity_mismatch_on_breakeven_trade_lowers_excellent_case(
         self,
@@ -1496,12 +1496,12 @@ class MatchedTradeQuantityMismatchTests(unittest.TestCase):
         self.assertFalse(row["qty_ok"])
         self.assertEqual(row["qty_mismatch_count"], 1)
         self.assertEqual(row["qty_mismatches"], expected)
-        self.assertIn("pair 1 (tv=1, eng=3)", result.notes)
+        self.assertIn("pair 1 (tv=1.0, eng=3.0)", result.notes)
         output = StringIO()
         with redirect_stdout(output):
             _print_verification(result)
         self.assertIn("Qty mismatches:", output.getvalue())
-        self.assertIn("pair 1 (tv=1, eng=3)", output.getvalue())
+        self.assertIn("pair 1 (tv=1.0, eng=3.0)", output.getvalue())
 
     def test_equal_quantities_keep_excellent_tier(self) -> None:
         t0 = self.BASE
@@ -1560,7 +1560,7 @@ class MatchedTradeQuantityMismatchTests(unittest.TestCase):
         self.assertEqual(result.matched_count, 3)
         self.assertEqual(result.count_abs_delta, 0)
 
-    def test_quantity_within_normalization_band_stays_excellent(self) -> None:
+    def test_a_size_two_percent_off_is_wrong_and_its_profit_still_compared_per_unit(self) -> None:
         t0 = self.BASE
         t1 = self.BASE + 86400
         t2 = self.BASE + 2 * 86400
@@ -1577,7 +1577,8 @@ class MatchedTradeQuantityMismatchTests(unittest.TestCase):
 
         result = self.grade(tv_rows, eng_rows)
 
-        self.assertEqual(result.label, "excellent")
+        # Two of three trades have the right size. Each unit earns the same in both lists.
+        self.assertEqual((result.label, result.qty_ok, result.pnl_ok), ("weak", False, True))
         self.assertEqual(result.count_abs_delta, 0)
 
     def test_zero_quantity_mismatches_leave_output_unchanged(self) -> None:

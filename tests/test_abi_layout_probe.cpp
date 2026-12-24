@@ -131,8 +131,10 @@ int main() {
     // members nobody read, 64 B of its size.
     // expectation corrected: 7552 -> 6200, because the engine ahead of adapter_ is
     // 6176 B now: more members have left it, and it is made of nine parts.
+    // expectation corrected: 6200 -> 6208, because the list of all trading days that the
+    // engine keeps also says whether the run has rows from ahead of it (SessionDates).
     pins_hold &= pin("PineStrategyHost::adapter_",
-                     member_offset(host, access(HostAdapter{})), 6200);
+                     member_offset(host, access(HostAdapter{})), 6208);
     return pins_hold ? 0 : 1;
 #else
     // tests/CMakeLists.txt registers the row on Linux x86_64 only. A build for

@@ -125,7 +125,11 @@ bool check(const char* hours, int step, const std::vector<int>& opens,
     }
     bool ok = compare(hours, "request", host.requested, request_flags);
     ok &= compare(hours, "chart", host.chart, chart_flags);
-    // Read the intraday feed as the chart too.
+    // Read the intraday feed as the chart too. Nobody calls that chart an extended one, and bars P and Q only join on
+    // to its hours, so over history its date ends with its last bar. Bar Q: expectation corrected: 0 -> 1, because
+    // release 1.16.0 has it so (update_extended_session_day there: a late bar at the end of the run is the last one),
+    // and no recording says otherwise for such a chart.
+    if (edges.back() == 'Q') request_flags.back().flags[1] = true;
     Reader direct;
     direct.set_syminfo_timezone("UTC");
     direct.set_syminfo_session(hours);

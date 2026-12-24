@@ -862,6 +862,9 @@ public:
         const auto& run = ScratchRun::active() ? ScratchRun::active() : last;
         return run ? run->work_files_ : WorkFiles::next();
     }
+    // The open file that holds these bytes, which is the one of the run where it keeps all in one. It is
+    // -1 where no file does. Unlike descriptor() this borrows nothing.
+    int number() const noexcept { return shared_disk() ? disk_->run->descriptor(false) : fd_; }
     // Explicit arena-only path. Reserve the whole chunk directory now, before
     // the first write; max_bytes may be zero (a sub-chunk arena share).
     // Ordinary open() and all existing report regions keep their policy.
@@ -953,6 +956,7 @@ public:
             const ssize_t written = ::pwrite(fd_, data, chunk, static_cast<off_t>(offset));
             if (written > 0 && StoreMemory::current()) StoreMemory::current()->transfer(true, written);
             if (written > 0) account_write(static_cast<std::uint64_t>(written));
+            if (written > 0) count_pages(offset + static_cast<std::uint64_t>(written), static_cast<std::uint64_t>(written));
             if (reservation && written >= 0) {
                 if (written > 0) reservation->wrote(offset + static_cast<std::uint64_t>(written));
             }
@@ -1052,6 +1056,7 @@ public:
             written += static_cast<std::size_t>(count);
             if (reservation) reservation->wrote(offset + written);
             account_write(static_cast<std::uint64_t>(count));
+            count_pages(offset + written, static_cast<std::uint64_t>(count));
             if (bounded_cache_enabled() && scratch_io_policy_.write_batch_bytes == 0)
                 flush_write_batch();
         }
@@ -1100,6 +1105,10 @@ private:
     // How much of a write may go in one piece. Refuses it when the run is over its limit.
     std::size_t admit(std::uint64_t offset, std::size_t bytes) const {
         return disk_ && disk_->counted ? disk_->counted->admit(offset, bytes) : bytes;
+    }
+    // In a container with a limit the pages of a file don't wait for the disk without an end.
+    void count_pages(std::uint64_t end, std::uint64_t bytes) const {
+        if (const int error = pages_written(fd_, bytes, end)) io_error(error, "scratch write");
     }
     void write_pages(std::uint64_t at, iovec* spans, std::size_t count, std::size_t bytes);
     void make_space(std::uint64_t at, std::size_t bytes);
@@ -1466,6 +1475,7 @@ inline void ScratchFile::write_pages(std::uint64_t at, iovec* spans, std::size_t
         if (StoreMemory::current()) StoreMemory::current()->transfer(true, n);
         at += static_cast<std::size_t>(n);
         if (reservation) reservation->wrote(at);
+        count_pages(at, static_cast<std::uint64_t>(n));
         auto done = static_cast<std::size_t>(n);
         while (count && done >= spans->iov_len) {
             done -= spans->iov_len;

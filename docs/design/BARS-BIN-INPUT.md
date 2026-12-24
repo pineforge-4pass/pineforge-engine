@@ -208,7 +208,7 @@ option `ohlcv_bin` docker/run_failure_codes.json:1755.
 These request refusals exit 1 and write one JSON line to the report channel
 (stdout by default: `exit_status` docker/run_json.py:3924;
 `_write_run_failure` docker/run_json.py:4918-4919; `write_failure`
-docker/run_json.py:9728; `stdout` docker/run_json.py:8771-8773).
+docker/run_json.py:9729; `stdout` docker/run_json.py:8772-8774).
 
 This selection contract belongs to `run_json.py`. The container entrypoint
 still sets `OHLCV` to `/in/ohlcv.csv` (subject to its input-directory prefix)
@@ -388,8 +388,8 @@ feeds.
 | Always emits `capabilities.selected_window_bars_bin_version`: `1` when the library takes both selected windows and binary bars, `0` otherwise. | `selected_window_bars_bin_version` docker/run_json.py:4501; `selected_window_bars_bin_version` tests/test_run_json_bin.py:507 |
 
 Version/info surfaces are separate: the C API exposes `pf_version_get`
-include/pineforge/pineforge.h:2201 and `pf_version_string`
-include/pineforge/pineforge.h:2215. The runner's `engine_version`
+include/pineforge/pineforge.h:2202 and `pf_version_string`
+include/pineforge/pineforge.h:2216. The runner's `engine_version`
 docker/run_json.py:1307 collects `version_string`, `major`, `minor`, `patch`,
 `commit_sha`; none of those fields is the binary-input feature indicator
 (`eng` docker/run_json.py:1310-1311; `eng` docker/run_json.py:1315;

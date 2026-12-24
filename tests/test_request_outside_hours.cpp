@@ -36,10 +36,14 @@ const std::vector<Stretch> weekend{{6130, 6400}, {8130, 8430}};
 constexpr std::int64_t friday = midnight + 48 * 60 * minute;
 // A day with a break. The hourly bar of 11:30 trades until 12:00 and ends at 12:30.
 const std::vector<Stretch> paused{{930, 1200}, {1330, 1600}};
-// Friday's last bars, and a Saturday that nobody names, on hours that pause from 12:00 to 12:15. There
-// the hourly bar of 11:30 ends at 12:15, where the hours open again and the next one with them.
-const std::vector<Stretch> saturday{{6215, 6400}, {8130, 8400}, {8415, 8715}};
+// A Friday, and a Saturday that nobody names, on hours that pause from 12:00 to 12:15. A comma parts them, so the
+// hourly bar of 11:30 ends at 12:00 with its last trade, on the Friday as on the Saturday: that is "a day like the
+// others" (docs/pages/mtf.md), and "`time_close` is the end of the bar's last trading, on the chart and in a
+// request alike".
+const std::vector<Stretch> saturday{{5730, 6000}, {6015, 6400}, {8130, 8400}, {8415, 8715}};
 const std::vector<Stretch> around_saturday{{5600, 6600}, {8000, 9000}};
+// Friday's last bar, and a Saturday that trades with the usual break and is told by hours of its own.
+const std::vector<Stretch> told_saturday{{6330, 6400}, {8130, 8400}, {8530, 8800}};
 // Wednesday is a short day, and its last hourly bar ends with it. Then the first one of Thursday. The date's own
 // hours say it, or the list of all trading days. Another symbol trades on, and TradingView shows nothing of that:
 // recorded on the hourly bar of 12:30 of a day until 13:00, a value of "15" is the one that
@@ -172,6 +176,7 @@ bool hand_in(Host& host, const Row& row) {
     if (&row.bars == &weekend
         && !host.set_symbol_calendar({{friday + 570 * minute, friday + 960 * minute}})) return false;
     if (&row.bars == &shortened && !host.add_session_correction(20300102, "0930-1300")) return false;
+    if (&row.bars == &told_saturday && !host.add_session_correction(20300105, "0930-1200U1330-1600")) return false;
     const auto listed = [&](int opens, int closes) {
         return host.set_symbol_calendar({{midnight + opens * minute, midnight + closes * minute},
                                          {midnight + 2010 * minute, midnight + 2400 * minute}});
@@ -182,7 +187,7 @@ bool hand_in(Host& host, const Row& row) {
         && !host.set_symbol_calendar({{midnight + 570 * minute, midnight + 2220 * minute}})) return false;
     const int width = std::stoi(row.timeframe);
     const auto bars = bars_of(width, &row.bars == &thin ? by_hours
-        : &row.bars == &saturday ? around_saturday
+        : &row.bars == &saturday || &row.bars == &told_saturday ? around_saturday
         : &row.bars == &joined_dates ? around_joined_dates : traded);
     if (row.ask == Ask::Official) return host.set_native_security_feed(row.timeframe, bars.data(), count(bars));
     if (row.ask != Ask::OtherValue && row.ask != Ask::OtherArray) return true;
@@ -259,9 +264,17 @@ int main() {
          paused_ends, breaks, false},
         {"another symbol over a break", Ask::OtherValue, "15", "60", paused, {Way::Chart, Way::Joined},
          paused_ends, breaks, false},
+        // expectation corrected: 8415 -> 8400, because the bar of 11:30 ends with its last trade there, as on the
+        // Friday before it. It showed the other symbol's bar of the break, which closes behind that.
         {"another symbol over a break on a day that nobody names", Ask::OtherValue, "15", "60", saturday,
-         {Way::Chart, Way::Joined}, {"6315", "6400", "8230", "8330", "8415", "8515", "8615", "8715"},
+         {Way::Chart, Way::Joined},
+         {"5830", "5930", "6000", "6115", "6215", "6315", "6400", "8230", "8330", "8400", "8515", "8615", "8715"},
          "0930-1200,1215-1600:23456", false},
+        // The bar of 11:30 ends at 12:30 on a Saturday, too, and has four quarters.
+        {"an array of another symbol over a break on a Saturday with hours of its own", Ask::OtherArray, "15", "60",
+         told_saturday, {Way::Chart, Way::Joined},
+         {"6345 6400", "8145 8200 8215 8230", "8245 8300 8315 8330", "8345 8400 8415 8430", "8545 8600 8615 8630",
+          "8645 8700 8715 8730", "8745 8800"}, breaks, false},
         // On Thursday the last bar of Wednesday is still the last one.
         {"another symbol on a date with hours of its own", Ask::OtherValue, "15", "60", shortened,
          {Way::Chart, Way::Joined}, {"1030", "1130", "1230", "1300", "1800"}},

@@ -16,6 +16,8 @@ struct BarFiles {
     vector<std::uint64_t> symbol_bars; // for each other symbol, all its feeds together
     std::map<string, std::uint64_t> csv_rows; // of each CSV file
     std::uint64_t file_bytes = 0;
+    std::uint64_t memory_bytes = 0; // the size of those that are memory, where the run's own files lie on a disk
+    std::uint64_t mapped_bytes = 0; // the size of the binary ones, each mapped until the run is over
     // The run's warnings can hold a list with a row for each bar of the chart: the most that
     // such a row takes in work files, and its text in the report.
     std::uint64_t warning_work = 0, warning_text = 0;
@@ -26,7 +28,8 @@ struct BarFiles {
     bool has_sink;              // the engine publishes the rows of closed trades while the run goes on
     bool rows_returned = false; // and gives them back then
     bool makes_no_file; // for the lists of its report, so that list stays with the engine
-    BarFiles(const Options& o, const Inputs& in);
+    // sizes: reads no CSV file, so that only file_bytes is right.
+    BarFiles(const Options& o, const Inputs& in, bool sizes = false);
     // What the engine names for the files of the run.
     void add_plan(const pf_memory_plan_v1& plan);
     // For each bar of the chart, with so many recorded series.
@@ -45,6 +48,9 @@ struct BarFiles {
     std::uint64_t area(std::uint64_t series) const;
     // For a run that made more closed trades than have room here; else empty.
     string trades_advice(std::int64_t made) const;
+    // Whether the usual sizes of the engine's stores fit into this container whatever the script does: from
+    // 2 GiB and twice the size of the bar files on. Then nobody has to count the memory of the run.
+    bool leave_room(std::uint64_t container) const;
 };
 
 // Read from a handle that has the settings of the run and never runs.
@@ -77,12 +83,15 @@ class ProcessMemory : BarFiles {
     // For a container whose files lie in memory: with room for all closed trades that are counted,
     // with room for none, what each of them adds, and the size below which nothing starts.
     std::uint64_t usual_container_ = 0, bare_container_ = 0, trade_container_ = 0, refused_below_ = 0;
-    std::uint64_t taken_ = 0;             // what neither the program nor the run's own files get of a container
+    // For this run, whose files may lie on a disk: the size to order, and what neither the program nor
+    // the run's own files get of a container.
+    std::uint64_t wanted_container_ = 0, taken_ = 0;
     // From the memory of a container. A report channel keeps a copy of the report there.
     std::uint64_t smallest_container_ = 0, file_share_ = 0, channel_share_ = 0, named_area_ = 0;
     std::optional<pf_memory_plan_v1> plan_;
     std::uint32_t open_ = 0;
-    bool limited_, contained_, recorded_, channel_, jailed_, in_memory_, keeps_text_, held_ = false;
+    bool limited_, contained_, recorded_, channel_, jailed_, in_memory_, on_disk_, keeps_text_, held_ = false;
+    bool capped_ = false; // in its container a smaller number of the caller holds the program
 
     std::uint64_t counted(const Part& part) const;
     std::uint64_t counted() const;     // what grows with the counts, in all parts
@@ -97,7 +106,12 @@ class ProcessMemory : BarFiles {
     std::uint64_t container(std::uint64_t in_memory) const;
     void count_containers();
     void share_container();
+    // The size from which on all that is counted has room in memory, with the smallest stores.
     std::uint64_t minimum() const;
+    // Below this size no run starts: the program, its bars and a room to work in. What finds no
+    // room there goes to a disk, so nobody is refused for what a run could need at the worst.
+    std::uint64_t floor() const;
+    string floor_parts() const;
     std::uint64_t limit() const { return limit_.value_or(number()); }
     // Not for a container whose memory nobody knows, nor without the engine's part.
     bool knows_limit() const { return limited_ && (limit_ || !contained_); }
@@ -118,8 +132,8 @@ public:
     // The one number for this run: the same for the same files, settings and script.
     std::uint64_t number() const;
     Value document() const;
-    // Puts the numbers of this run into the line of the memory record.
-    void note() const;
+    // Puts the numbers of this run into the line of the memory record. `held`: the limit of its container.
+    void note(std::optional<std::uint64_t> held = {}) const;
 
     // Refuses a limit, or a container, below the smallest one for this run.
     void admit() const;
@@ -143,10 +157,22 @@ public:
 
 // The memory that the system gives this container, from the files under `root`. Nothing: no limit.
 std::optional<std::uint64_t> container_limit(const string& root);
+// Whether the memory of this run can go to files. Only then the program holds itself inside the container that
+// it has found, so that no run ends for a limit that nobody has set.
+bool can_stay_inside(const Options& o);
+// Holds it there, and answers with the limit, unless a smaller one holds it already. `in_memory`: the bytes of
+// the bar files that are memory. `mapped_bars`: those of the ones that the loader maps.
+std::optional<std::uint64_t> hold_in_container(const Options& o, std::uint64_t in_memory, std::uint64_t mapped_bars);
+// Whether that limit still stands. It is lifted when memory can't go to files for another reason than a
+// full disk.
+bool stands_in_container();
+// Gives the program the rest of the container, for the words about its end.
+Failure out_of_container();
 // For a sentence: a container is ordered in MiB.
 string in_mib(std::uint64_t bytes);
-// Whether files in this folder are memory. When nothing tells, the answer is no.
-bool files_in_memory(const string& directory);
+// Whether files in this folder are memory. Empty when nothing tells. `device` gets the number of what
+// they lie on.
+std::optional<bool> files_in_memory(const string& directory, dev_t* device = nullptr);
 
 // The memory record is one line about this process, written when all else is
 // done. An empty file means that the process ended without a word.

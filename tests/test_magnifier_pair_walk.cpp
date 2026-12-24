@@ -527,12 +527,13 @@ void second_feed_beside_finer_bars(bool daily) {
     CHECK(plain.get_trade(0).entry_price == 12800 * 0.01 && plain.get_trade(0).exit_price == 13500 * 0.01);
     CHECK(finer.get_trade(0).entry_price == 12800 * 0.01 && finer.get_trade(0).exit_price == 11900 * 0.01);
 
-    // Without the chart's bars nothing cuts the second feed, and the script calculates no bar.
-    // expectation corrected: status 1 -> the text alone, because "a zero status alone does not
-    // establish success" (pineforge.h, strategy_last_run_status).
+    // Without the chart's bars the run joins them from the finer ones, and these fill the second bar alone.
+    // expectation corrected: a refusal -> this bar, because the feed is cut by the chart's bars, "or, where its
+    // input is finer than the chart, the bars that the run joins from it" (docs/pages/mtf.md).
     run(without, minutes, "1");
-    CHECK(without.chart.empty());
-    CHECK(without.last_error().find("requires at least one native chart bar") != std::string::npos);
+    CHECK(without.last_error().empty());
+    if (count("chart bars that the run joins", without.chart.size(), 1))
+        CHECK(Requests::same(without.chart[0], {126, 130, 116, 121, 7, label + at[1]}));
 }
 
 // The bars of a weekly, a two-week and a two-day chart were handed in. Each one

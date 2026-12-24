@@ -18,6 +18,8 @@
 #include <pineforge/engine.hpp>
 #include <pineforge/order_action.hpp>
 
+#include "native_feed_period.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -72,6 +74,55 @@ PeriodStamps late_day_opens(const std::string&, const std::string&,
 // Trading date of the period boundary used by crosses_boundary (Monday for weeks).
 int64_t session_period_key(int64_t ms, const std::string& tz, const std::string& session,
                            CalendarPeriod period);
+
+// Whether each night trades right behind the last day in front of it, by a file of days with a night apart that stamps
+// them at their openings: the one of a Monday is on Friday's evening then. In front of a day off it trades, too, and
+// counts for the day behind. Not where Monday's is on Sunday's evening, nor where no Monday tells it.
+bool nights_follow_last_days(const Bar* rows, std::size_t count, const std::string& tz);
+
+// A chart bar of several days that came in begins with its first day, the date of its stamp (TradingPeriod::row_date),
+// whatever time that stamp has: midnight of the date, say, in a market that opens on the evening before. For each of
+// `bars` with a row of that day ahead of its stamp, and behind the bar before it, `found` gets the places of the bar
+// and of the first such row. `date_of` gives the date of a row. Bars, rows and dates are in order.
+// In hours with a night apart from the day the one in front of a day off counts for the day behind it. By the hours
+// alone it has the date of the day off, and nobody has to tell the run of that. The rows show it where a bar's date has
+// none ahead of the stamp and the last one there lies in such a night: rows of whole days (`whole_days`) lack that date
+// altogether then, and shorter ones have it by day. `night_of` gives the opening of the night in which a row lies. For
+// whole days it does so only where nights_follow_last_days: elsewhere the bar can carry the date of a day off itself,
+// and the last row ahead of it is a day of the bar in front.
+template <typename DateOf, typename NightOf, typename Found>
+void visit_first_days(const Bar* bars, std::size_t n_bars, const Bar* rows, std::size_t n_rows, bool whole_days,
+                      const std::string& tz, const std::string& session, const DateOf& date_of,
+                      const NightOf& night_of, const Found& found) {
+    const auto before = [](const Bar& row, int64_t ms) { return row.timestamp < ms; };
+    const auto place = [&](const Bar* row) { return static_cast<std::size_t>(row - rows); };
+    const Bar* const end = rows + n_rows;
+    const Bar *from = rows, *front = rows;  // behind the last stamp, and where the bar in front begins
+    for (std::size_t bar = 0; bar < n_bars; ++bar) {
+        const auto stamp = bars[bar].timestamp;
+        const Bar* const until = std::lower_bound(from, end, stamp, before);
+        const auto date = TradingPeriod::row_date(stamp, CalendarPeriod::DAY, tz, session);
+        const Bar* first = std::partition_point(from, until,
+            [&](const Bar& row) { return date_of(place(&row)) < date; });
+        const auto by_night = [&] {
+            const bool its_own = until != end && date_of(place(until)) == date;
+            return whole_days ? !its_own : its_own && !night_of(place(until));
+        };
+        if (first == until && until != from) {
+            const std::optional<int64_t> night = night_of(place(until - 1));
+            const Bar* const opens = night && by_night() ? std::lower_bound(from, until, *night, before) : until;
+            if (!bar || opens != front) first = opens;  // the bar in front keeps a row
+        }
+        if (first != until) found(bar, place(first));
+        from = until;
+        front = first;
+    }
+}
+// Gives each of `bars` that has such rows the opening of their day, where `rows` are shorter than a day. The hours can
+// have the night of a Monday on Friday's evening, and a market can trade it on Sunday's: there it is the first row.
+// False where no bar has any.
+bool open_with_first_days(std::vector<Bar>& bars, const Bar* rows, std::size_t n_rows, const std::string& tz,
+                          const std::string& session);
 
 // Build the chart partition from ordered calendar days, given as open and
 // exclusive close. The caller supplies a nonempty calendar.
@@ -212,8 +263,9 @@ inline bool joined_by_calendar(const std::string& requested_tf, const std::strin
 // divide it, such as five days and a week. A row of its own timeframe is the requested bar itself.
 inline bool joins_rows(const std::string& requested_tf, const std::string& bar_tf) {
     const int ratio = tf_ratio(bar_tf, requested_tf), row = tf_to_seconds(bar_tf);
-    return ratio == -1 || (row > 0 && row < tf_to_seconds(requested_tf))
-        || (ratio == 1 && joined_by_calendar(requested_tf, bar_tf));
+    // Months have no length that tells whether they are the same.
+    if (ratio == -1) return !same_timeframe(requested_tf, bar_tf);
+    return (row > 0 && row < tf_to_seconds(requested_tf)) || (ratio == 1 && joined_by_calendar(requested_tf, bar_tf));
 }
 // ── Fused settlement (the compact context reads, defined in engine_execution.cpp) ──
 // A settlement call that a book of at most one lot settles in one pass
@@ -396,6 +448,13 @@ inline bool counts_agree(const std::string& timeframe) {
 // wrote itself. Such a text counts its own days: neither the symbol's hours nor its
 // holidays touch them (session_time.cpp).
 bool writes_own_hours(const std::string& session, const std::string& tz);
+
+// A call that names a timezone and no hours reads the symbol's usual hours in that zone, as if it had written them.
+// Gives the text that it would have written, and nothing for any other call. A symbol's text can leave its Monday to
+// Friday unsaid, but hours in a call count every day, so here these days are named. None for hours with a night apart
+// in front of the day either: there such a call stays on the symbol's clock.
+std::optional<std::string> hours_beside_zone(const std::string& session, const std::string& tz,
+                                             const std::string& symbol_hours);
 
 // Whether the symbol's hours behind the word "regular" hold an instant, as time() tells a
 // script: not on a day off, nor behind an early close. Every instant from it on that lies

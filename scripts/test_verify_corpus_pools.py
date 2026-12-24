@@ -1,6 +1,8 @@
 """Check which logical trades contribute to the corpus grade."""
 
+import contextlib
 import csv
+import io
 import json
 import tempfile
 import unittest
@@ -10,7 +12,7 @@ from pathlib import Path
 
 from test_verify_corpus_count_rule import _checked_path
 from test_verify_corpus_same_bar import START, trade
-from verify_corpus import analyze_strategy
+from verify_corpus import _print_verification, analyze_strategy
 
 
 def write_trades(path, rows, *, tv):
@@ -29,7 +31,7 @@ def write_trades(path, rows, *, tv):
                              row.qty, row.pnl, mark))
 
 
-def analyze(tv, engine, *, trim=0, bars=(), served_range_ms=None):
+def analyze(tv, engine, *, trim=0, bars=(), served_range_ms=None, cut_end_ms=None):
     with tempfile.TemporaryDirectory(dir=_checked_path(Path.cwd())) as tmp:
         files = {name: _checked_path(Path(tmp) / name) for name in (
             "inputs.json", "strategy.pine", "tv_trades.csv", "engine_trades.csv",
@@ -39,6 +41,8 @@ def analyze(tv, engine, *, trim=0, bars=(), served_range_ms=None):
         meta = {"tv_trades_csv_tz": "utc", "trim_bars": trim}
         if served_range_ms is not None:
             meta["tv_served_range_ms"] = served_range_ms
+        if cut_end_ms is not None:
+            meta["tv_trades_cut_end_ms"] = cut_end_ms
         files["inputs.json"].write_text(json.dumps(meta), encoding="utf-8")
         if bars:
             with files["ohlcv.csv"].open("x", encoding="utf-8") as stream:
@@ -234,6 +238,29 @@ class ServedRangePoolTests(unittest.TestCase):
         self.assertEqual((r.eng_count, r.eng_gate_count, r.count_abs_delta,
                           r.count_ok),
                          (3, 3, 1, False))
+
+    def test_a_cut_tape_is_compared_up_to_its_cut(self):
+        # The run goes on through the bar that opens at the cut; the tape does not. A
+        # trade takes 15 minutes: the pair that ends one bar before the cut is compared.
+        cut = 24 * 60
+        both = [trade(0), trade(cut - 30)]
+        r = analyze([*both, trade(cut - 15)], [*both, trade(cut)], bars=range(0, cut + 15, 15),
+                    served_range_ms=served_range_ms(0, cut), cut_end_ms=(START + cut * 60) * 1000)
+        self.assertEqual((r.tv_count, r.eng_count, r.matched_count, r.count_abs_delta, r.count_ok),
+                         (2, 2, 2, 0, True))
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            _print_verification(r)
+        self.assertEqual(printed.getvalue().splitlines()[:3], [
+            f"{r.rel}: cut by the list's own end, 2",
+            "  TV #3 entry 2025-01-01 23:45 exit 2025-01-02 00:00 UTC",
+            "  engine #3 entry 2025-01-02 00:00 exit 2025-01-02 00:15 UTC",
+        ])
+
+    def test_a_cut_that_is_no_whole_number_is_refused(self):
+        for cut_end_ms in ("2025-01-02", 1735776000000.0, True):
+            with self.subTest(cut_end_ms=cut_end_ms), self.assertRaisesRegex(
+                    ValueError, "^NOT COMPARED: tv_trades_cut_end_ms requires an integer"):
+                analyze(self.tv, self.tv, cut_end_ms=cut_end_ms)
 
     def assert_missing_counts(self, tv_minute, *, served):
         span = served_range_ms(*served)

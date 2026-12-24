@@ -1,6 +1,7 @@
 #include <pineforge/detail/live_memory.hpp>
 #include <pineforge/detail/mapped_pages.hpp>
 #include <pineforge/detail/scratch_file.hpp>
+#include <pineforge/detail/waiting_pages.hpp>
 
 #include <array>
 #include <cstdint>
@@ -230,10 +231,20 @@ void LiveMemory::give_to_file(Head* head) noexcept {
 }
 
 void LiveMemory::give_back() noexcept {
-    const std::lock_guard<std::mutex> lock(files_->mutex);
-    if (files_->mapped <= least_limit) return;
-    for (const auto* segment = files_->segments; segment; segment = segment->after)
-        (void)give_back_pages(segment->start, segment->bytes);
+    auto* const pages = WaitingPages::of_container();
+    int file = -1;
+    std::size_t bytes;
+    {
+        const std::lock_guard<std::mutex> lock(files_->mutex);
+        bytes = files_->mapped;
+        if (bytes <= least_limit) return;
+        for (const auto* segment = files_->segments; segment; segment = segment->after)
+            (void)give_back_pages(segment->start, segment->bytes);
+        if (pages) file = files_->segments->file.number();
+    }
+    // This can wait for the disk, and other threads give blocks back meanwhile. All segments lie in the
+    // one file of the run, and that is open as long as the run is at work.
+    if (file >= 0) pages->changed(file, bytes);
 }
 
 void LiveMemory::drop_spare() noexcept {

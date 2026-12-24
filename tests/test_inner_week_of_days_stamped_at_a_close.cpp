@@ -11,12 +11,12 @@
 #include <utility>
 #include <vector>
 
-// "A request for several days on a chart of such days", which are stamped at the end of their day, counts "each bar for
-// the next date that trades, Friday's for Monday" (docs/pages/mtf.md). So a "2D" of Monday and Tuesday begins with
-// Friday's row. A request with lookahead inside of it shows "the period that holds the chart bar's start" (the same
-// page), and that is the week, or the month, of its first row: as in 1.16.0, and not the week of Monday, whose last
-// rows are still to come. So it is where the run is told all trading days, and where it is told the day off alone.
-// TradingView has no such stamps. The dates and the prices are made up: a day trades at its number.
+// "A day counts as the date on which it trades, whether your file stamps it at its opening or at its close"
+// (docs/pages/mtf.md). So on days that are stamped at their end a "2D" can hold a Friday and the Monday behind it, as
+// on TradingView, whose days are stamped at their opening. A request with lookahead inside of it shows "the period
+// that holds the chart bar's start" (the same page), and that is the week, or the month, of its first row: not the week
+// of Monday, whose last rows are still to come. So it is where the run is told all trading days, and where it is told
+// the day off alone. The dates and the prices are made up: a day trades at its number.
 
 namespace {
 using namespace pineforge;
@@ -25,8 +25,8 @@ using Stamp = std::int64_t;
 constexpr Stamp hour = 3'600'000;
 constexpr Stamp on(int month, int day) { return native_calendar::native_civil_days(2031, month, day); }
 
-// The rows begin with a Monday, the first trading date of February. Its bar counts for the 25th date of the year,
-// with which 2 and 3 days begin.
+// The rows begin with a Monday, the first trading date of February and the 24th of the year. The first whole bars of 2
+// and of 3 days begin with the row behind it.
 constexpr Stamp first = on(2, 3), last = on(4, 16), day_off = on(2, 20);
 constexpr Stamp weekday(Stamp date) { return (date + 3) % 7; }  // Monday is 0
 constexpr bool trades(Stamp date) { return weekday(date) < 5 && date != day_off; }
@@ -130,9 +130,8 @@ bool check(int count, bool listed) {
                   << ": expected " << words(want) << ", got " << words(got) << '\n';
     };
     const auto days = static_cast<std::size_t>(count);
-    for (std::size_t row = 0; row < rows.size(); ++row) {
-        // The row's bar counts for the date behind its own one.
-        const auto from = row - (begins + row + 1) % days, until = std::min(from + days, rows.size());
+    for (std::size_t row = 1; row < rows.size(); ++row) {
+        const auto from = row - (begins + row) % days, until = std::min(from + days, rows.size());
         compare(row, "the outer bar", {static_cast<double>(from + 1), static_cast<double>(until)},
                 reader.looks[row].outer);
         for (std::size_t i = 0; i < std::size(inner); ++i) {

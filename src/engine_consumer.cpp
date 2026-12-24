@@ -3,6 +3,7 @@
 #include "cache_policy_validation.hpp"
 #include "setting_edits.hpp"
 #include "timezone.hpp"
+#include <pineforge/detail/heap_files.hpp>
 #include <pineforge/detail/script_store.hpp>
 #include <pineforge/execution_consumer.hpp>
 #include <pineforge/native_host.hpp>
@@ -289,6 +290,7 @@ bool BacktestEngine::add_session_correction(std::int32_t date, const char* sessi
     if (!session || !valid_session_date(date)) return false;
     write_setting({"session_correction", 0}, [this](std::int32_t day, const std::string& hours) {
         syminfo_.session_corrections.emplace_back(day, hours);
+        take_days_off(syminfo_.session_corrections, syminfo_.session_holidays);
     }, date, std::string(session));
     return true;
 }
@@ -535,6 +537,7 @@ auto NativeExecutionConsumer::with_run_scopes(NativeStrategyHost& engine,
             std::shared_ptr<detail::StoreMemory> memory;
             if (plan) memory = std::make_shared<detail::StoreMemory>(plan->limits);
             else if (detail::StoreMemory::observe) memory = std::make_shared<detail::StoreMemory>();
+            const detail::HeapFiles::Run heap(report_scratch_directory(engine));
             return invoke(std::make_shared<detail::ScratchRun>(pages.capacity_bytes,
                               report_scratch_directory(engine), window, memory, living_limits(engine, bars), first),
                           pages, pages, scratch_io_policy_config());

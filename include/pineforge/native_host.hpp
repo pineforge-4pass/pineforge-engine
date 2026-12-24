@@ -2035,24 +2035,55 @@ protected:
     // Sets each bar of the official feeds of a day or longer to the opening of the session
     // that its stamp stands for, as the run's rows show it. Beside rows of a day it has the
     // stamp of the row of its date (stamped_as_rows). Longer rows leave the feeds as they were
-    // given. With `carry_on` a feed that ends before the rows do
+    // given, unless the requests read these rows `at_openings`: then a feed's own dates for stamps, such as
+    // midnight, go to the openings of their trading, too (rows_for_requests).
+    // Where the rows and a feed came in with the end of each bar for its stamp, both are read
+    // at the openings of these bars. With `carry_on` a feed that ends before the rows do
     // goes on without bars, with the openings that these show behind it (openings_behind): the
     // days on file alone then make no week or month in which the rows go on. A program's own
     // series doesn't ask for that. It is made of the bars that the program gave.
-    void open_native_feeds(const Bar* rows, int n, bool carry_on = false);
-    // The periods of an official feed over the run's rows: where each of its bars opens, and
-    // the last row before the next one opens, whose trading date the bar has (the opening
-    // itself where no row lies in the period).
+    void open_native_feeds(const Bar* rows, int n, bool carry_on = false, bool at_openings = false);
+    // The rows by whose prices a feed tells whether its bars end at their stamps: the run's own ones if they are of
+    // a day or shorter, or a second feed's shorter ones beside rows of a day or longer.
+    internal::FinerBars finest_rows(const Bar* rows, int n) const;
+    // The periods of an official feed over the run's rows: where each of its bars opens, and an instant of the trading
+    // date that the bar has, mostly the last row before the next one opens. `evenings` are the stamps not on file.
     struct NativePeriods {
         internal::PeriodStamps stamps;
         internal::TradeInstants trade_instants;
+        std::vector<int64_t> evenings;
     };
-    // `evenings` are periods as well, for the weeks and the months that are made of these days.
+    // `evenings` are periods as well, for the weeks and the months that are made of these days. `nights` are the same
+    // bars from when on their rows trade, where the hours open one at another time (internal::bars_from_their_nights).
     NativePeriods native_feed_periods(std::size_t feed, const Bar* input_bars, int n_input,
-                                      const std::vector<int64_t>& evenings = {}) const;
+                                      const std::vector<int64_t>& evenings = {}, const Bar* nights = nullptr) const;
     // The first rows of the dates that trade behind their hours alone (TradingCalendarScope::evening_until),
-    // that a feed of days lacks, and that lie in another week or month than its bar before them.
+    // that a feed of days lacks, and that lie in another week or month than its bar before them. And the openings of
+    // the other dates that it lacks (NativeSecurityFeed::alone).
     std::vector<int64_t> evenings_beside_days(std::size_t feed, const Bar* input_bars, int n_input) const;
+    // The place of the exchange's days that make a week or a month (`unit`) without bars of its own, or -1. The run's
+    // rows can be weeks or months themselves and end with days of the file that it counts for the next one
+    // (internal::rows_end_with_short_days). Then these days make none of them, and several are made of the rows.
+    int days_on_file_for(CalendarPeriod unit) const;
+    // The time by which such a day counts for a week or a month. It is its stamp among the rows. But the weeks and the
+    // months can last by the stamps on file themselves (TimeframeAggregator::own_period), and then a day lies in the
+    // one that holds its stamp in the file, also where the run lays it on an opening ahead of that, as a Monday on the
+    // Sunday evening. Their file can end them inside such a day. Its last price isn't known by then, so it counts for
+    // the next one, by its last moment among the `rows` of the run (internal::last_of_day). A Sunday's short day can
+    // have its stamp in none of them, ahead of the first one. It lies in the one that holds the session which opens
+    // behind it.
+    int64_t counted_from(const TimeframeAggregator& request, const NativeSecurityFeed& days, std::size_t at,
+                         const Bar* rows, std::size_t count) const;
+    // The place of the file with the exchange's single months, if a request for several of them takes its prices from
+    // there: the rows of the run don't end with a month where they are weeks or several days. -1 beside other rows and
+    // without that file.
+    int months_on_file(const std::string& timeframe) const;
+    // The first date of the month for which a stamp counts. In hours with a night apart from the day the night of a
+    // Monday can lie on Friday's evening, and so still in the month before.
+    int64_t month_from(int64_t stamp) const;
+    // The bar of such a request that holds a row stamped `ms`, made of the months of that file. Nothing where the file
+    // lacks one of them.
+    std::optional<Bar> joined_months(std::size_t file, const TimeframeAggregator& request, int64_t ms) const;
     void prepare_native_security_feeds(const Bar* input_bars, int n_input);
     void prepare_native_security_feeds(const Bar*, int, std::optional<int64_t> first_price_ms);
     void prepare_chart_day_partition(const Bar* input_bars, int n_input);

@@ -13,11 +13,14 @@ No Python, no scripting, no extra deps beyond `libc`. Total: ~120 lines.
 ```
 $ ./macd_runner ./strategy.so btcusdt_15m_7d.csv
 PineForge <version> (<sha>) — 672 bars
-trades: 50  net pnl: 569.97
-  L <entry> -> <exit>  pnl=<pnl>  qty=1.0000
-  S <entry> -> <exit>  pnl=<pnl>  qty=1.0000
+trades: 46  net pnl: 584.48
+  L 75806.0100 -> 76043.0200  pnl=+237.01  qty=1.0000
+  S 76043.0200 -> 76344.2300  pnl=-301.21  qty=1.0000
   ...
 ```
+
+This is the tutorial's strategy on the tutorial's prices. The last of the 46 trades is
+still open when the data end: `open_at_end` is set on it, and `net_profit` doesn't count it.
 
 ## Source: macd_runner.c
 
@@ -80,7 +83,11 @@ static pf_bar_t *load_csv(const char *path, int *out_n)
     if (!f) { perror(path); return NULL; }
 
     char line[1024];
-    fgets(line, sizeof line, f);          /* skip header */
+    if (!fgets(line, sizeof line, f)) {   /* skip header */
+        fprintf(stderr, "%s is empty\n", path);
+        fclose(f);
+        return NULL;
+    }
 
     size_t cap = 1024, n = 0;
     pf_bar_t *bars = malloc(cap * sizeof *bars);

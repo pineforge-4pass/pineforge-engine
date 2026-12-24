@@ -313,6 +313,42 @@ bool check_day_off(const Market& market, Stamp last, Stamp off, int filed, bool 
     }
     return ok;
 }
+
+// A live run keeps no bars behind its history, and this can hold no Monday's night: here it is a single Wednesday.
+// Then the first one that comes live tells on which evening the market trades these nights. From its first bar on the
+// run names the next Monday's ahead of time, as one over all bars does.
+bool check_live(const Market& market) {
+    const auto tape = tape_of(market, on(4, 10), on(4, 26), "30", "30");
+    LastBar script;
+    script.set_syminfo_type("futures");
+    script.set_syminfo_timezone("UTC");
+    script.set_syminfo_session(market.hours);
+    std::size_t row = 0;
+    while (tape.rows[row].timestamp < opening(market, on(4, 11))) ++row;
+    bool played = script.stream_begin(tape.rows.data(), static_cast<int>(row), "30", "30");
+    for (; played && row < tape.rows.size(); ++row) played = script.stream_push_bar(tape.rows[row]);
+    played = played && script.stream_end(false);
+    const auto name = std::string(market.hours) + ", live behind a single Wednesday";
+    if (!played || !script.last_error().empty() || script.ahead.size() != tape.rows.size()) {
+        std::cerr << "NOT COMPARED " << name << ": expected a run without an error, got '" << script.last_error()
+                  << "'\n";
+        return false;
+    }
+    bool ok = true;
+    constexpr std::size_t week_ends = 3;  // time_close("W") in names()
+    for (const std::size_t asked : {0, 2}) {
+        std::size_t wrong = 0, first = 0;
+        for (std::size_t bar = 0; bar < tape.rows.size(); ++bar)
+            if (tape.rows[bar].timestamp >= opening(market, on(4, 15))
+                && script.ahead[bar][asked] != tape.expected[bar][week_ends] && !wrong++) first = bar;
+        if (!wrong) continue;
+        ok = false;
+        std::cerr << "FAIL " << name << ", " << asked_ahead[asked] << ": " << wrong << " chart bars, the first at "
+                  << when(tape.rows[first].timestamp) << ": expected " << when(tape.expected[first][week_ends])
+                  << ", got " << when(script.ahead[first][asked]) << '\n';
+    }
+    return ok;
+}
 }  // namespace
 
 int main() {
@@ -333,6 +369,8 @@ int main() {
                 ok &= check(market, begins, on(4, 26), input, chart);
         // The next month begins with a Monday, three weeks behind the end of these data.
         ok &= check(market, on(3, 4), on(3, 8), "30", "30");
+        // A stream takes the bars of a Sunday only beside hours that name no days (docs/pages/native-engine.md).
+        if (std::string(market.hours).find(':') == std::string::npos) ok &= check_live(market);
     }
     return ok ? 0 : 1;
 }

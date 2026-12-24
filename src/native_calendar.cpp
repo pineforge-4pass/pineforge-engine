@@ -572,6 +572,14 @@ struct ListedDates {
         return result;
     }
 
+    // Whether the calendar lists dates behind its last named one, too.
+    static bool go_on(const SessionCalendar& calendar) {
+        int64_t last = 0;
+        for (const auto& part : calendar.parts_)
+            if (part.until != kInt64Max) last = part.until;
+        return from(calendar, last).has_value();
+    }
+
     // Copies of a parsed calendar share its schedules, and no two parses do.
     // A calendar with several entries has at least one that could be read.
     static const std::shared_ptr<const SessionCalendar>& identity(const SessionCalendar& calendar) {
@@ -2550,8 +2558,23 @@ std::string joined_windows(std::string hours) {
     return hours;
 }
 
+std::optional<std::string_view> unreadable_entry(std::string_view hours) {
+    for (std::size_t from = 0, to = 0; from <= hours.size(); from = to + 1) {
+        to = std::min(hours.find_first_of("#|", from), hours.size());
+        const auto entry = hours.substr(from, to - from);
+        const std::size_t date = from > 0 && hours[from - 1] == '#' ? 9 : 0;
+        if (date && (entry.size() < date || entry[8] != '/' || !parse_session_date(entry.substr(0, 8)))) return entry;
+        if (date && names_day_off(entry.substr(date))) continue;  // closed, as with no hours behind the slash
+        if (entry.size() > date && !parse_session(entry.substr(date), "UTC", as_written)) return entry;
+    }
+    return std::nullopt;
+}
+
 std::optional<SessionCalendar> parse_session(std::string_view session, std::string_view timezone) {
-    return parse_session(joined_windows(std::string(session)), timezone, as_written);
+    auto calendar = parse_session(joined_windows(std::string(session)), timezone, as_written);
+    // A day, a week or a month ends where the next one opens. Behind the last hours of all there is none.
+    if (calendar && calendar->dated() && !ListedDates::go_on(*calendar)) return std::nullopt;
+    return calendar;
 }
 
 const SessionCalendar& schedule_at(const SessionCalendar& calendar, int64_t ms) {
@@ -3004,7 +3027,7 @@ struct SessionDayMemo::State {
         bool used = false;
         int64_t stamp = 0, at = 0;
     };
-    std::array<std::array<KeptEdge, 14>, 8> day_edges{};
+    std::array<std::array<KeptEdge, 14>, 9> day_edges{};
 };
 
 namespace {
@@ -3768,23 +3791,26 @@ SessionDayMemo::State& SessionDayMemo::state_elsewhere(const SessionCalendar& ca
 
 // A window takes nine characters and a separator, and the text with the most
 // windows needs the most room: every window takes three spans of every day
-// that a memo keeps. One set of such a text is made here and read. The texts
-// that stand in the script fit in one round.
-std::uint64_t kept_calendar_bytes(std::size_t length, bool made) {
+// that a memo keeps. One set of such a text is made here and read.
+std::uint64_t day_memory_bytes(std::size_t length) {
     std::string text = "0000-0001";
     while (text.size() + 10 <= length) text += ",0000-0001";
     IntervalDays set;
     set.calendar = *parse_session(text, "UTC", as_written);
     (void)set.memo.state(set.calendar);
     const auto spans = set.memo.retained_span_capacity() + session_day_span_bound(set.calendar);
-    const std::uint64_t one = sizeof(IntervalDays) + sizeof(MemoState) + spans * sizeof(EpochSpan)
+    return sizeof(IntervalDays) + sizeof(MemoState) + spans * sizeof(EpochSpan)
         + kMostZoneChanges * (sizeof(std::int64_t) + sizeof(MemoState::ZoneReading))
         + set.calendar.part_capacity_bytes()
         + set.calendar.windows().capacity() * sizeof(SessionWindow)
         + 3 * (length + 1); // the text, the name of its zone and the zones' directory
+}
+
+// The texts that stand in the script fit in one round.
+std::uint64_t kept_calendar_bytes(std::size_t length, bool made) {
     // Two rounds, and the set that joins before an old round goes.
     const std::uint64_t sets = made ? 2 * kIntervalDaySets + 1 : kIntervalDaySets;
-    return sets * one
+    return sets * day_memory_bytes(length)
         + pineforge::detail::growing_slots(sets) * sizeof(std::unique_ptr<IntervalDays>);
 }
 
@@ -4177,11 +4203,22 @@ static const SessionDates::value_type* listed_behind(const SessionDates* days, i
     return day != days->end() ? day : nullptr;
 }
 
-NativeInterval opened_with_row(NativeInterval cell, int64_t row, const SessionDates* trading_days) {
+NativeInterval opened_with_row(const SessionCalendar& calendar, const Timeframe& input, NativeInterval cell,
+                               int64_t row, const SessionDates* trading_days, SessionDayMemo& memo) {
     const auto* const day = listed_behind(trading_days, row);
     const bool listed = day && day->first <= row;
     const auto opens = listed ? day->first : row;
-    if (opens < cell.last_traded_close_ms) cell = opened_with_bar(cell, opens);
+    // A date that trades in its evening alone ends in this cell. A day that opens early goes on into the next one.
+    const bool early = listed && cell.last_traded_close_ms <= opens && cell.next_period_open_ms < day->second;
+    const auto its = early ? interval_containing(calendar, input, cell.next_period_open_ms, memo) : std::nullopt;
+    // The cell of a date that the hours leave out has no trading.
+    const bool shut = cell.last_traded_close_ms <= cell.open_ms;
+    if (its) {
+        cell = *its;
+        cell.open_ms = cell.eligible_open_ms = opens;
+    } else if (shut || opens < cell.last_traded_close_ms) {
+        cell = opened_with_bar(cell, opens);
+    }
     const auto* const next = listed && day + 1 != trading_days->end() ? day + 1 : nullptr;
     if (!next || next->first >= cell.next_period_open_ms) return cell;
     cell.last_traded_close_ms = std::min(cell.last_traded_close_ms, day->second);
@@ -4413,6 +4450,21 @@ std::optional<PeriodBounds> early_period(const SessionCalendar& calendar, const 
     return PeriodBounds{*open, period->next_period_open_ms};
 }
 
+std::optional<NativeInterval> last_date_held(const SessionCalendar& calendar, const SymInfo* symbol,
+                                             const Timeframe& input, const SessionDates* trading_days,
+                                             int64_t ms, SessionDayMemo& memo) {
+    if (!single_days(input)) return std::nullopt;
+    const auto* const day = listed_behind(trading_days, ms);
+    const bool listed = day && day->first == ms;
+    const auto off = listed || !symbol ? std::nullopt : early_period(calendar, *symbol, input, ms, memo);
+    if (!listed && (!off || off->open_ms != ms)) return std::nullopt;
+    const auto last = (listed ? day->second : off->next_open_ms) - 1;
+    // A date that the hours leave out, such as a Saturday, has no cell of its own (row_beside_left_out).
+    if (listed && !in_session(calendar, last, memo)) return std::nullopt;
+    const auto date = interval_containing(calendar, input, last, memo);
+    return date && ms < date->open_ms ? date : std::nullopt;
+}
+
 std::optional<PeriodBounds> early_chart_bar(const SessionCalendar& calendar, const SymInfo& symbol,
                                             const Timeframe& chart, int64_t ms, SessionDayMemo& memo,
                                             const SessionDates* trading_days, int64_t width_ms) {
@@ -4481,7 +4533,53 @@ std::optional<int64_t> close_on_any_day(const SessionCalendar& calendar, int64_t
     return close;
 }
 
-int64_t evening_by_row(const SessionCalendar& calendar, int64_t open, int64_t first, SessionDayMemo& memo) {
+// The bar of one day that holds `ms`. A Monday's begins on Friday's evening where the hours put its night there.
+static std::optional<NativeInterval> bar_of_one_day(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo) {
+    static const auto one_day = *parse_timeframe("1D");
+    return interval_containing(calendar, one_day, ms, memo);
+}
+
+// When the hours open the day of a row that is stamped at `ms`, right in front of its date, if they open it on an
+// evening before: a Monday on Friday's. Else none.
+static std::optional<int64_t> evening_of_hours(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo) {
+    if (calendar.dated() || !first_day_part(calendar)) return std::nullopt;
+    const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
+    const auto* const any = any_day_at(calendar, ms, memo);
+    if (!any || any->origin_ms != ms || !day_allowed(calendar, any->trading_date)) return std::nullopt;
+    const auto day = bar_of_one_day(calendar, ms, memo);
+    return day && day->open_ms < ms ? std::optional(day->open_ms) : std::nullopt;
+}
+
+std::optional<int64_t> shown_evening(const SessionCalendar& calendar, const Timeframe& input, const Bar* rows,
+                                     std::size_t count, SessionDayMemo& memo) {
+    if (input.is_fixed() || calendar.dated() || !first_day_part(calendar)) return std::nullopt;
+    const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
+    for (const auto* const end = rows + count; rows != end; ++rows) {
+        const auto stamp = rows->timestamp;
+        if (evening_of_hours(calendar, stamp, memo)) return stamp;
+        // Or they open a Monday here themselves, on the evening in front of a date that they leave out.
+        const auto* const any = any_day_at(calendar, stamp, memo);
+        if (!any || any->origin_ms != stamp || day_allowed(calendar, any->trading_date)) continue;
+        const auto day = bar_of_one_day(calendar, stamp, memo);
+        if (day && day->open_ms == stamp) return stamp;
+    }
+    return std::nullopt;
+}
+
+int64_t evening_by_other_rows(const SessionCalendar& calendar, int64_t open, int64_t first,
+                              const std::optional<int64_t>& shown, SessionDayMemo& memo) {
+    if (!shown || first < *shown) return open;
+    const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
+    const auto other = bar_of_one_day(calendar, *shown, memo);
+    if (!other || other->open_ms == *shown) return open;  // the market keeps to the evening of the hours
+    const auto date = session_day_ordinal(calendar, open, memo);
+    if (!date || memo.state(calendar).own.lists(*date)) return open;
+    const auto* const day = day_on_any_date(calendar, *date, memo);
+    return day && day->origin_ms <= first ? std::max(open, day->origin_ms) : open;
+}
+
+int64_t evening_by_row(const SessionCalendar& calendar, const Timeframe& input, int64_t open, int64_t first,
+                       SessionDayMemo& memo) {
     if (calendar.dated() || !first_day_part(calendar)) return open;
     {
         // The usual hours tell for which date an evening counts. One with hours of its own opens with them.
@@ -4494,8 +4592,10 @@ int64_t evening_by_row(const SessionCalendar& calendar, int64_t open, int64_t fi
         }
         const auto* const day = any_day_at(calendar, first, memo);
         if (day && day_number(day->trading_date) == *date && open < day->origin_ms
-            && first < day->spans.front().end_ms) return day->origin_ms;
+            && (input.is_fixed() ? first < day->spans.front().end_ms : first == day->origin_ms))
+            return day->origin_ms;
     }
+    if (!input.is_fixed()) return open;
     // A list can open the day behind that evening.
     return std::max(open, internal::TradingCalendarScope::evening_open(
         first, open, calendar.timezone(), calendar.literal()));
@@ -4598,12 +4698,11 @@ std::vector<LeftOutDay> left_out_days(const SessionCalendar& calendar, const Sym
     std::vector<int64_t> named;
     for (const auto& [key, text] : symbol.session_corrections)
         named.push_back(native_civil_days(key / 10000, key / 100 % 100, key % 100));
-    // Hours that name no days leave it to a row of a whole day to show one of its own. Shorter rows that go on
-    // behind the next date without one by day on it show a day off, and there is no day to go on into.
+    // Shorter rows that go on behind the next date without one by day on it show a day off, and there is no day
+    // to go on into.
     const auto apart = [&](int64_t date) {
         const auto kind = Period::extra_day(date, tz, session);
-        if (kind != Period::ExtraDay::goes_on) return kind == Period::ExtraDay::apart;
-        if (of_days) return !calendar.declared_days();
+        if (of_days || kind != Period::ExtraDay::goes_on) return kind == Period::ExtraDay::apart;
         const auto next = Period::goes_into(date, tz, session);
         const auto opens = next ? day_part_opens(calendar, *next) : std::nullopt;
         const auto* const usual = opens ? day_on_any_date(calendar, *next, memo) : nullptr;
@@ -5234,6 +5333,19 @@ std::optional<NativeInterval> labelled_period(const SessionCalendar& calendar, c
     return trades ? interval_containing(calendar, tf, *trades, memo) : std::nullopt;
 }
 
+bool follow_on_list(const SessionCalendar& calendar, const Timeframe& tf, const SessionDates* trading_days,
+                    int64_t previous, int64_t next, SessionDayMemo& memo) {
+    if (!trading_days || !single_days(tf)) return false;
+    const auto day_of = [&](int64_t row) {
+        const auto* const day = listed_behind(trading_days, row);
+        const auto slot = day ? labelled_period(calendar, tf, row, memo) : std::nullopt;
+        // A row can also lie ahead of that day, on a date that the list leaves out.
+        return slot && day->first < slot->next_input_open_ms ? day : nullptr;
+    };
+    const auto* const before = day_of(previous);
+    return before && before + 1 == day_of(next);
+}
+
 bool follows_without_gap(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
                          int64_t previous, int64_t next, SessionDayMemo& memo, int64_t quiet,
                          const SessionDates* trading_days) {
@@ -5263,7 +5375,8 @@ bool follows_without_gap(const SessionCalendar& calendar, const SymInfo& symbol,
     } else if (const auto own = slot ? labelled_period(calendar, tf, next, memo) : std::nullopt) {
         // Quiet time can end within a period, and the bar of that one still comes.
         const auto period = interval_containing(calendar, tf, due(next, std::min(quiet, own->open_ms)), memo);
-        if (period && own->open_ms == period->open_ms
+        if (((period && own->open_ms == period->open_ms)
+             || follow_on_list(calendar, tf, trading_days, previous, next, memo))
             && (opens_a_day(calendar, symbol, next, memo) || (day && next == day->first && own->open_ms < next)
                 || (weeks_or_months(tf) && !opens_a_day(calendar, symbol, previous, memo)))) return true;
     }

@@ -18,7 +18,7 @@ import time
 
 from kept_pages import compares_memory, on_one_processor
 from test_batch_aux_security import FEED, FRAME, HEADER, MINUTE, START, bar
-from test_batch_memory_limit import FIXED_CLOCK, FLAG, RUN_JSON, SMALLEST, USAGE, launch, through_entrypoint
+from test_batch_memory_limit import FIXED_CLOCK, FLAG, RUN_JSON, SMALLEST, USAGE, ended, launch, through_entrypoint
 
 PLAN = "--memory-plan"
 LIMIT = "--process-memory-limit"
@@ -32,6 +32,8 @@ TRADES_VARIABLE = "PINEFORGE_CLOSED_TRADES"
 PLACE = "--work-files"
 PLACE_VARIABLE = "PINEFORGE_WORK_FILES"
 IN_MEMORY = [PLACE, "memory"]
+# The program takes every folder for memory then, as in a container without a disk.
+NO_DISK = {"PF_BATCH_TEST_NO_DISK": "1"}
 RECORD = "--memory-record"
 RECORD_VARIABLE = "PINEFORGE_MEMORY_RECORD"
 INDEX = "--symbol-feeds"
@@ -40,10 +42,10 @@ GIB = 1 << 30
 BAR = 48  # pf_bar_t
 CLOSE = 8  # the close time that every feed of an index has
 PARTS = ("program", "bars", "reading", "engine", "arena", "outputs", "report", "spare")
+# The number of a run has 48 MiB for the engine's stores and 16 that stay free for the script above
+# the size from which on all that is counted has room in memory. A run needs far less to work in.
+FREE, ROOM = 64 * MIB, 12 * MIB
 FILES = ("work files of the engine", "all files at one moment", "report")
-# What a run says that has no room for its long names.
-NAMES = re.compile(r"names and comments of more than \d+ characters stay in memory: those of \d+ waiting orders and "
-                   r"\d+ open lots take (?P<taken>\d+) bytes, and this run has room for (?P<room>\d+); the run needed ")
 # Where only the plan knows the size of a container that holds the run.
 ASK_THE_PLAN = "run the same command with --memory-plan: it names the size that holds this run"
 # The tables of many orders and lots lie in the work file, and its pages count beside a limit.
@@ -109,6 +111,19 @@ def plan(command, settings=()):
     lines = launch([*command, PLAN], 0, extra=settings).splitlines()
     assert len(lines) == 1, lines
     return json.loads(lines[0])
+
+
+def all_in_memory(document):
+    """From this limit on all that the plan counts has room in memory, with the smallest stores.
+    Below it the heap goes to a work file, and the pages of that file count beside the limit."""
+    return document["total_bytes"] - FREE
+
+
+def least(document):
+    """The smallest limit of a run by hand: the program, its bars, the area of a closed run, the open
+    files of recorded outputs, and a room to work in."""
+    kept = sum(document[part] for part in ("program", "bars", "arena", "outputs"))
+    return min(kept + ROOM, all_in_memory(document))
 
 
 def failure(command, status, settings=()):
@@ -217,12 +232,12 @@ def size_to_order(document):
 
 
 def rooms(document, bar_files):
-    """From a plan without the option: the smallest container, what each container keeps for neither
-    share, with the small files, and the rooms that the plan has for the program and for its files."""
-    program = document["total_bytes"] - document["minimum_bytes"]
+    """From a plan without the option: the smallest container in which all that is counted has room in
+    the program, what each container without a disk keeps for neither share, with the small files, and
+    the rooms that the plan has for the program and for its files."""
     files = document["files_bytes"] - bar_files
     kept = document["container_bytes"] - document["total_bytes"] - files
-    return whole_mib(kept + document["minimum_bytes"]), kept, program, files
+    return whole_mib(kept + all_in_memory(document)), kept, FREE, files
 
 
 def counted_bars(runner, command, work):
@@ -430,17 +445,18 @@ def every_target(script, work):
 
 def limit_parts(command):
     usual = plan(command)
-    smallest = usual["minimum_bytes"]
+    smallest = sum(usual[part] for part in PARTS) + usual["engine_parts"]["smallest_stores"]
     # 48 MiB more for the stores and 16 that stay free for the script.
     assert usual["total_bytes"] == smallest + 64 * MIB, usual
     assert "process_memory_limit" not in usual, usual
-    # Half of what lies above the minimum goes to the engine's stores. The
-    # variable is not read beside the flag.
+    # Half of what lies above it goes to the engine's stores, and below it they have their
+    # smallest sizes. The variable is not read beside the flag.
     limit = smallest + 10_000_000
     document = plan([*command, LIMIT, str(limit)], {VARIABLE: "64M"})
-    least = document["engine_parts"]["smallest_stores"]
+    stores = document["engine_parts"]["smallest_stores"]
     assert document["process_memory_limit"] == limit, document
-    assert document["stores"] == least + 5_000_000, document
+    assert document["stores"] == stores + 5_000_000, document
+    assert plan([*command, LIMIT, str(usual["minimum_bytes"])])["stores"] == stores, usual
     assert document["total_bytes"] == usual["total_bytes"], document
     assert plan(command, {VARIABLE: str(limit)}) == document
     # The word stands for the number itself.
@@ -449,16 +465,19 @@ def limit_parts(command):
     assert plan(command, {VARIABLE: "auto"}) == automatic
     # No more than 16 MiB stay free, and the stores never pass their usual sizes.
     wide = plan([*command, LIMIT, str(smallest + 100 * MIB)])
-    assert wide["stores"] == least + 84 * MIB, wide
+    assert wide["stores"] == stores + 84 * MIB, wide
     most = [plan([*command, LIMIT, str(limit)])["stores"] for limit in (8 * GIB, 16 * GIB)]
     assert most[0] == most[1] < GIB, most
-    # Beside a limit for the stores the smaller number counts.
-    for given, used in ((1_000_000, 1_000_000), (least + 5_000_001, least + 5_000_000)):
+    # Beside a limit for the stores the smaller number counts. One that is too small for them
+    # counts as the smallest one.
+    for given, own, used in ((1_000_000, 1_000_000, 1_000_000), (1, stores, stores),
+                             (stores + 5_000_001, stores + 5_000_001, stores + 5_000_000)):
         capped = [*command, "--memory-limit", str(given)]
-        smallest = plan(capped)["minimum_bytes"]
-        both = plan([*capped, LIMIT, str(smallest + 10_000_000)])
+        document = plan(capped)
+        others = sum(document[part] for part in PARTS)
+        both = plan([*capped, LIMIT, str(others + stores + 10_000_000)])
         assert both["stores"] == used, both
-        assert both["total_bytes"] == smallest - least + given + 16 * MIB, both
+        assert both["total_bytes"] == others + own + 16 * MIB, both
     # The number of the run has room for all of it.
     for size in (8, 16, 32, 64):
         both = plan([*command, LIMIT, "auto", "--memory-limit", str(size * MIB)])
@@ -466,8 +485,12 @@ def limit_parts(command):
 
 
 def below_minimum(command, chart, work):
+    """Only a limit without room for the program, its bars and 12 MiB is refused."""
     document = plan(command)
-    smallest = document["minimum_bytes"]
+    smallest = least(document)
+    # Expectation corrected: all that a run could need at the worst -> these three, because
+    # docs/pages/memory-management.md now says that what finds no room goes to the disk.
+    assert document["minimum_bytes"] == smallest < all_in_memory(document), document
     assert measured([*command, LIMIT, str(smallest)], work)[1] == 0
     # With a word in place of a price the bars can no longer be read.
     chart.write_bytes(chart.read_bytes().replace(b",100,", b",ten,", 1))
@@ -476,7 +499,8 @@ def below_minimum(command, chart, work):
     assert answer == ("setting_rejected", {
         "input": "process_memory_limit", "reason": "value_below_minimum",
         "minimum_bytes": str(smallest)}), (answer, text)
-    assert all(part in text for part in PARTS) and text.endswith(ending(document)), (text, document)
+    assert f": program {document['program']}, bars {document['bars']}, " in text, (text, document)
+    assert text.endswith(f"room to work {ROOM}{ending(document)}"), (text, document)
 
 
 def refused_at_once(command, work):
@@ -495,25 +519,26 @@ def refused_at_once(command, work):
 def enough(command, work, settings, name, judged=True):
     """The smallest limit is enough, so is the program's own number, and no accepted
     limit changes the report. The record says the same as the plan. Returns the number.
-    Without `judged` the highest use is only printed."""
+    Without `judged` the highest use is only printed, and so it is where the heap goes to
+    a file: the pages of that file count beside the limit."""
     unlimited, code, _, usual = timed(command, work, settings)
     assert code == 0 and (b'"outputs":{' in unlimited or closed_trades(unlimited)), \
         f"NOT COMPARED: {unlimited[:2000]!r}"
     document = plan(command, settings)
-    smallest, number = document["minimum_bytes"], document["total_bytes"]
+    whole, number = all_in_memory(document), document["total_bytes"]
     record = work / "run.memory"
     wrong = []
-    for given in (smallest, smallest + 16 * MIB, smallest + 64 * MIB, "auto"):
+    for given in (document["minimum_bytes"], whole, whole + 16 * MIB, "auto"):
         limit = number if given == "auto" else given
         output, code, peak, seconds = timed([*command, LIMIT, str(given), RECORD, record],
                                             work, settings)
         line = recorded(record)
-        same = output == unlimited
+        same, counts = output == unlimited, judged and limit >= whole
         print(f"{name}: number {number} limit {limit}{' (auto)' if given == 'auto' else ''} "
               f"peak {peak} = {peak / number:.3f} of the number, distance {limit - peak}, "
-              f"{'' if judged else UNJUDGED + ', '}{seconds:.3f} s, {usual:.3f} s without a limit, exit {code} "
+              f"{'' if counts else UNJUDGED + ', '}{seconds:.3f} s, {usual:.3f} s without a limit, exit {code} "
               f"{'same report' if same else output[:500]}", flush=True)
-        above = judged and compares_memory(f"highest use {peak} bytes, limit {limit} bytes") \
+        above = counts and compares_memory(f"highest use {peak} bytes, limit {limit} bytes") \
             and max(peak, line["peak_bytes"]) > limit
         well = not code and same and (line["trades"], line["code"]) == (closed_trades(output), None)
         if not well or above or (line["number_bytes"], line["limit_bytes"]) != (number, limit):
@@ -527,7 +552,7 @@ def enough_with_area(command, work, settings, name):
     held counts on top of the program's own memory. Returns the most that it held."""
     command = [*command, *JAILED]
     document = plan(command, settings)
-    smallest, number, size = (document[key] for key in ("minimum_bytes", "total_bytes", "scratch_area_bytes"))
+    smallest, number, size = all_in_memory(document), document["total_bytes"], document["scratch_area_bytes"]
     settings = {**settings, **area(size)}
     unlimited, code, _ = measured(command, work, settings)
     assert code == 0 and (b'"outputs":{' in unlimited or closed_trades(unlimited)), \
@@ -645,52 +670,29 @@ def uncounted_orders(script, work):
 
 def long_names(script, work, told, orders, lots, characters):
     """So many orders that wait and so many open lots, each with an exit, all under names of so
-    many characters and with comments as long. Such texts stay in memory. Under a limit that has
-    room for them the report is that of a run without one. Under any other the run ends, and says
-    how much they take and how much room it has. Prints from which limit on a run ends well.
+    many characters and with comments as long. Such texts have no file of their own. With the
+    smallest total for the engine's stores the run goes on and gives the report of a run without
+    one. So it does under every accepted limit for the whole program: where that has no room left
+    these texts go to files with the rest of the heap.
     `told`: a setting says how many lots there can be."""
     chart = bars(work / "minutes.csv", 120, 1)
     settings = {"TEST_WAITING_ORDERS": str(orders), "TEST_OPEN_LOTS": str(lots), "TEST_LOT_EXITS": "1",
                 "TEST_NAME_LENGTH": str(characters), **({} if told else {"TEST_RAW_ORDERS": "1"})}
     command = [*script, "--ohlcv", chart, "--input-tf", "1", "--script-tf", "1", "--spill-dir", work,
                *(["--overrides", json.dumps({"pyramiding": str(lots + 4)})] if told else [])]
-    name = f"{orders} waiting orders and {lots} open lots{', told,' if told else ''} " \
+    name =f"{orders} waiting orders and {lots} open lots{', told,' if told else ''} " \
            f"with names of {characters} characters"
     unlimited, code, highest, usual = timed(command, work, settings)
     assert code == 0 and closed_trades(unlimited), f"NOT COMPARED: {unlimited[:2000]!r}"
     print(f"{name}: peak {highest}, {usual:.3f} s without a limit", flush=True)
-    document, record = plan(command, settings), work / "run.memory"
-
-    def ends_well(limit):
-        output, code, peak, seconds = timed([*command, LIMIT, str(limit), RECORD, record], work, settings)
-        line, result = recorded(record), "same report"
-        if code or output != unlimited:
-            end = json.loads(output)
-            result = NAMES.match(end.get("error", ""))
-            assert result, f"{name}, limit {limit}: exit {code}, {output[:2000]!r}"
-        print(f"{name}: limit {limit} peak {peak}, {UNJUDGED}, {seconds:.3f} s, "
-              f"{result if result == 'same report' else result[0]}", flush=True)
-        if result == "same report":
-            assert (line["trades"], line["code"]) == (closed_trades(output), None), line
-            return True
-        assert int(result["taken"]) > int(result["room"]), end
-        assert (code, end["code"], end["args"], line["code"]) == (1, "out_of_memory", {}, "out_of_memory"), (end, line)
-        assert str(limit) in end["error"] and end["error"].endswith(ending(document)), (end, document)
-        return False
-
-    smallest = below = document["minimum_bytes"]
-    enough_from = document["total_bytes"]
-    assert ends_well(enough_from), f"{name}: the plan's own number is not enough"
-    if ends_well(smallest):
-        enough_from = smallest
-    while enough_from - below > 2 * MIB:
-        middle = (below + enough_from) // 2
-        if ends_well(middle):
-            enough_from = middle
-        else:
-            below = middle
-    print(f"{name}: a run ends well from {enough_from} bytes on, {(enough_from - smallest) / MIB:.1f} MiB "
-          f"above the smallest number", flush=True)
+    # Expectation corrected: out_of_memory at the end of the bar -> the same report, because
+    # docs/pages/memory-management.md now says that long names of many orders end no run.
+    output, code, peak, seconds = timed([*command, FLAG, str(SMALLEST)], work, settings)
+    print(f"{name}: with the smallest total for the stores peak {peak}, {seconds:.3f} s", flush=True)
+    assert code == 0 and output == unlimited, f"{name}, {FLAG} {SMALLEST}: exit {code}, {output[:2000]!r}"
+    # Expectation corrected: out_of_memory where the program had no room for them -> the same report, because
+    # docs/pages/memory-management.md now says that at a limit for the whole program they go to files too.
+    enough(command, work, settings, name, judged=False)
 
 
 def long_prices(path, count, minutes):
@@ -700,10 +702,13 @@ def long_prices(path, count, minutes):
     return path
 
 
-def on_disk(processes, spill):
+def on_disk(processes, spill, settings=()):
     """What the work files of a run take now: those that the engine writes, and the lists
     that the program makes for the report. Each file counts once, also without a name."""
     engine, lists = {}, {}
+    # A test that stands for a container without a disk runs on a machine that has one. Where its
+    # heap goes to files there, that would stay memory of the program in such a container.
+    no_disk = "PF_BATCH_TEST_NO_DISK" in settings
     opened = [Path(f"/proc/{process}/fd") for process in processes]
     for folder in (*opened, spill, *spill.glob("pf-supervised-sink-*")):
         try:
@@ -713,7 +718,8 @@ def on_disk(processes, spill):
                     file = entry.stat()
                 except FileNotFoundError:
                     continue  # closed or removed since
-                if not stat.S_ISREG(file.st_mode) or name.startswith("/memfd:"):
+                if (not stat.S_ISREG(file.st_mode) or name.startswith("/memfd:")
+                        or no_disk and "/pineforge-heap-" in name):
                     continue  # the peak of the process counts what is no file
                 if folder not in opened or not file.st_nlink:
                     kind = lists if "/pineforge-batch-" in name and not file.st_nlink else engine
@@ -735,7 +741,7 @@ def watched(command, work, settings, kept=0):
         process = subprocess.Popen([*command, "--spill-dir", spill], stdout=output, stderr=said,
                                    env={**env, **settings})
         while process.poll() is None:
-            engine, lists = on_disk([process.pid], spill)
+            engine, lists = on_disk([process.pid], spill, settings)
             most = max(most, engine)
             at_once = max(at_once, engine + lists + report.stat().st_blocks * 512)
             time.sleep(0.001)
@@ -775,7 +781,7 @@ def beside_a_channel(command, work, settings, folder=True):
             with contextlib.suppress(OSError):  # it has just ended
                 children = Path(f"/proc/{channel.pid}/task/{channel.pid}/children").read_text()
                 programs.update(map(int, children.split()))
-            most = max(most, sum(on_disk(programs, spill)))
+            most = max(most, sum(on_disk(programs, spill, settings)))
             time.sleep(0.001)
         report, rows, errors = (text.result() for text in texts)
         told = ours.recv(65537)
@@ -790,8 +796,10 @@ def left_in_files(command, work, rows, settings, symbols=0, names=0):
     stays in the room that the plan has. `names`: so much of the room of a trade is only there
     because the library does not say how long its names are, and it does not count here."""
     document = plan(command, settings)
-    # With the smallest limit the engine keeps the least in memory.
-    text, code, most, at_once = watched([*command, LIMIT, str(document["minimum_bytes"])], work, settings)
+    # With its smallest stores the engine keeps the least in memory. The heap stays there too, because
+    # its own file, which can take 8 MiB of the disk for a moment, is none of these three.
+    text, code, most, at_once = watched([*command, LIMIT, str(all_in_memory(document))], work,
+                                        {**settings, "PINEFORGE_HEAP_FILES": "off"})
     assert code == 0 and most, (code, most, text[:2000])
     formula, trades, closed = document["formula"], document["closed_trades"], closed_trades(text)
     room = 4 * MIB + formula["chart_bar_work_bytes"] * rows + (formula["closed_trade_work_bytes"] - names) * trades \
@@ -858,8 +866,8 @@ def live_files(script, work, count):
     formula = document["formula"]
     living = formula["live_work_bytes"] + formula["live_report_bytes"]
     room = formula["work_file_fixed_bytes"] + document["files_bytes"] - chart.stat().st_size
-    # With the smallest limit the engine keeps the least in memory.
-    text, code, _, most = watched([*command, LIMIT, str(document["minimum_bytes"]), WORK_LIMIT, "auto"],
+    # With its smallest stores the engine keeps the least in memory.
+    text, code, _, most = watched([*command, LIMIT, str(all_in_memory(document)), WORK_LIMIT, "auto"],
                                   work, settings)
     figures = f"{count} orders, lots and exits: {most} bytes in files, counted {living}, {most / living:.2f} of it"
     print(figures, flush=True)
@@ -923,31 +931,35 @@ def memory_files_refused(command, work):
             ([], {PLACE_VARIABLE: "Memory"}, "disk or memory"), ([PLACE], {}, PLACE),
             ([*IN_MEMORY, "--spill-dir", work], {}, "files in memory are in no folder"),
             (["--spill-dir", work], {PLACE_VARIABLE: "memory"}, "files in memory are in no folder"),
-            ([*IN_MEMORY, LIMIT, "auto"], {}, f"{CONTAINER} in its place"),
             (IN_MEMORY, {"PF_RUN_QUOTA_MODE": "managed"}, "a quota of the host")):
         answer, text = failure([*command, *options], 2, settings)
         assert answer == USAGE and told in text, (options, settings, answer, text)
 
 
 def many_trades(script, work, trades):
-    """Three closed trades for each bar end a run whose files have room for one, and the sentence
-    names the option that helps. With their number the same run ends well, inside its room."""
-    rows, settings = trades // 3 + 1, {"TEST_LOTS": "12"}
+    """Three closed trades for each bar need more files than a plan with room for one has counted. The run
+    goes on, its report is the same, and one line on the error output names the option. With their
+    number the run stays inside its room, and nobody says anything."""
+    rows, settings, errors = trades // 3 + 1, {"TEST_LOTS": "12"}, work / "errors.txt"
     chart = long_prices(work / "minutes.csv", rows, 1)
-    command = [*script, "--ohlcv", chart, "--input-tf", "1", "--script-tf", "1", WORK_LIMIT, "auto",
+    command = [*script, "--ohlcv", chart, "--input-tf", "1", "--script-tf", "1",
                "--overrides", '{"commission_value":"0.03","pyramiding":"12"}']
     document = plan(command, settings)
-    limit = document["formula"]["work_file_fixed_bytes"] + document["files_bytes"] - chart.stat().st_size
-    text, code, _, _ = watched([*command, LIMIT, str(document["minimum_bytes"])], work, settings)
-    assert code == 1, f"exit {code}, {closed_trades(text)} closed trades with a limit of {limit}"
-    told = json.loads(text)
-    assert (told["code"], int(told["args"]["limit"])) == ("run_resource_quota_exceeded", limit), told
-    ended = re.search(f"the run's work files need more than their limit of {limit} bytes; raise {WORK_LIMIT}; "
-                      f"there is room for {rows} closed trades, and the run had made (\\d+): "
-                      f"say with {TRADES} how many it can make$", told["error"])
-    assert ended and rows < int(ended[1]) <= trades, told
-    _, closed, fits = left_in_files([*command, TRADES, str(trades)], work, rows, settings)
+    room = document["formula"]["work_file_fixed_bytes"] + document["files_bytes"] - chart.stat().st_size
+    usual, code, _, _ = watched(command, work, settings)
+    assert code == 0 and closed_trades(usual) == trades, (code, usual[:2000])
+    # Expectation corrected: the run ends with run_resource_quota_exceeded -> it goes on, because
+    # docs/pages/memory-management.md now says that this number ends no run.
+    text, code, _, _ = watched([*command, WORK_LIMIT, "auto", LIMIT, str(all_in_memory(document))], work, settings)
+    said = errors.read_text(encoding="utf-8")
+    assert code == 0 and without(text, "elapsed_seconds") == without(usual, "elapsed_seconds"), (code, text[:2000])
+    told = re.search(r": the files of this run take \d+ MiB \((\d+) bytes\), and its plan had room for \d+ MiB "
+                     rf"\({room} bytes\)\. The plan reckoned with {rows} closed trades, and the run made {trades}: "
+                     rf"name their number with {TRADES}\.\n", said)
+    assert told and int(told[1]) > room, (room, said)
+    _, closed, fits = left_in_files([*command, WORK_LIMIT, "auto", TRADES, str(trades)], work, rows, settings)
     assert closed == trades and fits, (closed, "more in files than the plan has room for")
+    assert "the files of this run" not in errors.read_text(encoding="utf-8")
 
 
 def made_requests(script, work, rows):
@@ -964,24 +976,26 @@ def made_requests(script, work, rows):
 
 
 def limit_for_files(command, work):
-    """The strategy library finds a plain number in the variable when it is loaded."""
-    command = [*command, *feeds(work, others([bars(work / "minutes.csv", 40, 1).name]))]
-    document = plan(command)
-    assert plan([*command, WORK_LIMIT, "auto"]) == document
-    formula = document["formula"]
-    # The report is not there yet, so its room counts too.
-    trade = formula["closed_trade_work_bytes"] + formula["closed_trade_report_bytes"]
-    fixed = formula["work_file_fixed_bytes"] + formula["feed_bar_room_bytes"] * 40 \
-        + (formula["chart_bar_work_bytes"] + formula["chart_bar_report_bytes"]) * 6
-    own = str(fixed + trade * 6)
+    """The strategy library finds a plain number in the variable when it is loaded. With auto it finds
+    none: that number is only compared with what the run has in its files."""
+    assert plan([*command, WORK_LIMIT, "auto"]) == plan(command)
+    # Expectation corrected: the number of the plan -> none with auto, because
+    # docs/pages/memory-management.md now says that this number ends no run.
     for options, variable, wanted in (
-            ([], None, ""), ([WORK_LIMIT, "auto"], None, own), ([], "auto", own), ([], str(GIB), str(GIB)),
-            ([WORK_LIMIT, str(2 * GIB)], "auto", str(2 * GIB)), ([WORK_LIMIT, "auto"], str(GIB), own),
-            ([WORK_LIMIT, "auto", LIMIT, "auto"], None, own),
-            ([WORK_LIMIT, "auto", TRADES, "50"], None, str(fixed + trade * 50))):
+            ([], None, ""), ([WORK_LIMIT, "auto"], None, ""), ([], "auto", ""), ([], str(GIB), str(GIB)),
+            ([WORK_LIMIT, str(2 * GIB)], "auto", str(2 * GIB)), ([WORK_LIMIT, "auto"], str(GIB), ""),
+            ([WORK_LIMIT, "auto", LIMIT, "auto"], None, "")):
         settings = {"TEST_SCRIPT_ERROR": "1", **({WORK_VARIABLE: variable} if variable else {})}
         text = failure([*command, *options], 1, settings)[1]
         assert f"limit for work files: '{wanted}'" in text, (options, variable, wanted, text)
+    # Nobody can count the bars of a pipe before the run, so there is no plan. The run goes on, and says so.
+    at = command.index("--ohlcv") + 1
+    piped = [*command[:at], "/dev/stdin", *command[at + 1:], WORK_LIMIT, "auto"]
+    run = ended(piped, 0, extra=FIXED_CLOCK, given=command[at].read_bytes())
+    usual = launch(command, 0, extra=FIXED_CLOCK)
+    assert run.stdout == usual.replace(str(command[at]).encode(), b"/dev/stdin"), run.stdout[:2000]
+    assert run.stderr == (b"pineforge-run: the files of this run can't be compared with a plan, because the memory "
+                          b"of a run can only be counted for regular bar files: /dev/stdin\n"), run.stderr
 
 
 def limit_for_all_files(script, work, rows):
@@ -989,12 +1003,15 @@ def limit_for_all_files(script, work, rows):
     report: a run whose library alone stays under it still ends there."""
     command = [*script, "--ohlcv", long_prices(work / "minutes.csv", rows, 1), "--input-tf", "1", "--script-tf", "1"]
     settings, record = {"TEST_TRADE_STEP": "1"}, work / "run.memory"
-    (library, every, _), closed, _ = left_in_files(command, work, rows, settings)
+    for _ in range(5):  # on a busy machine a run can pass the moment at which all of them lie there unseen
+        (library, every, _), closed, _ = left_in_files(command, work, rows, settings)
+        if every - library > 4 * MIB:
+            break
     figures = f"{closed} closed trades: {library} bytes in the library's files, {every} in all"
     # The program adds up its files again after less than 1 MiB, so one sum lies above the middle.
     assert every - library > 2 * MIB, f"NOT COMPARED: {figures}"
     limit = (library + every) // 2
-    command += ["--spill-dir", work / "spill", LIMIT, str(plan(command, settings)["minimum_bytes"])]
+    command += ["--spill-dir", work / "spill", LIMIT, str(all_in_memory(plan(command, settings)))]
     usual, code, _ = measured(command, work, settings)
     assert code == 0, usual[:2000]
     output, code, _ = measured([*command, WORK_LIMIT, str(limit), RECORD, record], work, settings)
@@ -1012,8 +1029,8 @@ def limit_for_all_files(script, work, rows):
 
 
 def container_shares(script, work):
-    """A container is shared out to the last byte. At the size that the plan names both shares are
-    the numbers that the program works out itself, and a larger container takes from neither.
+    """A container without a disk is shared out to the last byte. At the size that the plan names both
+    shares are the numbers that the program works out itself, and a larger container takes from neither.
     Beside a report channel the share for files has two parts: one is for its copy of the report."""
     # A short chart leaves little in files, a long one more than the program's room.
     for rows, channel in ((6, []), (1_000_000, []), (6, CHANNEL), (1_000_000, CHANNEL)):
@@ -1021,18 +1038,22 @@ def container_shares(script, work):
         usual, parts = plan(command), {}
         assert not {"container_memory_limit", "work_file_limit", "report_channel_limit"} & set(usual), usual
         smallest, kept, program, files = rooms(usual, rows * BAR)
-        around, least = usual["container_bytes"], usual["minimum_bytes"]
-        assert usual["container_refused_below_bytes"] == smallest, (smallest, usual)
+        around, first = usual["container_bytes"], whole_mib(kept + least(usual))
+        # Expectation corrected: refused below `smallest` -> below the program, its bars and 12 MiB,
+        # because docs/pages/memory-management.md now says that no run is refused for what it could
+        # need at the worst.
+        assert usual["container_refused_below_bytes"] == first < smallest, (first, smallest, usual)
 
         def shares(size):
-            document = plan([*command, CONTAINER, str(size)])
+            document = plan([*command, CONTAINER, str(size)], NO_DISK)
             assert document["container_memory_limit"] == size, document
             assert ("report_channel_limit" in document) == bool(channel), document
             parts[size] = document["work_file_limit"], document.get("report_channel_limit", 0)
             both = document["process_memory_limit"], sum(parts[size])
             # The small files stand in what is kept and in the share for files.
             assert kept - 4 * MIB + sum(both) == size, (rows, size, both, usual)
-            assert both[0] >= least and both[1] >= 4 * MIB, (rows, size, both, usual)
+            assert both[0] >= min(all_in_memory(usual), size - kept) and both[1] >= 4 * MIB, \
+                (rows, size, both, usual)
             for key in ("minimum_bytes", "total_bytes", "files_bytes", "container_bytes",
                         "container_bytes_without_trades", "container_refused_below_bytes", "formula"):
                 assert document[key] == usual[key], (key, document, usual)
@@ -1042,6 +1063,8 @@ def container_shares(script, work):
         small, half, whole, more, far = (
             shares(size) for size in (smallest, (smallest + around) // 2, around, around + 10_000_001, 8 * around))
         assert whole == wanted, (rows, whole, wanted)
+        # In the smallest one the program has all that is left, and the files have the small files' room.
+        assert shares(first) == (first - kept, 4 * MIB), (first, usual)
         # Below that size the program never gets more than its room, and the files not more than theirs.
         assert all(share <= most for both in (small, half) for share, most in zip(both, wanted)), (small, half, wanted)
         # Above it both get half of what is left over.
@@ -1083,10 +1106,10 @@ def container_files(script, chart, work):
 
 def container_smallest(command, chart, work):
     """The sentence names the size with room for the run before the one below which nothing starts. A
-    byte less than that is refused before a bar is read."""
+    byte less than that is refused before a bar is read. The container has no disk."""
     document = plan(command)
-    smallest = rooms(document, chart.stat().st_size)[0]
-    answer, text = failure([*command, CONTAINER, str(smallest - 1)], 1)
+    smallest = whole_mib(rooms(document, chart.stat().st_size)[1] + least(document))
+    answer, text = failure([*command, CONTAINER, str(smallest - 1)], 1, NO_DISK)
     assert answer == ("setting_rejected", {
         "input": "container_memory_limit", "reason": "value_below_minimum",
         "minimum_bytes": str(smallest)}), (answer, text)
@@ -1099,24 +1122,328 @@ def container_smallest(command, chart, work):
         f"{in_mib(document['container_bytes_without_trades'])}, and each adds up to "
         f"{document['container_bytes_per_trade']} bytes. Below {in_mib(smallest)} the run does not start: "
         "program "), text
-    assert all(part in text for part in (*PARTS, "bar files", "small files", "beside the program")), text
-    assert text.endswith(ending(plan([*command, CONTAINER, str(smallest)]))), text
+    assert all(part in text for part in ("bars ", f"room to work {ROOM}", "bar files", "small files",
+                                         "beside the program")), text
+    assert text.endswith(ending(plan([*command, CONTAINER, str(smallest)], NO_DISK))), text
     assert LIMIT not in text and WORK_LIMIT not in text, text
     # Ordered as the sentence says it, in MiB. Six bars have few orders, so both sizes are enough.
     wanted = measured(command, work)[:2]
     for words in ("One of", "Below"):
         asked = int(re.search(rf"{words} (\d+) MiB", text)[1]) * MIB
-        assert measured([*command, CONTAINER, str(asked)], work)[:2] == wanted, (words, asked)
+        assert measured([*command, CONTAINER, str(asked)], work, NO_DISK)[:2] == wanted, (words, asked)
     # With a word in place of a price the bars can no longer be read.
     chart.write_bytes(chart.read_bytes().replace(b",100,", b",ten,", 1))
-    assert failure([*command, CONTAINER, str(smallest)], 1)[0][0] == "chart_bars_unreadable"
-    assert failure([*command, CONTAINER, str(smallest - 1)], 1)[0] == answer
+    assert failure([*command, CONTAINER, str(smallest)], 1, NO_DISK)[0][0] == "chart_bars_unreadable"
+    assert failure([*command, CONTAINER, str(smallest - 1)], 1, NO_DISK)[0] == answer
+
+
+def container_disk(script, chart, work):
+    """On a disk the files of a run take nothing of its container, however many they are. So they have
+    no share, and the program has all that is left beside it. In the smallest container a run gives the
+    report of one without a limit, also beside a report channel. Only files that are memory count, or
+    all of them when nothing tells where they lie."""
+    step = {"TEST_TRADE_STEP": "1"}
+    long = long_prices(work / "minutes.csv", 20_000, 1)
+    many = [*script, "--ohlcv", long, "--input-tf", "1", "--script-tf", "1"]
+    asked = [*CHANNEL, "--report-sink-fd", "99"]  # a plan opens nothing
+
+    def beside(document, in_memory=0):
+        """What a container keeps for all but the program, with so many bytes of bars in memory."""
+        sizes, number = document["formula"], document["total_bytes"]
+        return whole_mib(number + sizes["container_fixed_bytes"] - sizes["fixed_bytes"] + in_memory) - number
+
+    usual = plan(many, step)
+    smallest = whole_mib(beside(usual) + usual["minimum_bytes"])
+    share = plan([*many, CONTAINER, str(usual["container_refused_below_bytes"])],
+                 {**step, **NO_DISK})["work_file_limit"]
+    plain, limited = (watched([*many, *extra], work, {**FIXED_CLOCK, **step})
+                      for extra in ([], [CONTAINER, str(smallest)]))
+    assert (limited[0], limited[1]) == (plain[0], 0), limited[0][:2000]
+    assert closed_trades(plain[0]) == 20_000 - 2, plain[0][:2000]
+    assert limited[3] > share + MIB, f"NOT COMPARED: {limited[3]} bytes in files, a share of {share} without a disk"
+
+    channel = plan([*many, *asked], step)
+    size = whole_mib(beside(channel) + channel["minimum_bytes"])
+    plain, limited = (beside_a_channel([*many, *extra], work, step) for extra in ([], [CONTAINER, str(size)]))
+    assert limited[:2] == plain[:2] and limited[2]["failure"] is None and limited[1], limited[0][:2000]
+    assert plan([*many, *asked, "--spill-dir", work, CONTAINER, str(size)],
+                {**step, "TMPDIR": str(work)})["report_channel_limit"] is None
+
+    spilled = [*many, "--spill-dir", work]
+    for size in (smallest, usual["container_disk_bytes"], 2 * usual["container_disk_bytes"]):
+        document = plan([*spilled, CONTAINER, str(size)], step)
+        assert (document["work_file_limit"], document["process_memory_limit"]) == \
+            (None, size - beside(usual)), (size, document, usual)
+        assert all(document[key] == usual[key] for key in usual if key != "stores"), (document, usual)
+    answer, text = failure([*spilled, CONTAINER, str(smallest - 1)], 1, step)
+    assert answer == ("setting_rejected", {
+        "input": "container_memory_limit", "reason": "value_below_minimum",
+        "minimum_bytes": str(smallest)}), (answer, text)
+    held = "all that is counted of this run" if usual["open"] else "this run whatever its orders do"
+    assert text.startswith(f"the container has {in_mib(smallest - 1)}. One of {in_mib(usual['container_disk_bytes'])} "
+                           f"has room for {held}. Below {in_mib(smallest)} the run does not start: program "), text
+
+    size = usual["container_bytes"]
+    with tempfile.TemporaryDirectory(dir="/dev/shm") as memory:
+        # Bars in memory take their size from the program, whether their pages tell it or they are few.
+        for source in (long, chart):
+            rows = Path(memory, source.name)
+            rows.write_bytes(source.read_bytes())
+            document = plan([*script, "--ohlcv", rows, "--spill-dir", work, CONTAINER, str(size)])
+            assert (document["work_file_limit"], document["process_memory_limit"]) == \
+                (None, size - beside(document, rows.stat().st_size)), (source, document)
+        # One file of the run in memory, and all of them count.
+        document = plan([*spilled, "--report-sink", Path(memory, "rows"), CONTAINER, str(size)], step)
+        assert document["work_file_limit"] and document["process_memory_limit"] < size - beside(usual), document
+
+    # No file may grow to 1 MiB here, so its pages can't tell. Then the word of the caller counts.
+    few = ["/bin/sh", "-c", 'ulimit -f 1000 && exec "$0" "$@"', *script, "--ohlcv", chart, "--input-tf", "5",
+           "--script-tf", "5", "--spill-dir", work]
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("PINEFORGE_", "PF_"))}
+    wanted = launch(few, 0, extra=FIXED_CLOCK)
+    for told, extra in (([], {}), ([PLACE, "disk"], {}), ([], {PLACE_VARIABLE: "disk"})):
+        given = [*few, *told, CONTAINER, str(size)]
+        unknown = not (told or extra)
+        assert bool(plan(given, extra)["work_file_limit"]) == unknown, (told, extra)
+        ended = subprocess.run(given, capture_output=True, env={**env, **FIXED_CLOCK, **extra})
+        assert (ended.returncode, ended.stdout) == (0, wanted), ended
+        assert (b"nothing tells whether files in" in ended.stderr) == unknown, ended.stderr
+        assert (f"{PLACE} disk, or {PLACE_VARIABLE}=disk".encode() in ended.stderr) == unknown, ended.stderr
+
+
+def container_found(command, chart, missing, work):
+    """In a container that the system has limited a run without a limit holds itself inside, like one with
+    the option, and its stores keep their usual sizes. Where its memory can't go to files nothing holds
+    it, and its stores get the sizes that the option would give them. They keep the usual ones where
+    these fit whatever the script does, and where a run can't count its memory. Nobody sees more of all
+    this. Sizes that the caller sets stay, and of two limits the smaller one holds."""
+    group, held = work / "group", []
+    group.mkdir()
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("PINEFORGE_", "PF_"))}
+    env |= {**FIXED_CLOCK, "PF_BATCH_DIAGNOSTIC_FD": "2", "PF_BATCH_TEST_GROUP": str(group)}
+
+    def stores(limit, *options, start=command, **settings):
+        """What such a run gives its stores, its lines on the error output, and whether it has counted.
+        `held` gets the limit that it holds itself to."""
+        (group / "memory.max").write_text(f"{limit}\n", encoding="utf-8")
+        ended = subprocess.run([*start, *options], capture_output=True, env={**env, **settings})
+        assert ended.returncode == 0, ended
+        assert ended.stdout == usual, (limit, options, settings, ended.stdout[:2000])
+        lines = ended.stderr.decode().splitlines()
+        held[:] = [int(line.split()[1]) for line in lines if line.startswith("held ")]
+        return ([int(line.split()[1]) for line in lines if line.startswith("stores ")],
+                [line for line in lines if line.startswith("pineforge-run: ")],
+                any(line.startswith("start bytes ") for line in lines))
+
+    usual = launch(command, 0, extra=FIXED_CLOCK)
+    document = plan(command)
+    size, record = document["container_disk_bytes"], work / "run.memory"
+    room, off = 2 * (GIB + chart.stat().st_size), {"PINEFORGE_HEAP_FILES": "off"}
+    for limit in (size - 32 * MIB, size, size + 32 * MIB, room - 1):
+        wanted = plan([*command, CONTAINER, str(limit)])
+        for options in ((), (WORK_LIMIT, "auto"), (RECORD, record)):
+            # A record has the number of the run, so that one is counted.
+            assert stores(limit, *options) == ([], [], RECORD in options), (limit, options)
+            # A plan raises what lies beside the program to whole MiB.
+            assert len(held) == 1 and 0 <= held[0] - wanted["process_memory_limit"] < MIB, (held, wanted)
+        assert recorded(record)["limit_bytes"] == held[0]
+        for options in ((), (WORK_LIMIT, "auto"), (RECORD, record)):
+            assert stores(limit, *options, **off) == ([wanted["stores"]], [], True), (limit, options, wanted)
+            assert not held
+    # Without a disk the files have their share, and the line about them stands there as before.
+    found, lines, _ = stores(size, **NO_DISK)
+    assert found == [plan([*command, CONTAINER, str(size)], NO_DISK)["stores"]] and len(lines) == 1, (found, lines)
+    assert not held
+    # No container is too small.
+    assert stores(MIB) == ([], [], False) and held
+    assert stores(MIB, **off)[:2] == ([document["engine_parts"]["smallest_stores"]], []) and not held
+    # The library counts with its whole file, which is large in a debug build.
+    kept = 64 * MIB + Path(command[2]).stat().st_size
+    assert stores(room) == ([], [], False) and room - kept < held[0] < room, (held, room, kept)
+    assert stores(room, **off) == ([], [], False) and not held
+    # More than any machine has, and no limit.
+    for limit in (1 << 60, "max"):
+        assert stores(limit, **off) == ([], [], False), limit
+        assert stores(limit) == ([], [], False) and not held, limit
+    for options, settings, smaller in (
+            ([LIMIT, "auto"], {}, False), ([], {VARIABLE: "auto"}, False), ([LIMIT, str(GIB)], {}, True),
+            ([CONTAINER, str(size)], {}, False), ([], {CONTAINER_VARIABLE: str(size)}, False),
+            ([CONTAINER, str(GIB)], {}, True), ([FLAG, str(SMALLEST)], {}, True)):
+        given = [] if FLAG in options else [plan([*command, *options], settings)["stores"]]
+        assert stores(size, *options, **settings)[:2] == (given, []), (options, settings, given)
+        assert bool(held) == smaller, (options, settings, held)
+        assert stores(size, *options, **settings, **off)[:2] == (given, []) and not held, (options, settings, held)
+    older = [command[0], "--so", missing, *command[3:]]
+    usual = launch(older, 0, extra=FIXED_CLOCK)
+    assert stores(size, start=older) == ([], [], False) and held
+    assert stores(size, start=older, **off)[:2] == ([], []) and not held
+    # A run that nobody can count is held too.
+    del env["PF_BATCH_CLOCK"]
+    ended = subprocess.run([*command, "--trade-text", work / "names.txt"], capture_output=True, env=env)
+    assert ended.returncode == 0 and b"held " in ended.stderr and b"start bytes " not in ended.stderr, ended
+
+
+def container_binary(runner, script, work):
+    """The system counts a mapped bar file as the program's own memory, although it can take the pages back.
+    The limit that a run finds by itself leaves room for all of them, also when they are larger than the
+    container: a chart, and the feeds of ten symbols with their close times."""
+    group, record = work / "group", work / "run.memory"
+    group.mkdir()
+    (group / "memory.max").write_text(f"{32 * MIB}\n", encoding="utf-8")
+    long, short = bars(work / "long.csv", 700_000, 1), bars(work / "short.csv", 60_000, 1)
+    frames = ["--input-tf", "1", "--script-tf", "1", "--spill-dir", work]
+    chart = ["--ohlcv-bin", binary(runner, long, "TEST:CHART", "--chart")]
+    ten = ["--ohlcv", short, *feeds(work, others([binary(runner, short, "TEST:S").name] * 10))]
+    for files, settings in ((chart, {}), (ten, {"TEST_OTHER_SYMBOLS": "10"})):
+        command, settings = [*script, *files, *frames], {**FIXED_CLOCK, "TEST_TRADE_STEP": "1000", **settings}
+        alone = launch(command, 0, extra=settings)
+        inside = launch([*command, RECORD, record], 0, extra={**settings, "PF_BATCH_TEST_GROUP": str(group)})
+        line = recorded(record)
+        print(f"{files[0]}: {line}", flush=True)
+        assert inside == alone and closed_trades(alone), inside[:2000]
+        assert line["limit_bytes"], f"NOT COMPARED: nothing held this run: {line}"
+
+
+def container_moves(script, work):
+    """A script keeps more than the container has that its run has found by itself. The report is the one
+    without a limit, because what has no room goes to files. So it is beside a limit of the user that is
+    larger than the container, and beside one for the stores alone. Where nothing can go, because a
+    second thread has come or the user doesn't want it, the run goes on as without the container."""
+    command = [*script, "--ohlcv", bars(work / "minutes.csv", 400, 1), "--input-tf", "1", "--script-tf", "1",
+               "--spill-dir", work]
+    document, group, record = plan(command), work / "group", work / "run.memory"
+    size, own = document["container_disk_bytes"], all_in_memory(document) + 16 * MIB
+    group.mkdir()
+    keeps = {"TEST_KEEP_MEMORY": "200", "PF_BATCH_TEST_GROUP": str(group)}
+    (group / "memory.max").write_text("max\n", encoding="utf-8")
+    alone, code, _ = measured(command, work, keeps)
+    assert code == 0 and closed_trades(alone), alone[:2000]
+    thread, off = {"TEST_SECOND_THREAD": "1"}, {"PINEFORGE_HEAP_FILES": "off"}
+    for limit, options, settings, moves in (
+            (size, [], {}, True), (MIB, [], {}, True), (size, [], thread, False), (size, [], off, False),
+            (size, [FLAG, str(64 * MIB)], {}, True), (size, [LIMIT, str(GIB)], {}, True),
+            (size, [CONTAINER, str(GIB)], {}, True), (size, [LIMIT, str(GIB)], thread, False),
+            (GIB, [LIMIT, str(own)], {}, True)):
+        (group / "memory.max").write_text(f"{limit}\n", encoding="utf-8")
+        output, code, _ = measured([*command, *options, RECORD, record], work, {**keeps, **settings})
+        line = recorded(record)
+        print(f"container of {limit} bytes, {options} {settings}: exit {code}, {line}", flush=True)
+        assert code == 0 and output == alone, output[:2000]
+        assert (line.get("moved_bytes", 0) > 100 * MIB) == moves, line
+        # The record names the limit that holds, the smaller one.
+        assert not moves or (line["limit_bytes"] == own if limit == GIB else line["limit_bytes"] < size), line
+    # Without that memory the whole run has room, also in the smallest one. So nothing goes to files, neither
+    # while it works nor behind it.
+    (group / "memory.max").write_text(f"{MIB}\n", encoding="utf-8")
+    output, code, _ = measured([*command, RECORD, record], work, {"PF_BATCH_TEST_GROUP": str(group)})
+    line = recorded(record)
+    print(f"a script that keeps nothing: exit {code}, {line}", flush=True)
+    assert code == 0 and output == alone, output[:2000]
+    assert line["limit_bytes"] and "moves" not in line, line
+
+
+def container_written(script, work):
+    """In a container with little room the files that the program makes itself go to the disk while it
+    writes them: the lists for its report, and a report that goes into a file. The library has a count of
+    its own for what it writes."""
+    group, report = work / "group", work / "report.json"
+    command = [*script, "--ohlcv", bars(work / "minutes.csv", 40_000, 1), "--input-tf", "1", "--script-tf", "1",
+               "--spill-dir", work]
+    group.mkdir()
+    # The programs leave 32 MiB, so the files go after each 2 MiB.
+    (group / "memory.max").write_text(f"{100 * MIB}\n", encoding="utf-8")
+    (group / "memory.stat").write_text(f"anon {68 * MIB}\n", encoding="utf-8")
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("PINEFORGE_", "PF_"))}
+    env |= {"TEST_TRADE_STEP": "1", "PF_BATCH_TEST_GROUP": str(group), "PF_BATCH_DIAGNOSTIC_FD": "2"}
+    with report.open("wb") as output:
+        ended = subprocess.run(command, stdout=output, stderr=subprocess.PIPE, env=env)
+    size, lines = report.stat().st_size, ended.stderr.decode().splitlines()
+    sent = [line for line in lines if line.startswith("to the disk ")]
+    print(f"a report of {size} bytes: {len(sent)} times a file went to the disk", flush=True)
+    assert ended.returncode == 0, ended
+    assert size > 8 * MIB, f"NOT COMPARED: a report of {size} bytes"
+    for file in ("/pineforge-batch-", "/report.json"):
+        assert any(file in line for line in sent), (file, sent)
+
+
+def container_bars(script, work):
+    """The bars alone are more than a small container leaves to the program. Nobody has asked for that limit,
+    so the run goes on, and the report is the same: their one array takes its pages from a file. Bars that
+    just fit leave 1 MiB to the C code behind them, which would end the run without it."""
+    rows, group, record = 280_000, work / "group", work / "run.memory"
+    group.mkdir()
+    command = [*script, "--ohlcv", bars(work / "minutes.csv", rows, 1), "--input-tf", "1", "--script-tf", "1",
+               "--spill-dir", work]
+    settings = {"TEST_TRADE_STEP": "1000", "PF_BATCH_TEST_GROUP": str(group)}
+    (group / "memory.max").write_text("max\n", encoding="utf-8")
+    alone, code, _ = measured(command, work, settings)
+    assert code == 0 and closed_trades(alone), alone[:2000]
+    # In a container that is far too small the program keeps what it has, and 12 MiB for all else.
+    (group / "memory.max").write_text(f"{MIB}\n", encoding="utf-8")
+    output, code, _ = measured([*command, RECORD, record], work, settings)
+    line = recorded(record)
+    print(f"{rows * BAR} bytes of bars: exit {code}, {line}", flush=True)
+    assert code == 0 and output == alone, output[:2000]
+    assert line["moved_bytes"] > rows * BAR > 12 * MIB, line
+    # This run only loads its bars, and then asks malloc itself. Nothing is counted in front of them, and it
+    # reads no clock, so it must not get a fixed one.
+    rows = 250_000
+    assert 0 < 12 * MIB - rows * BAR < MIB
+    command = [*script, "--ohlcv", bars(work / "few.csv", rows, 1), "--input-tf", "1", "--script-tf", "1",
+               "--spill-dir", work, FLAG, str(64 * MIB)]
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("PINEFORGE_", "PF_"))}
+    ended = subprocess.run(command, capture_output=True, env={**env, **settings, "PF_BATCH_TEST_LOAD": "1"})
+    assert ended.returncode == 0, ended
+
+
+# The most that a container used, and how often its system has ended a program for its memory.
+TELL_THE_CONTAINER = '"$@"; code=$?; cd /sys/fs/cgroup; ' \
+    'echo "peak $(cat memory.peak), $(grep -w oom_kill memory.events)" >&2; exit $code'
+
+
+def container_margin(script, work):
+    """By hand, with docker and PINEFORGE_PROCESS_MEMORY_IMAGE, in which the program and the library
+    load. Beside the program a container keeps 12 MiB, and the pages of all files on its disk have to
+    live there when the program is at its limit. The strategy holds more memory from run to run until
+    that limit ends it, while more than the container has goes through the files. There is no swap. A
+    run may take its time, but the system of the container never ends it."""
+    runner, module = Path(script[0]).resolve(), Path(script[2]).resolve()
+    step = {"TEST_TRADE_STEP": "1"}
+    chart = long_prices(work / "minutes.csv", 50_000, 1)
+    command = [runner, "--so", module, "--ohlcv", chart, "--input-tf", "1", "--script-tf", "1", "--spill-dir", work]
+    usual, wanted = plan(command, step), launch(command, 0, extra={**FIXED_CLOCK, **step})
+    beside = usual["container_disk_bytes"] - usual["total_bytes"]
+    wrong = []
+    for size in (whole_mib(beside + usual["minimum_bytes"]), usual["container_disk_bytes"], 512 * MIB):
+        codes = []
+        for held in range(size - beside - 64 * MIB, size - beside, 4 * MIB):
+            settings = {**FIXED_CLOCK, **step, "TEST_HOLD_MEMORY": held}
+            start = time.monotonic()
+            ended = subprocess.run([
+                "docker", "run", "--rm", "--network=none", f"--memory={size}", f"--memory-swap={size}",
+                *(f"--volume={folder}:{folder}" for folder in {runner.parent, module.parent, work.resolve()}),
+                *(f"--env={name}={value}" for name, value in settings.items()),
+                os.environ["PINEFORGE_PROCESS_MEMORY_IMAGE"], "sh", "-c", TELL_THE_CONTAINER, "sh", *command,
+                CONTAINER, "auto"], capture_output=True)
+            codes.append(ended.returncode)
+            print(f"container of {in_mib(size)}, limit {size - beside}, held {held}: exit {codes[-1]}, "
+                  f"{time.monotonic() - start:.1f} s, {ended.stderr[-300:]!r}", flush=True)
+            if codes[-1] == 0:
+                wrong += [(size, held, "another report")] * (ended.stdout != wanted)
+                continue
+            told = json.loads(ended.stdout) if codes[-1] == 1 else {}
+            if told.get("code") != "out_of_memory":
+                wrong.append((size, held, codes[-1], ended.stdout[-500:]))
+            break
+        assert codes[0] == 0, f"NOT COMPARED: the first run in {in_mib(size)} ended with {codes[0]}"
+    assert not wrong, wrong
 
 
 def container_full(script, chart, work):
     """The files of a run, its report among them, never take more than their share and the last MiB
-    before the sum is taken again. The sentence names both sizes and the one that holds the run."""
-    record, step = work / "run.memory", {"TEST_TRADE_STEP": "1"}
+    before the sum is taken again. The sentence names both sizes and the one that holds the run. The
+    container has no disk."""
+    record, step = work / "run.memory", {**NO_DISK, "TEST_TRADE_STEP": "1"}
 
     def refused(command, size, settings, kept=0):
         document = plan([*command, CONTAINER, str(size)], settings)
@@ -1134,7 +1461,7 @@ def container_full(script, chart, work):
             f"one {size_to_order(document)}"), told
         assert LIMIT not in told["error"] and WORK_LIMIT not in told["error"], told
         assert recorded(record)["code"] == told["code"]
-        print(f"share {share}, most {most}, {told['args']}", flush=True)
+        print(f"share {share}, most {most}, {told['args']}, {recorded(record)}", flush=True)
         return told["args"], share, most
 
     long = long_prices(work / "minutes.csv", 20_000, 1)
@@ -1147,20 +1474,34 @@ def container_full(script, chart, work):
     assert needed > share + MIB, f"NOT COMPARED: {needed} bytes in files, a share of {share}"
     assert most <= share + MIB, (most, share)
 
+    # The same container, found by the run itself beside a limit for the program alone, holds both too. A number
+    # above the program's share changes nothing, and a smaller one leaves more to the files.
+    size = rooms(usual, long.stat().st_size)[0]
+    usual_limit = plan([*many, CONTAINER, str(size)], step)["process_memory_limit"]
+    (work / "memory.max").write_text(f"{size}\n", encoding="utf-8")
+    for limit, more in (("auto", 0), (GIB, 0), (usual_limit - 2 * MIB, 2 * MIB)):
+        text, code, _, _ = watched([*many, LIMIT, str(limit)], work, {**step, "PF_BATCH_TEST_GROUP": str(work)})
+        told = json.loads(text)
+        assert (code, told["code"], int(told["args"]["limit"])) == (
+            1, "run_resource_quota_exceeded", share + more), (limit, told)
+        assert f"their share of a container of {in_mib(size)} is {in_mib(share + more)}: give the run a larger " \
+               "container" in told["error"], told
+
     # The file of the report is full, so everything fits but the report. None of its bytes goes out.
     few = [*script, "--ohlcv", chart, "--input-tf", "5", "--script-tf", "5"]
     size = rooms(plan(few), chart.stat().st_size)[0]
-    args, share, most = refused(few, size, {}, None)
+    args, share, most = refused(few, size, NO_DISK, None)
     assert (args["artifact"], args["stage"]) == ("stdout", "publication"), args
     assert most <= share + MIB, (most, share)
-    text, code, _, _ = watched([*few, CONTAINER, str(size)], work, {}, share - MIB)
+    text, code, _, _ = watched([*few, CONTAINER, str(size)], work, NO_DISK, share - MIB)
     assert code == 0 and closed_trades(text), text[:2000]
 
 
 def container_channel(script, chart, work):
     """The same beside a report channel. The program that watches the run has its files in that
     container too: a copy of the report, which it hands on when it is whole."""
-    step, asked = {"TEST_TRADE_STEP": "1"}, [*CHANNEL, "--report-sink-fd", "99"]  # a plan opens nothing
+    step = {**NO_DISK, "TEST_TRADE_STEP": "1"}
+    asked = [*CHANNEL, "--report-sink-fd", "99"]  # a plan opens nothing
     long = long_prices(work / "minutes.csv", 20_000, 1)
     many = [*script, "--ohlcv", long, "--input-tf", "1", "--script-tf", "1"]
     usual = plan([*many, *asked], step)
@@ -1186,7 +1527,7 @@ def container_channel(script, chart, work):
 
     few = [*script, "--ohlcv", chart, "--input-tf", "5", "--script-tf", "5"]
     size = rooms(plan([*few, *asked]), chart.stat().st_size)[0]
-    limited, plain = (beside_a_channel([*few, *extra], work, {})[:3] for extra in ([CONTAINER, str(size)], []))
+    limited, plain = (beside_a_channel([*few, *extra], work, NO_DISK)[:3] for extra in ([CONTAINER, str(size)], []))
     assert limited[:2] == plain[:2] and closed_trades(plain[0]), (limited, plain)
     assert limited[2]["failure"] is None, limited
 
@@ -1240,11 +1581,12 @@ def container_options(command, unspilled, unknown):
         for asked, variable in (([CONTAINER, str(size)], {}), ([], {CONTAINER_VARIABLE: str(size)})):
             answer, text = failure([*unspilled, *asked, *extra], 2, {**settings, **variable})
             assert answer == USAGE and CONTAINER in text, (extra, settings, asked, text)
-    # Too small, with a channel, and for a library that can't count.
-    small = plan([*command, CONTAINER, "1"])
+    # Too small, with a channel, and for a library that can't count. The container has no disk.
+    small = plan([*command, CONTAINER, "1"], NO_DISK)
     assert (small["container_memory_limit"], small["work_file_limit"], small["process_memory_limit"]) == \
         (1, 4 * MIB, 0), small
-    channel = plan([*command, *CHANNEL, CONTAINER, str(size + 48 * MIB)])
+    channel = plan([*command, *CHANNEL, CONTAINER, str(size + 48 * MIB)], NO_DISK)
+    wanted = plan([*command, CONTAINER, str(size)], NO_DISK)
     # Expectation corrected: work_file_limit -> its sum with report_channel_limit, because
     # docs/pages/memory-management.md now gives the channel's copy of the report a part of that share.
     assert (channel["process_memory_limit"], channel["work_file_limit"] + channel["report_channel_limit"]) == \
@@ -1255,15 +1597,16 @@ def container_options(command, unspilled, unknown):
 
 
 def container_no_disk(unspilled, work):
-    """Where the files of a run are memory, a limit for the program alone is refused. A run without a
-    limit goes on there as before, with one line about its container when the system has limited it."""
+    """Where the files of a run are memory, a limit for the program alone doesn't hold them. The run goes
+    on with the same report, and one line says so. A run without a limit gets one about its container
+    there when the system has limited it."""
     size, group = 512 * MIB, work / "memory.max"
     env = {key: value for key, value in os.environ.items() if not key.startswith(("PINEFORGE_", "PF_"))}
     env.update(FIXED_CLOCK, TMPDIR="", PF_BATCH_DIAGNOSTIC_FD="2", PF_BATCH_TEST_GROUP=str(work))
 
-    def ended(*options, limit=size):
+    def ended(*options, limit=size, settings=()):
         group.write_text(f"{limit}\n", encoding="utf-8")
-        result = subprocess.run([*unspilled, *options], capture_output=True, env=env)
+        result = subprocess.run([*unspilled, *options], capture_output=True, env={**env, **dict(settings)})
         return (result.returncode, result.stdout), [
             line for line in result.stderr.decode().splitlines() if line.startswith("pineforge-run: ")]
 
@@ -1280,15 +1623,32 @@ def container_no_disk(unspilled, work):
         for part in (f"the container has {in_mib(size)}", "the files of this run count in it",
                      f"{CONTAINER} auto", f"{CONTAINER_VARIABLE}=auto"):
             assert part in lines[0], lines
+        # Expectation corrected: no line beside --work-file-limit auto -> the same line as without it, because
+        # docs/pages/memory-management.md now says that auto limits nothing.
+        assert ended(*in_memory, WORK_LIMIT, "auto")[1] == lines
         # Not beside a setting, nor where the setting can't stand, nor for a plan or a closed run.
-        for options in ([*in_memory, WORK_LIMIT, "auto"], [*in_memory, LIMIT, "auto", WORK_LIMIT, "auto"],
+        for options in ([*in_memory, WORK_LIMIT, str(GIB)], [*in_memory, LIMIT, "auto", WORK_LIMIT, str(GIB)],
                         [*in_memory, CONTAINER, "auto"], [*in_memory, "--bench"], [*in_memory, PLAN], JAILED):
             (_, output), lines = ended(*options)
             assert lines == [] and CONTAINER.encode() not in output, (options, output, lines)
 
-        for options, settings in (([LIMIT, "auto"], {}), ([LIMIT, str(GIB)], {}), ([], {VARIABLE: "auto"})):
-            answer, text = failure([*unspilled, *in_memory, *options], 2, settings)
-            assert answer == USAGE and memory in text and f"{CONTAINER} in its place" in text, (options, text)
+        # Expectation corrected: a limit for the program is refused here -> the run goes on and says so, because
+        # docs/pages/memory-management.md now says what holds these files then: nothing, or a limited container.
+        least_size = plan([*unspilled, *IN_MEMORY])["container_refused_below_bytes"]
+        for options, settings in (([LIMIT, "auto"], {}), ([LIMIT, str(GIB)], {}), ([], {VARIABLE: "auto"}),
+                                  ([LIMIT, "auto", WORK_LIMIT, "auto"], {})):
+            for limit in ("max", size, least_size):
+                answer, lines = ended(*IN_MEMORY, *options, limit=limit, settings=settings)
+                holds = f"they come on top of it; {CONTAINER} in its place" if limit == "max" else \
+                    f"its container of {in_mib(limit)}"
+                assert (answer, lines) == (usual[0], [
+                    f"pineforge-run: {LIMIT} holds the program alone, and with {PLACE} memory the files of this run "
+                    f"are memory too, so {holds} holds both"]), (options, limit)
+        _, lines = ended(*in_memory, LIMIT, "auto")
+        assert len(lines) == 1 and f"in {memory} the files of this run" in lines[0], lines
+        # Below that size the container is refused as such, whatever the limit for the program says.
+        (code, text), _ = ended(*IN_MEMORY, LIMIT, "auto", limit=least_size - 1)
+        assert code == 1 and json.loads(text)["args"]["input"] == "container_memory_limit", text
         assert launch([*unspilled, *on_disk, LIMIT, "auto"], 0, extra=FIXED_CLOCK) == usual[0][1]
         assert plan([*unspilled, *in_memory, LIMIT, "auto"]) == plan([*unspilled, *on_disk, LIMIT, "auto"])
 
@@ -1331,7 +1691,10 @@ def container_closed(script, chart, work):
     output, code, _ = measured([*command, CONTAINER, "1"], work, area(least))
     told = json.loads(output)
     assert (code, told["code"], told["args"]["input"]) == (1, "setting_rejected", "container_memory_limit"), told
-    size = int(told["args"]["minimum_bytes"])
+    usual = plan(command)
+    assert int(told["args"]["minimum_bytes"]) == usual["container_refused_below_bytes"], (told, usual)
+    # What finds no room in a closed run can't go to a disk, so these runs get room for all that is counted.
+    size = whole_mib(usual["container_bytes"] - usual["total_bytes"] + all_in_memory(plan(command, area(least))))
     document = plan([*command, CONTAINER, str(size)])
     assert document["scratch_area_bytes"] == least, document
     limited, usual = (measured([*command, *asked], work, area(least)) for asked in ([CONTAINER, str(size)], []))
@@ -1354,11 +1717,13 @@ def container_closed(script, chart, work):
 
 
 def memory_used_up(command, work, how):
+    """A script that never stops taking memory, where its memory may not go to files."""
     usual, record = plan(command), work / "run.memory"
-    for asked in ([LIMIT, str(usual["minimum_bytes"] + 16 * MIB)], [CONTAINER, str(usual["container_bytes"])]):
+    for asked in ([LIMIT, str(all_in_memory(usual) + 16 * MIB)], [CONTAINER, str(usual["container_bytes"])]):
         document = plan([*command, *asked])
         limit = document["process_memory_limit"]
-        output, code, peak = measured([*command, *asked, RECORD, record], work, {"TEST_FILL_MEMORY": how})
+        output, code, peak = measured([*command, *asked, RECORD, record], work,
+                                      {"TEST_FILL_MEMORY": how, "PINEFORGE_HEAP_FILES": "off"})
         print(f"{how}: limit {limit} peak {peak} distance {limit - peak} exit {code}", flush=True)
         told, line = json.loads(output), recorded(record)
         assert (code, told["code"], told["args"]) == (1, "out_of_memory", {}), told
@@ -1369,6 +1734,28 @@ def memory_used_up(command, work, how):
         assert (line["limit_bytes"], line["trades"], line["code"]) == (limit, None, "out_of_memory"), line
         if compares_memory(f"highest use {peak} bytes, limit {limit} bytes"):
             assert max(peak, line["peak_bytes"]) <= limit, (peak, line)
+
+
+def memory_moves(script, work):
+    """A script whose lists take many times what the limit leaves gives the same report: they go to files."""
+    command = [*script, "--ohlcv", bars(work / "minutes.csv", 400, 1), "--input-tf", "1", "--script-tf", "1",
+               "--spill-dir", work]
+    record, keeps = work / "run.memory", {"TEST_KEEP_MEMORY": "200"}
+    limit = [LIMIT, str(all_in_memory(plan(command)) + 16 * MIB), RECORD, record]
+    alone, code, _ = measured(command, work, keeps)
+    assert code == 0 and closed_trades(alone), alone[:2000]
+    # A limit for the work files that the program works out for itself does not count them.
+    for more in ([], [WORK_LIMIT, "auto"]):
+        output, code, _ = measured([*command, *limit, *more], work, keeps)
+        line = recorded(record)
+        print(f"{more}: exit {code}, {line}", flush=True)
+        assert code == 0 and output == alone, output[:2000]
+        assert line["code"] is None and line["moves"] > 1 and line["moved_bytes"] > 150 * MIB, line
+    # The user's own limit holds for them.
+    output, code, _ = measured([*command, *limit, WORK_LIMIT, str(64 * MIB)], work, keeps)
+    line = recorded(record)
+    assert (code, json.loads(output)["code"], line["code"]) == (1, "out_of_memory", "out_of_memory"), output
+    assert line["moved_bytes"] <= 64 * MIB, line
 
 
 def every_end(command, work):
@@ -1466,8 +1853,12 @@ def run(case, runner, module, missing, work):
     elif case == "plan_sums":
         document = plan(command)
         assert document["engine"] is not None, "NOT COMPARED: the engine counted nothing"
-        assert document["minimum_bytes"] == sum(document[part] for part in PARTS) \
+        assert all_in_memory(document) == sum(document[part] for part in PARTS) \
             + document["engine_parts"]["smallest_stores"], document
+        # Expectation corrected: the smallest limit is that sum -> the program, its bars and 12 MiB,
+        # whatever its lists and orders could need, because docs/pages/memory-management.md now says
+        # that what finds no room goes to the disk.
+        assert document["minimum_bytes"] == least(document) < all_in_memory(document), document
         # A list of 100,000 numbers with twice the room, and its old block while it grows.
         lists = plan(command, {"TEST_LISTS": "1"})
         assert lists["engine_parts"]["lists"] == 3 * 800_000, lists
@@ -1481,6 +1872,8 @@ def run(case, runner, module, missing, work):
                      for most in ("1", "10000"))
         assert many["files_bytes"] > few["files_bytes"], (few, many)
         assert totals(many) == by_sum(many["formula"], 6, size=chart.stat().st_size), many
+        for other in (lists, again, few, many):
+            assert other["minimum_bytes"] == document["minimum_bytes"], (other, document)
         # The rows of closed trades that the script never reads go back while the run goes on, where
         # the report gets them during the run.
         for start, returned in ((command, True), ([*unspilled, *JAILED], False)):
@@ -1541,6 +1934,8 @@ def run(case, runner, module, missing, work):
         refused_at_once(command, work)
     elif case in ("limit_throws", "limit_noexcept"):
         memory_used_up(command, work, case[len("limit_"):])
+    elif case == "limit_moves":
+        memory_moves(script, work)
     elif case == "limit_files":
         limit_for_files(command, work)
     elif case == "limit_own_files":
@@ -1551,6 +1946,20 @@ def run(case, runner, module, missing, work):
         container_files(script, chart, work)
     elif case == "container_smallest":
         container_smallest(command, chart, work)
+    elif case == "container_disk":
+        container_disk(script, chart, work)
+    elif case == "container_margin":
+        container_margin(script, work)
+    elif case == "container_found":
+        container_found(command, chart, missing, work)
+    elif case == "container_binary":
+        container_binary(runner, script, work)
+    elif case == "container_moves":
+        container_moves(script, work)
+    elif case == "container_written":
+        container_written(script, work)
+    elif case == "container_bars":
+        container_bars(script, work)
     elif case == "container_full":
         container_full(script, chart, work)
     elif case == "container_channel":
@@ -1577,7 +1986,7 @@ def run(case, runner, module, missing, work):
         assert series["chart_bar_bytes"] - alone["chart_bar_bytes"] == 8 * 24, series
         # Beside a report channel the engine keeps no recorded value in files, but the channel's copy
         # has them all. So in a small container that copy is the first to need more than its share.
-        settings = {"PINEFORGE_TEST_DECLARED_SERIES": "30"}
+        settings = {"PINEFORGE_TEST_DECLARED_SERIES": "30", **NO_DISK}
         recorded_run, asked = [*unspilled, "--outputs"], [*CHANNEL, "--report-sink-fd", "99"]
         long_prices(chart, 10_000, 5)
         size = rooms(plan([*recorded_run, *asked], settings), chart.stat().st_size)[0]

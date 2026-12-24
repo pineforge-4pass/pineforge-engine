@@ -340,7 +340,13 @@ private:
 // never closes. A range that begins on Wednesday at 08:00 leaves Wednesday's stamp out: that day
 // shows 09:30, and its requests go by that time. So the hour of 09:00 is the last one that has
 // opened, seven hours close in the day from 10:00 on, and the chart's own hour of 09:30 opens
-// with it. On the other days it is midnight, 16 hours, and the last hour of the day before.
+// with it. On the other days the chart's own hour is the last one of the day before. The other
+// symbol's is that of 09:00 there, too, and the array has the same seven hours: with lookahead it is an
+// hour that has begun when the chart bar opens, an array holds those that close inside the chart
+// bar, and a bar "stamped at midnight carries only a date" (docs/pages/timeframes.md), here one that
+// opens at 09:30.
+// expectation corrected in the array: 16 hours -> 7, because 16 counted from midnight on. As recorded on
+// TradingView, an array on the days of a US share has nothing from ahead of their opening.
 void requests_of_stamped_days() {
     const char* const name = "the requests of a day stamped before the start";
     const auto rows = bars_at(half_hours(4)), own = bars_at(each_day(4, 0));
@@ -369,9 +375,9 @@ void requests_of_stamped_days() {
         const auto midnight = monday + d * day;
         const bool cut = d == 2;
         same(name, "time", got.time, cut ? midnight + half_past_nine : midnight);
-        same(name, "the other symbol's hour", got.other, cut ? midnight + 540 * minute : midnight);
+        same(name, "the other symbol's hour", got.other, midnight + 540 * minute);
         same(name, "the other symbol's hour, asked for during the run", got.during, got.other);
-        same(name, "hours in the array", got.elements, cut ? 7 : 16);
+        same(name, "hours in the array", got.elements, 7);
         // The first day has none before it.
         same(name, "the chart's own hour", got.own,
              cut ? midnight + half_past_nine : d == 0 ? 0 : midnight - 510 * minute);

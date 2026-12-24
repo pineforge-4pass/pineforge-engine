@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "live_memory.hpp"
+#include "json.hpp"
 #include "out_of_memory.hpp"
 
 #include <pineforge/detail/live_memory.hpp>
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <pthread.h>
 #include <stdexcept>
 #include <string_view>
@@ -116,6 +118,8 @@ void LiveMemory::add(const pf_memory_plan_v1& plan, const pf_memory_plan_v1& nex
                                      plan.position_bytes, plan.order_bytes, plan.script_bytes,
                                      plan.list_bytes}));
     smallest_stores_ = std::max(smallest_stores_, plan.store_minimum_bytes);
+    // A smaller total gives way to that one.
+    if (store_limit_) store_limit_ = std::max(*store_limit_, smallest_stores_);
     plan_ = plan;
     open_ |= plan.open_places;
     // A script that can open a lot at every bar has no largest number of lots
@@ -175,6 +179,18 @@ void LiveMemory::hold() {
 std::string LiveMemory::failure(const std::string& told) const {
     give_back();
     return ending(told);
+}
+
+std::uint64_t smallest_total(std::uint64_t bytes, const char* refusal) {
+    if (!refusal || *refusal != '{') return 0;
+    const auto told = parse_json(refusal);
+    const auto *reason = told.find("reason"), *least = told.find("minimum_bytes");
+    if (!reason || reason->text() != "value_below_minimum" || !least) return 0;
+    const std::uint64_t smallest = std::stoull(least->text());
+    if (smallest <= bytes) return 0;
+    std::cerr << "pineforge-live: warning: the memory limit of " << bytes << " bytes for the engine's "
+                 "stores is below the smallest one; they get " << smallest << " bytes\n";
+    return smallest;
 }
 
 void steady_threads() {

@@ -840,6 +840,13 @@ void fixture_bars_of_several_days() {
     pf_selected_plan_days_v1 days = no_days();
     days.symbol_type = "stock";
     CHECK(plan_with(days, request, chart).window_script_bars == 2);
+    // Hours for one of its dates list no day off, so that Wednesday doesn't count beside them either.
+    const pf_session_correction_v1 short_day[] = {{20240104, "0930-1300"}};
+    days.corrections = short_day;
+    days.correction_count = 1;
+    CHECK(plan_with(days, request, chart).window_script_bars == 2);
+    days.corrections = nullptr;
+    days.correction_count = 0;
     days.security_rows = requests.c.data();
     days.security_row_count = requests.c.size();
     CHECK(plan_with(days, request, chart).window_script_bars == 3);

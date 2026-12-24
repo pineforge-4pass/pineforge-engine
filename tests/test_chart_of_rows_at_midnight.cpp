@@ -21,7 +21,8 @@
 // weeks and months, also on a listed day off that trades. Hours with a night in front of the day "put
 // the night of a Monday on Friday's evening. If the market trades it on Sunday's evening instead", the
 // list of all trading days says so, and Monday's bar opens there (docs/pages/timeframes.md): it is in
-// Monday's week and month, whatever its stamp. A C host names the days of this list one by one
+// Monday's week and month, whatever its stamp. A Tuesday on the list can hold the trading of a Monday
+// off, and its bar opens on Sunday's evening then. A C host names the days of this list one by one
 // (docs/pages/live-surface.md), and the run is the same. The dates and the prices are made up.
 
 namespace {
@@ -61,6 +62,7 @@ struct Market {
     bool off_trades = false;   // whether these have bars all the same
     int closes = 0;            // of a market whose trading days are all listed for the run, else none
     Stamp last = on(9, 30), middle = on(8, 9);  // the last date, and the one with which a live run and a range begin
+    Stamp held = 0;            // a Monday off that isn't on that list. The Tuesday behind it holds its trading
 };
 constexpr Market markets[]{
     {"a day market", "0930-1600", 570, false, on(7, 3), {}},
@@ -73,16 +75,17 @@ constexpr Market markets[]{
     // Midnight UTC is 19:00 in New York in winter and 20:00 from the 12th of March on. So in one part of
     // this quarter the first of the two opens then, and in the other part the second one does.
     {"a market whose Monday opens on Sunday at 19:00", "1900-0745,0830-1320:23456", -300, false, on(1, 3), {},
-     false, 800, on(3, 31), on(2, 9)},
+     false, 800, on(3, 31), on(2, 9), on(2, 14)},
     {"a market whose Monday opens on Sunday at 20:00", "2000-0745,0830-1320:23456", -240, false, on(1, 3), {},
-     false, 800, on(3, 31), on(2, 9)},
+     false, 800, on(3, 31), on(2, 9), on(3, 13)},
 };
 
 constexpr bool weekday(Stamp date) { return (date - monday) % 7 < 5; }
 
 // Whether the market can trade on that date, as far as the run knows.
 bool trades(const Market& market, Stamp date) {
-    return !market.hours || (weekday(date) && (market.off_trades || (date != market.off[0] && date != market.off[1])));
+    return !market.hours || (weekday(date) && date != market.held
+                             && (market.off_trades || (date != market.off[0] && date != market.off[1])));
 }
 
 int number(Stamp off) {
@@ -102,10 +105,15 @@ constexpr Stamp local(Stamp date, int minutes) {
     return (date * 1440 + (summer ? 240 : 300) + minutes) * minute;
 }
 
+// Where the bar of a date opens.
+Stamp opening(const Market& market, Stamp date) {
+    return local(market.held && date == market.held + 1 ? market.held : date, market.opens);
+}
+
 Stamp stamp(const Market& market, Stamped stamped, Stamp date) {
     if (stamped == AtMidnightUtc) return date * 1440 * minute;
-    if (stamped == HalfAnHourLate) return local(date, market.opens + 30);
-    return local(date, stamped == AtMidnight ? 0 : market.opens);
+    if (stamped == AtMidnight) return local(date, 0);
+    return opening(market, date) + (stamped == HalfAnHourLate ? 30 * minute : 0);
 }
 
 std::vector<Stamp> dates_of(const Market& market) {
@@ -119,7 +127,8 @@ std::vector<Stamp> dates_of(const Market& market) {
 std::vector<SessionDates::value_type> list_of(const Market& market) {
     std::vector<SessionDates::value_type> days;
     for (auto date = market.from - 7; market.closes && date <= market.last + 14; ++date)
-        if (weekday(date)) days.emplace_back(local(date, market.opens), local(date, market.closes));
+        if (weekday(date) && date != market.held)
+            days.emplace_back(opening(market, date), local(date, market.closes));
     return days;
 }
 
@@ -330,7 +339,7 @@ bool holds_its_dates(const Market& market, std::size_t chart, const Played& play
     std::size_t first = 0;
     for (std::size_t row = 0; row < dates.size(); ++row) {
         if (!over(chart, row)) continue;
-        want.push_back({static_cast<double>(local(begins(chart, row), market.opens)), static_cast<double>(first + 1),
+        want.push_back({static_cast<double>(opening(market, begins(chart, row))), static_cast<double>(first + 1),
                         static_cast<double>(row + 1)});
         first = row + 1;
     }

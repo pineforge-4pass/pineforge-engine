@@ -2,6 +2,8 @@
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include "../src/source/pine_host_reads.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -13,9 +15,9 @@
 // A run keeps what time() and time_close() say of a week or a month, or of several of them, for the later bars of the
 // same period. Each of these answers has to end with its own period, also where days off lie at the turn: with a night
 // ahead of the day the evening in front of them opens the next week, month, quarter and year already. So every kept
-// answer is held here against the same question with the symbol's timezone written out. That one isn't kept, and it
-// means the same. The data begin inside a week, a month, a quarter and a year. The chart bar of each of these is dated
-// ahead of its first row, where only the hours tell until when it lasts. The dates and the prices are made up.
+// answer is held here against the same question asked anew, for which the kept answers are laid aside. The data begin
+// inside a week, a month, a quarter and a year. The chart bar of each of these is dated ahead of its first row, where
+// only the hours tell until when it lasts. The dates and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -57,12 +59,22 @@ public:
 private:
     void on_source_bar(const Bar& bar) override {
         ++bars;
+        auto* const run = source::detail::timeframe_change_state(*this);
+        if (!run) {
+            wrong = "no run keeps answers";
+            return;
+        }
         const auto &zone = syminfo_.timezone, &hours = syminfo_.session;
         for (const char* const timeframe : {"W", "2W", "M", "3M", "12M"}) {
             const auto open = pine_time(bar.timestamp, timeframe, "", "", script_tf_, zone, hours);
             const auto close = pine_time_close(bar.timestamp, timeframe, "", "", script_tf_, zone, hours);
-            const auto asked_open = pine_time(bar.timestamp, timeframe, "", zone, script_tf_, zone, hours);
-            const auto asked_close = pine_time_close(bar.timestamp, timeframe, "", zone, script_tf_, zone, hours);
+            const auto kept = run->window_times;
+            const auto next = run->next_window_time;
+            run->window_times.fill({});
+            const auto asked_open = pine_time(bar.timestamp, timeframe, "", "", script_tf_, zone, hours);
+            const auto asked_close = pine_time_close(bar.timestamp, timeframe, "", "", script_tf_, zone, hours);
+            run->window_times = kept;
+            run->next_window_time = next;
             if (!wrong.empty()) continue;
             if (open != asked_open) note(bar.timestamp, std::string("time(\"") + timeframe, open, asked_open);
             else if (close != asked_close)

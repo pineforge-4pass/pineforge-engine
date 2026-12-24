@@ -4,6 +4,7 @@
 #include "transport.hpp"
 
 #include <pineforge/bar.hpp>
+#include <pineforge/detail/waiting_pages.hpp>
 #include <pineforge/save/run.hpp>
 
 #include <algorithm>
@@ -81,6 +82,8 @@ public:
             const auto done = ::pwrite(file_, bytes.data(), bytes.size(), static_cast<off_t>(at));
             if (done < 0 && errno == EINTR) continue;
             if (done <= 0) return failed(done ? errno : EIO);
+            if (const int lost = pineforge::detail::pages_written(file_, static_cast<std::uint64_t>(done)))
+                return failed(lost);
             at += static_cast<std::uint64_t>(done);
             bytes.remove_prefix(static_cast<std::size_t>(done));
         }

@@ -521,8 +521,10 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     spec.series_on_chart_grid = true;
     const auto& symbol = staged.syminfo;
     const auto* const own = pine_view_of(host_);
-    // A list of trading days says when each day ends, whatever the type of the symbol.
-    spec.series_wait_for_close = !symbol.session_corrections.empty() || !symbol.session_holidays.empty()
+    // A list of trading days says when each day ends, whatever the type of the symbol. So does a day off that has
+    // traded and stands on the chart's own list no more.
+    spec.series_wait_for_close = !symbol.session_corrections.empty()
+        || !(own ? own->told_days_off() : symbol.session_holidays).empty()
         || (own && own->next_run_has_calendar());
     spec.order_rules = order_rules(symbol, own ? own->symbol_grid(symbol.mintick, symbol.qty_step)
                                                : order_machine::fill_run_grid(symbol.mintick, symbol.qty_step));
@@ -731,6 +733,7 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         } else if (pine) {
             try {
                 named = pine->named_symbol_calendar();
+                named.set_rows_ahead(pine->symbol_calendar_.rows_ahead());
                 trading_days = &named;
             } catch (const std::runtime_error&) {
             }
@@ -1217,6 +1220,16 @@ void throw_named_refusal(const NativeRunSpec& spec,
     if (validation.error == E::UnresolvedTimezone)
         (void)native_calendar::timezone_lookup_accepted(
             validation.field == F::Timezone ? spec.timezone : spec.chart_timezone);
+    if (validation.error == E::InvalidSession)
+        for (const auto* hours : {&spec.session, &spec.regular_hours, &spec.extended_hours})
+            if (const auto why = refused_entry(*hours, spec.timezone); !why.empty())
+                throw coded<std::logic_error>(RunFailureCode::symbol_metadata_rejected, {{"field", "session"}},
+                                              "invalid session '" + *hours + "': " + why);
+    if (validation.field == F::SessionCorrections)
+        for (const auto& [date, hours] : spec.session_corrections)
+            if (const auto why = refused_date_hours(date, hours); !why.empty())
+                throw coded<std::logic_error>(RunFailureCode::symbol_metadata_rejected,
+                                              {{"field", "session_corrections"}}, why);
     const bool intrabar_failure = validation.error == E::InvalidIntrabarPath
         && validation.field == F::IntrabarTimeframe;
     const bool pairing_failure = validation.error == E::IncompatibleTimeframes
@@ -1267,6 +1280,28 @@ void throw_named_refusal(const NativeRunSpec& spec,
 }
 
 } // namespace
+
+std::string refused_entry(const std::string& hours, const std::string& timezone) {
+    if (hours.find_first_of("#|") == hours.npos) return {};
+    if (const auto entry = native_calendar::unreadable_entry(hours)) {
+        const auto at = static_cast<std::size_t>(entry->data() - hours.data());
+        return "the part '" + std::string(*entry) + "' can't be read. "
+            + (at > 0 && hours[at - 1] == '#' ? "Write a date and its hours as in 20251128/0930-1300, and no hours"
+                                                " behind the slash where nothing trades"
+                                              : "Write hours as in 0930-1600");
+    }
+    const bool ends = hours.back() == '/'
+        || native_calendar::parse_session(hours, timezone, native_calendar::as_written);
+    if (!ends || native_calendar::parse_session(hours, timezone)) return {};
+    return "nothing trades from the last date on. Leave the last date out of the hours, or write hours for it";
+}
+
+std::string refused_date_hours(std::int32_t date, const std::string& hours) {
+    const auto entry = names_day_off(hours) ? std::nullopt : native_calendar::unreadable_entry(hours);
+    if (!entry) return {};
+    return "invalid session_corrections: the hours '" + std::string(*entry) + "' of " + std::to_string(date)
+        + " can't be read. Write hours as in 0930-1300";
+}
 
 } // namespace pineforge::source
 

@@ -24,6 +24,7 @@
 #include "../src/trade_text_writer.hpp"
 #include <pineforge/trade_text_source.hpp>
 #include <pineforge/detail/scratch_directory.hpp>
+#include <pineforge/detail/waiting_pages.hpp>
 #include <pineforge/source/pine_ticker_id.hpp>
 #include <algorithm>
 #include <atomic>
@@ -61,7 +62,7 @@ std::atomic<std::sig_atomic_t> stopped{0};
 static_assert(std::atomic<std::sig_atomic_t>::is_always_lock_free);
 void signal_stop(int) { stopped = 1; }
 constexpr std::size_t MAX_FRAME = 1024 * 1024;
-constexpr std::size_t MAX_ARTIFACT = 512 * MAX_FRAME;
+constexpr std::size_t MAX_ARTIFACT = 512 * MAX_FRAME, MAX_LIBRARY = 4096 * MAX_FRAME;  // a library is only hashed
 constexpr const char* kStreamEndRecord = "{\"type\":\"stream_end\"}";
 
 // A cumulative JSONL line goes to descriptor 1 as it is produced: scalar
@@ -726,7 +727,7 @@ class Strategy {
             throw OutOfMemory("native state hash could not be read");
         return value;
     }
-    // Divides these bytes among the engine's stores.
+    // Divides these bytes among the engine's stores, or the smallest total where they are too few.
     void limit_stores(std::uint64_t bytes) {
         const auto set = symbol<decltype(&strategy_set_cache_policy_v1)>(
             "strategy_set_cache_policy_v1");
@@ -736,8 +737,8 @@ class Strategy {
             const auto args = optional_symbol<decltype(&strategy_get_last_error_args)>(
                 "strategy_get_last_error_args");
             const char* reason = args ? args(state) : error(state);
-            throw std::runtime_error(std::string("memory limit rejected: ") +
-                                     (reason ? reason : "unsupported"));
+            if (const auto least = smallest_total(bytes, reason)) return limit_stores(least);
+            throw std::runtime_error(std::string("memory limit rejected: ") + (reason ? reason : "unsupported"));
         }
     }
     // What the engine needs for a stream that starts from so many bars. Ask
@@ -1461,7 +1462,8 @@ void finished_trade_text(const Config& config, const Strategy& strategy,
         while (!bytes.empty()) {
             const auto written = ::write(fd, bytes.data(), bytes.size());
             if (written < 0 && errno == EINTR) continue;
-            if (written <= 0) throw std::runtime_error("trade text companion write failed");
+            if (written <= 0 || pineforge::detail::pages_written(fd, static_cast<std::uint64_t>(written)))
+                throw std::runtime_error("trade text companion write failed");
             bytes.remove_prefix(static_cast<std::size_t>(written));
         }
     }, run_id, source, 4096);
@@ -1710,6 +1712,7 @@ pineforge::SymInfo listed_dates(const Config& config) {
         if (key == "session_corrections") symbol.session_corrections.emplace_back(date, value.substr(9));
         if (key == "session_holidays") symbol.session_holidays.push_back(date);
     }
+    pineforge::take_days_off(symbol.session_corrections, symbol.session_holidays);
     return symbol;
 }
 // The list of all trading days that --syminfo gives the strategy (symbol_calendar_days). Without all of its days the
@@ -1794,9 +1797,9 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     const bool counted = c.counts_memory();
     WarmupFile original;
     if (!counted) original = read_warmup(c.warmup, MAX_ARTIFACT);
-    ArtifactDigests artifacts{original.sha256, file_sha256(c.strategy, MAX_ARTIFACT)};
+    ArtifactDigests artifacts{original.sha256, file_sha256(c.strategy, MAX_LIBRARY)};
     strategy.load(c.strategy, c.max_output_series, c.list_ends, c.memory_limit);
-    if (file_sha256(c.strategy, MAX_ARTIFACT) != artifacts.library)
+    if (file_sha256(c.strategy, MAX_LIBRARY) != artifacts.library)
         throw std::runtime_error("strategy library changed during initialization");
     // Known at load, so refuse before the run rather than after its stop is recorded.
     if (!c.trade_text_path.empty() && !strategy.has_current_engine_layout)

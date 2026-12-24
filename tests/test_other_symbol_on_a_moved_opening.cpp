@@ -1,6 +1,7 @@
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -18,6 +19,10 @@
 // The dates open late or early, by themselves or together with the next one, for which they trade as days off. Then the
 // listed day goes on behind their close. The k-th bar of the other symbol closes at k. The dates and the hours are made
 // up.
+//
+// The chart's own bars count from the opening of such a date itself. The hourly one from 9:45 ends at 10:45, as its
+// time_close says: "the end of the bar's last trading" (docs/pages/mtf.md). So it shows the other symbol's bar that
+// closes at 10:45. By the usual hours it showed the one of 10:00.
 
 namespace {
 using namespace pineforge;
@@ -63,10 +68,11 @@ struct Made final : RuntimeContextEvaluator {
 };
 
 struct Script final : source::PineStrategyHost {
+    const std::string other;  // the timeframe of the other symbol's bars
     std::vector<Read> reads;
     double shown = 0;
 
-    explicit Script(const char* hours) {
+    Script(const char* hours, int minutes) : other(std::to_string(minutes)) {
         runtime_contexts().enable_history();
         set_syminfo_type("stock");
         set_syminfo_timezone("UTC");
@@ -75,14 +81,13 @@ struct Script final : source::PineStrategyHost {
     }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        register_security_eval(0, std::string("TEST:B"), std::to_string(asked), input_tf_, false, false);
+        register_security_eval(0, std::string("TEST:B"), other, input_tf_, false, false);
     }
     void evaluate_security(int, const Bar& bar, bool complete) override { if (complete) shown = bar.close; }
     void on_source_bar(const Bar& bar) override {
         auto& service = runtime_contexts();
-        const auto handle = service.get_or_create({1, "60", service.active_context()}, [&] {
-            return std::make_unique<Made>(
-                make_runtime_security_cursor("TEST:B", std::to_string(asked), false, false, false));
+        const auto handle = service.get_or_create({1, other, service.active_context()}, [&] {
+            return std::make_unique<Made>(make_runtime_security_cursor("TEST:B", other, false, false, false));
         });
         service.advance(handle, runtime_security_frontier());
         reads.push_back({bar.timestamp, shown, dynamic_cast<Made&>(service.published(handle)).value});
@@ -110,7 +115,7 @@ bool check(const Market& market, const std::string& chart) {
         others.push_back({price, price, price, price, 1, instant(0, at)});
         closes.push_back(instant(0, at + asked));
     }
-    Script plain(market.hours), listed(market.hours);
+    Script plain(market.hours, asked), listed(market.hours, asked);
     const std::string name = std::string("hours ") + market.hours + ", chart " + chart;
     for (Script* script : {&plain, &listed}) {
         bool ready = script == &plain || script->set_symbol_calendar(list);
@@ -139,11 +144,57 @@ bool check(const Market& market, const std::string& chart) {
     }
     return ok;
 }
+
+// The chart's own bars, each `width` minutes long, over five dates of the first market. The other symbol's bars are
+// those of a quarter of an hour here.
+bool own_bars_end_as_they_say(int width) {
+    std::vector<Bar> rows, others;
+    std::vector<Stamp> closes;
+    std::vector<std::pair<Stamp, Stamp>> list;
+    std::vector<double> want;
+    const Market& market = markets.front();
+    const Part& usual = market.usual.front();
+    for (int date = 0; date < 5; ++date) {
+        const int opens = date == 2 ? market.late : date == 4 ? market.early : usual.from;
+        for (int at = opens; at < usual.until; at += width) {
+            rows.push_back({100, 100, 100, 100, 1, instant(date, at)});
+            want.push_back((date * 1440 + std::min(at + width, usual.until)) / length);
+        }
+        list.emplace_back(instant(date, opens), instant(date, usual.until));
+    }
+    for (int at = 0; at < 5 * 1440; at += length) {
+        const auto price = static_cast<double>(others.size() + 1);
+        others.push_back({price, price, price, price, 1, instant(0, at)});
+        closes.push_back(instant(0, at + length));
+    }
+    Script script(market.hours, length);
+    const auto chart = std::to_string(width);
+    const bool ready = script.set_symbol_calendar(list)
+        && script.set_symbol_feed("TEST:B", script.other, others.data(), closes.data(),
+                                  static_cast<int>(others.size()));
+    if (ready) script.run(rows.data(), static_cast<int>(rows.size()), chart, chart);
+    if (!ready || !script.last_error().empty() || script.reads.size() != rows.size()) {
+        std::cerr << "NOT COMPARED [own bars of " << chart << " minutes]: expected " << rows.size()
+                  << " chart bars, got " << script.reads.size() << ", error '" << script.last_error() << "'\n";
+        return false;
+    }
+    bool ok = true;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const Read& got = script.reads[i];
+        if (got.known == want[i] && got.made == want[i]) continue;
+        std::cerr << "FAIL [own bars of " << chart << " minutes] the one from minute "
+                  << (rows[i].timestamp - instant(0, 0)) / minute % 1440 << " of its date: expected bar " << want[i]
+                  << ", got " << got.known << " known before the run and " << got.made << " made while it runs\n";
+        ok = false;
+    }
+    return ok;
+}
 }  // namespace
 
 int main() {
     bool ok = true;
     for (const Market& market : markets)
         for (const char* chart : {"60", "120", "240"}) ok &= check(market, chart);
+    for (const int width : {60, 120, 240}) ok &= own_bars_end_as_they_say(width);
     return ok ? 0 : 1;
 }

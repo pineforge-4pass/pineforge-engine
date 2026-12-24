@@ -135,7 +135,8 @@ to the account's (#strategy_set_account_currency_fx_scalar, the
 `account_currency_fx` metadata
 key or #strategy_set_account_currency_fx_series); the same currency on both
 sides needs none. For a chart calculation, the evaluation time for the
-rate is the chart bar's open. Its `reason` is `rate_unavailable` when the pair's
+rate is the chart bar's open, and inside a request the open of the requested
+bar. Its `reason` is `rate_unavailable` when the pair's
 rates all begin later, or when the pair is the chart symbol's currency and the
 account's and no rate joins the two. It is `unsupported_pair` when the script asks for
 another pair and the host has supplied no rates for that one,
@@ -147,7 +148,8 @@ are the currencies the call converts between, `symbol_currency` is the currency
 of the symbol being evaluated,
 `account_currency` the account's, and `time_ms` the evaluated
 time in Unix milliseconds. `request.currency_rate` with
-`ignore_invalid_currency` returns `na` instead of stopping and reports the
+`ignore_invalid_currency`, or inside a request on a bar that opens before the
+pair's first rate, returns `na` instead of stopping and reports the
 same code and arguments as a run warning (#strategy_get_run_warnings). The text
 names the pair that is missing and how to hand it in. Its
 retryability and typed arguments are listed below.

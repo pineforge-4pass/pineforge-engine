@@ -22,8 +22,10 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
+#include <sys/types.h>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -59,6 +61,7 @@ string sha(string_view bytes);
 string real(double value);
 double round4(double value);
 void write_all(int fd, string_view bytes);
+bool is_file(int fd); // no pipe and no terminal: what it gets waits in memory for a disk
 // Takes a text piece by piece.
 using Write = std::function<void(string_view)>;
 
@@ -143,6 +146,12 @@ struct Options {
     // without a number: the system has set no limit, which only a plan may find.
     std::optional<std::uint64_t> container_limit;
     bool container_auto = false;
+    // The memory that the system has given this container. It holds the program where its memory can go to
+    // files, also beside a larger limit of the caller. Elsewhere the engine's stores get sizes that fit into it.
+    std::optional<std::uint64_t> found_limit;
+    // The disks that hold all files of a run with one of these limits. No file there takes memory of
+    // the container, so they have no share of it. Empty: some file is memory, or nothing tells.
+    std::set<dev_t> disks;
     bool channel = false; // asked for beside a plan, which counts it and does not open it
     std::optional<std::uint64_t> chart_bars, aux_bars; // a plan takes them in place of a file
     std::optional<std::uint64_t> closed_trades; // that have room in the files; empty: one for each bar
@@ -158,6 +167,8 @@ struct Options {
     bool process_limited() const { return process_limit_auto || process_limit; }
     bool limited() const { return process_limited() || contained(); }
     bool counted() const { return memory_plan || memory_record || limited(); }
+    // It runs more than once, or the engine keeps rows that have no number.
+    bool uncountable() const { return bench || replay || !metrics.empty() || !trade_text.empty(); }
     bool work_limited() const { return work_limit_auto || work_limit; }
     // A jailed run writes no file, so the text of its report waits in memory.
     bool keeps_text() const { return jailed && !rows_out; }
@@ -172,6 +183,10 @@ constexpr auto work_limit_variable = "PINEFORGE_WORK_FILE_LIMIT_BYTES";
 void limit_own_files(std::uint64_t bytes);
 // Under that limit too: a report that goes into a file, with that file and all that still stands.
 void admit_report(int fd, std::uint64_t bytes);
+// Without a limit: what is open now is the caller's, and the bytes in use of all other files that stand
+// later, those of the engine and those of this program.
+void note_open_files();
+std::uint64_t own_files();
 
 class Clock {
 #ifdef PINEFORGE_TEST_PROGRAM
@@ -247,6 +262,8 @@ struct Inputs {
 // expected: the rows of a CSV file if they are counted, else 0. The array for the bars gets that much room.
 Bars load_bars(const string& path, bool binary, bool verify, std::size_t expected,
                const string& frame = {}, bool raw_hash = false, Columns* extras = nullptr);
+// Whether each bar of another symbol has the close that it gets where its file gives none.
+bool lasts_as_its_frame(const Bars& bars, const string& frame);
 Bars load_aux_security_bars(const string& path, std::size_t expected, bool finer = false);
 Bars load_magnifier_chart(const string& path, std::size_t expected);
 Recorded load_recorded(const string& key, const string& path, std::size_t expected);
@@ -289,6 +306,7 @@ private:
     // Or the rows stay with the engine. They are only counted here, and read again at the end.
     Reading again_;
     std::uint64_t bytes_ = 0; // of these rows, and of those in a file
+    std::uint64_t uncounted_ = 0; // of the last ones in a file: not told yet to the count of waiting pages
 public:
     static constexpr std::size_t piece_bytes = 16 * 1024;
     std::size_t size = 0;

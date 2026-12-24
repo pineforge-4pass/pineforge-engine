@@ -18,13 +18,35 @@ double mark(double price, const Market& market) {
     return order_action::nearest_tick(price, market.tick, 0, market.unit).mark;
 }
 
-double margin(const Terms& terms, double rate, Steps direction) {
-    return terms.point_value * rate * (direction > 0 ? terms.long_margin : terms.short_margin);
+double initial(const Terms& terms, Steps direction) {
+    return direction > 0 ? terms.long_margin : terms.short_margin;
 }
 
-double highest(double free, double rate, Steps steps, const Market& market, order_action::Arithmetic how) {
-    if (steps <= 0 || !rate) return std::numeric_limits<double>::infinity();
-    return order_action::opening_price_limit(free, money_units(steps, market.step, how), rate, how);
+double margin(const Terms& terms, double rate, Steps direction) {
+    return terms.point_value * rate * initial(terms, direction);
+}
+
+// The highest price up to which `free` carries these steps, at this margin and rate of exchange.
+double highest(double free, const Terms& terms, double fraction, double fx, Steps steps, const Market& market) {
+    constexpr double endless = std::numeric_limits<double>::infinity();
+    const double rate = terms.point_value * fx * fraction;
+    if (steps <= 0 || !rate) return endless;
+    const auto how = terms.arithmetic;
+    const double units = money_units(steps, market.step, how);
+    const double turned = 1 / fx;
+    // With a rate that is no number above zero the search below would not end.
+    if (fx == 1 || !(turned > 0) || how == order_action::Arithmetic::Plain)
+        return order_action::opening_price_limit(free, units, rate, how);
+    // A script's account in another currency is asked in its own money, with the rate the other way
+    // round (recorded): one unit costs price / (1 / fx), and what the money has for one is cut to ten
+    // digits. The highest price is the last number that costs no more.
+    const double most = order_action::opening_price_limit(free, units, terms.point_value * fraction, how);
+    if (!(most > 0) || !std::isfinite(most)) return most;
+    const auto carried = [&](double price) { return price / turned <= most; };
+    double price = most * turned;
+    while (!carried(price)) price = std::nextafter(price, 0.0);
+    for (double next = price; carried(next); next = std::nextafter(next, endless)) price = next;
+    return price;
 }
 
 struct BookMark {
@@ -90,17 +112,17 @@ double commission(const Terms& terms, double rate, double price, double units) {
 }
 
 // A public quote includes the ceiling even without an order.
-std::optional<double> quote_limit(const Terms& terms, double equity, double rate,
+std::optional<double> quote_limit(const Terms& terms, double equity, double fraction, double fx,
                                   Steps held, Steps waiting, const Market& market) {
     if (!terms.oldest_first) return std::nullopt;
     // A call that trades at once has met its price already.
-    return highest(equity, terms.call_waits ? rate : 0, held - waiting, market, terms.arithmetic);
+    return highest(equity, terms, terms.call_waits ? fraction : 0, fx, held - waiting, market);
 }
 
-std::optional<double> order_limit(const Terms& terms, double equity, double rate,
+std::optional<double> order_limit(const Terms& terms, double equity, double fraction, double fx,
                                   Steps held, Steps waiting, const Market& market) {
     if (!waiting) return std::nullopt;
-    return quote_limit(terms, equity, rate, held, waiting, market);
+    return quote_limit(terms, equity, fraction, fx, held, waiting, market);
 }
 
 // The opening fee of a cut has left the lot but is still paid. A call that is found here
@@ -116,7 +138,7 @@ Due assess(const BookMark& book, const Market& market, const SizeStep& grid, con
     // Even the cut of the last lot can leave a call waiting. A lot's
     // exit carries no ceiling; only a single FIFO order gets one.
     const auto ceiling = [&](double equity) -> std::optional<double> {
-        return limit(terms, equity, rate, held, waiting, market);
+        return limit(terms, equity, fraction, fx, held, waiting, market);
     };
     if (!rate && !observe) return {waiting, ceiling(0)};
 
@@ -386,8 +408,7 @@ double Account::available_at_call(Side side, Steps held, double price, double fu
 
 double Account::price_ceiling(double funds, double fx, Side side, Steps net) const {
     const Steps direction = side == Side::Buy ? 1 : -1;
-    return highest(funds, margin(terms_, fx, net < 0 ? -direction : direction), std::abs(net), market_,
-                   terms_.arithmetic);
+    return highest(funds, terms_, initial(terms_, net < 0 ? -direction : direction), fx, std::abs(net), market_);
 }
 
 Allowed Account::asked(const Asked& call) const {
@@ -943,7 +964,7 @@ Account::LookResult AccountTurn::margin(Account& account, double price, double f
     account.take(price);
     if (account.counts_only()) {
         if (account.state_.lots.empty()) return {};
-        return {{waiting, order_limit(account.terms_, 0, 0, 0, waiting, account.market_)}, {}, 0};
+        return {{waiting, order_limit(account.terms_, 0, 0, 1, 0, waiting, account.market_)}, {}, 0};
     }
     // The least that the equity can be may tell that nothing is missing. Where it
     // can't, every lot is added.

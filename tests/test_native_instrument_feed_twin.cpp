@@ -290,8 +290,9 @@ void twin_daily_late() {
     as_manifest.tf = "1D";
     CHECK(install(pine, as_manifest));
     if (!run_pine(pine, spec, chart)) return;
-    // Derived, not measured. expectation corrected: first row 0 -> 1,
-    // because row zero opens an hour before the first chart date.
+    // Measured: a requested series begins with its first bar that opens at or
+    // behind midnight UTC of the run's first date. Row zero opens an hour
+    // before it.
     check_rows(pine, 0, kernel, 0, feed, true, 1);
     CHECK(!pine.rows.empty() && std::isnan(pine.rows[0].at(0).close));
 }
@@ -314,8 +315,9 @@ void twin_weekend() {
     pine.sites = {{0, "SYN:DXY", "D", false, false, false}, {1, "SYN:DXY", "D", false, true, false}};
     CHECK(install(pine, feed));
     if (!run_pine(pine, spec, chart)) return;
-    // Derived, not measured. expectation corrected: first row 0 -> 1
-    // for both gap policies, because row zero opens two hours before midnight.
+    // Measured: a requested series begins with its first bar that opens at or
+    // behind midnight UTC of the run's first date. Row zero opens two hours
+    // before it, so neither gap policy shows it.
     check_rows(pine, 0, kernel, 0, feed, true, 1);
     // gaps_on: the value only (codegen's clear_security clears the site's
     // history with it, so its [1] reads are the generated code's, not a
@@ -577,6 +579,96 @@ void twin_cut_chart() {
     }
 }
 
+// ---- 10. the first bars of the other symbol's file --------------------------
+
+// The close that every chart bar reads; `stated` names another first day for
+// the requests than the chart's (security_range_start_ms).
+std::vector<double> closes_read(const NativeRunSpec& spec, const std::vector<Bar>& chart,
+                                const NativeInstrumentFeed& feed, bool lookahead,
+                                std::optional<std::int64_t> stated = std::nullopt) {
+    ForeignShape pine;
+    prime_chart(pine, spec);
+    if (stated)
+        pine.set_syminfo_metadata("security_range_start_ms", static_cast<double>(*stated));
+    pine.sites = {{0, feed.instrument, feed.tf, lookahead, false, false}};
+    CHECK(install(pine, feed));
+    std::vector<double> closes;
+    if (!run_pine(pine, spec, chart)) return closes;
+    for (const auto& row : pine.rows) closes.push_back(row.at(0).close);
+    return closes;
+}
+
+void check_closes(const char* name, const std::vector<double>& got,
+                  const std::vector<double>& want) {
+    scenario = name;
+    CHECK(got.size() == want.size());
+    for (std::size_t j = 0; j < got.size() && j < want.size(); ++j) {
+        if (!same_value(got[j], want[j]))
+            std::printf("  chart bar %zu: got %.6g, want %.6g\n", j, got[j], want[j]);
+        CHECK(same_value(got[j], want[j]));
+    }
+}
+
+void twin_first_bars() {
+    const double none = na<double>();
+    const std::int64_t wednesday = monday() + 2 * kDay;
+    const NativeRunSpec daily = continuous_spec("twin-first", "D");
+    {
+        // The file begins on a Wednesday inside the chart. That part of a week
+        // shows when the week closes, on Friday's bar.
+        scenario = "twin: a week that the file begins in";
+        FeedBuilder weeks("SYN:OTHER", "W", 50.0);
+        weeks.add(wednesday, monday() + 5 * kDay);
+        weeks.add(monday() + 7 * kDay, monday() + 12 * kDay);
+        std::vector<double> want(4, none);
+        want.insert(want.end(), 7, weeks.feed.bars[0].close);
+        want.insert(want.end(), 3, weeks.feed.bars[1].close);
+        check_closes("twin: a week that the file begins in",
+                     closes_read(daily, continuous_daily_chart(monday(), 14), weeks.feed, false),
+                     want);
+    }
+    {
+        // The chart begins on a Wednesday, the file two Mondays before.
+        FeedBuilder weeks("SYN:OTHER", "W", 50.0);
+        for (int week = -1; week <= 1; ++week)
+            weeks.add(monday() + week * 7 * kDay, monday() + (week * 7 + 5) * kDay);
+        const std::vector<Bar> chart = continuous_daily_chart(wednesday, 12);
+        // The requests begin with the chart: the running week began before it,
+        // so the first one that shows is the next, on its Friday.
+        scenario = "twin: weeks from before the chart";
+        std::vector<double> want(9, none);
+        want.insert(want.end(), 3, weeks.feed.bars[2].close);
+        check_closes("twin: weeks from before the chart",
+                     closes_read(daily, chart, weeks.feed, false), want);
+        // With the file's first day named, the week before is there from the
+        // chart's first bar on, and the running one is whole on its Friday.
+        scenario = "twin: weeks from before the chart, their first day named";
+        want.assign(2, weeks.feed.bars[0].close);
+        want.insert(want.end(), 7, weeks.feed.bars[1].close);
+        want.insert(want.end(), 3, weeks.feed.bars[2].close);
+        check_closes("twin: weeks from before the chart, their first day named",
+                     closes_read(daily, chart, weeks.feed, false, monday() - 7 * kDay), want);
+    }
+    {
+        // Two hours of quarters from midnight on. The other symbol's day has
+        // been open since 22:00Z the evening before.
+        scenario = "twin: the day before a chart of quarters";
+        const NativeInstrumentFeed days = weekday_daily_feed(weekdays_from(monday(), 4));
+        const NativeRunSpec quarters = continuous_spec("twin-first", "15");
+        const std::vector<Bar> chart = continuous_quarter_chart(wednesday, 8);
+        for (const bool lookahead : {false, true}) {
+            check_closes("twin: the day before a chart of quarters",
+                         closes_read(quarters, chart, days, lookahead),
+                         std::vector<double>(chart.size(), none));
+            // Asked from ten days before the chart's first bar: the day before,
+            // whole, or with lookahead the running one.
+            check_closes("twin: the day before a chart of quarters, ten days asked for",
+                         closes_read(quarters, chart, days, lookahead, wednesday - 10 * kDay),
+                         std::vector<double>(chart.size(), days.bars[lookahead ? 2 : 1].close));
+        }
+    }
+}
+
 // A real run must reach the chosen refusal. A setup check, a different Pine
 // error, missing rows after a successful run, or a crash cannot prove it.
 int failed_run_child(bool wrong_cause) {
@@ -619,6 +711,7 @@ int main(int argc, char** argv) {
     twin_hash();
     twin_monthly();
     twin_cut_chart();
+    twin_first_bars();
     std::printf("test_native_instrument_feed_twin: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

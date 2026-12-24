@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch.hpp"
 #include "trade_text_writer.hpp"
+#include <pineforge/detail/heap_files.hpp>
+#include <pineforge/detail/waiting_pages.hpp>
 #include <pineforge/detail/work_files.hpp>
 #include <cerrno>
 #include <dirent.h>
@@ -29,6 +31,7 @@ struct WorkFiles {
     std::uint64_t unseen = step, peak = 0;
 
     static void each_open(const std::function<void(const struct stat&)>& take) {
+        pineforge::detail::HeapFiles::prepare(64 * 1024); // opendir asks malloc by itself
         const std::unique_ptr<DIR, void (*)(DIR*)> list(::opendir("/dev/fd"), [](DIR* open) { ::closedir(open); });
         check(bool(list), "cannot list the open files");
         constexpr string_view work_file = pineforge::detail::memory_file_name;
@@ -42,15 +45,14 @@ struct WorkFiles {
             if (!::fstat(std::atoi(entry->d_name), &file) && S_ISREG(file.st_mode)) take(file);
         }
     }
-    void admit(std::uint64_t blocks, std::size_t requested) {
-        if (unseen + blocks > step) look(requested);
-        unseen += blocks;
+    void note_callers() {
+        each_open([this](const struct stat& file) { callers.emplace(file.st_dev, file.st_ino); });
     }
-    // `used` comes with what counts beside the files that are found here.
-    void look(std::uint64_t requested, std::uint64_t used = 0, const char* artifact = "json",
-              const char* stage = "assembly") {
+    // The bytes in use of all files of the run that stand now.
+    std::uint64_t standing() {
         // What still waits in a buffer is in no file yet.
         check(!std::fflush(nullptr), "report column write failed");
+        std::uint64_t used = 0;
         for (const auto& path : sinks) {
             struct stat file{};
             if (!::stat(path.c_str(), &file)) used += file.st_blocks * 512;
@@ -59,6 +61,16 @@ struct WorkFiles {
         each_open([&](const struct stat& file) {
             if (!file.st_nlink && seen.emplace(file.st_dev, file.st_ino).second) used += file.st_blocks * 512;
         });
+        return used;
+    }
+    void admit(std::uint64_t blocks, std::size_t requested) {
+        if (unseen + blocks > step) look(requested);
+        unseen += blocks;
+    }
+    // `used` comes with what counts beside the files that are found here.
+    void look(std::uint64_t requested, std::uint64_t used = 0, const char* artifact = "json",
+              const char* stage = "assembly") {
+        used += standing();
         peak = std::max(peak, used);
         if (used > *limit)
             throw Failure("the run's work files need more than their limit of " + std::to_string(*limit) +
@@ -68,6 +80,16 @@ struct WorkFiles {
         unseen = 0;
     }
 } work_files;
+// What goes into a file lies in memory until the disk has it, and in a container with a limit that counts.
+// There the bytes leave this buffer now and then, and the one who counts such pages sends them to the disk
+// in time. False, with the system's number, when one of them is lost.
+bool count_pages(std::FILE* file, std::uint64_t& uncounted, std::uint64_t bytes) {
+    constexpr std::uint64_t piece = 64 * 1024;
+    if (!pineforge::detail::WaitingPages::of_container() || (uncounted += bytes) < piece) return true;
+    if (std::fflush(file)) return false;
+    errno = pineforge::detail::pages_written(::fileno(file), std::exchange(uncounted, 0));
+    return !errno;
+}
 // An extreme over a missing value, or over a sum too large for a double, is missing.
 double extreme(double a, double b, double chosen) {
     return std::isfinite(a) && std::isfinite(b) ? chosen : std::numeric_limits<double>::quiet_NaN();
@@ -137,12 +159,16 @@ string block(string_view kind, std::uint64_t content) {
 // What a result file gets behind an end block. The next check sum covers that block's own one too.
 class NextPart {
     int fd_;
+    bool file_; // else a stream, whose bytes wait in no page
     report_sink::Sha256 hash_;
     void write(string_view bytes) {
         while (!bytes.empty()) {
             const auto written = ::write(fd_, bytes.data(), bytes.size());
             if (written > 0) {
-                bytes.remove_prefix(static_cast<std::size_t>(written));
+                const auto size = static_cast<std::size_t>(written);
+                if (const int lost = file_ ? pineforge::detail::pages_written(fd_, size) : 0)
+                    sink_failure("write failed", lost);
+                bytes.remove_prefix(size);
                 continue;
             }
             const int error = written ? errno : EIO;
@@ -153,7 +179,7 @@ class NextPart {
         }
     }
 public:
-    NextPart(int fd, const string& sum) : fd_(fd) {
+    NextPart(int fd, const string& sum) : fd_(fd), file_(is_file(fd)) {
         string raw;
         for (std::size_t i = 0; i < sum.size(); i += 2)
             raw += static_cast<char>(std::stoi(sum.substr(i, 2), nullptr, 16));
@@ -171,10 +197,11 @@ public:
 }
 
 void limit_own_files(std::uint64_t bytes) {
-    if (!work_files.limit)
-        WorkFiles::each_open([](const struct stat& file) { work_files.callers.emplace(file.st_dev, file.st_ino); });
+    if (!work_files.limit) work_files.note_callers();
     work_files.limit = bytes;
 }
+void note_open_files() { work_files.note_callers(); }
+std::uint64_t own_files() { return work_files.standing(); }
 void admit_report(int fd, std::uint64_t bytes) {
     struct stat file{};
     if (::fstat(fd, &file) || !S_ISREG(file.st_mode)) return;
@@ -186,6 +213,7 @@ Column::Column(const string& dir) {
     string path;
     const int fd = temporary(dir, path);
     if (dir != open_files) ::unlink(path.c_str());
+    pineforge::detail::HeapFiles::prepare(64 * 1024); // fdopen asks malloc by itself
     file_.reset(::fdopen(fd, "w+b"));
     if (!file_) {
         const bool memory = errno == ENOMEM;
@@ -219,7 +247,8 @@ void Column::append(string_view row) {
     const auto length = row.size() + 1;
     if (work_files.limit) work_files.admit(blocks(bytes_ + length) - blocks(bytes_), length);
     bytes_ += length;
-    if (std::fwrite(row.data(), 1, row.size(), f) != row.size() || std::fputc('\n', f) == EOF)
+    if (std::fwrite(row.data(), 1, row.size(), f) != row.size() || std::fputc('\n', f) == EOF ||
+        !count_pages(f, uncounted_, length))
         throw std::runtime_error("report column write failed");
     ++size;
 }
@@ -233,7 +262,8 @@ void Column::append_rows(string_view rows, std::size_t count) {
         }
         return;
     }
-    if (std::fwrite(rows.data(), 1, rows.size(), file_.get()) != rows.size())
+    if (std::fwrite(rows.data(), 1, rows.size(), file_.get()) != rows.size() ||
+        !count_pages(file_.get(), uncounted_, rows.size()))
         throw std::runtime_error("report column write failed");
     bytes_ += rows.size();
     size += count;
@@ -491,9 +521,11 @@ void write_trade_text(const Options& o, const Run& run) {
     if (fd < 0) throw failed();
     std::unique_ptr<std::FILE, decltype(&std::fclose)> file(::fdopen(fd, "wb"), &std::fclose);
     check(bool(file), "cannot open the file of --trade-text");
+    std::uint64_t uncounted = 0;
     report::write_trade_text_companion_to([&](string_view bytes) {
         if (work_files.limit) work_files.admit(bytes.size(), bytes.size());
-        if (std::fwrite(bytes.data(), 1, bytes.size(), file.get()) != bytes.size()) throw failed();
+        if (std::fwrite(bytes.data(), 1, bytes.size(), file.get()) != bytes.size() ||
+            !count_pages(file.get(), uncounted, bytes.size())) throw failed();
     }, o.identity, FinishedTrades(run), 4096);
     if (std::fclose(file.release())) throw failed();
 }

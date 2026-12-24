@@ -575,7 +575,8 @@ int32_t BacktestEngine::intern_trace_name(const std::string& name) {
     if (it != trace_name_index_.end()) return it->second;
     const auto budget = cache_policy_for_run().name_cache_bytes;
     const auto id = trace_names_.intern(name,budget,report_scratch_directory(),scratch_io_policy_for_run());
-    if (name.size() <= 64 && trace_name_index_.size() < budget / 192)
+    using Consumer = NativeExecutionConsumer;
+    if (name.size() <= Consumer::traced_name_chars && trace_name_index_.size() < Consumer::traced_names(budget))
         trace_name_index_.emplace(name,id);
     return id;
 }

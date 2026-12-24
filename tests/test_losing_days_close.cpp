@@ -85,13 +85,13 @@ struct Book final : source::PineStrategyHost {
     void (*script)(Book& book, int bar);
 };
 
-// A and B trade at the open of the first day's last bar, which ends 10 ticks lower. There the
-// script closes them.
-template<bool all>
+// A and B, or A alone, trade at the open of the first day's last bar, which ends 10 ticks lower.
+// There the script closes them.
+template<bool all, bool alone = false>
 void close_on_the_lost_day(Book& book, int bar) {
     if (bar == 0) {
         book.enter("A", 3);
-        book.enter("B", 2);
+        if (!alone) book.enter("B", 2);
     }
     if (bar != 1) return;
     if (all) book.strategy_close_all();
@@ -151,6 +151,14 @@ const Row rows[] = {
      close_on_the_lost_day<false>, {{"A", by_limit, 3, 2, -10}, {"B", by_limit, 2, 2, -10}}, 3, 0},
     {"strategy.close_all on the lost day, FIFO", false, 100'000, 0, 0, false, 1, lost_day,
      close_on_the_lost_day<true>, {{"A", by_all, 3, 2, -10}, {"B", by_all, 2, 2, -10}}, 4, -5},
+
+    // Derived from the first two. The script's close takes the only lot whole, so its calls leave
+    // nothing for the limit's order to close. That one takes the lot all the same, and the exit on
+    // it sleeps. Version 1.16.0 was flat behind that opening, too.
+    {"strategy.close_all of the only lot on the lost day, ANY", true, 100'000, 0, 0, false, 1, lost_day,
+     close_on_the_lost_day<true, true>, {{"A", by_limit, 3, 2, -10}}, 2, 0},
+    {"strategy.close of the only lot on the lost day, ANY", true, 100'000, 0, 0, false, 1, lost_day,
+     close_on_the_lost_day<false, true>, {{"A", by_limit, 3, 2, -10}}, 2, 0},
 
     // Recorded on TradingView in this shape. The drawdown's close still waits when the day ends as
     // the last losing one. Under both rules the two trade at one opening, each for the 4 units held

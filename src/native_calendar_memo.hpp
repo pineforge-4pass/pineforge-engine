@@ -128,6 +128,10 @@ struct WindowText {
 bool read_windows(std::string_view text, WindowText& result);
 // The same hours with a U where a comma joins two windows on one grid.
 std::string joined_windows(std::string hours);
+// The first entry between the marks # and | that can't be read, as it is written, its date with it.
+// parse_session closes the days of such an entry without a word, and a script's own text keeps that.
+// A run refuses it in its hours.
+std::optional<std::string_view> unreadable_entry(std::string_view hours);
 
 // One trading date that a calendar with several entries lists. Its first open
 // and last close are minutes since 1970 on the exchange clock. The next listed
@@ -178,6 +182,10 @@ bool opens_both_evenings(const SessionCalendar& hours);
 // opens. Days that they leave out, such as a weekend, change nothing about it. Hours that name no
 // window at all, such as 24x7, are not meant.
 bool fills_the_day(const SessionCalendar& hours);
+// Whether the market trades around the clock on every day, as 24x7 does. All other hours close at least once a week.
+inline bool never_closes(const SessionCalendar& hours) {
+    return !hours.dated() && hours.trading_days() == 0xFE && (hours.all_day() || fills_the_day(hours));
+}
 // Borrow the thread's cached calendar for multiple windows with a restricted weekday mask, else null.
 const SessionCalendar* window_mask_calendar(std::string_view session, std::string_view timezone,
                                             int64_t ms);
@@ -350,10 +358,11 @@ private:
 SessionDayMemo& window_calendar_memo(const SessionCalendar& calendar);
 
 // What the hours alone say of the stamp of a daily bar: where the usual day opens that holds it, an instant of the
-// day for which the bar stands, and where that day and its week open and close on a chart. It follows from the
-// weekdays and the wall clock, so what keep_day_edge was told for the same time of another week holds, moved by the
-// weeks between, as long as no clock change lies near. Nothing without such an answer.
-enum class DayEdge { UsualOpening, Instant, Opening, Close, WeekOpening, WeekClose, Named, Counted };
+// day for which the bar stands, where that day and its week open and close on a chart, and the session with which the
+// bar of a date without trading goes on. It follows from the weekdays and the wall clock, so what keep_day_edge was
+// told for the same time of another week holds, moved by the weeks between, as long as no clock change lies near.
+// Nothing without such an answer.
+enum class DayEdge { UsualOpening, Instant, Opening, Close, WeekOpening, WeekClose, Named, Counted, NextSession };
 std::optional<std::int64_t> day_edge_of_another_week(const SessionCalendar& calendar, DayEdge edge,
                                                      std::int64_t stamp, SessionDayMemo& memo);
 void keep_day_edge(const SessionCalendar& calendar, DayEdge edge, std::int64_t stamp, std::int64_t at,
@@ -491,11 +500,25 @@ inline bool trading_ends_with(const SessionCalendar& calendar, const NativeInter
         && day->spans.back().second == script.open_ms;
 }
 
+// An exchange can have one daily bar for a day off and the next date that trades, as many do for futures
+// (docs/pages/timeframes.md, "Holidays and dates with hours of their own"). The cell of that date, for a
+// row of a day that opens at `ms` with such a day off: by the list of all trading days, or null, else by
+// the days off that `symbol` lists, or null. Nothing for any other row.
+std::optional<NativeInterval> last_date_held(const SessionCalendar& calendar, const SymInfo* symbol,
+                                             const Timeframe& input, const SessionDates* trading_days,
+                                             int64_t ms, SessionDayMemo& memo);
+
 // The slot of a run's last row, ended where that row ends (internal::row_end), for the questions
 // above and below. A row that doesn't open with its slot reaches behind it, and the trading of a
-// longer bar can be over with it.
+// longer bar can be over with it. One that holds two dates ends with the second one: no row comes
+// behind it that could be this date's own.
 inline NativeInterval ended_with_row(NativeInterval slot, int64_t stamp, const Timeframe& tf,
-                                     const SessionCalendar& calendar, const SymInfo* symbol) {
+                                     const SessionCalendar& calendar, const SymInfo* symbol,
+                                     const SessionDates* trading_days, SessionDayMemo& memo) {
+    if (auto date = last_date_held(calendar, symbol, tf, trading_days, stamp, memo)) {
+        date->open_ms = slot.open_ms;
+        return *date;
+    }
     // The slot can open before it trades. A row has either time.
     const SessionPeriod cell{stamp == slot.eligible_open_ms ? stamp : slot.open_ms, slot.last_traded_close_ms};
     const internal::TradingCalendarScope dates(nullptr, nullptr, symbol);
@@ -612,15 +635,29 @@ inline bool joins_dates(const Timeframe& input, const Timeframe& chart) {
 }
 // On hours with a night ahead of the day the first row of such a bar shows on which evening its
 // first day began. Named days put the night of a Monday on Friday's evening, and a market can
-// trade it on Sunday's. A row of a day or longer shows no evening.
-inline bool shows_evening(const SessionCalendar& calendar, const Timeframe& input, const Timeframe& chart) {
-    return input.is_fixed() && joins_dates(input, chart) && splits_overnight(calendar);
+// trade it on Sunday's. Beside rows of a day or longer the list of all trading days says it, where there is one.
+inline bool shows_evening(const SessionCalendar& calendar, const Timeframe& input, const Timeframe& chart,
+                          const SessionDates* trading_days = nullptr) {
+    return joins_dates(input, chart) && splits_overnight(calendar)
+        && (input.is_fixed() || !trading_days || trading_days->empty());
 }
 // Where the first day of that bar opens then, for which the hours or the lists say `open`: with the
 // night right in front of its date, if `first`, the time of the first row, lies in it, and a date with
 // hours of its own with these. Where the hours leave both evenings of a weekend open, a day without a
-// night goes by the other weekends (TradingCalendarScope::evening_open). Else `open` stays.
-int64_t evening_by_row(const SessionCalendar& calendar, int64_t open, int64_t first, SessionDayMemo& memo);
+// night goes by the other weekends (TradingCalendarScope::evening_open). Else `open` stays. An `input` of
+// a day or longer shows that night only where it is stamped at its opening. Any other stamp, as midnight,
+// can be a date alone.
+int64_t evening_by_row(const SessionCalendar& calendar, const Timeframe& input, int64_t open, int64_t first,
+                       SessionDayMemo& memo);
+// The same for a date without a row, such as a Monday off that nobody told, beside rows of a day or longer: another
+// Monday shows on which evening the market opens them. `shown` is the stamp of that one (shown_evening). It counts
+// if it doesn't lie behind `first`: a live run knows no later one, and a run over history says the same.
+int64_t evening_by_other_rows(const SessionCalendar& calendar, int64_t open, int64_t first,
+                              const std::optional<int64_t>& shown, SessionDayMemo& memo);
+// The first of these rows that opens a Monday on Friday's evening, as the hours do, or on another one. None beside
+// shorter rows, which show the evening of each weekend themselves, nor in a file of dates.
+std::optional<int64_t> shown_evening(const SessionCalendar& calendar, const Timeframe& input, const Bar* rows,
+                                     std::size_t count, SessionDayMemo& memo);
 // Trading on a day off that `symbol` lists belongs to the next date that trades. The
 // period of `tf` with that date, when trading at `ms` opens it early. None for any
 // other instant. `width_ms` is the length of a row that opens at `ms`, or 0: only with it a
@@ -703,8 +740,11 @@ inline NativeInterval opened_with_bar(NativeInterval cell, int64_t bar_open) {
 // The cell of a row of a day on such a chart. The run reads it at the opening of its date (internal::dated_rows), and
 // that can lie behind the usual one, as where a Monday opens on Sunday's evening. The time before it is the bar's
 // before. So the cell opens with the row. The list can open the next date ahead of its usual opening as well, as
-// behind a Saturday that trades: there the cell ends.
-NativeInterval opened_with_row(NativeInterval cell, int64_t row, const SessionDates* trading_days);
+// behind a Saturday that trades: there the cell ends. In the pause between two days the cell of that time is the one
+// of the day before, and a row that the list opens there has the next one. A file that cuts its days at another place's
+// midnight can have a row on a date that the hours leave out, as on a Sunday, and that row opens its cell, too.
+NativeInterval opened_with_row(const SessionCalendar& calendar, const Timeframe& input, NativeInterval cell,
+                               int64_t row, const SessionDates* trading_days, SessionDayMemo& memo);
 // The one of them that holds `ms`, if one does. The days off behind the last trading of a
 // bar of several dates still count for it.
 std::optional<NativeInterval> early_day(const SessionCalendar& calendar, const Timeframe& chart,
@@ -811,7 +851,8 @@ bool follows_on_any_day(const SessionCalendar& calendar, const Timeframe& tf,
 // no day the next one can have any label. Days with such labels have a grid of
 // fixed steps: the answer is no. With the list of all `trading_days` none is due
 // where it has no day, and a bar on one of its days is taken as it comes, also
-// ahead of the usual hours, if none is missing before it.
+// ahead of the usual hours, if none is missing before it. A listed day that holds
+// the trading of a day off has one bar for both dates.
 bool follows_without_gap(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
                          int64_t previous, int64_t next, SessionDayMemo& memo, int64_t quiet = kNothingSaid,
                          const SessionDates* trading_days = nullptr);
@@ -853,6 +894,10 @@ std::optional<int64_t> closed_until(const SessionCalendar& calendar, const SymIn
 // opening of the slot in which the next one begins. Null for no list.
 std::optional<int64_t> left_out_until(const SessionCalendar& calendar, const Timeframe& tf,
                                       const SessionDates* trading_days, int64_t ms, SessionDayMemo& memo);
+// Whether two rows of a day, with any stamps, stand for days that follow each other on that list: none is due between
+// them. One of its days can hold the trading of a day off. It has a single row then, in the slot of either date.
+bool follow_on_list(const SessionCalendar& calendar, const Timeframe& tf, const SessionDates* trading_days,
+                    int64_t previous, int64_t next, SessionDayMemo& memo);
 
 // The first bar that is missing between those at `previous` and `next`, if one is.
 std::optional<int64_t> missing_bar(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,

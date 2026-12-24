@@ -85,6 +85,7 @@ struct Clock {
     std::shared_ptr<TimeframeAggregator::PeriodSource> periods;
     std::int64_t first_ms = std::numeric_limits<std::int64_t>::min();
     nc::EarlyDays early;  // the chart's bars that open or end with a listed day off
+    std::optional<std::int64_t> evening;  // a row that shows on which one a Monday opens (nc::shown_evening)
     // The caller's rows, and the same ones as the run reads them (read_rows).
     const Bar* supplied = nullptr;
     const Bar* read = nullptr;
@@ -167,11 +168,14 @@ std::vector<Bar> read_rows(Clock& clock, const Bar* rows, std::size_t count) {
         return read;
     }
     if (!clock.tolerant || clock.passthrough || clock.input_tf.is_fixed()) return {};
-    const internal::TradingCalendarScope dates(nullptr, nullptr, clock.symbol);
     const auto unit = calendar_period_for(clock.input_tf.literal());
     const auto &tz = clock.calendar.timezone(), &session = clock.calendar.literal();
-    auto dated = internal::dated_rows(rows, count, unit, tz, session,
-                                      clock.trading_days, internal::row_stamps(rows, count, unit, tz, session),
+    const auto stamps = [&] {
+        const internal::TradingCalendarScope lists(nullptr, clock.trading_days, clock.symbol);
+        return internal::joined_row_stamps(rows, count, unit, tz, session, clock.trading_days);
+    }();
+    const internal::TradingCalendarScope dates(nullptr, nullptr, clock.symbol);
+    auto dated = internal::dated_rows(rows, count, unit, tz, session, clock.trading_days, stamps,
                                       nc::counts_days(clock.script_tf));
     if (!dated.empty()) clock.read = dated.data();
     return dated;
@@ -242,7 +246,7 @@ bool resolve_row(const Clock& clock, nc::SessionDayMemo& memo, std::int64_t time
     if (clock.periods) {
         nc::PeriodBounds bar;
         if (!clock.input_tf.is_fixed())
-            input = nc::opened_with_row(input, timestamp, clock.trading_days);
+            input = nc::opened_with_row(clock.calendar, clock.input_tf, input, timestamp, clock.trading_days, memo);
         else if (clock.periods->period_bounds(timestamp, bar.open_ms, bar.next_open_ms) && bar.open_ms <= timestamp)
             input = nc::opened_with_bar(input, bar.open_ms);
         held = counted_bar(clock, memo, input.open_ms);
@@ -276,9 +280,11 @@ void learn_early_days(Clock& clock, const Bar* rows, std::size_t count) {
     const SymInfo& told = clock.symbol ? *clock.symbol : hours;
     internal::EarlyOpenings shown;
     if (!clock.trading_days || clock.trading_days->empty())
-        internal::TradingCalendarScope::name_shown_dates(told, rows, count, shown);
+        internal::TradingCalendarScope::name_shown_dates(told, rows, count, shown, true);
     clock.early = nc::early_days(clock.calendar, shown.dated ? *shown.dated : told, clock.input_tf,
                                  clock.script_tf, rows, count, memo, clock.trading_days, true);
+    if (clock.tolerant && nc::shows_evening(clock.calendar, clock.input_tf, clock.script_tf))
+        clock.evening = nc::shown_evening(clock.calendar, clock.input_tf, rows, count, memo);
 }
 
 // Where both evenings of a weekend are open, the rows of one weekend also speak for another, as for the run's
@@ -289,7 +295,7 @@ struct Weekends {
     std::optional<internal::TradingCalendarScope> in_force;
 
     Weekends(const Clock& clock, const Bar* rows, std::size_t count) {
-        if (!clock.tolerant || !nc::opens_both_evenings(clock.calendar)
+        if (!clock.tolerant || !clock.input_tf.is_fixed() || !nc::opens_both_evenings(clock.calendar)
             || !nc::shows_evening(clock.calendar, clock.input_tf, clock.script_tf)) return;
         hours.timezone = clock.calendar.timezone();
         hours.session = clock.calendar.literal();
@@ -303,13 +309,16 @@ struct Weekends {
 // labels it (first_day_labels). The evening that its rows show is for the run of a script.
 std::int64_t bar_label(const Clock& clock, nc::SessionDayMemo& memo, const nc::NativeInterval& bar,
                        std::int64_t first_row_ms) {
-    const bool evenings = clock.tolerant && nc::shows_evening(clock.calendar, clock.input_tf, clock.script_tf);
+    const bool evenings = clock.tolerant
+        && nc::shows_evening(clock.calendar, clock.input_tf, clock.script_tf, clock.trading_days);
     const bool several_days = nc::joins_days(clock.input_tf, clock.script_tf);
     if (clock.periods || !(several_days || evenings)) return bar.open_ms;
     const auto first = nc::named_opening(clock.calendar, clock.input_tf, first_row_ms, memo);
     const auto open = several_days
         ? nc::first_day_open(clock.calendar, clock.symbol, bar, first, clock.trading_days) : bar.open_ms;
-    return evenings ? nc::evening_by_row(clock.calendar, open, first, memo) : open;
+    if (!evenings) return open;
+    const auto shown = nc::evening_by_row(clock.calendar, clock.input_tf, open, first, memo);
+    return nc::evening_by_other_rows(clock.calendar, shown, first, clock.evening, memo);
 }
 
 // Whether `bar`, which shows the time `opens`, is without trading: the market lists that
@@ -437,8 +446,8 @@ public:
         }
         input_ = input;
         // contribute_input: an input that reaches the script interval's next
-        // period open seals the group (Confirmed), unless a session cut the bar
-        // short and the next row still belongs to it.
+        // period open seals the group (Confirmed), unless the next row still
+        // belongs to it.
         if (input.next_period_open_ms >= script_.next_period_open_ms
             && !continues(clock, memo, at, next))
             seal();
@@ -452,7 +461,7 @@ public:
     // pending group is never sealed.
     void finish(const Clock& clock, std::int64_t at, nc::SessionDayMemo& memo) {
         if (!open_) return;
-        input_ = nc::ended_with_row(input_, at, clock.input_tf, clock.calendar, clock.symbol);
+        input_ = nc::ended_with_row(input_, at, clock.input_tf, clock.calendar, clock.symbol, clock.trading_days, memo);
         if (trading_ends(clock, at, memo) || ends_by_own_days(clock)) seal();
     }
 
@@ -480,10 +489,16 @@ private:
     }
 
     // A session, or a date's own hours, can end inside a chart bar. As consume_confirmed_input
-    // does, keep the bar's own end and wait for the last row that shares its open.
+    // does, keep the bar's own end and wait for the last row that shares its open. So does a row
+    // of a day that lasts up to the end of the bar by the hours without being its last one.
     bool continues(const Clock& clock, nc::SessionDayMemo& memo, std::int64_t stamp,
                    const Bar* next) const {
-        if (!next || clock.passthrough || clock.periods || !clock.script_tf.is_fixed()
+        if (!next || clock.passthrough) return false;
+        if (clock.input_tf.is_calendar()) {
+            nc::NativeInterval row, script;
+            return resolve_row(clock, memo, next->timestamp, row, script) && script.open_ms == key_;
+        }
+        if (clock.periods || !clock.script_tf.is_fixed()
             || !(clock.calendar.has_grid_marks() || memo.has_own_hours())
             || script_.next_input_open_ms <= script_.next_period_open_ms
             || next->timestamp <= stamp || next->timestamp >= script_.next_input_open_ms)
@@ -691,8 +706,7 @@ SelectedPrimaryPlan plan_listed_rows(const Bar* rows, std::size_t count,
     openings.width_ms = nc::fixed_bucket_ms(clock.input_tf);
     openings.evenings = nc::opens_both_evenings(clock.calendar)
         && internal::tf_is_shorter_than_day(request.input_tf);
-    if (nc::within_one_date(clock.calendar))
-        internal::TradingCalendarScope::name_shown_dates(days.symbol, rows, count, openings);
+    internal::TradingCalendarScope::name_shown_dates(days.symbol, rows, count, openings);
     const SymInfo& symbol = openings.dated ? *openings.dated : days.symbol;
     internal::TradingCalendarScope::find_early_openings(symbol, rows, count, openings);
     const internal::TradingCalendarScope in_force(nullptr, &days.trading_days, &symbol, &openings);

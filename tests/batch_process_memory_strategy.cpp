@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Reads the one-minute closes of as many other symbols as the test names, and the
 // daily close of its own. When the test asks for it, it adds to a list of its own
-// until no memory is left, or it ends the run with an error of its own. Or it keeps
-// as many waiting orders and open lots as the test names, and an exit for each lot,
-// all under names as long as it says.
+// until no memory is left, or keeps as many bytes as the test names to the end of the
+// run, in one block or in numbered small ones, or ends the run with an error of its own.
+// Or it keeps as many waiting orders and open lots as the test names, and an exit for
+// each lot, all under names as long as it says.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/checked_settings.hpp>
 #include <pineforge/log.hpp>
@@ -15,6 +16,8 @@
 #include <limits>
 #include <list>
 #include <string>
+#include <thread>
+#include <unistd.h>
 #include <vector>
 
 // With this word of the test the script says that it never reads its closed trades.
@@ -49,6 +52,8 @@ class MemoryStrategy final : public pineforge::source::PineStrategyHost {
     std::vector<double> closes_; // of each other symbol, then the daily one
     std::list<std::array<double, 16>> list_; // small blocks, so that nothing is left at the end
     const std::string fills_ = given("TEST_FILL_MEMORY");
+    const std::size_t holds_ = given("TEST_HOLD_MEMORY").empty() ? 0 : std::stoul(given("TEST_HOLD_MEMORY"));
+    std::vector<char> held_;
     const int step_ = given("TEST_TRADE_STEP").empty() ? 4 : std::stoi(given("TEST_TRADE_STEP"));
     const int lots_ = lots();
     const std::size_t others_ = given("TEST_OTHER_SYMBOLS").empty() ? 0 : std::stoul(given("TEST_OTHER_SYMBOLS"));
@@ -58,6 +63,18 @@ class MemoryStrategy final : public pineforge::source::PineStrategyHost {
 
     void fill() { for (;;) list_.emplace_back(); }
     void fill_without_throwing() noexcept { fill(); }
+
+    // So many MiB of numbered blocks, and each number is still there on a later bar.
+    const std::size_t kept_ = static_cast<std::size_t>(count("TEST_KEEP_MEMORY")) * 8192;
+    void keep() { while (list_.size() < kept_) list_.emplace_back().fill(static_cast<double>(list_.size())); }
+    void find() const {
+        double number = 0;
+        for (const auto& block : list_) {
+            ++number;
+            if (block.front() != number || block.back() != number)
+                pineforge::pine_runtime_error("a number that the script keeps has changed");
+        }
+    }
 
     // Each of the first 100 bars adds a hundredth of the orders and of the lots, under names
     // made here. After that the oldest of each goes on every bar, and a new one comes.
@@ -112,8 +129,13 @@ public:
         if (pine_bar_index() == 5) {
             if (fills_ == "throws") fill();
             if (fills_ == "noexcept") fill_without_throwing();
+            // Beside another thread, also one that does nothing, no memory goes to files.
+            if (!given("TEST_SECOND_THREAD").empty()) std::thread([] { for (;;) ::pause(); }).detach();
+            held_.assign(holds_, 1);
+            keep();
             if (fails_) pineforge::pine_runtime_error("the script ends here, limit for work files: '" + work_limit + "'");
         }
+        if (pine_bar_index() == 305) find();
         // Every requested close is in the size of a trade.
         double quantity = 1;
         for (const double close : closes_) quantity += close;

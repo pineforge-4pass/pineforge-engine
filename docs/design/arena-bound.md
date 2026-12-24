@@ -160,10 +160,10 @@ The carried declaration fields are visible in `PineStrategyConfig` at
 | Declaration / native fact | Sizing consequence and evidence |
 | --- | --- |
 | pyramiding | Source entry admission policy, including pending/same-point rules. The optional generic cap is `max_open_lots` at `include/pineforge/native_run_spec.hpp:808`; the Pine projection deliberately leaves it unset (the `max_open_lots` setting spelling is at `src/source/pine_adapter.cpp:276`). Do not assume this caps strategy.order or use it as an unconditional H. |
-| calc_on_order_fills | The adapter sets the recalculation budget to zero for `EachPointBeforeClose` at `src/source/pine_adapter.cpp:767-768` and uses `kCoofLoopGuard` for the fill-triggered branch at `src/source/pine_adapter.cpp:771-774`. The link passes `calc_on_order_fills` at `src/source/order_link.cpp:198`; `Run::point` at `src/order_run.cpp:58-64` decides when to calculate. |
-| max_recalculations_per_point | Once the budget runs out, the engine still applies and delivers executions but stops recalculating on those fills. See the cadence comment and `max_recalculations_per_point` declaration at `include/pineforge/native_run_spec.hpp:854-861` and the counter check in `claim_recalculation` at `src/native_execution_consumer.cpp:10571-10584`. |
+| calc_on_order_fills | The adapter sets the recalculation budget to zero for `EachPointBeforeClose` at `src/source/pine_adapter.cpp:769-770` and uses `kCoofLoopGuard` for the fill-triggered branch at `src/source/pine_adapter.cpp:773-776`. The link passes `calc_on_order_fills` at `src/source/order_link.cpp:198`; `Run::point` at `src/order_run.cpp:58-64` decides when to calculate. |
+| max_recalculations_per_point | Once the budget runs out, the engine still applies and delivers executions but stops recalculating on those fills. See the cadence comment and `max_recalculations_per_point` declaration at `include/pineforge/native_run_spec.hpp:854-861` and the counter check in `claim_recalculation` at `src/native_execution_consumer.cpp:10582-10595`. |
 | first-open COOF chain | The separate first-open loop guard was removed. `Run::open` at `src/order_run.cpp:66-69` delivers the opening fills before calling the point logic. |
-| process_orders_on_close | The link passes `process_orders_on_close` at `src/source/order_link.cpp:199`; `closing_print` at `src/order_run.cpp:484-520` adds a matching opportunity after calculation. It does not impose an order or trade count. |
+| process_orders_on_close | The link passes `process_orders_on_close` at `src/source/order_link.cpp:199`; `closing_print` at `src/order_run.cpp:486-522` adds a matching opportunity after calculation. It does not impose an order or trade count. |
 | default_qty, margin, initial capital | Admission/sizing predicates can tighten a separately proved schedule. They provide no universal positive minimum close quantity or minimum loss, hence no universal T. Margin can create additional reductions. |
 | max_bars_back | Series-history setting, not a run/trade limit. The native mapping explicitly rules it out at `docs/pages/pine-to-native.md:142`. |
 | timeframe, input sessions, magnifier | Determine script buckets, path/sub-bar matching opportunities and callbacks. A magnifier with many sub-bars must enter the fill/root proof even if S is unchanged. |
@@ -385,7 +385,7 @@ root only when a newly issued definition has one. The 64-row RAM tail makes
 charging every issued row conservative. Partial closes create one trade
 row per affected lot: `src/engine_execution.cpp:459`. Bracket definitions
 have limit, stop and trailing families. The old `submit_per_entry_child` was removed.
-The machine's `open` at `src/order_machine.cpp:5741-5788` attaches matching cover to each new lot.
+The machine's `open` at `src/order_machine.cpp:5767-5814` attaches matching cover to each new lot.
 A closed-trade count cannot bound
 unfilled placement history or the replacement-root history.
 
@@ -560,7 +560,7 @@ These formulas apply to the EngineRecorded streamed invocation. The
 selected recorder appends its anchor and selected observations in one
 writer (`equity_scratch` at `src/engine_report.cpp:2012` and `:2251`),
 and capture transfers that writer as `metric_curve` instead of copying
-its prefix (`src/native_execution_consumer.cpp:19543`).
+its prefix (`src/native_execution_consumer.cpp:19563`).
 HostRecorded array presentation and a second full curve are outside this
 profile. Adding another persistent scratch user requires another term and
 rounding region.

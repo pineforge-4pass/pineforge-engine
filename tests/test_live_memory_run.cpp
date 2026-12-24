@@ -4,7 +4,7 @@
 // plan counts keeps this limit under the smallest total: the rest lies in its work file,
 // goes back to the system at the end of each bar, and the report is the same as without
 // any total. Long names stay in memory: the rows make room for them, and a run whose names
-// alone find no room says so.
+// alone find no room goes on.
 #include "kept_pages.hpp"
 
 #include "../src/memory_plan.hpp"
@@ -89,6 +89,8 @@ struct Book final : source::PineStrategyHost {
     int bar = 0, bars_in_file = 0;
     std::size_t limit = 0, held = 0, mapped = 0;
     std::size_t names = 0, share = 0; // the most that long names took, and what is theirs alone
+    bool crowded = false;             // a bar began without room for them
+    int ends = -1;                    // the bar on which the script finds no memory
     std::size_t beside = 0; // with open lots and no exit: what counts beside the machine's rows
 
     Book(int orders, int open, int pyramiding = 50, std::size_t length_of_names = 0)
@@ -112,6 +114,7 @@ struct Book final : source::PineStrategyHost {
     void on_source_bar(const Bar&) override {
         look(true);
         const int now = bar++;
+        if (now == ends) throw std::bad_alloc();
         if (now == 0)
             for (int i = 0; i < waiting; ++i)
                 strategy_order(made('W', i), true, 1, i % 1000 ? 50 - i % 40 : 90);
@@ -148,7 +151,7 @@ private:
         mapped = std::max(mapped, living->mapped());
         names = std::max(names, living->names());
         if (living->counts_names()) share = living->name_room() + now - limit;
-        require(!living->crowded(), "FAIL: a bar begins without room for the names");
+        crowded = crowded || living->crowded();
         // Without a long name the tables have every byte of their limit.
         require(letters || (!living->names() && LiveMemory::fits(limit - now)
                             && !LiveMemory::fits(limit - now + 1)),
@@ -250,6 +253,10 @@ void follows_the_plan() {
             "FAIL: the limit takes another part of the free room");
     require(limit(4096 * mib) == LiveMemory::default_limit, "FAIL: a total for every store gives a smaller limit");
     require(limit(0, 5000) > least + mib, "FAIL: the limit does not follow the plan");
+    // The tables for so many lots count with more than that, and 64 MiB of them count in memory.
+    const auto large = limit(0, 20000);
+    require(large == 64 * mib, "FAIL: the smallest total gives the tables of a large book " + std::to_string(large)
+            + " bytes");
 }
 
 // To the byte: the smallest total gives the tables what the plan counts for them. The names
@@ -329,16 +336,36 @@ void long_names() {
               << " with a share of " << small.share << ", mapped " << small.mapped << '\n';
     require(!plain.names, "FAIL: a run without a total counts names");
     require(small.names > small.share, "NOT COMPARED: the names fit into their own share");
+    require(!small.crowded, "FAIL: a bar begins without room for the names");
     require(same, "FAIL: another report with long names under the smallest total");
 }
 
-// Where the names alone find no room, the run ends when its bar is over, and says so with
-// both sizes. With that much more of a total it ends well.
+// Where the names alone find no room they take more than their share, and the tables lie in the
+// file. Expectation corrected: the run ended with out_of_memory after its first bar -> it goes on
+// with the same report, because docs/pages/memory-management.md now says that no limit of memory
+// ends a run for its long names.
 void names_without_room() {
     constexpr int waiting = most_waiting;
     constexpr std::size_t letters = 96;
-    Book plain(waiting, 0, 50, letters), small(waiting, 0, 50, letters), more(waiting, 0, 50, letters);
+    Book plain(waiting, 0, 50, letters), small(waiting, 0, 50, letters);
     const auto expected = walk(plain, {});
+    const bool same = walk(small, 0) == expected;
+    std::cout << waiting << " waiting orders, longer names: under the smallest total limit " << small.limit
+              << ", held " << small.held << ", names " << small.names << " with a share of " << small.share
+              << ", mapped " << small.mapped << '\n';
+    require(small.names >= std::size_t{waiting} * 2 * order_machine::Name(small.made('W', 0)).heap_bytes(),
+            "FAIL: two names for each order take more than " + std::to_string(small.names) + " bytes");
+    require(small.crowded, "NOT COMPARED: the names found room");
+    require(same, "FAIL: another report where the names have no room");
+}
+
+// A run that ends for want of memory while names crowd it says with both sizes how much they take. So
+// it can be where nothing may go to a disk, as in the closed profile.
+void names_at_the_end() {
+    constexpr int waiting = most_waiting;
+    constexpr std::size_t letters = 96;
+    Book small(waiting, 0, 50, letters);
+    small.ends = 3;
     start(small, 0);
     const auto told = small.last_error();
     std::cout << told << '\n';
@@ -346,18 +373,14 @@ void names_without_room() {
         + " characters stay in memory: those of " + std::to_string(waiting) + " waiting orders and 0 open lots take ";
     const std::string second = " bytes, and this run has room for ";
     const auto middle = told.find(second);
-    require(small.last_run_status() && small.bar == 1 && told.rfind(first, 0) == 0 && middle != std::string::npos,
-            "FAIL: the names had no room, and the run ends on bar " + std::to_string(small.bar) + ": " + told);
+    require(small.last_run_status() && small.bar == small.ends + 1 && told.rfind(first, 0) == 0
+                && middle != std::string::npos,
+            "FAIL: the run ends on bar " + std::to_string(small.bar) + " and does not name its names: " + told);
     const auto take = std::stoull(told.substr(first.size())), room = std::stoull(told.substr(middle + second.size()));
     require(take == std::size_t{waiting} * 2 * order_machine::Name(small.made('W', 0)).heap_bytes() && room < take,
             "FAIL: two names for each order do not take " + std::to_string(take) + " bytes");
     require(!std::strcmp(strategy_get_last_error_code(static_cast<BacktestEngine*>(&small)), "out_of_memory"),
             "FAIL: another code for the end of the memory");
-    // Tables and names together get as much free room as the total has above the smallest one.
-    // Four MiB more are for tables that lie on the heap again as soon as there is room.
-    const auto enough = take - room + 4 * mib;
-    require(enough < 16 * mib, "NOT COMPARED: the names need more than the free room of a limit");
-    require(walk(more, enough) == expected, "FAIL: another report with room for the names");
 }
 } // namespace
 
@@ -370,6 +393,7 @@ int main() try {
     far_limit();
     long_names();
     names_without_room();
+    names_at_the_end();
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

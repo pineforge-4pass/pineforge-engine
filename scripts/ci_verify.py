@@ -2135,6 +2135,19 @@ def runner_e2e_test_names(source: Path) -> set[str]:
         {path.stem for path in (source / 'tests').glob('native_live*_e2e.py')}, source))
 
 
+# runner/CMakeLists.txt registers this one row on Linux with an x86 processor
+# alone: its observer is linked by symbol names that belong to such a machine.
+X86_LINUX_RUNNER_ROW = 'native_live_ledger_behavior_e2e'
+# This one is registered everywhere, but leaves itself out elsewhere: it holds
+# an export against the bytes that a build for x86 Linux wrote.
+X86_LINUX_RUNNER_SKIP = 'test_native_live_report_default_equity_export'
+
+
+def on_x86_linux() -> bool:
+    """Where the runner registers X86_LINUX_RUNNER_ROW, and X86_LINUX_RUNNER_SKIP runs."""
+    return os.uname().sysname == 'Linux' and os.uname().machine in ('x86_64', 'amd64', 'AMD64')
+
+
 def runner_corpus_inputs(cfg: VerifyConfig) -> set[str]:
     """Read the required runner rows' wrapper prerequisites before configure."""
     import ast
@@ -3313,13 +3326,17 @@ class Driver:
             if (self.cfg.source / 'runner' / 'transport.cpp').is_file():
                 required.add('test_native_live_websocket')
             required.update(runner_e2e_test_names(self.cfg.source))
+            elsewhere = {X86_LINUX_RUNNER_ROW} - names if not on_x86_linux() else set()
+            required -= elsewhere
             if inventory.returncode != 0 or required - names:
                 raise ValueError('missing runner CTest rows: ' + ', '.join(sorted(required - names)))
         except (KeyError, TypeError, ValueError) as error:
             self.fail_stage('live-test-inventory-required', str(error))
             return None
         self.pass_stage('live-test-inventory-required',
-                        'all required runner rows registered: ' + ', '.join(sorted(names)))
+                        'all required runner rows registered: ' + ', '.join(sorted(names))
+                        + ''.join(f'; {name} is not asked for here, it is registered on x86 Linux alone'
+                                  for name in elsewhere))
         return inventory
 
     def build_inventory(self, test_dir: Path, registry: tuple[str, ...],
@@ -4132,7 +4149,8 @@ class Driver:
                 required_skips = sorted(set(rows.skipped) & runner_e2e_test_names(self.cfg.source))
                 if required_skips:
                     raise RuntimeError('required runner e2e rows skipped: ' + ', '.join(required_skips))
-                if rows.skipped and not private_fixtures_overlay():
+                skipped = [name for name in rows.skipped if on_x86_linux() or name != X86_LINUX_RUNNER_SKIP]
+                if skipped and not private_fixtures_overlay():
                     # The required native-live job's shape (X2): without the
                     # overlay runner/ registers its pinned private-fixture
                     # placeholders and they SKIP, which is not a lost row --
@@ -4143,7 +4161,7 @@ class Driver:
                     # truncated (pinned_private_fixture_rows).
                     pinned = self.pinned_private_fixture_rows('live-test-skips')
                     if pinned is not None:
-                        unpinned = [name for name in rows.skipped if name not in pinned]
+                        unpinned = [name for name in skipped if name not in pinned]
                         if unpinned:
                             raise RuntimeError(
                                 f'{self.cfg.profile.name} cannot accept skipped rows that '
@@ -4151,10 +4169,12 @@ class Driver:
                                 f'is absent): ' + ', '.join(unpinned))
                         self.pass_stage(
                             'live-test-skips',
-                            f'{len(rows.skipped)} pinned private-fixture rows skipping in '
+                            f'{len(skipped)} pinned private-fixture rows skipping in '
                             f'the fixtures-absent world; no unpinned skip, no not-run and '
-                            f'no disabled row')
-                elif rows.skipped:
+                            f'no disabled row'
+                            + (f'; {X86_LINUX_RUNNER_SKIP} leaves itself out here, it runs on x86 Linux alone'
+                               if len(skipped) < len(rows.skipped) else ''))
+                elif skipped:
                     # Overlay present: every runner row must RUN; a skipped row
                     # is a lost row, pinned or not.
                     raise RuntimeError(f'{self.cfg.profile.name} cannot accept skipped, disabled or unreadable rows')

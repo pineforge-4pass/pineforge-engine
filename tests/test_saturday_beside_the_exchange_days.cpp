@@ -109,10 +109,13 @@ struct Script final : source::PineStrategyHost {
     }
 };
 
-// A bar of the exchange, with its rows from 1 on. It shows its last row's price plus 1000.
+// A bar of the exchange, with its rows from 1 on. It shows its last row's price plus 1000. Behind the end of the
+// file a day has the prices of its rows.
 struct Day {
     int date, first, last;
     bool over = true;  // else the data end in it
+    bool filed = true;
+    double close() const { return (filed ? 1000 : 0) + last; }
 };
 
 // The number of the day, the week or the month of a date.
@@ -131,7 +134,7 @@ double expected(const Request& request, const std::vector<Day>& days, int first,
         const Day& end = days[i - 1];
         const bool over = end.over && (timeframe == "D" || end.date % 7 >= 4);
         if (request.ahead ? begins <= first && first <= end.last : over && end.last <= last)
-            shown = timeframe == "M" && period == 1 ? none : 1000 + end.last;
+            shown = timeframe == "M" && period == 1 ? none : end.close();
     }
     return shown;
 }
@@ -169,7 +172,7 @@ bool check(const std::string& name, const std::vector<Bar>& rows, const std::vec
     for (const Day& day : days) {
         const auto& opens = rows[static_cast<std::size_t>(day.first - 1)];
         const double open = 1000 + day.first, close = 1000 + day.last;
-        official.push_back({open, close, open, close, 1, midnight ? at(day.date, 0) : opens.timestamp});
+        if (day.filed) official.push_back({open, close, open, close, 1, midnight ? at(day.date, 0) : opens.timestamp});
         listed.emplace_back(opens.timestamp, at(day.date, 15));
     }
     if (behind)
@@ -266,6 +269,8 @@ int main() {
     own.insert(own.end(), next.begin(), next.end());
     // Here Monday's bar holds the Saturday's rows alone, so far.
     begun.push_back({7, 71, 84, false});
+    auto ended = begun;
+    ended.back().filed = false;
 
     bool ok = check_sunday();
     for (const char* const chart : {"60", "1D"}) {
@@ -279,6 +284,9 @@ int main() {
         // Where the file goes on, its next bar opens on Monday's evening. So the one before is Monday's.
         for (const bool midnight : {false, true})
             ok &= check("the data end with the Saturday, the file goes on", cut, begun, midnight, Nothing, chart, true);
+        // Where it ends with Friday's bar, it says nothing of the evening behind that. So the Saturday is Monday's.
+        for (const bool midnight : {false, true})
+            ok &= check("the data end with the Saturday, the file with Friday", cut, ended, midnight, Nothing, chart);
     }
     // On a chart of days it is Monday's, as the chart's own bar is, which holds the Saturday. That one isn't over
     // here, so no chart bar has the Saturday's prices, and the week before shows none.

@@ -18,8 +18,19 @@
 // the first chart bar of the period on, else from the last one on. That goes for the first day of the
 // chart, too, for a chart of weeks, and with a list of all trading days.
 //
+// Both files can stamp a day where it ends, and the one of the exchange a week or a month at the close of its
+// first day. The week opens with this day then, and not with the next one: a Monday shows its own week. Weeks
+// and days that are both stamped at the close in front of them are "read one date early" (the same page). They
+// show an older price then, but none from the future.
+//
+// One of the two files can also stamp its days where they end and the other one where they open. Round the clock
+// and without a break between two days no stamp tells that, and elsewhere a close can stand for the session behind
+// it. There the opening prices tell which bars belong together, and a day shows its own close, not another one's.
+// So does a week or a month that the exchange stamps at the close of its first day, beside rows at their openings.
+//
 // The chart lacks one date that the file has. That bar must not stand in for one of its neighbours.
-// The dates and the prices are made up. An official close lies half a point above that of the chart.
+// The dates and the prices are made up. An official bar opens at the chart's price of its first day, and
+// its close lies half a point above that of the chart.
 
 namespace {
 using namespace pineforge;
@@ -36,12 +47,18 @@ struct Market {
     int opens, closes, evening;  // in minutes from midnight UTC of the date, the last on the evening before
 };
 constexpr Market markets[]{{"0900-1500", 540, 900, -360}, {"1800-1700", -360, 1020, -420}};
+constexpr Market without_a_break{"1700-1700", -420, 1020, -420}, round_the_clock{"24x7", 0, 1440, 0};
 
-enum Stamped { at_the_opening, at_midnight, the_evening_before };
-constexpr const char* stamps[]{"at the opening", "at midnight", "on the evening before"};
+constexpr Stamp day_before(Stamp date) { return date - (trades(date - 1) ? 1 : 3); }  // the last one that trades
+
+enum Stamped { at_the_opening, at_midnight, the_evening_before, at_the_close, the_close_before };
+constexpr const char* stamps[]{"at the opening", "at midnight", "on the evening before", "at the close of a day",
+                               "at the close of the day before"};
 
 Stamp stamp_of(const Market& market, Stamped stamped, Stamp date) {
-    const int at = stamped == at_the_opening ? market.opens : stamped == at_midnight ? 0 : market.evening;
+    if (stamped == the_close_before) date = day_before(date);
+    const int at = stamped == at_the_opening ? market.opens : stamped == at_midnight ? 0
+        : stamped == the_evening_before ? market.evening : market.closes;
     return (date * 1440 + at) * minute;
 }
 
@@ -92,20 +109,21 @@ struct Case {
     char unit;  // of the file
     const char* chart;
     bool listed;
+    int behind = 28;  // for so many dates the list goes on where the chart ends
 };
 
 bool check(const Case& c) {
     const bool weeks = c.chart == std::string("1W");
     std::vector<Bar> rows, file;
     std::vector<std::pair<Stamp, Stamp>> bars;  // the first and the last date of each chart bar
-    std::vector<std::pair<Stamp, Stamp>> days;  // the list goes on where the chart ends
-    for (Stamp date = first; date <= last + 28; ++date) {
+    std::vector<std::pair<Stamp, Stamp>> days;  // the list
+    for (Stamp date = first; date <= last + c.behind; ++date) {
         if (!trades(date)) continue;
         days.emplace_back((date * 1440 + c.market.opens) * minute, (date * 1440 + c.market.closes) * minute);
         if (date > last) continue;
         const double price = close_of(date), official = price + 0.5;
-        if (file.empty() || period_of(c.unit, date) != period_of(c.unit, date - (trades(date - 1) ? 1 : 3)))
-            file.push_back({official, official, official, official, 1, stamp_of(c.market, c.file, date)});
+        if (file.empty() || period_of(c.unit, date) != period_of(c.unit, day_before(date)))
+            file.push_back({price, official, price, official, 1, stamp_of(c.market, c.file, date)});
         file.back().high = file.back().close = official;
         if (date == absent) continue;
         rows.push_back({price, price, price, price, 1, stamp_of(c.market, c.rows, date)});
@@ -119,7 +137,8 @@ bool check(const Case& c) {
     script.set_syminfo_session(c.market.hours);
     script.set_syminfo_type("futures");
     const auto name = std::string(c.market.hours) + ", chart " + c.chart + " of days stamped " + stamps[c.rows]
-        + ", file of " + c.unit + " stamped " + stamps[c.file] + (c.listed ? ", days listed" : "");
+        + ", file of " + c.unit + " stamped " + stamps[c.file]
+        + (!c.listed ? "" : c.behind ? ", days listed" : ", days listed up to the chart's last one");
     const bool taken = (!c.listed || script.set_symbol_calendar(days))
         && script.set_native_security_feed(std::string(1, c.unit), file.data(), static_cast<int>(file.size()));
     if (taken) script.run(rows.data(), static_cast<int>(rows.size()), "1D", c.chart);
@@ -132,13 +151,20 @@ bool check(const Case& c) {
     for (std::size_t n = 0; n < script.now.size(); ++n) {
         const char asked = units[n / 2];
         const bool ahead = n % 2 != 0;
-        if (weeks && asked != 'D') continue;  // the days alone are shorter than the chart's bars
+        // The days alone are shorter than the bars of a chart of weeks. These have official ones as well.
+        if (weeks && asked != 'D' && asked != c.unit) continue;
+        // Round the clock a week ends with its Sunday, and a chart of days at their close is "read one date late" (the
+        // same page). So the days alone are looked at there.
+        if (&c.market == &round_the_clock && asked != 'D') continue;
+        // Each price is higher than the one before it, so none from the future shows where none is too high.
+        const bool early = c.rows == the_close_before;
+        if (early && (asked != c.unit || !ahead)) continue;
         for (std::size_t i = 0; i < bars.size(); ++i) {
-            const auto want = expected(c.unit, asked, ahead, bars[i].first, bars[i].second);
-            if (script.shown[i][n] == want) continue;
+            const auto want = expected(c.unit, asked, ahead, bars[i].first, bars[i].second), got = script.shown[i][n];
+            if (early ? got <= want : got == want) continue;
             std::cerr << "FAIL " << name << ": " << asked << (ahead ? " with lookahead" : "") << " on chart bar "
-                      << i + 1 << " of " << bars.size() << ", expected " << want << ", got " << script.shown[i][n]
-                      << '\n';
+                      << i + 1 << " of " << bars.size() << ", expected " << (early ? "at most " : "") << want
+                      << ", got " << got << '\n';
             ok = false;
             break;
         }
@@ -150,11 +176,31 @@ bool check(const Case& c) {
 int main() {
     bool ok = true;
     for (const auto& market : markets)
-        for (const auto rows : {at_the_opening, at_midnight})
+        for (const auto rows : {at_the_opening, at_midnight, at_the_close})
             for (const auto file : {at_the_opening, at_midnight, the_evening_before})
                 for (const bool listed : {false, true}) {
                     for (const char unit : units) ok &= check({market, rows, file, unit, "1D", listed});
                     ok &= check({market, rows, file, 'D', "1W", listed});
                 }
+    for (const auto* const market : {&markets[0], &markets[1], &without_a_break})
+        for (const bool listed : {false, true}) {
+            for (const char unit : units)
+                for (const char* const chart : {"1D", "1W"})
+                    ok &= check({*market, at_the_close, at_the_close, unit, chart, listed});
+        }
+    for (const auto& market : markets)
+        for (const bool listed : {false, true})
+            ok &= check({market, the_close_before, the_close_before, 'W', "1D", listed});
+    for (const auto* const market : {&markets[0], &markets[1], &without_a_break})
+        for (const auto rows : {at_the_opening, at_midnight})
+            for (const char unit : units) {
+                for (const bool listed : {false, true})
+                    for (const char* const chart : {"1D", "1W"})
+                        ok &= check({*market, rows, at_the_close, unit, chart, listed});
+                // Such a list doesn't say where its last week and its last month end.
+                ok &= check({*market, rows, at_the_close, unit, "1D", true, 0});
+            }
+    ok &= check({round_the_clock, at_the_close, at_the_opening, 'D', "1D", false});
+    ok &= check({round_the_clock, at_the_opening, at_the_close, 'D', "1D", false});
     return ok ? 0 : 1;
 }

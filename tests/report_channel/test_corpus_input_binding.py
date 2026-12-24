@@ -45,7 +45,7 @@ def receipt_library(rows):
 
 
 class CorpusInputBinding(unittest.TestCase):
-    def jailed_request(self):
+    def jailed_request(self, **more):
         """Prepare ordinary file fixtures; the placeholder module is never loaded."""
         import run_parity_jailed as jailed
 
@@ -66,6 +66,7 @@ class CorpusInputBinding(unittest.TestCase):
         params = {
             "ohlcv_csv": str(feed), "notes": "literal or unknown value",
             "expected_tier": "literal or unknown tier", "_comment": "literal or unknown comment",
+            **more,
         }
         (case / "inputs.json").write_text(json.dumps(params))
         metadata = jailed._case_metadata(case)
@@ -116,6 +117,27 @@ class CorpusInputBinding(unittest.TestCase):
             "entrypoint": "strategy_set_input", "reason": "unknown_key"})
         library.strategy_set_input_checked.assert_called_once()
         library.strategy_set_override_checked.assert_not_called()
+
+    def test_the_verifiers_word_never_reaches_the_script(self):
+        """`parity_profile` is a word for the verifier alone (docs/coverage.md)."""
+        import run_stream_corpus as stream
+
+        word = {"parity_profile": "strict"}
+        with self.subTest(runner="on the host and in the image"):
+            self.assertEqual(binding.corpus_input_values(word, declared_input_names=()), {})
+        with self.subTest(runner="live"):  # run_restart_corpus.py asks this function alone.
+            self.assertTrue(binding._is_corpus_metadata_key("parity_profile"))
+        with self.subTest(runner="jailed"):
+            self.assertNotIn("parity_profile", self.jailed_request(**word).inputs)
+        with self.subTest(runner="stream"), tempfile.TemporaryDirectory() as temporary:
+            (Path(temporary) / "inputs.json").write_text(json.dumps({**word, "Length": 8}))
+            self.assertEqual(stream.load_case_config(Path(temporary))["params"], {"Length": 8})
+
+    def test_a_scripts_own_input_with_the_verifiers_word_gets_its_value(self):
+        self.assertEqual(
+            binding.corpus_input_values(
+                {"parity_profile": "strict"}, declared_input_names={"parity_profile"}),
+            {"parity_profile": "strict"})
 
     def test_artifact_metadata_twins_preserve_unrecognized_settings(self):
         plain = {"Length": 8, "undeclared_input": "reject me", "_private": "keep"}
@@ -216,6 +238,20 @@ class CorpusInputBinding(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "NEEDS.*input"):
             strategy.corpus_inputs(params)
         self.assertEqual(library.strategy_free.call_count, 2)
+
+    def test_an_old_library_runs_on_the_callers_word(self):
+        params = {"_comment": "artifact", "tv_trades_csv_tz": "utc", "Length": 8}
+        strategy = binding.Strategy.__new__(binding.Strategy)
+        handle = dict(strategy_create=mock.Mock(return_value=17), strategy_free=mock.Mock())
+        strategy.lib = SimpleNamespace(**handle)
+        with self.assertRaisesRegex(RuntimeError, "NEEDS.*strategy_get_effective_settings"):
+            strategy.corpus_inputs(params)
+        strategy.old_library = True
+        self.assertEqual(strategy.corpus_inputs(params), {"Length": "8"})
+        # A library that exports its inputs' names is asked for them all the same.
+        strategy.lib = receipt_library([{"name": "_comment"}])
+        vars(strategy.lib).update(handle)
+        self.assertEqual(strategy.corpus_inputs(params), {"_comment": "artifact", "Length": "8"})
 
     def test_parse_failure_usage_may_only_gain_options(self):
         def stderr(options, message=b"run_json.py: error: bad value\n"):

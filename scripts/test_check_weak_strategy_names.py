@@ -98,6 +98,19 @@ class WeakStrategyNames(unittest.TestCase):
                 self.assert_refused('include/pineforge/new.hpp:1',
                                     'a weak declaration without PF_WEAK_STRATEGY_EXPORT')
 
+    def test_a_weak_function_with_its_body_passes(self):
+        for text in ('__attribute__((weak)) int mine() { return 1; }\n',
+                     '[[gnu::weak]] int mine(int a,\n                      int b)\n{\n    return a + b;\n}\n'):
+            with self.subTest(text=text):
+                self.write('src/mine.cpp', text)
+                code, said = self.run_guard()
+                self.assertEqual(code, 0, said)
+        for text in ('__attribute__((weak)) int mine();\nint other() { return mine(); }\n',
+                     '__attribute__((weak)) int mine(Size size = {});\n'):
+            with self.subTest(text=text):
+                self.write('src/mine.cpp', text)
+                self.assert_refused('src/mine.cpp:1', 'a weak declaration without PF_WEAK_STRATEGY_EXPORT')
+
     def test_directories_without_a_declaration_are_refused(self):
         self.assert_refused(str(self.root), 'no function is declared with PF_WEAK_STRATEGY_EXPORT under include',
                             'include')

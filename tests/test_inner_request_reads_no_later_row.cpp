@@ -52,6 +52,8 @@ struct Scene {
     const char* own = "D";     // the timeframe of the exchange's bars
     std::int32_t day_off = 0;  // a date that the run is told to be off, or 0
     int goes_on = 0;           // the last row of a date that is one day with the next one, or 0
+    std::int32_t dated = 0;    // a date that has hours of its own, or 0, and these hours
+    const char* dated_hours = "";
 };
 
 constexpr double kOwnVolume = 1000;  // that of the exchange's bars, where a test tells them apart
@@ -85,6 +87,8 @@ struct Host final : source::PineStrategyHost {
         std::string text;
         double newest = 0;  // the greatest number that the inner request shows
         double last = 0;    // that of the outer bar's last row
+        double opens = 0;   // that of its first row
+        double oldest = 0;  // that of the inner bar's first row
     };
     std::vector<Shown> now;
     struct Read {
@@ -121,9 +125,10 @@ struct Host final : source::PineStrategyHost {
             });
             service.advance(handle, runtime_security_frontier());
             if (!complete && !scene.ahead) continue;
-            now[i] = {rows_of(outer) + ':', 0, outer.close};
+            now[i] = {rows_of(outer) + ':', 0, outer.close, outer.open, 0};
             for (const Bar& bar : dynamic_cast<Inner&>(service.published(handle)).bars) {
                 now[i].text += ' ' + rows_of(bar);
+                if (!now[i].oldest) now[i].oldest = bar.open;
                 now[i].newest = std::max(now[i].newest, bar.close);
             }
             if (complete) over[i].push_back(now[i]);
@@ -163,6 +168,7 @@ bool play(Host& host) {
             && host.set_syminfo_string("regular_hours", scene.regular);
     if (!scene.days.empty()) taken = taken && host.set_symbol_calendar(scene.days);
     if (scene.day_off) taken = taken && host.add_session_holiday(scene.day_off);
+    if (scene.dated) taken = taken && host.add_session_correction(scene.dated, scene.dated_hours);
     if (!scene.official.empty())
         taken = taken && host.set_native_security_feed(scene.own, scene.official.data(), count(scene.official));
     if (!scene.finer.empty())
@@ -415,7 +421,8 @@ bool with_an_evening(bool listed, int from, const char* chart, bool official) {
 // Friday, and what is asked in them reads no row of the Sunday behind it. Without lookahead a day comes with the
 // chart bar of its last row, which is the one of 17:00 up to Thursday. Among bars at the openings a single one can
 // be stamped at 18:00, that of day 10, which has no row before that. A date has 24 rows. This one has 23, and so
-// has the first one of a file that stamps each of them at 18:00.
+// has the first one of a file that stamps each of them at 18:00. Where the run has a row in front of that one, too, the
+// bar opens with it, and the row makes no two weeks of its own.
 bool beside_days_stamped_behind_their_openings() {
     // An outer bar with the row that its open is from, and each row that an array holds in it.
     const auto each_row = [](int open, int first, int last) {
@@ -423,16 +430,22 @@ bool beside_days_stamped_behind_their_openings() {
         for (int row = first; row <= last; ++row) text += ' ' + std::to_string(row) + '-' + std::to_string(row);
         return text;
     };
+    const struct {
+        const char* name;
+        bool all;     // stamped at 18:00, or only that of day 10
+        int without;  // the day without a row of 17:00 in front of its bar
+    } files[]{{"daily bars stamped at 18:00", true, 0},
+              {"daily bars stamped at 18:00, a row in front of the first one", true, -1},
+              {"one daily bar stamped at 18:00", false, 10}};
     bool ok = true;
-    for (const bool all : {true, false})
+    for (const auto& [name, all, without] : files)
         for (const bool listed : {true, false})
             for (const char* const chart : {"1W", "60"}) {
-                Scene pair{all ? "daily bars stamped at 18:00" : "one daily bar stamped at 18:00", "futures", "UTC",
-                           "1700-1700", "", "60", chart, {}, "2W", {{"60"}, {"60", true}}};
+                Scene pair{name, "futures", "UTC", "1700-1700", "", "60", chart, {}, "2W", {{"60"}, {"60", true}}};
                 pair.ahead = true;
                 for (int date = 0; date < 26; ++date) {
                     if (date % 7 > 4) continue;
-                    trade(pair.rows, date, date == (all ? 0 : 10) ? -6 : -7, 17);
+                    trade(pair.rows, date, date == without ? -6 : -7, 17);
                     if (listed) pair.days.emplace_back(at(date, -7), at(date, 17));
                 }
                 // A bar has the prices of its own hours, from 18:00 to 18:00 with the first row of the next date.
@@ -446,11 +459,12 @@ bool beside_days_stamped_behind_their_openings() {
                     pair.official.push_back(own_bar(pair.rows, row_from(opens), row_from(at(date, all ? 18 : 17))));
                     pair.official.back().timestamp = opens;
                 }
-                // The second pair begins with row 240. The bar on file has its open from the next one, of 18:00.
-                const int open = all ? 241 : 240;
+                // The second pair begins with row 240, or 241 behind a row in front of the first bar. The bar on file
+                // has its open from the next one, of 18:00.
+                const int first = without < 0 ? 2 : 1, last = 238 + first, open = last + (all ? 2 : 1);
                 std::vector<std::vector<std::string>> expected{
-                    {"1-239: 239-239", std::to_string(open) + "-479: 479-479"},
-                    {each_row(1, 1, 239), each_row(open, 240, 479)}};
+                    {each_row(first, last, last), each_row(open, last + 240, last + 240)},
+                    {each_row(first, 1, last), each_row(open, last + 1, last + 240)}};
                 const bool hours = chart == std::string("60");
                 if (all && hours) {  // here the pair shows from its stamp on (the same page), behind its first row
                     pair.inner.pop_back();
@@ -463,6 +477,206 @@ bool beside_days_stamped_behind_their_openings() {
                 pair.inner = {{"D"}, {"60"}};
                 ok &= check(pair);
             }
+    return ok;
+}
+
+// The exchange's daily bars are cut at midnight in UTC, two hours behind the opening of a day in New York's summer. "A
+// week or a month without bars of its own is made of such days" (docs/pages/mtf.md), so one that ends with Wednesday,
+// 30 April, day 114, has the first two rows of 1 May, too. An array in it goes by the hours. It holds the rows of its
+// own dates, and those two come in the next one. A date has 23 rows, the last one of April is number 184.
+bool arrays_beside_days_cut_at_midnight() {
+    Scene scene{"", "futures", "America/New_York", "1800-1700", "", "60", "60", {}, "M", {{"60", true}, {"240", true}}};
+    for (int date = 105; date < 124; ++date)
+        if (date % 7 < 5) trade(scene.rows, date, -2, 21);
+    const auto row_from = [&](Stamp from) {
+        return static_cast<std::size_t>(std::count_if(scene.rows.begin(), scene.rows.end(),
+                                                      [&](const Bar& row) { return row.timestamp < from; }));
+    };
+    for (int date = 104; date < 124; ++date) {
+        const auto first = row_from(at(date, 0)), behind = row_from(at(date + 1, 0));
+        if (first == behind) continue;
+        scene.official.push_back(own_bar(scene.rows, first, behind));
+        scene.official.back().timestamp = at(date, 0);
+    }
+    // The elements that hold so many rows each. The last one of a date has what is left.
+    const auto elements = [](int width, int first, int last) {
+        std::string text;
+        for (int row = first; row <= last;) {
+            const int end = std::min(row + width - 1, (row + 22) / 23 * 23);
+            text += ' ' + std::to_string(row) + '-' + std::to_string(end);
+            row = end + 1;
+        }
+        return text;
+    };
+    // An array has too many of them for a line. Their first and their last one tell the rest.
+    const auto ends_of = [](const std::string& array) {
+        const auto second = array.find(' ', 1);
+        return second == std::string::npos ? array : array.substr(0, second) + " ..." + array.substr(array.rfind(' '));
+    };
+    const int rows = static_cast<int>(scene.rows.size());
+    bool ok = true;
+    for (const char* const outer : {"M", "2M"})
+        for (const char* const chart : {"60", "1D"})
+            for (const bool ahead : {true, false})
+                for (const bool during : {false, true}) {
+                    scene.outer = outer;
+                    scene.chart = chart;
+                    scene.ahead = ahead;
+                    const std::string name = std::string("arrays beside days cut at midnight, chart ") + chart;
+                    scene.name = name.c_str();
+                    Host host(scene, during);
+                    if (!play(host)) {
+                        ok = false;
+                        continue;
+                    }
+                    for (std::size_t i = 0; i < scene.inner.size(); ++i) {
+                        const int width = i == 0 ? 1 : 4;
+                        std::vector<std::string> expected{elements(width, 1, 184)}, shown;
+                        // Without lookahead the data end before the next one is over.
+                        if (ahead) expected.push_back(elements(width, 185, rows));
+                        for (const auto& read : host.reads) {
+                            const auto& now = read.shown[i].text;
+                            const auto array = now.empty() ? now : now.substr(now.find(':') + 1);
+                            if (!array.empty() && (shown.empty() || shown.back() != array)) shown.push_back(array);
+                        }
+                        if (shown == expected) continue;
+                        ok = false;
+                        std::cerr << "FAIL [" << name << "] " << scene.inner[i].timeframe << ", array in " << outer
+                                  << (ahead ? " with lookahead" : "")
+                                  << (during ? ", both made during the run" : "") << ": expected";
+                        for (const auto& array : expected) std::cerr << " |" << ends_of(array);
+                        std::cerr << ", got";
+                        for (const auto& array : shown) std::cerr << " |" << ends_of(array);
+                        std::cerr << '\n';
+                    }
+                }
+    return ok;
+}
+
+// The place of the first row from this instant on.
+std::size_t row_from(const std::vector<Bar>& rows, Stamp from) {
+    return static_cast<std::size_t>(std::count_if(rows.begin(), rows.end(),
+                                                  [&](const Bar& row) { return row.timestamp < from; }));
+}
+
+// The exchange's daily bars are cut at midnight in UTC, one hour or two behind the opening of a day in New York's
+// winter, and the file has none for a Sunday. On a chart of days a day with lookahead is the bar on file that holds the
+// chart bar's first row, mostly that of the date before. What is asked in it "shows the bar in which the outer bar
+// opens" (docs/pages/mtf.md). So two or three days and a week hold the first row of that bar, not of the chart bar.
+// That is so whether the script's text names the day or the script makes it while it runs.
+bool inside_a_day_cut_at_midnight() {
+    bool ok = true;
+    for (const bool pause : {false, true}) {
+        Scene scene{pause ? "a day cut at midnight, hours with a pause" : "a day cut at midnight", "futures",
+                    "America/New_York", pause ? "1800-1700" : "1700-1700", "", "60", "1D", {}, "D",
+                    {{"2D", false, true}, {"3D", false, true}, {"W", false, true}}};
+        scene.ahead = true;
+        for (int date = 0; date < 26; ++date)
+            if (date % 7 < 5) trade(scene.rows, date, pause ? -1 : -2, 22);
+        for (int date = 0; date < 26; ++date) {
+            if (date % 7 > 4) continue;
+            scene.official.push_back(own_bar(scene.rows, row_from(scene.rows, at(date, 0)),
+                                             row_from(scene.rows, at(date + 1, 0))));
+        }
+        for (const bool during : {false, true}) {
+            Host host(scene, during);
+            if (!play(host)) {
+                ok = false;
+                continue;
+            }
+            for (std::size_t i = 0; i < scene.inner.size(); ++i)
+                for (const auto& read : host.reads) {
+                    // The first two days begin ahead of the data, and these end inside the last periods.
+                    if (read.chart.timestamp < at(1, 0) || read.chart.timestamp > at(17, 0)) continue;
+                    const auto& now = read.shown[i];
+                    if (now.oldest && now.oldest <= now.opens && now.opens <= now.newest) continue;
+                    ok = false;
+                    std::cerr << "FAIL [" << scene.name << "] " << scene.inner[i].timeframe << " in D"
+                              << (during ? ", both made during the run" : "") << ", chart bar with the rows "
+                              << rows_of(read.chart) << ": expected the one that holds the first row of the day, got '"
+                              << now.text << "'\n";
+                    break;
+                }
+        }
+    }
+    return ok;
+}
+
+// A file of three months is cut at midnight in UTC, two hours behind the opening of a day in New York's summer. "Where
+// the prices of the run's own bars show it, each of its bars lasts from its stamp to the next one" (docs/pages/mtf.md).
+// May begins on a Thursday, day 115, and shows it: April has the first two rows of that day, 70 and 71. June begins
+// behind a Sunday's evening, that of day 146, which the file has in no bar and which tells nothing. So neither the
+// month nor what is asked in another request shows April before its row 71 has come, on the chart bar of that Thursday.
+// And "Friday's ends on Friday", and May with it: its last row is number 575.
+bool months_cut_at_midnight() {
+    bool ok = true;
+    for (const bool listed : {true, false})
+        for (const char* const outer : {"60", "D", "M"}) {
+            Scene scene{listed ? "three months cut at midnight, beside a list" : "three months cut at midnight",
+                        "futures", "America/New_York", "1800-1700", "", "60", "1D", {}, outer, {{"M"}}};
+            for (int date = 112; date < 159; ++date) {
+                if (date % 7 > 4) continue;
+                trade(scene.rows, date, -2, 21);
+                if (listed) scene.days.emplace_back(at(date, -2), at(date, 21));
+            }
+            const auto month = [&](std::size_t first, Stamp behind, Stamp stamp) {
+                scene.official.push_back(own_bar(scene.rows, first, row_from(scene.rows, behind)));
+                scene.official.back().timestamp = stamp;
+            };
+            month(0, at(115, 0), at(112, 0));
+            month(row_from(scene.rows, at(115, 0)), at(146, 0), at(115, 0));
+            month(row_from(scene.rows, at(147, 0)), at(159, 0), at(147, 0));
+            scene.own = "M";
+            ok &= check(scene);
+            for (const bool during : {false, true}) {
+                Host host(scene, during);
+                if (!play(host)) {
+                    ok = false;
+                    continue;
+                }
+                // The month that each chart bar shows, by its last row.
+                for (const auto& read : host.reads) {
+                    const double expected = read.chart.close < 71 ? 0 : read.chart.close < 575 ? 71 : 575;
+                    if (read.shown[0].newest == expected) continue;
+                    ok = false;
+                    std::cerr << "FAIL [" << scene.name << "] M in " << outer
+                              << (during ? ", both made during the run" : "") << ", chart bar with rows up to "
+                              << static_cast<int>(read.chart.close) << ": expected the month up to " << expected
+                              << ", got '" << read.shown[0].text << "'\n";
+                    break;
+                }
+            }
+        }
+    return ok;
+}
+
+// The exchange's daily bars are cut at midnight in UTC, an hour behind the opening, and the file has none for a Sunday.
+// Monday, 20 January, day 14, opens an hour sooner than the others do: a list of all trading days says so, or an entry
+// for this date. "Then the evening belongs to Monday's bar, and Friday's ends on Friday" (docs/pages/mtf.md), so both
+// rows of that evening are Monday's. The week before ends with its Friday, and so does what is asked in it.
+bool beside_a_monday_that_opens_early() {
+    bool ok = true;
+    for (const bool listed : {true, false}) {
+        Scene scene{listed ? "a Monday that a list opens early" : "a Monday that an entry opens early", "futures",
+                    "America/New_York", "1800-1700", "", "60", "60", {}, "W", {{"60"}, {"W", true}, {"D", true}}};
+        scene.ahead = true;
+        for (int date = 0; date < 26; ++date) {
+            if (date % 7 > 4) continue;
+            const int opens = date == 14 ? -2 : -1;
+            trade(scene.rows, date, opens, 22);
+            if (listed) scene.days.emplace_back(at(date, opens), at(date, 22));
+        }
+        if (!listed) {
+            scene.dated = 20250120;
+            scene.dated_hours = "1700-1700";
+        }
+        for (int date = 0; date < 26; ++date) {
+            if (date % 7 > 4) continue;
+            scene.official.push_back(own_bar(scene.rows, row_from(scene.rows, at(date, 0)),
+                                             row_from(scene.rows, at(date + 1, 0))));
+        }
+        ok &= ends_with_its_bar(scene, 3);
+    }
     return ok;
 }
 
@@ -604,6 +818,31 @@ bool with_the_next_bar_close_by() {
         trade(waits.rows, date, 15, 16);
     ok &= ends_with_its_bar(waits, 4, true);
 
+    // Days that are stamped on the date before, at the time of their own close. Wednesday, day 9, closes two hours
+    // early, so its stamp lies inside Tuesday. And nobody tells the run of the Saturday, day 12. By the hours it counts
+    // for Monday, whose own stamp lies in front of that close. Each of them is a chart bar of its own all the same, and
+    // what is asked in one reads no row of the next, as in the versions before. So it is beside a feed of hours, which
+    // begins each day behind the stamp of its bar. An hour has the number of its day.
+    for (const char* const market : {"1700-0100,0900-1500", "1800-1500"})
+        for (const bool ahead : {true, false})
+            for (const bool feed : {false, true}) {
+                const auto name = std::string("days stamped at their closes on the date before, ") + market
+                    + (ahead ? ", lookahead" : "") + (feed ? ", beside hours" : "");
+                Scene date_before{name.c_str(), "futures", "UTC", market, "", "1D", "1D", {}, "D",
+                                  {{"D"}, {"D", true}}};
+                date_before.ahead = ahead;
+                for (const int date : {0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18}) {
+                    const int closes = date == 9 ? 13 : 15;
+                    trade(date_before.rows, date - 1, closes, closes + 1);
+                    Bar row = date_before.rows.back();
+                    for (int hour = 9; feed && hour < closes; ++hour) {
+                        row.timestamp = at(date, hour);
+                        date_before.finer.push_back(row);
+                    }
+                }
+                ok &= ends_with_its_bar(date_before, 15);
+            }
+
     // A date of the list can last longer than a day. Friday, day 4, begins on Wednesday's evening, since Thursday is a
     // holiday, and both of them stop trading at noon. A bar of 1440 minutes ends with its minutes there, so what is
     // asked in the first one, the rows 70 to 88, reads none of the second one's.
@@ -675,6 +914,19 @@ int main() {
     weekly.own = "W";
     weekly.official = {own_bar(weekly.rows, 0, 115), own_bar(weekly.rows, 115, 253), own_bar(weekly.rows, 253, 299)};
     ok &= shows(weekly, {{"1-253: 1-115* 116-253*"}});
+
+    // Hours without a close between two days, and no day has its first hour. The exchange stamps each day at its first
+    // row, so the data's first week opens ahead of its first bar on file. It ends with a Saturday, day 19, that nobody
+    // has told, and the exchange has a bar for this one. So the week isn't over with Friday's last row, 115, where the
+    // three days end, and what is asked in them shows nothing of it before the Saturday.
+    Scene hour_late{"the data's first week opens ahead of its first bar on file", "futures", "UTC", "1700-1700", "",
+                    "60", "1D", {}, "3D", {{"W"}}};
+    for (const int date : {14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 25}) {
+        const auto first = hour_late.rows.size();
+        trade(hour_late.rows, date - 1, 18, 41);
+        hour_late.official.push_back(own_bar(hour_late.rows, first, hour_late.rows.size()));
+    }
+    ok &= shows(hour_late, {{"47-115:", "116-184: 1-138", "185-253: 139-253"}});
 
     // Hours within one date. The first week holds the Saturday, day 5, and what is asked in it reads its rows.
     Scene one_date{"a Saturday that nobody has told, beside hours within one date", "stock", "UTC",
@@ -883,6 +1135,18 @@ int main() {
     beside.day_rows = 24;
     ok &= check(beside);
 
+    // Early trading comes ahead of the first day, so what is asked in it has had rows before any day opens. Here the
+    // first three hours have no row at 08:00. They wait for it up to 09:00, where the day opens, and the run goes on:
+    // each array ends with the last row of its day.
+    Scene before_day{"early rows ahead of the first day, the last one of them missing", "stock", "UTC",
+                     "0600-1500:23456", "0900-1500:23456", "60", "60", {}, "D", {{"180", true}}};
+    for (const int date : {0, 1, 2}) trade(before_day.rows, date, 6, 15);
+    before_day.rows.erase(before_day.rows.begin() + 2);
+    for (const bool ahead : {true, false}) {
+        before_day.ahead = ahead;
+        ok &= ends_with_its_bar(before_day, 3);
+    }
+
     // A date can trade late alone. Friday, the 10th, is the second of two days, and "a requested day, week or
     // month, or several of them, holds these hours alone" (docs/pages/mtf.md). So the bar of the two ends with
     // Thursday, and a request inside it reads Thursday's late rows, up to 36, and not Friday's one, row 37.
@@ -973,6 +1237,42 @@ int main() {
             ok &= shows(off, {{"4-57: 60-60", "77-106: 109-109"}, {"4-57: 57-60", "77-106: 106-109"}});
         }
 
+    // Or the Monday has one early or one late row, the 61st, and hours of its own by an entry. They say when the date
+    // trades, and not that the exchange has a bar for it. So the first week ends with Friday and with row 60, also
+    // where this entry names the usual hours: the day that is over by then is Friday's, with the exchange's prices, and
+    // it is the last one in an array of the week's days.
+    struct Dated {
+        const char *name, *hours;  // of the Monday, or "" without an entry
+        int hour;                  // of its row
+    };
+    for (const Dated& one : {Dated{"an early row alone", "", 6}, Dated{"a late row alone", "", 17},
+                             Dated{"an early row alone and a close of its own", "0600-1700", 6},
+                             Dated{"a late row alone and an opening of its own", "0700-1800", 17},
+                             Dated{"an early row alone and an entry of the usual hours", "0600-1800", 6},
+                             Dated{"an early row alone, ahead of the usual opening", "0500-1800", 5}})
+        for (const char* const chart : {"60", "1D", "2D"}) {
+            const auto name = std::string("a Monday with ") + one.name + ", chart of " + chart;
+            Scene dated{name.c_str(), "stock", "UTC", "0600-1800:23456", "0900-1500:23456", "60", chart, {}, "W",
+                        {{"60"}, {"D"}, {"D", true}}};
+            for (const int date : {0, 1, 2, 3, 4, 7, 8, 9, 10, 11}) {
+                const auto first = dated.rows.size();
+                trade(dated.rows, date, date == 7 ? one.hour : 6, date == 7 ? one.hour + 1 : 18);
+                if (date != 7) dated.official.push_back(own_bar(dated.rows, first + 3, first + 9));
+            }
+            if (*one.hours) {
+                dated.dated = 20250113;
+                dated.dated_hours = one.hours;
+            }
+            for (const bool ahead : {false, true}) {
+                // The data end inside a bar of two days, so on that chart no bar shows the second week as over.
+                if (!ahead && chart == std::string("2D")) continue;
+                dated.ahead = ahead;
+                ok &= shows(dated, {{"4-57: 60-60", "65-106: 109-109"}, {"4-57: 52-57*", "65-106: 101-106*"},
+                                    {"4-57: 4-9* 16-21* 28-33* 40-45* 52-57*",
+                                     "65-106: 65-70* 77-82* 89-94* 101-106*"}});
+            }
+        }
+
     // A date with a late row alone can be the last one of a longer period, too. That one is over with the outer bar
     // all the same: "a chart bar sees the last period that has ended by the chart bar's end" (docs/pages/mtf.md).
     // Here a week ends with Friday, the 24th of January, day 18, the second one of two days. Then February 2027 does
@@ -990,6 +1290,59 @@ int main() {
         if (date % 7 < 5) trade(last.rows, date, date == 781 ? 17 : 6, 18);
     for (const int date : {784, 785}) trade(last.rows, date, 6, 18);
     ok &= shows(last, {{"4-57:", "64-117:", "124-177:", "184-225: 4-225", "233-250: 4-225"}});
+
+    // A file can stamp the exchange's weeks at the close of their first day. A bar "stamped at a close [...] counts
+    // for the session that opens next" (the same page), so such a week shows from Tuesday on, up to the next one's
+    // Tuesday. It is over with its Friday all the same, day 4, and what is asked in it reads no row of the Monday
+    // behind, 93 to 115.
+    for (const char* const chart : {"60", "1D"}) {
+        Scene closes{"the exchange's weeks, stamped at the close of their first day", "futures", "UTC",
+                     "1700-1600:23456", "", "60", chart, {}, "W", {{"60"}, {"D"}, {"D", true}}};
+        for (const int date : {1, 2, 3, 4, 7}) trade(closes.rows, date, -7, 16);
+        closes.ahead = true;
+        closes.own = "W";
+        closes.official = {own_bar(closes.rows, 0, 92), own_bar(closes.rows, 92, 115)};
+        closes.official[0].timestamp = at(0, 16);
+        closes.official[1].timestamp = at(7, 16);
+        ok &= shows(closes, {{"1-92*: 92-92"}, {"1-92*: 70-92"}, {"1-92*: 1-23 24-46 47-69 70-92"}});
+    }
+    // Hours with a night apart from the day put "a Monday's on Friday's evening", and the night in front of a day off
+    // "counts for the next day that trades, and this day opens there" (docs/pages/timeframes.md). So do hours of its
+    // own that begin on the Friday. These rows, from 57 on, aren't in the week before, however late the file opens one.
+    for (const char* const hours : {"1700-0100,0900-1500:23456", "1700-0100,0900-1500"})
+        for (const char* const monday : {"trades", "is off", "opens early"})
+            for (const char* const chart : {"60", "1D"}) {
+                const std::string name = std::string("the exchange's weeks, stamped at the close of their first day, ")
+                    + hours + ", chart " + chart + ", and the next Monday " + monday;
+                Scene nights{name.c_str(), "futures", "UTC", hours, "", "60", chart, {}, "W",
+                             {{"60"}, {"D"}, {"D", true}}};
+                for (const int date : {1, 2, 3, 4}) {
+                    trade(nights.rows, date - 1, 17, 25);
+                    trade(nights.rows, date, 9, 15);
+                }
+                const bool off = monday == std::string("is off"), early = monday == std::string("opens early");
+                trade(nights.rows, 4, early ? 16 : 17, 25);
+                trade(nights.rows, off ? 8 : 7, 9, 15);
+                if (off) nights.day_off = 20250113;
+                if (early) nights.dated = 20250113;
+                nights.dated_hours = "1600F3-0100F2,0900-1500";
+                nights.ahead = true;
+                nights.own = "W";
+                nights.official = {own_bar(nights.rows, 0, 56), own_bar(nights.rows, 56, nights.rows.size())};
+                nights.official[0].timestamp = at(0, 15);
+                nights.official[1].timestamp = at(off ? 8 : 7, 15);
+                ok &= shows(nights, {{"1-56*: 56-56"}, {"1-56*: 43-56"}, {"1-56*: 1-14 15-28 29-42 43-56"}});
+            }
+    // Round the clock the exchange can have weeks from Sunday on. Such a bar has all its dates, up to the next Sunday.
+    Scene sundays{"the exchange's weeks from Sunday on", "crypto", "UTC", "24x7", "", "60", "60", {}, "W",
+                  {{"60"}, {"D"}}};
+    for (int date = 6; date < 21; ++date) trade(sundays.rows, date, 0, 24);
+    sundays.ahead = true;
+    sundays.own = "W";
+    sundays.official = {own_bar(sundays.rows, 0, 168), own_bar(sundays.rows, 168, 336),
+                        own_bar(sundays.rows, 336, 360)};
+    ok &= shows(sundays, {{"1-168*: 168-168", "169-336*: 336-336", "337-360*: 360-360"},
+                          {"1-168*: 145-168", "169-336*: 313-336", "337-360*: 337-360"}});
 
     // On a chart of two days Friday, the 17th, shares its bar with Monday. By the list of all trading days it
     // closes at noon, with row 27. The week ends there, and a request inside it reads none of Monday's rows.
@@ -1080,5 +1433,9 @@ int main() {
 
     ok &= with_the_next_bar_close_by();
     ok &= beside_days_stamped_behind_their_openings();
+    ok &= arrays_beside_days_cut_at_midnight();
+    ok &= inside_a_day_cut_at_midnight();
+    ok &= months_cut_at_midnight();
+    ok &= beside_a_monday_that_opens_early();
     return ok ? 0 : 1;
 }

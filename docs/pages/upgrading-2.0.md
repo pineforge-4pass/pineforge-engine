@@ -227,8 +227,10 @@ The following settings stop a run before its first bar.
 - An oversized close opens the excess under its own ID.
   An opposite `strategy.entry` followed by `strategy.close_all()` in one calculation reverses the position.
 - A script that calls more than one close in one calculation can keep a position, as on TradingView.
-  Behind `strategy.close("A")` a `strategy.close_all()` closes nothing more; with `close_entries_rule = "ANY"` a second close for the same lots takes back the first instead.
-  1.16.0 closed all. Use one of them.
+  With 3 units of "A" and 4 of "B" held, `strategy.close("A")` closes the 3, and a `strategy.close_all()` behind it closes nothing more, or with `close_entries_rule = "ANY"` 1 of "B".
+  With `"ANY"` such a close stays at work until no trade is left: it closes at once what an entry opens in the meantime.
+  A later `strategy.cancel()`, or a `strategy.exit()` that reaches the open entry, can let it close the rest.
+  A second close for the same lots can also take back the first. 1.16.0 closed all. Use one of them.
 - Market orders belong to no group in a script.
 - Cancelling a resting order ends its cancel group.
   Changing the order kind, trigger or group does the same, but a new price or size under the same ID does not, as long as the kind of price and the group stay the same.
@@ -236,6 +238,7 @@ The following settings stop a run before its first bar.
 - When one opening reaches an entry and a plain order of one cancel group, only the first one trades; 1.16.0 let both trade.
   In a reduce group, stops of one side that one opening reaches together each trade their whole size.
 - Exits sharing `oca_name` reduce one another by the fill size, except for inactive trails and exits still waiting for an entry.
+  When they reach several lots at one price, which lot gives up units next isn't fixed on TradingView, so a trade list can name another lot there. The price and the units of the group are the same at that moment; what a later exit finds on the lots can differ.
 - A `strategy.exit` whose prices are all `na` never trades but holds its units against later exits. In 1.16.0 such an exit also closed the trade that it was sent with, at the same opening and the same price.
   If an exit should hold nothing before it has a price, call it only then.
 - Changing price or size under one ID loses priority.
@@ -246,7 +249,7 @@ The following settings stop a run before its first bar.
 - The engine rounds the trail start after adding the full distance, so zero ticks means an immediate start.
   At that price it can fill orders and check margin.
 - Changing `trail_offset` keeps the start and best price.
-  Offsets round down, with missing or negative values treated as zero, so the first touch can fill.
+  A part of a tick is dropped. A missing offset counts as zero, so the first touch can fill. A negative one puts the stop beyond the best price, so the next opening can fill it at once.
 - When stops round to the same tick, the nearer one supplies the comment and a tie favors the fixed stop.
   An empty comment falls back to the exit comment, then its ID.
 - A zero or negative `profit` or `loss` now sets a level, and a stop crossed at zero fills at the next waiting price or the end of the move.
@@ -265,8 +268,10 @@ The following settings stop a run before its first bar.
 ### Hours and the calendar
 
 - `1800-1700` starts at 18:00, so four-hour bars start at 18:00 and 22:00. Give `1700-1700` where the days begin at 17:00.
-- A run whose daily bars are stamped at the session's close, such as a share's at 16:00, warns (`days_stamped_at_a_close`). Stamp them at its opening; else a requested week or month can begin with its last day, come a bar late, or in a live run end without its last day.
+- A daily bar stamped at the session's close, such as a share's at 16:00, counts for the day that ends there. 1.16.0 counted it so in a requested week or month, but for the next day in several days, such as `"2D"` or `"3D"`. Nothing in such a file tells the two apart, so the run warns (`days_stamped_at_a_close`).
+  If your file stamps each day at the close before it, Monday's at Friday's, stamp them at their openings, or hand in the chart's shorter bars as an auxiliary feed, too, whose prices show which it is; else a week or a month begins a day late and ends with the first day of the next one.
 - A comma starts a new session, grid and risk day; `U` joins windows and `A` sets the start.
+  For a Hong Kong share write `0930-1200A0900U1300-1600` instead of `0930-1200,1300-1600`. 1.16.0 counted that one text from 09:00; 2.0.0 counts bars from the opening unless `A0900` says otherwise, and `U` keeps the break inside one session.
   Empty windows no longer shift the first and last flags.
 - On an extended chart the day of a daily limit starts with the first early bar. In 1.16.0 it started at the regular opening, so a strategy with such a limit can trade differently on this chart.
 - `extended_hours` sets the bounds for the early and late session flags of an extended chart.
@@ -275,7 +280,7 @@ The following settings stop a run before its first bar.
 - `timeframe.change(tf)` follows a new `time(tf)` opening, so supplying only regular hours can move the daily change past early bars.
 - A schedule with different weekday hours now selects the right window even with a trailing space, and a session string without hours acts like no filter.
 - The calendar or daily feed sets the day for `session.isfirstbar`, `timeframe.change("D")` and `ta.vwap`.
-  The evening before a listed holiday begins the trading day behind it, once. Trading on the holiday itself belongs to that day, too.
+  The evening before a listed holiday begins the trading day behind it, once, if it trades. Trading on the holiday itself belongs to that day, too.
 - When the clocks change, intraday bars count elapsed time from the local open, or local midnight for continuous sessions.
 - On a chart with early and late hours a bar before the open or behind the close has a real `time_close`, its own end. So has a bar that opens in a midday break. In 1.16.0 both were `na`.
   On a continuous schedule the day's final bar stops at the next open even if its period would run longer.
@@ -286,7 +291,7 @@ The following settings stop a run before its first bar.
 - Pine groups days from the year's first trading date.
   With explicit hours, multi-day `time()` counts the named days from January 1, including holidays.
 - A Saturday or Sunday with bars inside the hours is a trading day of its own, also where the hours leave it out, and its week and month hold it.
-  Where named days have a night apart from the day, as in `1500-0500,0845-1345:23456`, its bars go on into Monday's day (@ref mtf).
+  Where a night stands apart from the day, as in `1500-0500,0845-1345`, its bars go on into Monday's day, whether or not the hours name their days (@ref mtf).
 - Daily bars stamped at midnight, at the exchange or in UTC, count for their own date where the run joins them into a chart of several days, weeks or months, and in several days, a week or a month requested on a daily chart.
   With the hours told, 1.16.0 counted each of them for the day before, except in a request of several days with a fixed timeframe: a week held Tuesday to Monday, and one that the script chose while it ran lost its Monday.
   The values change, and on such a chart the prices at which orders fill.
@@ -309,6 +314,15 @@ The following settings stop a run before its first bar.
 
 - Higher periods finish on their last input bar, even when the timeframe is chosen at run time and only one bar makes the period.
 - `session_holidays` and `session_corrections` set each day's end, so list early closes too or a value may wait until the next trading day.
+- Beside another symbol, a day that closed early and that nobody told shows that symbol up to the usual close, with daily bars as in 1.16.0. The run now warns of it once (`other_symbol_beside_daily_bars`, `other_symbol_beside_unlisted_day`).
+  Name the days off and the short days, all of them (@ref untold_close).
+- With `lookahead`, another symbol's day, week or month shows from the opening of its market on, if the run has that symbol's hours. 1.16.0 showed it from its stamp on, so with days stamped at midnight UTC a chart round the clock read a day's last price hours ahead of its first trade.
+  Give the hours in `session` of that symbol's record.
+- A file of minutes or hours that gives each bar the time of its end shows another symbol one bar early, as in 1.16.0. Where the hours have a close, or an auxiliary feed stands beside the file, the run now warns of it once (`bars_stamped_at_their_end`).
+  Give each bar the time of its opening (@ref stamped_ends).
+- A file of the exchange's days, weeks or months that the midnight of another place cuts, such as 16:00 UTC for Taiwan, could show prices before they were there. Where the prices of the run's own bars show the cut, each bar now lasts from its stamp to the next one. Of a file that it can't read so the run warns once (`days_cut_elsewhere`).
+  Leave such a file out, or cut it where the market's hours open (@ref days_cut_elsewhere).
+- The exchange's own daily bars can be whole trading days that are stamped at another place's midnight, such as 23:00 beside `1700-1600`. Where their opening prices show it, a requested day, week or month begins and ends with the session; 1.16.0 had it begin at the stamp.
 - Weeks and months start at their first scheduled session even without a chart bar there, and holidays before that session no longer make a period incomplete.
 - A requested week, month or run of several days, such as `"2D"`, that began on a date before your data reads `na` until the first whole one has closed; 1.16.0 often gave the part it had.
   So does TradingView over a chosen date range where its own data begin inside such a bar; without a range it also shows the part of the first week or month. Where the data reach back to its opening and only the first trade comes later, TradingView shows the bar; a run can't tell the two apart and gives `na` in both.
@@ -439,6 +453,9 @@ Behind a limit for the risk, a close that names several lots gets its units back
   At one price the order sent first trades first, whoever sent it. On the way through a bar 1.16.0 gave the script's order its turn
   half a tick early.
   The host hears of each fill before the script's next order trades, and what it trades there counts for the script's orders that still wait.
+- Beside a program the same `strategy.close` called twice in one calculation under `close_entries_rule = "ANY"` closes its lot whole; in a script alone the second call takes most of it back. Version 1.16.0 closed the whole lot, with and without a program.
+- When a script calls an entry at a price, an exit for it and then the same entry at market, and a program closes everything before they trade, the new position has no exit until the script calls it again. Call the exit behind the last call of its entry.
+- To close, a program sends `Flatten` or `Reduce`, not a `Transact` of so many units: the script may have closed some already, and `Transact` then opens the other side.
 - A market order that a program sends through the script's functions in the notice of a fill trades at that price, or at the bar's next price if the fill came between two of the bar's four prices.
   1.16.0 waited for the next opening.
 
@@ -514,6 +531,7 @@ The C names stand in brackets.
 | `settle_with_context`, `settle_with_membership`, `inspect_with_membership`, `project_with_membership`, `settle_source_staged_execution`, `settle_reversal_with_lifecycle_v1`, `preview_native_settlement_commit`, `execution::LifecycleIntent` and what belongs to it | Ask `inspect_current_execution` | It tells the readiness and the account behind a trade at the present price. |
 | `order_action::plan`, `order_action::Plan` | `inspect_native_settlement` | It says what an order would close and open. |
 | `compat::pine::kernel_trail_stop_level` | `trail_state(handle)`: `current_level`, once `activated` is set | The stop belongs to the live order. |
+| `strategy_close` without `callsite_token`, more than once in a host built on `PineStrategyHost` | A token of its own for every `strategy_close`, counted from 1 | All calls without one are one close now, whatever entry they name, and the last one in a calculation takes the place of those before it. |
 
 ### Lots, money and settings of a host
 

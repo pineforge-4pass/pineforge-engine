@@ -43,8 +43,11 @@ using detail::LiveMemory;
 
 constexpr double none = std::numeric_limits<double>::quiet_NaN();
 constexpr std::uint64_t kReportBlocks = 5 * report_sink::kScratchBlockBytes; // as the number counts them
-constexpr std::uint64_t kLateSettings = CacheDefaults::default_order_bytes;  // that wait in memory for the run's end
 constexpr std::uint64_t kSmallestLoss = 128 * 1024;
+// The journal's store counts 64 KiB for a frame: its 32 events, and what these can have beside them. Each of these runs
+// has one frame, and its few events have nothing there. So the heap holds so much less than the stores count.
+constexpr std::uint64_t kEmptyInFrame =
+    detail::StoreMemory::journal_frame - 32 * sizeof(std::optional<no::CommandEvent>);
 
 void require(bool ok, const std::string& message) {
     if (!ok) throw std::runtime_error(message);
@@ -86,12 +89,22 @@ struct Wishes {
     bool recorded = false; // that the kernel records its report
     bool marks = false;    // and marks the lots that are open at the end
     std::string replay;    // a replay file
+    std::size_t letters = 0; // a trace, of as many names as a run finds in memory, with so many letters each
+    bool all_day = false;    // hours of one window
 };
 // One lot, and one order that waits for a price that never comes.
 struct Program final : NativeStrategyHost {
     Seen seen;
-    explicit Program(const Wishes& wishes = Wishes()) {
+    const std::size_t letters;
+    explicit Program(const Wishes& wishes = Wishes()) : letters(wishes.letters) {
         auto spec = program(2, 1);
+        // As many windows as a usual text has, in a zone with a list of clock changes. So the run fills one of the
+        // two memories of trading days that the number has for it.
+        if (!wishes.all_day) {
+            spec.timezone = "Europe/London";
+            spec.session = "0000-0200,0210-0400,0410-0600,0610-0800,0810-1000,1010-1200";
+        }
+        set_trace_enabled(letters != 0);
         if (wishes.recorded) spec.report_policy = NativeReportPolicy::KernelRecorded;
         spec.report_open_position_at_end = wishes.marks;
         // A summary folds the points, and a replay file needs each of them.
@@ -110,11 +123,16 @@ struct Program final : NativeStrategyHost {
         out.trigger = no::Limit{1000};
         if (now == 0) require(submit({no::Transact{10}, "in", ""}).handle.has_value(), "NOT COMPARED: no entry");
         if (now == 1) require(submit(out).handle.has_value(), "NOT COMPARED: no exit");
+        const auto names = NativeExecutionConsumer::traced_names(CacheDefaults().name_cache_bytes);
+        for (std::size_t i = 0; now == 0 && letters && i < names; ++i) {
+            const auto number = std::to_string(i);
+            trace(std::string(letters - number.size(), 'n') + number, 0.0);
+        }
     }
 };
 // The same, but half of the lot goes at the fourth bar. In a live run that is behind the marks of the bar before, and
-// two settings come while it works: one that waits in memory for its end, and one that goes to a file. Over history
-// the script also has the bars of another symbol, which no live run can have.
+// settings come while it works: more than wait in memory for its end, so the others go to a file. Over history the
+// script also has the bars of another symbol, which no live run can have.
 struct Script final : source::PineStrategyHost {
     Seen seen;
     Script() {
@@ -135,6 +153,7 @@ struct Script final : source::PineStrategyHost {
     void between_live_bars() {
         set_trade_start_time(0);
         require(add_session_holiday(20300101), "NOT COMPARED: the setting is refused");
+        for (int i = 0; seen.bars == 3 && i < 700; ++i) set_input("input " + std::to_string(i), "1");
     }
     void on_source_bar(const Bar&) override {
         const int now = seen.calculation();
@@ -191,7 +210,8 @@ struct Lots final : NativeStrategyHost {
 };
 
 // The number, read with the smallest total for the stores, which the run gets as well. So they keep next to nothing.
-pf_memory_plan_v1 planned(BacktestEngine& host, std::size_t bars) {
+// `whole`: the total is what they take by themselves.
+pf_memory_plan_v1 planned(BacktestEngine& host, std::size_t bars, bool whole = false) {
     pf_memory_plan_input_v1 input{};
     input.struct_size = sizeof input;
     input.version = 1;
@@ -201,17 +221,20 @@ pf_memory_plan_v1 planned(BacktestEngine& host, std::size_t bars) {
     plan.struct_size = sizeof plan;
     plan.version = 1;
     require(strategy_memory_plan_v1(&host, &input, &plan) == 0, "NOT COMPARED: no number for the run");
-    const pf_cache_policy_entry_v1 total{PF_CACHE_KIND_TOTAL_MEMORY, 0, plan.store_minimum_bytes};
+    const pf_cache_policy_entry_v1 total{PF_CACHE_KIND_TOTAL_MEMORY, 0,
+                                         whole ? plan.store_bytes : plan.store_minimum_bytes};
     const pf_cache_policy_v1 policy{sizeof policy, 1, 1, &total, {}};
     require(strategy_set_cache_policy_v1(&host, &policy) == 0, "NOT COMPARED: the total is refused");
     return plan;
 }
 
-// The work space of the run itself. Beside it the number has windows for calendars and session times that none of these
-// runs opens. `shut`: the others that this run leaves shut.
+// The work space of the run itself. Beside it the number has windows for calendars, session times and long texts and a
+// second memory of trading days, which none of these runs opens. `shut`: the others that this run leaves shut.
 std::uint64_t own_space(const pf_memory_plan_v1& plan, std::uint64_t shut) {
+    using Text = CacheDefaults::TextWindows;
     shut += CacheDefaults::calendar_text_bytes + CacheDefaults::calendar_context_bytes
-        + CacheDefaults::calendar_argument_bytes + detail::session_argument_bytes();
+        + CacheDefaults::calendar_argument_bytes + detail::session_argument_bytes()
+        + 2 * Text::chunk_bytes + Text::time_work_bytes + native_calendar::day_memory_bytes(64);
     return plan.fixed_bytes - std::min<std::uint64_t>(plan.fixed_bytes, shut);
 }
 
@@ -233,7 +256,7 @@ std::uint64_t most_held(Host& host, const std::vector<Bar>& bars, std::size_t li
         }
         fed = fed && host.stream_end();
     }
-    const auto most = heap::peak_bytes;
+    const std::size_t most = heap::peak_bytes + kEmptyInFrame;
     require(fed && !host.last_run_status() && host.seen.stores && host.seen.bars == static_cast<int>(bars.size()),
             "NOT COMPARED: the run ends early: " + host.last_error());
     return most - std::min(most, host.seen.stores->peak());
@@ -268,13 +291,32 @@ bool wished(const std::string& name, const Wishes& more) {
         const auto plan = planned(host, bars.size());
         const auto used = most_held(host, bars, 0);
         heap::recording = false;
-        return std::pair<std::uint64_t, std::uint64_t>(own_space(plan, kReportBlocks + kLateSettings), used);
+        return std::pair<std::uint64_t, std::uint64_t>(own_space(plan, kReportBlocks), used);
     };
     Wishes recorded;
     recorded.recorded = true;
     const auto plain = run(Wishes()), kept = run(recorded), all = run(more);
     return held(name, all.first, plain.second + all.second - std::min(all.second, kept.second),
                 all.first - plain.first);
+}
+
+// A run finds the names of a trace in memory, as many as the bytes for names allow. With one letter more than such a
+// name has they lie in the files alone, and nothing else changes.
+bool with_a_trace() {
+    const auto bars = tape(6);
+    const auto run = [&](std::size_t letters) {
+        Wishes wishes;
+        wishes.letters = letters;
+        Program host(wishes);
+        const auto plan = planned(host, bars.size(), true);
+        (void)most_held(host, bars, 0);
+        heap::recording = false;
+        return std::pair<std::uint64_t, std::uint64_t>(plan.fixed_bytes, heap::peak_bytes);
+    };
+    constexpr std::size_t longest = NativeExecutionConsumer::traced_name_chars;
+    const auto plain = run(0), longer = run(longest + 1), found = run(longest);
+    const auto own = found.first - plain.first;
+    return held("the names of a trace", own, found.second - std::min(found.second, longer.second), own);
 }
 
 // A place for the replay file.
@@ -295,7 +337,7 @@ struct Folder {
 bool with_its_report() {
     const auto bars = tape(10000);
     Wishes wishes;
-    wishes.recorded = true;
+    wishes.recorded = wishes.all_day = true;
     Program host(wishes);
     const auto plan = planned(host, bars.size());
     const auto used = most_held(host, bars, 0);
@@ -308,8 +350,7 @@ bool with_its_report() {
     BacktestEngine::free_report(&report);
     std::cout << "the run " << used << ", the report " << blocks << '\n';
     require(blocks >= report_sink::kScratchWindowBytes, "NOT COMPARED: the report opens no block");
-    return held("a program of 10,000 bars and its report", own_space(plan, kLateSettings), used + blocks,
-                kReportBlocks);
+    return held("a program of 10,000 bars and its report", own_space(plan, 0), used + blocks, kReportBlocks);
 }
 
 std::size_t asked = 0; // the most that the counted tables have held, with the block that is just being made
@@ -343,14 +384,17 @@ bool many_lots() {
 } // namespace
 
 int main() try {
-    // No compiled module says that these scripts make none of their session texts.
-    const auto script = kReportBlocks + native_calendar::kept_calendar_bytes(64, true);
+    // No compiled module says that these scripts make none of their session texts. Of the kept calendars and of the
+    // three memories of trading days beside them, hours of one window fill next to nothing.
+    const auto script = kReportBlocks + native_calendar::kept_calendar_bytes(64, true)
+        + 2 * native_calendar::day_memory_bytes(64);
     // Over history a script marks its lots once, and no setting comes.
     const auto once = NativeExecutionConsumer::lot_marks_bytes();
-    bool ok = small<Script>("a script", 0, script + once + kLateSettings + SettingEdits::stream_bytes());
-    ok &= small<Program>("a program", 0, kReportBlocks + kLateSettings);
+    bool ok = small<Script>("a script", 0, script + once + SettingEdits::list_bytes() + SettingEdits::stream_bytes());
+    ok &= small<Program>("a program", 0, kReportBlocks);
     ok &= small<Script>("a live run of a script", 4, script);
-    ok &= small<Program>("a live run of a program", 4, kReportBlocks + kLateSettings);
+    ok &= small<Program>("a live run of a program", 4, kReportBlocks);
+    ok &= with_a_trace();
     Wishes marks, replay;
     marks.recorded = marks.marks = replay.recorded = true;
     ok &= wished("a program that marks its open lots", marks);

@@ -548,7 +548,7 @@ spec fields.
 The rich `run(bars, n, input_tf, script_tf, inputs, syminfo, overrides, …)`
 overload (`native_host.hpp:2256-2268`) is **not** refused as a source mutation: it
 reaches `NativeExecutionConsumer::run_rich`
-(`src/native_execution_consumer.hpp:432`), which admits the begin, checks the
+(`src/native_execution_consumer.hpp:433`), which admits the begin, checks the
 timeframe arguments against the spec, preflights and pumps the batch exactly
 like the plain overload. `inputs` / `syminfo` / `overrides` are carried only as
 `NativeBeginArgs` fields to `prepare_native_begin` — the overrides as the
@@ -833,7 +833,7 @@ the `ordinal` of its `PF_NATIVE_EVENT_ACCEPTED` event. With one number in every
 order, for example 1, all orders of the run are one batch.
 
 `on_native_bar_open` fires at the modeled opening, before that point's matching
-pass (`native_execution_consumer.cpp:11519`). A market order sent from it takes
+pass (`native_execution_consumer.cpp:11530`). A market order sent from it takes
 part in that pass. An order at a price has its first turn behind it, where the
 bar's way begins, at the same price. In a run fed by prints both take part in the
 pass of the print that opens the bar: a limit or a stop that the print has reached
@@ -841,7 +841,7 @@ trades there, and a close at a price comes behind all market orders of that prin
 With sub-bars it is the first sub-bar's open, also if the chart
 gives another one (see *Sub-bars* below). **Lookahead warning:** the
 `Bar` it receives is the *complete* script bar — the consumer has already set
-`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:11510-11511`), the
+`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:11521-11522`), the
 complete bar unless the spec asks for `NativeOpenBarView::OpenOnly` — so its
 high, low and close are the finished bar's, not what is known at the open. A
 host that must decide on open-only information reads
@@ -1070,7 +1070,9 @@ What to know when both send orders:
   side also take the units that a native order has opened. By name the script
   reaches none of them.
 - The script's limit on entries (`pyramiding`) counts every opening that is held on
-  that side, native ones too. A native order that still waits doesn't count. So
+  that side, native ones too. It is asked at the call alone. An entry that it refused
+  stays refused, and one that it let in stays, whatever a native order closes or
+  opens before the entry trades. A native order that still waits doesn't count. So
   where both open at one price, the script can have one entry more than its limit.
 - Where the script holds more than its limit on the position
   (`strategy.risk.max_position_size`), its next entry on that side opens a lot with
@@ -1418,12 +1420,12 @@ the lot's opening price before counting the working level.
 
 Under one exit ID a script takes units from a lot once (`terms`,
 `include/orders/call.hpp:66-71`). The machine keeps the ID of a partial exit
-with its lot (`spend`, `src/order_machine.cpp:5402-5407`). Changing the
+with its lot (`spend`, `src/order_machine.cpp:5428-5433`). Changing the
 percentage or cancelling the remaining legs does not give that ID a fresh
 bracket on the same lot. When the caller repeats the exit, the machine looks
-up the ID before it reserves units (`own_exit`, `src/order_machine.cpp:5418-5434`).
+up the ID before it reserves units (`own_exit`, `src/order_machine.cpp:5444-5460`).
 An exit cancelled before it fills can still be replaced.
-The ID leaves with its lot (`forget`, `src/order_machine.cpp:5409-5414`).
+The ID leaves with its lot (`forget`, `src/order_machine.cpp:5435-5440`).
 Native hosts choose their own bracket policy.
 
 ### From strategy.exit to submit_bracket
@@ -2346,7 +2348,7 @@ traded at once by itself, and the script isn't calculated for it.
 
 One walk along the bar's way matches a script's orders and a program's requests.
 The order machine
-finds the next crossing in `next` (`src/order_machine.cpp:6231-6233`). How a
+finds the next crossing in `next` (`src/order_machine.cpp:6259-6261`). How a
 script's trail starts, rides its best price and trades is rule 12 of
 `docs/order-machine.md`. A touch reaches a `Stop`, and a touch reaches the stop of
 a trail. That holds for a script's trail without a distance, too: TradingView books
@@ -2656,7 +2658,7 @@ default, set while no run is active — because each row is a full
 the live state, not the run's length: the closed rows enter through a running
 digest). With the switch on,
 one row follows each point, after the extremes that point just folded
-(`record_script_report_point`, `native_execution_consumer.cpp:12593-12621`), so
+(`record_script_report_point`, `native_execution_consumer.cpp:12604-12632`), so
 
 ```text
 broker_state_hash_len == equity_curve_len == script_bars_processed
@@ -2791,13 +2793,13 @@ under the ticket the model or the run named. A host running its own forced
 close states the cause on the row it produced.
 
 `closed_trade_close_cause(i)` (`native_host.hpp:2290`) is the C++ read and
-`strategy_closed_trade_close_cause` (`pineforge.h:1690`) the C one, with the
+`strategy_closed_trade_close_cause` (`pineforge.h:1691`) the C one, with the
 same numbering: `-1` for a bad index or a NULL handle, `0` UNKNOWN, `1`
 SCRIPT, `2` BRACKET, `3` MARGIN_CALL, `4` INTRADAY_LOSS_CAP, `5`
 INTRADAY_FILL_CAP, `6` RANGE_END. A row closed at the end of the run
 (`open_at_end`) always answers `6`, ahead of every other cause. The ticket a
 row was booked under is `strategy_closed_trade_entry_id` /
-`_exit_id` / `_exit_comment` (`pineforge.h:1609-1623`), which index exactly the
+`_exit_id` / `_exit_comment` (`pineforge.h:1610-1624`), which index exactly the
 rows of `fill_report`'s trade array and take any handle this engine produces
 — including a `pf_strategy_t` from `strategy_native_host_create_v1`, which is
 how a C host reads back the machine's numbered margin call.
@@ -3247,10 +3249,12 @@ TradingView-calibrated, and a host that supplies them inherits its rules:
   extremes, last session's daily close, summed volume — not from a
   re-aggregation of the intraday input. It has the time of the first of them,
   also where the run's own bars begin on a later day of that week or month.
-- An installed feed's stamps become that series' period partition. A session
-  with no stamp of its own (an exchange holiday session that pauses and
-  reopens the same day) therefore folds into the **next trade date's** bar,
-  and a data hole inside a stamped period is not a close.
+- The bars of an installed feed become that series' periods. Each opens with
+  the session that its stamp stands for, also where the file stamps its days
+  at midnight or at their own close. A session with no stamp of its own (an
+  exchange holiday session that pauses and reopens the same day) therefore
+  folds into the **next trade date's** bar, and a data hole inside a stamped
+  period is not a close.
 - A period the supplied bars only partly cover yields a partial bucket,
   exactly as a partly covered chart would.
 - The installed **daily** bars also date where each day opened. A daily
@@ -3865,7 +3869,7 @@ runs only". A stream refuses the feed beside them (`strategy_set_aux_security_fe
 
 A host that wants only the running aggregate — no series instance, no
 `gaps`/`lookahead` rule, nothing folded into the continuation identity —
-aggregates the input itself. `TimeframeAggregator` (`timeframe.hpp:726`) is
+aggregates the input itself. `TimeframeAggregator` (`timeframe.hpp:727`) is
 public and engine-free; feed it from `on_native_input`, which runs once per
 accepted confirmed input bar before that bar is aggregated or matched
 (`on_native_input` `native_host.hpp:818`). Include
@@ -3895,7 +3899,7 @@ over, so this recipe has no lookahead. In `on_native_bar_open` or in
 `on_native_applied`, `last_daily_` can already hold the close of the bar that is
 being walked. It is the same class the kernel's own subscription evaluator
 aggregates with, and the one that the Pine scheduler walks its input span with
-(`ScriptBucketCursor::next` `native_execution_consumer.cpp:20505-20548`). What it does
+(`ScriptBucketCursor::next` `native_execution_consumer.cpp:20525-20568`). What it does
 **not** give you is what a
 declared subscription does: an `authoritative_bars` feed, the `gaps` and
 `lookahead` delivery rules, the lazy-seal chronology, a C spelling, and the
@@ -4635,10 +4639,10 @@ A native C++ host can submit or replace a `BindOpenings` close with either an
 inline list or an external reader. The order core freezes the accepted handles
 in canonical order. The continuation hash includes the same count and handles
 in either form, both for the request owner (`hash_owner`,
-`src/native_execution_consumer.cpp:2196-2233`) and for its authority (`hash_authority`,
-`src/native_execution_consumer.cpp:2287-2339`). Two such closes share a sibling claim
+`src/native_execution_consumer.cpp:2205-2242`) and for its authority (`hash_authority`,
+`src/native_execution_consumer.cpp:2296-2348`). Two such closes share a sibling claim
 only when their cycles and canonical lists match (`same_reduction_scope`,
-`src/native_execution_consumer.cpp:2087-2128`). If a required handle cannot be read,
+`src/native_execution_consumer.cpp:2096-2137`). If a required handle cannot be read,
 the hash or sizing call reports the failure without returning a partial result.
 The host builds its opening observations from the supplied handles. C callers
 pass them as an array of opening incarnation numbers in `owner_incarnations`
@@ -4862,8 +4866,14 @@ its own has passed:
 
 ```bash
 cmake -S . -B build -DPINEFORGE_BUILD_EXAMPLES=ON
-cmake --build build -j
+cmake --build build -j 4 --target example_hello_kernel
 ./build/examples/native/hello_kernel
+```
+
+All of them, each with its test. This builds the whole test suite as well:
+
+```bash
+cmake --build build -j 4
 ctest --test-dir build -R '^example_'
 ```
 
@@ -5517,8 +5527,8 @@ no source-adapter translation unit compiled at all:
 
 ```bash
 cmake -S . -B build-kernel -DCMAKE_BUILD_TYPE=Release \
-    -DPINEFORGE_BUILD_SOURCE_LAYER=OFF
-cmake --build build-kernel -j
+    -DPINEFORGE_BUILD_SOURCE_LAYER=OFF -DPINEFORGE_BUILD_TESTS=OFF
+cmake --build build-kernel -j 4
 ```
 
 The default build is unchanged: `libpineforge.a` still contains every kernel

@@ -105,17 +105,18 @@ Chart chart_of(const Row& row, const std::string& tf) {
     }
 }
 
-enum Feed { ChartOnly, Finer, Daily };
+enum Feed { ChartOnly, Finer, Daily, DailyFromData, AtMidnight };
 
-// Bars of 15 minutes or of a day, from a week before the chart on. With `traded` the
-// market did trade on the closed dates, and only the chart lacks those bars.
+// Bars of 15 minutes or of a day, from a week before the chart on, or those of a day from
+// its first date on. With `traded` the market did trade on the closed dates, and only the
+// chart lacks those bars.
 Bars other_bars(const Row& row, const Chart& chart, Feed feed, bool traded) {
     Bars bars;
     const auto add = [&](Time from, Time to, Time width, double price) {
         for (Time t = from; t < to; t += width) bars.push_back({price, price, price, price, 1, t});
     };
     const Time first = chart.bars.front().timestamp, last = chart.bars.back().timestamp;
-    for (Time on = first / day - 7;; ++on) {
+    for (Time on = first / day - (feed == DailyFromData ? 0 : 7);; ++on) {
         const auto [open, close] = session(row.hours, on);
         if (open > last || (feed == Finer && open >= first)) break;
         if (weekend(on)) continue;
@@ -134,6 +135,37 @@ Bars other_bars(const Row& row, const Chart& chart, Feed feed, bool traded) {
         for (std::size_t i = 0; i < chart.bars.size(); ++i)
             add(chart.bars[i].timestamp, chart.ends[i], 15 * minute, chart.bars[i].close);
     return bars;
+}
+
+// The exchange's days and its bars of the requested timeframe, from the midnight in UTC on with
+// which the data begin. The days are cut there and last from one stamp to the next. The longer
+// bars hold their own dates, and each has the first of them for a stamp.
+std::array<Bars, 2> files_at_midnight(const Row& row, const Chart& chart, const std::string& tf,
+                                      bool traded) {
+    std::array<Bars, 2> files;
+    const Time from = chart.bars.front().timestamp / day * day, last = chart.bars.back().timestamp;
+    std::optional<Time> held;
+    auto bar = chart.bars.begin();
+    for (Time on = from / day;; ++on) {
+        const auto [open, close] = session(row.hours, on);
+        if (open > last) return files;
+        if (weekend(on)) continue;
+        if (!traded && std::count(row.closed.begin(), row.closed.end(), on) != 0) continue;
+        for (Time t = std::max(open, from); t < std::min(close, last + 1); t += hour) {
+            const double price = bar->timestamp == t ? (bar++)->close : 1;
+            const auto add = [&](Bars& bars, bool opens, Time stamp) {
+                if (opens) bars.push_back({price, price, price, price, 0, stamp});
+                bars.back().high = std::max(bars.back().high, price);
+                bars.back().low = std::min(bars.back().low, price);
+                bars.back().close = price;
+                bars.back().volume += 1;
+            };
+            const Time midnight = t / day * day;
+            add(files[0], files[0].empty() || files[0].back().timestamp != midnight, midnight);
+            add(files[1], held != period(tf, on), on * day);
+            held = period(tf, on);
+        }
+    }
 }
 
 struct Shown {
@@ -208,10 +240,13 @@ private:
 };
 
 void check(const Row& row, const std::string& tf, bool whole, bool all, Feed feed = ChartOnly,
-           bool traded = false) {
+           bool traded = false, bool all_days = false) {
     const auto label = std::string(row.name) + ", " + tf
-        + (feed == Finer ? ", finer bars" : feed == Daily ? ", daily bars" : all ? "" : ", alone")
-        + (traded ? " of the closed date" : "");
+        + (feed == Finer ? ", finer bars" : feed == Daily ? ", daily bars"
+           : feed == DailyFromData ? ", daily bars from the data on"
+           : feed == AtMidnight ? std::string(", ") + row.hours.text + ", files cut at midnight"
+           : all ? "" : ", alone")
+        + (traded ? " of the closed date" : "") + (all_days ? ", all days listed" : "");
     const auto chart = chart_of(row, tf);
     const auto want = expected(chart, whole);
     const auto count = static_cast<int>(chart.bars.size());
@@ -228,10 +263,28 @@ void check(const Row& row, const std::string& tf, bool whole, bool all, Feed fee
         ready = (row.own ? host.add_session_correction(number, row.own)
                          : host.add_session_holiday(number)) && ready;
     }
-    const auto more = feed == ChartOnly ? Bars{} : other_bars(row, chart, feed, traded);
+    if (all_days) {
+        std::vector<std::pair<Time, Time>> list;
+        for (Time on = chart.bars.front().timestamp / day;
+             list.empty() || list.back().first <= chart.bars.back().timestamp; ++on) {
+            const bool closed = std::count(row.closed.begin(), row.closed.end(), on) != 0;
+            if (!weekend(on) && (traded || !closed)) list.push_back(session(row.hours, on));
+        }
+        ready = host.set_symbol_calendar(list) && ready;
+    }
+    const bool by_day = feed == Daily || feed == DailyFromData;
+    const auto more = feed == Finer || by_day ? other_bars(row, chart, feed, traded) : Bars{};
     const auto extra = static_cast<int>(more.size());
     if (feed == Finer) ready = host.set_aux_security_feed(more.data(), extra, "15") && ready;
-    if (feed == Daily) ready = host.set_native_security_feed("D", more.data(), extra) && ready;
+    if (by_day) ready = host.set_native_security_feed("D", more.data(), extra) && ready;
+    if (feed == AtMidnight) {
+        const auto files = files_at_midnight(row, chart, tf, traded);
+        for (const bool days : {true, false}) {
+            const Bars& file = files[days ? 0 : 1];
+            ready = host.set_native_security_feed(days ? "D" : tf, file.data(),
+                                                  static_cast<int>(file.size())) && ready;
+        }
+    }
     if (ready) host.run(chart.bars.data(), count, row.chart, row.chart);
     if (!ready || host.last_run_status() != 0 || !host.last_error().empty()
         || host.reads.size() != chart.bars.size()) {
@@ -361,5 +414,19 @@ int main() {
     check(closed_first, "M", false, true, Finer, true);
     check(closed_first, "M", false, true, Daily, true);
     check(closed_first, "M", true, true, Daily);
+    // The daily bars can begin with the data, and a list of all trading days with them. Neither
+    // knows the time before, but the chart still shows that the 1st was off. Main shows no first
+    // week and month if it has both, up to the end of the second one, and is right without the list.
+    for (const char* const tf : {"W", "M"})
+        for (const bool traded : {false, true})
+            for (const bool all_days : {false, true})
+                check(closed_first, tf, !traded, true, DailyFromData, traded, all_days);
+    // A file that cuts its days at midnight in UTC has one for the evening of the 1st, too. It
+    // shows nothing of the 1st itself unless it holds trades from before the chart.
+    Row gap = closed_first;
+    gap.hours.text = "1800-1700";
+    for (const Row& row : {closed_first, gap})
+        for (const char* const tf : {"W", "M"})
+            for (const bool traded : {false, true}) check(row, tf, !traded, true, AtMidnight, traded);
     return failures == 0 ? 0 : 1;
 }

@@ -13,7 +13,8 @@
 // timeframe says, counted from the year's first trading date (docs/pages/timeframes.md). So it is with a day off,
 // which the run knows by an entry, by the list of all trading days or by both, with a Saturday on that list, and
 // from whatever day the file begins. The list says where a day opens, too. On hours with a night that name their
-// days a Monday can open on Sunday's evening then, although the hours put its night on Friday's.
+// days a Monday can open on Sunday's evening then, although the hours put its night on Friday's. And a day can open
+// early, in the pause behind the day before, where the hours count that time for the earlier one.
 //
 // The markets and the dates are made up. Each day trades at its number.
 
@@ -67,6 +68,7 @@ struct Market {
     int days;            // of a chart's bar
     int from;            // the first day in the file and on the list
     int off;             // the day off, 0 without one
+    int early = 0;       // a day that opens half an hour early, 0 without one
 
     bool trades(int day) const {
         const int weekday = (day % 7 + 7) % 7;
@@ -78,7 +80,7 @@ struct Market {
         int evening = day;
         if (hours.evening != Evening::none) --evening;
         while (hours.evening == Evening::last_traded && !trades(evening)) --evening;
-        return at(evening, hours.opens);
+        return at(evening, hours.opens - (early && day == early ? 30 : 0));
     }
     Stamp closes(int day) const { return at(day, hours.closes); }
     Stamp stamp(int day) const {
@@ -94,11 +96,12 @@ struct Market {
     std::string name() const {
         return std::string(hours.session) + ", stamped " + stamp_names[static_cast<int>(stamped)]
             + (listed ? ", with a list" : "") + told_names[static_cast<int>(told)]
-            + (with_saturday ? ", with a Saturday" : "");
+            + (with_saturday ? ", with a Saturday" : "") + (early ? ", with a day that opens early" : "");
     }
     std::string run() const {
         return std::to_string(days) + "D from day " + std::to_string(from)
-            + (off ? ", day " + std::to_string(off) + " off" : "");
+            + (off ? ", day " + std::to_string(off) + " off" : "")
+            + (early ? ", day " + std::to_string(early) + " early" : "");
     }
 };
 
@@ -181,14 +184,16 @@ void play(const Market& market, Seen& seen) {
         seen.first += ", and it stopped: " + (ready ? chart.last_error() : std::string("the days were refused"));
 }
 
-bool check(const Hours& hours, Stamped stamped, Told told, bool listed, bool with_saturday) {
+bool check(const Hours& hours, Stamped stamped, Told told, bool listed, bool with_saturday, bool with_early = false) {
     Seen seen;
     std::string name;
+    const bool one_day = told != Told::nothing || with_early;  // the day off or the early one
     for (const int days : {2, 3})
         for (int from = 1; from <= (with_saturday ? 6 : 5); ++from)
-            for (int off = told == Told::nothing ? 0 : from + 1; off <= (told == Told::nothing ? 0 : 12); ++off) {
-                if (off && (off == saturday || (!hours.every_day && (off % 7 == 6 || off % 7 == 0)))) continue;
-                const Market market{hours, stamped, told, listed, with_saturday, days, from, off};
+            for (int day = one_day ? from + 1 : 0; day <= (one_day ? 12 : 0); ++day) {
+                if (day && (day == saturday || (!hours.every_day && (day % 7 == 6 || day % 7 == 0)))) continue;
+                const Market market{hours, stamped, told, listed, with_saturday, days, from, with_early ? 0 : day,
+                                    with_early ? day : 0};
                 name = market.name();
                 play(market, seen);
             }
@@ -241,6 +246,7 @@ int main() {
             for (const Told told : {Told::nothing, Told::by_list, Told::by_both})
                 for (const bool with_saturday : {false, true})
                     if (!with_saturday || !hours.every_day) ok &= check(hours, stamped, told, true, with_saturday);
+            if (!hours.every_day) ok &= check(hours, stamped, Told::nothing, true, false, true);
         }
     return ok ? 0 : 1;
 }

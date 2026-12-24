@@ -1276,22 +1276,63 @@
 // of the look that found the money missing. In Config04, Config04M, Config14 and Config14M the
 // run-up or drawdown of one trade also ends in TradingView's digit now, as recorded there in two
 // runs. The counts of folds, closed trades and hash rows did not move in any run.
+// expectation corrected (32 of 156 values), because the state's number tells more than before. A better
+// price of an exit's trail notes what the trail asks for as that exit's last call, as TradingView does
+// (Storm03, 18, 19 and 23; recorded with owned scripts, December 2026). A trail whose start has had
+// its pause is told apart from one that still waits for it (Storm01, 18 and 19). The peak that the
+// largest drawdown starts from also takes in an equity where what is open has neither won nor lost
+// (Config14; recorded). A lot's best and worst return in percent are worked out from its prices and
+// one unit (recorded), so they move by at most 5e-8 of their value (Config01, 04, 07, 09, 11, 14 and
+// 15, ConfigFlags101, 102, 103 and 109). No order, price, unit, profit or trade moves in any run, and
+// the counts of folds, closed trades and hash rows are the stored ones.
+//   Config01: digest 0x961cec60f87e5789 -> 0x7244507fe834be6b
+//   ConfigFlags101: digest 0xc90d0974b752d556 -> 0xc61834932fd4c2d0
+//   Config01M: digest 0xe2be66d37f909e4f -> 0x7b3b5f90325f9fe2
+//   ConfigFlags101M: digest 0x57d2797327019222 -> 0x358bff7910457072
+//   ConfigFlags102: digest 0xf8a7f5ae58978835 -> 0x6e579cd216b6d543
+//   ConfigFlags102M: digest 0x725c8c35fd9307c9 -> 0x3e39d16692ae38f4
+//   ConfigFlags103: digest 0x9c7f9c52b38f2670 -> 0xda0c21685e5d73e8
+//   ConfigFlags103M: digest 0x6fc6b61eb3ae5c16 -> 0x567c44438478d2d3
+//   Config04: digest 0xa0c5b830598cba09 -> 0x632b246a2fd864fd
+//   Config04M: digest 0x53d784404281bc56 -> 0x9a762af5c3128589
+//   Config07: digest 0xfcaaebcfc4cf17ec -> 0x138849d56e441fa2
+//   Config07M: digest 0xeae74c8eb3b17330 -> 0x987ede4760d86e55
+//   Config09: digest 0x959cd0715a8067cc -> 0xacf7222343f3c7fd
+//   ConfigFlags109: digest 0x0b8f6a97ca53ccae -> 0x137dfa34ca988fb4
+//   Config09M: digest 0xd58e359446ac0b65 -> 0xd2e8e77929084a45
+//   ConfigFlags109M: digest 0xffcc7c223359d04c -> 0x3d72be7f5ce03065
+//   Config11: digest 0x9d8959581f3e718e -> 0xf08048bd42976eb7
+//   Config11M: digest 0xb84ec9fd12c926f4 -> 0x4c52160eaddf64bf
+//   Config14: digest 0x3477a8cfdef6a24c -> 0x4fc644c5782c92bf
+//   Config14M: digest 0xe4376d5a876e7981 -> 0x1940591c29d9b9b4
+//   Config15: digest 0x1a89fee345937669 -> 0x51896cb6556db889
+//   Config15M: digest 0x28d1806a4411feb2 -> 0x44aa84935bd09d61
+//   Storm01: digest 0x69b9920c18025635 -> 0xb09ab9262b807275
+//   Storm01M: digest 0x3dc2448a608a4d12 -> 0x009022eb5da8299f
+//   Storm03: digest 0x7dc0d7408301a336 -> 0x99394398777254c7
+//   Storm03M: digest 0x995d9dc4ed1869e1 -> 0xc1093ebf66717d7c
+//   Storm18: digest 0xfb74b1986e78995d -> 0x461c87872f8ba5b0
+//   Storm18M: digest 0x51bf967e373969e2 -> 0xfaa27e009bc5ceaa
+//   Storm19: digest 0x72c803595eeb2ecd -> 0x2c511265693392d4
+//   Storm19M: digest 0x0b615eb5662a3dc4 -> 0xf98ef183ea8afb4e
+//   Storm23: digest 0xe2cf9bdb73c5623e -> 0x9aa30255c8fc9f4e
+//   Storm23M: digest 0x55bd24721209c6ce -> 0xac5f8ff22333988d
 constexpr Pinned kPinned[] = {
-    {"Config01", 0x961cec60f87e5789ull, 144, 46, 144},
-    {"ConfigFlags101", 0xc90d0974b752d556ull, 144, 50, 144},
-    {"Config01M", 0xe2be66d37f909e4full, 144, 46, 144},
-    {"ConfigFlags101M", 0x57d2797327019222ull, 144, 50, 144},
+    {"Config01", 0x7244507fe834be6bull, 144, 46, 144},
+    {"ConfigFlags101", 0xc61834932fd4c2d0ull, 144, 50, 144},
+    {"Config01M", 0x7b3b5f90325f9fe2ull, 144, 46, 144},
+    {"ConfigFlags101M", 0x358bff7910457072ull, 144, 50, 144},
     {"Config02", 0xe0c73be5d8bd8200ull, 48, 10, 48},
-    {"ConfigFlags102", 0xf8a7f5ae58978835ull, 144, 57, 144},
+    {"ConfigFlags102", 0x6e579cd216b6d543ull, 144, 57, 144},
     {"Config02M", 0xe9a9f0df3b65f8a5ull, 48, 10, 48},
-    {"ConfigFlags102M", 0x725c8c35fd9307c9ull, 144, 57, 144},
+    {"ConfigFlags102M", 0x3e39d16692ae38f4ull, 144, 57, 144},
     {"Config03", 0xdc75e84ec0804696ull, 144, 53, 144},
-    {"ConfigFlags103", 0x9c7f9c52b38f2670ull, 155, 54, 144},
+    {"ConfigFlags103", 0xda0c21685e5d73e8ull, 155, 54, 144},
     {"Config03M", 0x6069f69c54de09d0ull, 144, 53, 144},
-    {"ConfigFlags103M", 0x6fc6b61eb3ae5c16ull, 155, 54, 144},
-    {"Config04", 0xa0c5b830598cba09ull, 144, 18, 144},
+    {"ConfigFlags103M", 0x567c44438478d2d3ull, 155, 54, 144},
+    {"Config04", 0x632b246a2fd864fdull, 144, 18, 144},
     {"ConfigFlags104", 0x61e915c530408389ull, 48, 17, 48},
-    {"Config04M", 0x53d784404281bc56ull, 144, 18, 144},
+    {"Config04M", 0x9a762af5c3128589ull, 144, 18, 144},
     {"ConfigFlags104M", 0xe75500ecc1090993ull, 48, 17, 48},
     {"Config05", 0xfc84bc42214dc912ull, 48, 12, 48},
     {"ConfigFlags105", 0xe801e3bf49400de4ull, 48, 13, 48},
@@ -1301,25 +1342,25 @@ constexpr Pinned kPinned[] = {
     {"ConfigFlags106", 0xbe1fcd72cd247cc5ull, 48, 5, 48},
     {"Config06M", 0xe19c7cd120a60befull, 48, 6, 48},
     {"ConfigFlags106M", 0xb4b974e2c2a7921cull, 48, 5, 48},
-    {"Config07", 0xfcaaebcfc4cf17ecull, 144, 48, 144},
+    {"Config07", 0x138849d56e441fa2ull, 144, 48, 144},
     {"ConfigFlags107", 0xfe5f0c315ebbdc2dull, 48, 21, 48},
-    {"Config07M", 0xeae74c8eb3b17330ull, 144, 48, 144},
+    {"Config07M", 0x987ede4760d86e55ull, 144, 48, 144},
     {"ConfigFlags107M", 0x101e95fdaf87833full, 48, 21, 48},
     {"Config08", 0x17888966305841fcull, 48, 12, 48},
     {"ConfigFlags108", 0x99649361494e3943ull, 48, 15, 48},
     {"Config08M", 0x02b24b87545737c7ull, 48, 12, 48},
     {"ConfigFlags108M", 0x54147a18e568210dull, 48, 15, 48},
-    {"Config09", 0x959cd0715a8067ccull, 144, 59, 144},
-    {"ConfigFlags109", 0x0b8f6a97ca53ccaeull, 144, 36, 144},
-    {"Config09M", 0xd58e359446ac0b65ull, 144, 59, 144},
-    {"ConfigFlags109M", 0xffcc7c223359d04cull, 144, 36, 144},
+    {"Config09", 0xacf7222343f3c7fdull, 144, 59, 144},
+    {"ConfigFlags109", 0x137dfa34ca988fb4ull, 144, 36, 144},
+    {"Config09M", 0xd2e8e77929084a45ull, 144, 59, 144},
+    {"ConfigFlags109M", 0x3d72be7f5ce03065ull, 144, 36, 144},
     {"Config10", 0x1a04f5d816e943a6ull, 48, 17, 48},
     {"ConfigFlags110", 0x1f1a1e0336ae33c1ull, 48, 12, 48},
     {"Config10M", 0x981d84217a7833e8ull, 48, 17, 48},
     {"ConfigFlags110M", 0x0e0f069037ceba65ull, 48, 12, 48},
-    {"Config11", 0x9d8959581f3e718eull, 144, 64, 144},
+    {"Config11", 0xf08048bd42976eb7ull, 144, 64, 144},
     {"ConfigFlags111", 0xdf4a1523408776daull, 48, 17, 48},
-    {"Config11M", 0xb84ec9fd12c926f4ull, 144, 64, 144},
+    {"Config11M", 0x4c52160eaddf64bfull, 144, 64, 144},
     {"ConfigFlags111M", 0xc1812964de06585full, 48, 17, 48},
     {"Config12", 0x19b96647018d7718ull, 144, 48, 144},
     {"ConfigFlags112", 0xf11a13a9f40b9ddcull, 144, 23, 144},
@@ -1329,13 +1370,13 @@ constexpr Pinned kPinned[] = {
     {"ConfigFlags113", 0xef1929f4e2b1cca1ull, 48, 21, 48},
     {"Config13M", 0x7dbf46149d1c69b1ull, 48, 19, 48},
     {"ConfigFlags113M", 0x283fdd6f48eecab9ull, 48, 21, 48},
-    {"Config14", 0x3477a8cfdef6a24cull, 144, 44, 144},
+    {"Config14", 0x4fc644c5782c92bfull, 144, 44, 144},
     {"ConfigFlags114", 0x5dc7db56f0ed1ab0ull, 144, 64, 144},
-    {"Config14M", 0xe4376d5a876e7981ull, 144, 44, 144},
+    {"Config14M", 0x1940591c29d9b9b4ull, 144, 44, 144},
     {"ConfigFlags114M", 0x8a587841753ac774ull, 144, 64, 144},
-    {"Config15", 0x1a89fee345937669ull, 144, 47, 144},
+    {"Config15", 0x51896cb6556db889ull, 144, 47, 144},
     {"ConfigFlags115", 0x5d616a3020d02878ull, 48, 6, 48},
-    {"Config15M", 0x28d1806a4411feb2ull, 144, 47, 144},
+    {"Config15M", 0x44aa84935bd09d61ull, 144, 47, 144},
     {"ConfigFlags115M", 0x34e21aa4fe520c8bull, 48, 6, 48},
     {"Config16", 0x8aaf8c2d13867c7eull, 144, 50, 144},
     {"ConfigFlags116", 0x9319639d7b1875d1ull, 48, 18, 48},
@@ -1351,12 +1392,12 @@ constexpr Pinned kPinned[] = {
     {"CloseOrderAddsM", 0xa7900e1409f9fa3dull, 36, 22, 36},
     {"DelayedStops", 0x7088defe5ebe95b0ull, 62, 20, 40},
     {"DelayedStopsM", 0xda93993240d11e29ull, 62, 20, 40},
-    {"Storm01", 0x69b9920c18025635ull, 43, 14, 43},
-    {"Storm01M", 0x3dc2448a608a4d12ull, 43, 14, 43},
+    {"Storm01", 0xb09ab9262b807275ull, 43, 14, 43},
+    {"Storm01M", 0x009022eb5da8299full, 43, 14, 43},
     {"Storm02", 0x628a0e8de7247033ull, 59, 11, 42},
     {"Storm02M", 0xf5a2feec847747a0ull, 59, 11, 42},
-    {"Storm03", 0x7dc0d7408301a336ull, 41, 17, 41},
-    {"Storm03M", 0x995d9dc4ed1869e1ull, 41, 17, 41},
+    {"Storm03", 0x99394398777254c7ull, 41, 17, 41},
+    {"Storm03M", 0xc1093ebf66717d7cull, 41, 17, 41},
     {"Storm04", 0x92172007d1a28067ull, 54, 23, 54},
     {"Storm04M", 0xf01010e9e7d2f8b9ull, 54, 23, 54},
     {"Storm05", 0xfab5c968db1e1992ull, 75, 20, 53},
@@ -1385,18 +1426,18 @@ constexpr Pinned kPinned[] = {
     {"Storm16M", 0x336b7cf1dea687a1ull, 58, 17, 58},
     {"Storm17", 0x01709c24a833859bull, 76, 22, 54},
     {"Storm17M", 0xac5d9ea41bb6b431ull, 76, 22, 54},
-    {"Storm18", 0xfb74b1986e78995dull, 76, 25, 49},
-    {"Storm18M", 0x51bf967e373969e2ull, 76, 25, 49},
-    {"Storm19", 0x72c803595eeb2ecdull, 79, 24, 49},
-    {"Storm19M", 0x0b615eb5662a3dc4ull, 79, 24, 49},
+    {"Storm18", 0x461c87872f8ba5b0ull, 76, 25, 49},
+    {"Storm18M", 0xfaa27e009bc5ceaaull, 76, 25, 49},
+    {"Storm19", 0x2c511265693392d4ull, 79, 24, 49},
+    {"Storm19M", 0xf98ef183ea8afb4eull, 79, 24, 49},
     {"Storm20", 0x4025c475c8a58989ull, 46, 12, 42},
     {"Storm20M", 0x3d1856ee8330af2eull, 46, 12, 42},
     {"Storm21", 0xe65836bb99692817ull, 47, 13, 47},
     {"Storm21M", 0x4a36ea8e2f22cdbcull, 47, 13, 47},
     {"Storm22", 0xfa0326b62fcfcb3dull, 70, 18, 50},
     {"Storm22M", 0x6f40cc1200986bedull, 70, 18, 50},
-    {"Storm23", 0xe2cf9bdb73c5623eull, 81, 28, 54},
-    {"Storm23M", 0x55bd24721209c6ceull, 81, 28, 54},
+    {"Storm23", 0x9aa30255c8fc9f4eull, 81, 28, 54},
+    {"Storm23M", 0xac5f8ff22333988dull, 81, 28, 54},
     {"Storm24", 0x28c13cf5b9371a5eull, 54, 24, 54},
     {"Storm24M", 0xfb6fd4b1a55135bcull, 54, 24, 54},
     {"Legs01", 0x5d4c717e247576d6ull, 30, 6, 30},

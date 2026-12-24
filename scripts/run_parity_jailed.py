@@ -422,7 +422,7 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
     input_tf = _text(input_tf, "input_tf", 32)
     script_tf = _text(script_tf, "script_tf", 32)
     inputs = {}
-    metadata_keys = _strategy._VALIDATION_META_KEYS | {
+    metadata_keys = _strategy._VALIDATION_META_KEYS | _strategy._VERIFIER_META_KEYS | {
         "selected_window", "ohlcv_end_ms",
     }
     for name, value in params.items():

@@ -8959,6 +8959,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 endif()
 # --- lane live-memory end ---
+# --- lane waiting-pages begin ---
+if(TARGET test_waiting_pages)
+    target_link_libraries(test_waiting_pages PRIVATE Threads::Threads)
+    target_link_options(test_waiting_pages PRIVATE
+        "-Wl,--wrap=sync_file_range" "-Wl,--wrap=fdatasync" "-Wl,--wrap=fstatfs" "-Wl,--wrap=open"
+        "-Wl,--wrap=statfs")
+endif()
+# --- lane waiting-pages end ---
 # --- lane plain-memory begin ---
 target_link_libraries(test_script_plain_memory PRIVATE Threads::Threads)
 # --- lane plain-memory end ---

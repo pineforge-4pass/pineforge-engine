@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * memory_plan.h - public C ABI for the bytes a run needs, read before the run,
- * version 1.
+ * and for what happens when it finds no more, version 1.
  *
  * Declarations only. The runtime supplies the definition.
  *
@@ -38,7 +38,9 @@ typedef struct pf_memory_plan_v1 {
     uint64_t feed_bytes;                /* copies of bars, times and columns that the engine keeps */
     uint64_t request_bytes;             /* the periods that each request place reads ahead */
     uint64_t position_bytes;            /* open lots and their exits, and one fill that closes them all */
-    uint64_t order_bytes;               /* waiting orders */
+    uint64_t order_bytes;               /* waiting orders. The tables of both count here up to 64 MiB, with half
+                                           of what they have above 256 MiB, and never with more than 256 MiB.
+                                           The rest is in live_file_bytes */
     uint64_t script_bytes;              /* the script's own values outside the stores */
     uint32_t open_places;               /* bit set: in one place this run can go above what is counted */
     uint32_t open_lots;                 /* the most lots that are open at one moment */
@@ -56,6 +58,17 @@ typedef struct pf_memory_plan_v1 {
     uint32_t reserved;
 } pf_memory_plan_v1;
 PF_API int strategy_memory_plan_v1(pf_strategy_t strategy, const pf_memory_plan_input_v1 *input, pf_memory_plan_v1 *plan);
+
+/* When the private memory of this process is used up (its soft RLIMIT_DATA), its heap can go into files and
+   the run goes on. 1 where that works with files in this directory, else 0. The only thread asks, before or
+   behind the limit. "" names the folder where the work files usually lie. With NULL the answer is 0, and
+   only the rest is read, each of it when its pointer is not NULL: what has gone to files so far, in bytes
+   and in steps, and whether the limit of the next function is gone. */
+PF_API int pf_heap_files_v1(const char *directory, uint64_t *moved_bytes, uint64_t *moves, int *lifted);
+/* Right behind a soft RLIMIT_DATA that the program has set for itself: the former one. When nothing can go
+   to files, and not for a full disk, it comes back, once, and the program goes on without its own. Behind a
+   run the program takes its limit back by itself: next to no room is made there for code that asks malloc. */
+PF_API void pf_heap_files_own_limit_v1(uint64_t former);
 
 #ifdef __cplusplus
 }

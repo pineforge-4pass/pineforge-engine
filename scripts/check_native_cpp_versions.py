@@ -228,26 +228,103 @@ BAR_VIEW_READS = {
         'const auto told = args.bars[args.n - 1].timestamp;',
     ),
     'src/source/pine_security_eval.cpp': (
+        # requested_open_ms: whether the session in front of the data traded. The file's bar
+        # around it shows so if it opens at another price than the first row of the data, which is
+        # there by then. Only the opening of the first requested week or month comes out of it: no
+        # price reaches the script.
+        'return first == input.end() || at >= file.bars.size() || file.bars[at].open != first->open;',
         # dated_bars and openings_beside: in front of the exchange's own bars and behind
         # them a request goes on with the run's rows. The stamps in the file date its
-        # first and its last bar; no price, no close.
-        'return internal::tf_is_shorter_than_day(input_tf_) ? feed.rows() : feed.bars;',
+        # first and its last bar; no price, no close. A file that stamps each bar where it
+        # ends is dated by the openings of its bars on any chart.
+        'return by_file ? feed.bars : feed.rows();',
+        # The number of bars on file finds the end of the last one, behind which the rows go on;
+        # no price.
+        '(void)internal::open_behind_file(behind, (*feed.own_periods)[feed.bars.size() - 1].second,',
         'const auto opened = file.back().timestamp, stamp = feed.bars.back().timestamp;',
         # daily_interval: finds the requested symbol's daily bar whose close
         # follows a time and reads that bar's open, the trading day's bounds.
         'const auto* end = feed.close_ms + feed.close_count;',
         'const auto* close = std::upper_bound(feed.close_ms, end, ms);',
         'const auto open = feed.bars.data[close - feed.close_ms].timestamp;',
+        # A day of another symbol without a close of its own ends with that symbol's hours: the
+        # stamps in the file find it, and its ends are replaced as a whole; no price.
+        'const auto* const bars = feed.bars.data;',
+        'for (std::size_t at = 0; at < feed.bars.size; ++at) {',
+        'const auto opens = bars[at].timestamp, given = feed.close_ms[at];',
+        '|| (at + 1 < feed.bars.size && day->close > bars[at + 1].timestamp)) continue;',
+        'if (closes.empty()) closes.assign(feed.close_ms, feed.close_ms + feed.bars.size);',
+        # untraded_session: whether a bar that a file cuts begins with a date without trading. The
+        # stamps and the ends of the bars in front tell it; no price.
+        'const auto* const bars = file.bars.data;',
+        'const auto* const ends = file.close_ms;',
+        'if (!days.closes.empty() && days.feed == static_cast<std::int64_t>(at)) feed.close_ms = days.closes.data();',
         # T4 test_lent_symbol_digest and T5 test_restored_symbol_feeds:
         # the complete feed directory moves; restore copies the vector.
         'site.close_ms = 0;',
         'site.close_ms = close_ms;',
+        # sundays_evening: on which of two evenings another symbol trades. The stamps and the ends
+        # of its bars tell it; no price.
+        'const auto* const last = std::lower_bound(feed.bars.data, feed.bars.data + feed.bars.size, part.second,',
+        'return last != feed.bars.data && feed.close_ms[last - feed.bars.data - 1] > part.first;',
+        # closed_alike: whether the other symbol's market was shut between two closes of the
+        # chart's, too. The stamps of its bars tell it; no price.
+        'const Bar* const end = feed.bars.data + feed.bars.size;',
+        'const Bar* bar = std::lower_bound(feed.bars.data, end, from, opens_before);',
+        # opens_beside_chart: from when on a cut bar of another symbol shows. The end of a night
+        # says from when on the next opening is looked for; no price.
+        'if (friday) next = native_calendar::next_traded(*hours, night->close_ms, memo);',
+        # lacks_its_night: which date a day on file is stamped in. Its stamp alone says it; no
+        # price.
+        'return native_calendar::interval_containing(hours, one_day, file.bars.data[row].timestamp, memo);',
+        # lacks_its_night: whether a day is stamped in the pause behind the night of its own date.
+        # The stamp alone says it; no price.
+        'const auto stamp = file.bars.data[at].timestamp;',
+        # lacks_its_night: whether the day in front has that night. Its end alone says it; no
+        # price.
+        '|| day->eligible_open_ms < file.close_ms[at - 1]) return false;',
+        # lacks_its_night: whether one of the ten days in front ends with the night of the next
+        # date, which shows that the file is cut in the pause. The ends alone say it; no price.
+        'const auto close = file.close_ms[--row];',
+        'const auto* const bars = file.bars.data;',
+        'const auto ended = file.close_ms[at - 1];',
+        # behind_day_off: the end of a cut bar bounds the opening that is looked for behind a day
+        # off; no price.
+        'return next && *next < file.close_ms[at] ? std::max(opens, *next) : opens;',
+        # opens_with_its_days: a week or a month of another symbol opens with the first of its
+        # days on file. The stamps and the ends of these days find it; no price.
+        'const auto* const ends = file.close_ms;',
+        'const auto at = static_cast<std::size_t>(std::upper_bound(ends, ends + file.bars.size, bar.stamp) - ends);',
+        'if (at == file.bars.size || (at == 0 && site.delivered > 0)) return opens;',
+        'const auto filed = [&](std::size_t row) { return FiledBar{file.bars.data[row].timestamp, ends[row]}; };',
+        'const auto its = session_of(file.bars.data[--row].timestamp);',
+        # inner_stamps: whether stamps inside a session are openings, dates, or neither for
+        # certain. The stamps and the ends of the days on file tell it; no price. The answer goes
+        # into a warning, and it says from when on a whole day shows.
+        'for (std::size_t at = 0; at < file.bars.size; ++at) {',
+        'const auto opens = session_under_way(file.bars.data[at].timestamp);',
+        'const auto front = file.bars.data[at - 1].timestamp, ends = file.close_ms[at - 1];',
+        'const bool within = *opens < ends && ends < file.bars.data[at].timestamp && (ends - front) % one_day != 0;',
+        # begins_with_days: whether the weeks or months of another symbol are cut at a midnight or
+        # begin with its whole days. The opening prices of both files are compared, and only yes
+        # or no comes out of it: no price reaches the script.
+        'const auto days = feed_for_sites(*site.days, static_cast<std::size_t>(site.days->feed)).bars;',
+        # begins_with_days: the weeks or months of the same question. No price of theirs reaches
+        # the script here either.
+        'const auto own = feed_for_sites(*site.days, site.feed).bars;',
+        # opens_with_its_session: finds the day with a stamp. The stamps say it; no price.
+        'const auto *const begin = file.bars.data, *const end = begin + file.bars.size;',
+        # opens_with_its_session: whether the day in front ends in the session before. That end
+        # says it; no price.
+        'const bool next_date = day != begin && front && front->origin_ms < file.close_ms[day - begin - 1];',
         # merge_foreign_site: a request of another symbol sees the feed
         # bars that the chart bar shows, by their opening with lookahead and by
         # their close without it. An array takes those closing after the chart open.
         'while (static_cast<std::size_t>(site.delivered) < feed.bars.size) {',
         'const Bar& bar = feed.bars.data[at];',
         'const auto close = feed.close_ms[at];',
+        # The stamp and the end of the bar in front tell how the file cuts its bars; no price.
+        'const auto before = at ? std::optional(FiledBar{feed.bars.data[at - 1].timestamp, feed.close_ms[at - 1]})',
         'feed.bars.assign(bars, bars + n);',
         'feed.close_ms.assign(close_ms, close_ms + n);',
         '? symbol_feed_views_[static_cast<std::size_t>(found)].size : data.bars.size;',
@@ -267,8 +344,24 @@ BAR_VIEW_READS = {
         '? symbol_feed_views_[i].size : data.bars.size;',
         'if (effective_input.empty() && args.n >= 2 && args.bars != nullptr) {',
         'effective_input = detail::timeframe_of_rows(args.bars, args.n, args.script_tf);',
-        # Which of the told days off have a bar on the exchange's daily file.
-        'internal::TradingCalendarScope::drop_days_on_file(syminfo_, feed.bars, rows.first, rows.second,',
+        # Which of the told days off have a bar on the exchange's daily file. The prices of its
+        # first bars are compared with those of the run's rows, to tell whether a bar ends at
+        # its stamp. Only dates come out of it: no price reaches the script.
+        'internal::TradingCalendarScope::drop_days_on_file(syminfo_, feed.bars, shorter,',
+        # Round the clock the exchange's own days tell by their prices where a chart's day, week
+        # or month ends, and on other hours where a week or a month does that is stamped at a close.
+        # So do its weeks and months round the clock and wherever a day has the stamp of a close.
+        # Only dates come out of it.
+        'const bool second_feed = finer.bars != nullptr;',
+        'if (internal::native_feed_period(feed.tf) != internal::daily_feed_period || feed.bars.empty()) continue;',
+        'finer = of_days ? internal::FinerBars{feed.bars.data(), feed.bars.size(), std::int64_t{1000} * kSecPerDay}',
+        ': all_day ? internal::days_beside_longer_rows(feed.bars, {rows.first, rows.second, rows_unit},',
+        ': internal::finer_bars(feed.bars.data(), feed.bars.size(), "1D", syminfo_.timezone,',
+        '|| feed.bars.size() <= longer.count) continue;',
+        'longer = {feed.bars.data(), feed.bars.size(), unit,',
+        'internal::row_stamps(feed.bars.data(), feed.bars.size(), unit, syminfo_.timezone, syminfo_.session)};',
+        # The first of these days tells where the data begin, and only its date does.
+        'if (internal::native_feed_period(feed.tf) == internal::daily_feed_period) official = &feed.bars;',
         # A run takes the rows that the consumer gives, with their stamps, and the caller
         # history starts at the first one's open.
         'projected.bars = read.first;',
@@ -279,12 +372,44 @@ BAR_VIEW_READS = {
         'return {row.caller, row.open_ms, row.close_ms, false, &script_tf_};',
         # A bar belongs to the chart bar that holds its stamp, also where the script sees another time.
         ': stamp >= parent.open_ms && stamp < parent.close_ms);',
+        # warn_of_untold_days_on_file: whether another symbol's file shows a day off that nobody
+        # has told the run. It reads stamps and ends alone, no price. The answer goes into a
+        # warning and into no value.
+        'if (!hours || hours->all_day() || file.bars.size < 2) return;',
+        'const auto* const bars = file.bars.data;',
+        'for (std::size_t i = 1; i < file.bars.size; ++i) {',
+        'const auto stamp = bars[i].timestamp, ended = file.close_ms[i - 1];',
+        # warn_beside_untold_days: a run over history has all its rows before the first chart bar. Once for a request
+        # of another symbol it asks whether a bar of that symbol opens or ends between the last row of a day and the
+        # usual close. It reads their times alone, no price. The answer goes into a warning and into no value.
+        'const Bar* const bars = other.bars.data;',
+        'const auto size = other.bars.size;',
+        'const auto* const shown = std::upper_bound(other.close_ms, other.close_ms + size, over);',
+        'if (shown == other.close_ms + size || *shown > std::min(close, bar->last_traded_close_ms)) return;',
+        # As the run begins it warns if neither the stamps nor the prices of the first bars
+        # tell where the exchange's bars end. It changes no bar, and no price reaches the script.
+        '&& internal::row_stamps(feed.bars.data(), feed.bars.size(), unit, tz, session)',
+        '&& internal::told_by_shorter_rows(feed.bars, unit, shorter, tz, session) == internal::RowStamps::plain;',
+        # The same question where the run's own bars can answer it. No price reaches the script
+        # here either.
+        '&& internal::row_stamps(feed.bars.data(), feed.bars.size(), unit, tz, session, finer)',
+        '&& internal::told_by_rows(feed.bars, unit, {rows.data(), rows.size(), row_period}, finer, tz,',
+        'return internal::native_feed_period(feed.tf) == internal::daily_feed_period && !feed.bars.empty()',
+        '&& feed.bars.back().timestamp < midnight && date_of(feed.rows().back()) == last;',
         # calendar_input: inside a foreign request, day groups, time offsets and
         # session flags use the requested feed's installed bars.
         'const auto bars = native_instrument_feed_view(installed_symbol_feed(feed), view).bars;',
         # PineStrategyHost::time_close reads the foreign bar's close.
         'if (foreign_context_) return foreign_context_->close_ms;',
         'return NativeInstrumentFeedView{{slot.bars, slot.size}, slot.close_ms};',
+        # date_on_file: which date the exchange's file names for the first day of a requested week
+        # or month. Its stamp says it, and the prices tell whether that is an opening or a close.
+        # Only a date comes out of it: no price reaches the script.
+        'if (its == opened.end() || its->timestamp != bar_ms || at >= file.bars.size()) return std::nullopt;',
+        'const auto stamp = file.bars[at].timestamp;',
+        'const auto how = internal::row_stamps(file.bars.data(), file.bars.size(), day, tz, session,',
+        # Whether the exchange's days have a bar for a date. Their stamps say it.
+        '&& lacks_date(feed.bars, date, syminfo_);',
     ),
     'src/source/pine_adapter.cpp': (
         'if (effective_input.empty() && args.n >= 2 && args.bars != nullptr) {',

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -16,8 +17,11 @@ VARIABLE = "PINEFORGE_MEMORY_LIMIT_BYTES"
 # The number docs/pages/memory-management.md gives its readers.
 # expectation corrected: 437,888 -> 437,664, because the numbers of requests need no store any more.
 SMALLEST = 437_664
-BELOW = ("setting_rejected", {"input": "cache_policy", "reason": "value_below_minimum",
-                              "minimum_bytes": str(SMALLEST)})
+BELOW = SMALLEST - 1
+# expectation corrected: setting_rejected -> this line, and a run with the smallest total, because
+# docs/pages/memory-management.md now says that the programs take it in the place of a smaller one.
+SAID = (f": the memory limit of {BELOW} bytes for the engine's stores is below the smallest one; "
+        f"they get {SMALLEST} bytes\n").encode()
 USAGE = ("run_request_invalid", {"option": "arguments"})
 FIXED_CLOCK = {"PF_BATCH_CLOCK": "wall 10 wall 11"}
 # Each count option: the entrypoint's variable and the smallest count that a run uses.
@@ -25,17 +29,30 @@ COUNTS = {"magnifier_samples": ("PINEFORGE_MAGNIFIER_SAMPLES", 2),
           "warmup": ("PINEFORGE_WARMUP", 0), "repeats": ("PINEFORGE_REPEATS", 1)}
 
 
-def launch(command, expected, limit=None, extra=()):
+def ended(command, expected, limit=None, extra=(), given=None):
+    """How a run ended. `expected`: its exit code, or None for any. `given`: what stands in its input."""
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("PINEFORGE_", "PF_"))}
     env.update(extra)
     if limit is not None:
         env[VARIABLE] = str(limit)
-    result = subprocess.run(command, capture_output=True, env=env)
-    if result.returncode != expected:
+    result = subprocess.run(command, capture_output=True, env=env, input=given)
+    if expected is not None and result.returncode != expected:
         raise AssertionError(f"NOT COMPARED: expected exit {expected}, got {result.returncode} "
                              f"with {VARIABLE}={limit!r}: {command[1:]} "
                              f"{result.stdout[:2000]!r} {result.stderr[-2000:]!r}")
+    return result
+
+
+def launch(command, expected, limit=None, extra=()):
+    return ended(command, expected, limit, extra).stdout
+
+
+def too_small(command, limit=None, expected=0, extra=FIXED_CLOCK):
+    """The output of a run whose total is below the smallest one. It says once what the stores get."""
+    result = ended(command, expected, limit, extra)
+    assert result.stderr.count(SAID) == 1, (command, limit, result.stderr[-2000:])
+    assert b"value_below_minimum" not in result.stdout, result.stdout[:2000]
     return result.stdout
 
 
@@ -188,10 +205,10 @@ def lists(kind, hosts, request, without_setter, start):
 def entrypoint(start):
     unlimited = start(0)
     assert json.loads(unlimited)["trades"], "NOT COMPARED: the run made no trade"
-    assert start(0, SMALLEST) == unlimited
-    for limit, expected in ((SMALLEST - 1, BELOW), ("64M", USAGE)):
-        failure = json.loads(start(4, limit))
-        assert (failure["code"], failure["args"]) == expected, (limit, failure)
+    for limit in (SMALLEST, BELOW):
+        assert start(0, limit) == unlimited, limit
+    failure = json.loads(start(4, "64M"))
+    assert (failure["code"], failure["args"]) == USAGE, failure
 
 
 def run(case, runner, module, missing, work):
@@ -209,7 +226,10 @@ def run(case, runner, module, missing, work):
     without_setter = ["--so", missing, *frames, *spill]
     both = [[runner], [sys.executable, "-B", RUN_JSON]]
     if case == "minimum":
-        refused(both, request, 1, BELOW, SMALLEST - 1)
+        for host in both:  # only the first one has a clock for a test
+            usual, small = (re.sub(rb'"elapsed_seconds":[^,}]*', b"", text) for text in (
+                report(host + request, SMALLEST), too_small(host + request, BELOW)))
+            assert small == usual, (host, small[:2000])
     elif case == "usage":
         for text in ("64M", "-1", str(1 << 64), "+437888", " 437888", ""):
             refused(both, request, 2, USAGE, text)
@@ -218,10 +238,10 @@ def run(case, runner, module, missing, work):
     elif case == "flag":
         unlimited = report([runner, *request])
         # The variable is not read beside the flag, usable or not.
-        for limit in ("64M", SMALLEST - 1):
+        for limit in ("64M", BELOW):
             assert report([runner, *request, FLAG, str(SMALLEST)], limit) == unlimited
         refused(both, request + [FLAG, "64M"], 2, USAGE, SMALLEST)
-        refused(both, request + [FLAG, str(SMALLEST - 1)], 1, BELOW, SMALLEST)
+        assert too_small([runner, *request, FLAG, str(BELOW)], SMALLEST) == unlimited
     elif case == "report":
         unlimited = report([runner, *request])
         document = json.loads(unlimited)
@@ -232,8 +252,10 @@ def run(case, runner, module, missing, work):
             assert report([runner, *request], limit) == unlimited, limit
             assert report([runner, *request, FLAG, str(limit)]) == unlimited, limit
     elif case == "paths":
+        # Some need more than this test gives them. No clock is fixed, because each reads its own in
+        # another order: a run with a window asks for it before it has a strategy.
         for extra in run_paths(module, work, spill):
-            refused([[runner]], base + extra, 1, BELOW, SMALLEST - 1)
+            too_small([runner, *base, *extra], BELOW, None, ())
     elif case == "missing":
         refused(both, without_setter, 1,
                 ("strategy_library_incompatible", {"reason": "setter_missing"}), SMALLEST)

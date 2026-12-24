@@ -26,7 +26,7 @@ def failure_line(message, code, args):
                       separators=(",", ":")) + "\n"
 
 
-def attempt(harness, path, digest):
+def attempt(harness, path, digest=None):
     # No native execution. Reaching the strategy CDLL call is observable
     # even if the loader reports a failure and the harness emits a typed line.
     calls = []
@@ -36,9 +36,11 @@ def attempt(harness, path, digest):
         raise OSError(LOADER_WITNESS)
 
     report, errors = io.StringIO(), io.StringIO()
-    with patch.dict(os.environ, {DIGEST_ENV: digest, "PINEFORGE_RUN_JSON_PROFILE": "unjailed"}), \
+    with patch.dict(os.environ, {DIGEST_ENV: digest or "", "PINEFORGE_RUN_JSON_PROFILE": "unjailed"}), \
             patch.object(harness.ctypes, "CDLL", side_effect=observe), redirect_stdout(report), \
             redirect_stderr(errors):
+        if digest is None:
+            del os.environ[DIGEST_ENV]
         try:
             status = harness.main(["--so", str(path), "--capabilities-json"])
         except SystemExit as error:
@@ -99,10 +101,12 @@ def check(harness, directory):
                               (1, line, ""))
 
     # A bare dlopen name would search for a strategy other than the file
-    # hashed in the current directory.
-    observed = attempt(harness, Path(path.name), matching)
-    if observed != control:
-        return diagnostic("FAIL", "relative name uses the verified path", observed, control)
+    # in the current directory, hashed or not.
+    for label, digest in (("relative name uses the verified path", matching),
+                          ("relative name without a digest uses the current directory", None)):
+        observed = attempt(harness, Path(path.name), digest)
+        if observed != control:
+            return diagnostic("FAIL", label, observed, control)
     print("PASS strategy library digest refusals precede ctypes.CDLL")
     return 0
 

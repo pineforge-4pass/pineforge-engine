@@ -198,6 +198,21 @@ void negative_offset(int d, double tick) {
     past.trail_offset = std::numeric_limits<double>::lowest();
     const double open = price - d * 2;
     expect_exit("past start", d, tick, past, open, open, open, "trail");
+
+    // This stop lies beyond the market from the call on, so the next opening has passed it in its first round, ahead
+    // of a limit that it has passed as well (recorded).
+    auto beside = past;
+    beside.limit = price + d * 2;
+    const double gap = price + d * 4;
+    expect_exit("far beyond a limit", d, tick, beside, gap, gap, gap, "trail");
+    // Every whole tick counts and a part of one is dropped: an opening on the stop meets it, one a tick farther leaves
+    // only the limit (recorded).
+    const double farther = beside.limit + d * tick;
+    for (double offset : {-2.0, -2.5}) {
+        beside.trail_offset = offset / tick;
+        expect_exit("on the stop", d, tick, beside, beside.limit, beside.limit, beside.limit, "trail");
+        expect_exit("past the stop", d, tick, beside, farther, farther, farther, "limit");
+    }
 }
 
 void passed_levels(int d, double tick) {

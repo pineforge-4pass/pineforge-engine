@@ -61,11 +61,15 @@ PF_SAVED_NOT(PineExecutionAdapter, staged_values_, "the settings");
 
 PF_SAVED(PineStrategyHost::SessionFlags, market, first, last, first_regular, last_regular);
 PF_SAVED(PineStrategyHost::ChartFlags, bar, before, unread, flags);
-PF_SAVED(PineStrategyHost::ChartClock, extended, warned_outside_hours, picked_days, unnamed_day);
+PF_SAVED(PineStrategyHost::ChartClock, extended, warned_outside_hours, beside_from, picked_days, unnamed_day,
+         unnamed_goes_on, moved_row);
 PF_SAVED_BY_HAND(PineStrategyHost::ChartClock, request); // with the callers of the requests
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "answers of the calendar that are kept to spare a question", symbol, flags,
               flag_day, none_first, late_rows, no_openings, no_early_close);
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "worked out from the chart's timeframe", frame, period);
+PF_SAVED_NONE(PineStrategyHost::ChartClock, "worked out from the daily bars", open_days, own_bars_asked);
+PF_SAVED_NONE(PineStrategyHost::ChartClock, "from the start: a live run has no finer feed", from_nights, feed_days,
+              feed_stamps);
 
 PF_SAVED_BY_HAND(PineStrategyHost::RequestSites<source::PineSecurityEvalState>, rows_);
 PF_SAVED_NOT(PineStrategyHost::RequestSites<source::PineSecurityEvalState>, places_, "from the start: where a row lies");
@@ -114,8 +118,11 @@ PF_SAVED_NOT(PineStrategyHost, session_islastbar_, "a view of the flags of the b
 PF_SAVED_NOT(PineStrategyHost, session_isfirstbar_regular_, "a view of the flags of the bar");
 PF_SAVED_NOT(PineStrategyHost, session_islastbar_regular_, "a view of the flags of the bar");
 PF_SAVED_NOT(PineStrategyHost, session_flag_calendar_, "from the start");
-PF_SAVED_NOT(PineStrategyHost, chart_bars_, "a setting");
+PF_SAVED_NOT(PineStrategyHost, given_chart_bars_, "a setting");
+PF_SAVED_NOT(PineStrategyHost, chart_bars_, "from the start, and none in a live run");
 PF_SAVED_NOT(PineStrategyHost, chart_texts_, "a setting");
+PF_SAVED_NOT(PineStrategyHost, ended_row_, "a live run reads no bar of another symbol");
+PF_SAVED_NOT(PineStrategyHost, rows_of_dates_, "a live run reads no bar of another symbol");
 PF_SAVED_NOT(PineStrategyHost, currency_pairs_, "a setting");
 PF_SAVED_NOT(PineStrategyHost, account_rates_from_pairs_, "from the start");
 PF_SAVED_NOT(PineStrategyHost, unused_rates_, "a setting");
@@ -141,7 +148,8 @@ PF_SAVED_NOT(internal::EarlyOpenings, answers, "answers of the calendar that are
 PF_SAVED(source::multi_day_detail::HeldDay, ordinal, value);
 PF_SAVED(source::multi_day_detail::LiveDays, extra_);
 PF_SAVED(source::multi_day_detail::SessionReader, origin_, next_origin_);
-PF_SAVED(TimeframeChangeState::LiveCloses, newest, close, until, day_before, first, outside, prints);
+PF_SAVED(TimeframeChangeState::LiveCloses, newest, close, until, day_before, first, outside, prints,
+         mondays_on_friday);
 PF_SAVED(TimeframeChangeState, live_reader, live_days, text_periods, next_text_period, openings, live_closes,
          pending_clamp);
 PF_SAVED_NOT(TimeframeChangeState, kind_, "from the start: what kind of state this is");
@@ -164,12 +172,14 @@ PF_SAVED_NOT(TimeframeChangeState, window_times, "a live run keeps none");
 PF_SAVED_NOT(TimeframeChangeState, next_window_time, "a live run keeps none");
 PF_SAVED_NOT(TimeframeChangeState, in_window_time, "only while a script asks for a time");
 PF_SAVED_NOT(TimeframeChangeState, dated_bar, "a live run keeps none");
-PF_SAVED_NOT(TimeframeChangeState, chart_rows, "a live run has no chart bars that were handed in");
+PF_SAVED_NOT(TimeframeChangeState, chart_rows, "a live run has no chart bars handed in and no second feed");
+PF_SAVED_NOT(TimeframeChangeState, chart_openings, "with them");
+PF_SAVED_NOT(TimeframeChangeState, knows_chart_rows, "with them");
 PF_SAVED_NOT(TimeframeChangeState, rows_ahead, "a live run has no second feed");
 PF_SAVED_NOT(TimeframeChangeState, every_tick, "from the script");
 PF_SAVED_NOT(TimeframeChangeState, next, "settings of the next run");
 
-PF_SAVED_BY_HAND(SessionDates, plain_, extent_, used_);
+PF_SAVED_BY_HAND(SessionDates, plain_, extent_, used_, rows_ahead_);  // the last one is found anew by the run's begin
 template<>
 struct Kind<SessionDates> {
     static void write(Writer& out, const SessionDates& dates) {

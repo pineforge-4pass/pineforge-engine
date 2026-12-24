@@ -15,7 +15,7 @@ even across `.so` files compiled at different runtime versions.
 $ python3 multi.py strategies/*.so
 loaded 12 strategies, 672 bars
 running 12 backtests across 8 workers...
-  [ ✓] macd_cross                trades= 50  pnl=  +569.97  1.2 ms
+  [ ✓] macd_cross                trades= 46  pnl=  +584.48  1.2 ms
   [ ✓] rsi_meanreversion         trades= 87  pnl=  +412.30  2.1 ms
   [ ✓] supertrend                trades= 23  pnl= +1840.55  0.9 ms
   [ ✓] bbands_squeeze            trades= 14  pnl=  -382.00  0.7 ms
@@ -23,7 +23,7 @@ running 12 backtests across 8 workers...
 ranking:
    1. supertrend                pnl=+1840.55  trades=23
    2. ema_ribbon                pnl= +905.20  trades=31
-   3. macd_cross                pnl= +569.97  trades=50
+   3. macd_cross                pnl= +584.48  trades=46
    ...
 ```
 
@@ -32,8 +32,9 @@ are illustrative, standing in for your own strategies.
 
 ## Why this works
 
-- **Hidden visibility** — each `.so` exports only its `PF_API` C symbols
-  and one toolchain symbol, `std::piecewise_construct` (the inventory is on
+- **Hidden visibility** — each `.so` exports only its `PF_API` C symbols,
+  one toolchain symbol, `std::piecewise_construct`, and on Linux a weak
+  `operator new` (the inventory is on
   [ABI stability](@ref abi_stability)). Internal C++
   classes (`BacktestEngine`, `ta::*`) stay hidden. No symbol clashes between
   strategies.

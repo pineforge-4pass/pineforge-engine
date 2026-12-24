@@ -58,7 +58,8 @@ class CorpusLimitTests(unittest.TestCase):
                 tv_pnl, eng_pnl = (102, 100) if tv_qty > eng_qty else (100, 102)
                 result = grade([lot(0, qty=tv_qty, pnl=tv_pnl)],
                                [lot(0, qty=eng_qty, pnl=eng_pnl)])
-                self.assertEqual(result.qty_ok, eligible)
+                # Without a step only equal sizes are right.
+                self.assertFalse(result.qty_ok)
                 self.assertEqual(result.pnl_deltas, [0.0 if eligible else 2 / tv_pnl])
 
     def test_filtered_deals_still_allow_an_equal_fifo_profit_score(self):

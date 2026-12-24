@@ -80,9 +80,11 @@ configuration**, not one-shot: it stays in effect until a caller passes
    another one for that date.
 
    Without a list of days a run has no timetable of a single day: on a chart of the
-   usual hours the last bar before the next day is then the last one. The same holds
-   for trading on a listed holiday, whose end no list gives. No bar comes after the
-   forming bar, so that one is last only where it reaches the end of its day.
+   usual hours of a market that closes the last bar before the next day is then the
+   last one. The same holds for trading on a listed holiday, whose end no list gives.
+   No bar comes after the forming bar, so that one is last only where it reaches the
+   end of its day. On a market that never closes that holds for every bar, as recorded
+   on TradingView: a date there that falls silent before its end has no last bar.
 
    `session.islastbar_regular` keeps to the regular hours by the same rule: those of the
    run, or its `regular_hours` where the kind is `extended`. Without
@@ -94,9 +96,24 @@ configuration**, not one-shot: it stays in effect until a caller passes
    A requested day ends on schedule, too, as recorded on TradingView: one that stops trading
    ahead of the end of its hours has neither flag, unless a list gives that end.
 
-   A chart has early and late bars when the host sets its `session_kind` to `extended`, or
-   once the run has shown one of them; a print at the close is neither. They run from the start
-   to the end of `extended_hours`. Without them they take the run's own hours where these stand beside
+   A chart has early and late bars when the host sets its `session_kind` to `extended`. Otherwise its
+   bars can show them where the hours of such trading are known; then it stays such a chart. For a
+   share in New York, hours of `0930-1600` in `America/New_York`, any bar from 04:00 to 20:00 shows
+   them. Where the host names `extended_hours`, it takes a bar that opens these, a date whose last bar
+   ends with them, bars on both sides of the hours on one date, or bars that stand further from the
+   hours than they reach themselves, such as a single one at 07:00 with nothing up to 08:00. A print
+   at the close shows nothing. Any other bar beside the hours only makes its date longer. Where nobody
+   names the hours of such trading each one does, since a single odd bar looks no different. Over
+   history that date ends with its last bar. So does a date that the trading calendar opens earlier or
+   ends later than the hours.
+   In a live run nothing marks the last bar of such a date, or of an evening alone on a day
+   off: `session.islastbar` stays false there, and the dates behind it have their flags. List
+   the day off in `session_holidays`: without it the run stops at the missing hours.
+   If a market has late trading and nobody said so, a live run gives the flag to the bar that reaches
+   the usual close as well, for no later bar is there yet, and history to the last bar of the day
+   alone. Name `extended_hours`, and both agree once a day has reached their end.
+   Early and late bars run from the start to the end of `extended_hours`. Without them they take the
+   run's own hours where these stand beside
    `regular_hours`, else 04:00 to 20:00 local time. A request reads
    the facts of its own symbol. Hours past midnight or around the clock have no such bars.
 3. The flag leaves `bar_index` alone. For `last_bar_index`, Pine adds `bar_index_offset` to `horizon_bars - 1` when the horizon is positive, or to the expected last script index otherwise. Where the script asks for the chart's last bars alone, the bars before them come off either number.

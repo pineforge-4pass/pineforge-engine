@@ -190,9 +190,11 @@ site whose requested timeframe is indivisible by its evaluator feed under
 `native_calendar::compatibility`, or whose periods can end inside a bar of a feed of
 several days, weeks or months, as a month does inside a week. Its arguments are
 `input_tf`, `requested_tf` and integer `sec_id`. Other pairings and
-lower-timeframe-array sites remain silent, and so does a request whose prices a file of the
-exchange has: its own bars, or those of days for a week or a month. Give finer bars that divide the request, in a stream as the run's input; the
-periods are then exact, also those of a request inside another one. They do not change
+lower-timeframe-array sites remain silent, and so does a request for days, weeks or months whose prices a file of the
+exchange has: its own bars, those of days for a week or a month, or all the single months of several. A request within the day, such as `"90"` on hourly bars, is named beside a file of its own bars, too. Give finer bars that divide the request, in a stream as the run's input; the
+periods are then exact, also those of a request inside another one. On a chart of several days,
+hand in the daily bars, too, as a second feed or as the input, and list every day off of that
+year in `session_holidays`, New Year's Day among them. Finer bars do not change
 a request on another symbol, whose bars come whole from the feed that was installed
 for them (#strategy_set_symbol_feed).
 `request_bars_not_loaded` names a request, value or array, that is finer than every
@@ -253,7 +255,31 @@ names a declared series by its index.
 counts several days, as for `8D`, and a weekday counted by its hours had no bar. Its
 arguments are the integer `days`, the first of them, `first_day` (`yyyy-mm-dd`),
 `requested_tf` and `hint`. A day on which the market was closed belongs in the list of
-days off (#strategy_add_syminfo_session_holiday).
+days off (#strategy_add_syminfo_session_holiday). It appears, too, where a daily bar beside
+a chart of weeks or months, or one of which the run makes a week or a month, can be that of a
+day off or of the day behind it, and where such a chart, joined from shorter bars in a run
+that was told no day off, has a bar that opens on a weekday without any. `requested_tf` is the
+chart's timeframe then, or that of the requested week or month.
+
+`whole_session_on_day_off` appears once per run, at site -1, when a date in the list of days off
+has a bar in every slot of its usual hours, or a daily bar with which a week or a month ends. The
+run counts these bars for the next trading day. Its arguments are the integer `days`, the earliest
+of these dates, `first_day` (`yyyy-mm-dd`), `hint` and `session`. If the exchange counts that date
+as a trading day of its own, don't list it.
+
+`other_symbol_beside_unlisted_day` appears once per historical run, at site -1, when the script
+requests another symbol without lookahead and the chart's bars within the day, the shorter ones of
+which they are joined, or those of a request of the chart's own symbol around the other one, stop
+early on a date that nobody told. There the script may have seen the other symbol from after the close. Its arguments are the integer `days`, on how many dates that can be, the
+first of them, `first_day` (`yyyy-mm-dd`), `hint` and `symbol`. List a day off with
+#strategy_add_syminfo_session_holiday and a short day with
+#strategy_add_syminfo_session_correction (@ref untold_close). It also appears when the script
+requests the days of another symbol with lookahead, that symbol's file has no trades on a date of its
+hours, and nobody told the run of a day off: the day behind it can show too early or too late. Inside
+a request that looks ahead as well, a week or a month that begins with that date shows too early. One
+behind it can do so, too, if hours with a night apart from the day put its first night on that date. Then
+`hint` asks for the days off of that symbol, `session_holidays` or `session_calendar` in its facts
+(#strategy_set_symbol_facts).
 
 `bars_outside_named_hours` appears once per historical or live run,
 on the first intraday chart bar that opens outside every window of the
@@ -274,19 +300,100 @@ every bar is in the market (@ref mtf). (In a script `syminfo.session`
 is the kind, `regular` or `extended`, not the hours.) Setting
 `extended_hours` alone does not change the session.
 
+`bars_stamped_at_their_end` appears once per historical run, at site -1, in the place of
+`bars_outside_named_hours`, when the script requests another symbol and the chart's bars of
+minutes or hours carry the time of their end: none opens with the `session`, the last one of a
+day stands at the close, and the first one stands one bar behind the opening. Every bar then saw
+the other symbol one bar ahead, so the results can't be trusted. Give each bar the time of its
+opening: take its own length off. Its arguments are `first_time` (`hh:mm`), where the first bar
+of a day stands, `hint`, the integer `minutes_late`, how far that is behind the opening, and
+`session`. In hours without a close, such as `24x7`, the stamps don't show it. It also appears
+without another symbol, and on any hours, where the prices of an auxiliary feed
+(#strategy_set_aux_security_feed) show that the run's own bars, shorter than a day, are stamped where
+each of them ends. The run takes a stamp for the opening, so its times are a bar late and its
+requests show prices from behind its close. Its arguments are `hint` and `session` then.
+
+`days_cut_elsewhere` appears once per historical or live run, at site -1, when a request for days,
+weeks or months reads the exchange's own bars (#strategy_set_native_security_feed), the midnight of
+another place cuts them inside a trading date, or only their dates are written by that place's
+clock, and the run would show such a bar before its last price was there: up to a day, a week or a
+month too early. It appears, too, where the bars' opening prices show that the run counts them for
+another trading day, or from a stamp behind their opening on. It also appears where no price and no
+volume shows which hours such a bar holds; `hint` says then how the run reads the file, and if that
+is right, so are the results. Leave the file out, or cut it where
+the hours open (@ref days_cut_elsewhere). It appears, too, where the run's own days are cut inside a
+session and the exchange's own week or month ends inside such a day: it shows with the day before.
+Its arguments are `cut_at`, the time of such a stamp in UTC, `hint`, `session` and `timeframe`, that
+of the file.
+
+`other_symbol_beside_daily_bars` appears once per historical run, at site -1, when the script
+requests another symbol without lookahead, the chart's bars last longer than an hour and the run
+was given no day off (#strategy_add_syminfo_session_holiday), no short day
+(#strategy_add_syminfo_session_correction) and no list of all trading days. Such bars don't show
+that the market closed early on a day, and on it the script saw prices of the other symbol up to
+the usual close. Once a day is named the warning is gone, so name all of them. Its arguments are
+`hint`, which also says if an order of the script can fill in that same bar, `session` and
+`symbol`, the first other symbol. Hours without a close do not raise it, nor does a symbol with
+the same hours in the same time zone.
+
+`other_symbol_stamped_late` appears once per historical run, at site -1, when the script requests
+days, weeks or months of another symbol with lookahead, their stamps lie inside its trading day,
+such as at midnight beside the hours `1800-1700`, and a chart bar between the opening and the stamp
+showed the bar before. The run shows such a bar from its stamp on, because a file can also cut its
+bars there. Whole trading days, weeks and months belong at their openings (@ref mtf). Its arguments
+are `hint`, the integer `minutes_late`, `opens` and `stamp` (`yyyy-mm-dd hh:mm`, in the time zone of
+that symbol), `session`, `symbol` and `timeframe`. A file whose closes or whose rows for a piece of a
+session alone, such as a Sunday's evening, show that it is cut there does not raise it, nor do hours
+round the clock, nor whole days whose own closes show them: stamped at midnight, by the exchange's
+clock or by UTC, these show from their openings on.
+
+`other_symbol_stamped_early` appears once per run, at site -1, when the script requests days, weeks or
+months of another symbol with lookahead, one of these bars is stamped while the market of that symbol
+is shut, such as at 17:00 beside the hours `1800-1700`, and a chart bar within the day opens between
+the stamp and the next opening, or a longer one ends by then. The script sees the bar from its stamp
+on, ahead of that opening (@ref mtf). Stamped at its opening it shows only from there on. The
+arguments are `hint`, the integer
+`minutes_early`, `opens`, `session`, `stamp`, `symbol` and `timeframe`, as above. A bar that has ended
+by that opening does not raise it, nor does a stamp that carries only a date.
+
 `days_stamped_at_a_close` appears once per historical or live run, at site -1, when the run's
 own daily, weekly or monthly bars are stamped at the session's close, such as 16:00 beside
-`0930-1600`. Stamp them at its opening; else a requested week or month can begin with its last
-day, come a bar late, or in a live run end without its last day. Its arguments are `hint` and
-`session`, the string the run used. Bars stamped at midnight do not raise it, nor do those that
-count for the session which opens next, such as 17:00 beside `1800-1700` (@ref mtf), unless one
-of the daily bars is stamped there on Friday.
+`0930-1600`, and nothing tells whether each of them ends there or opens next (@ref mtf). Each counts
+as the one that ends there. If your file stamps each at the close before it instead, stamp them at
+their openings, or hand in the chart's shorter bars as an auxiliary feed, too
+(#strategy_set_aux_security_feed), whose prices tell it; else a week or a month begins a bar late and
+ends with the first bar of the next one. Its arguments are
+`hint` and `session`, the string the run used. Bars stamped at midnight do not raise it, nor do
+those that count for the session which opens next, such as 17:00 beside `1800-1700`, unless one of
+them is stamped there on Friday. A few such days with neither a Friday's stamp nor a Sunday's do
+raise it: each is read as the one that opens next, but the values of another symbol go by the close
+and can be a day old. Where a night comes ahead of the day, daily bars between a close and that evening
+do, too, such as 14:00 beside `1500-0500,0845-1345`: each counts as the one that has ended, unless the
+list of all trading days or the prices tell it. It also appears for an auxiliary feed of days with such stamps
+beside a chart of weeks or months, if no chart bar opens at the price of the first day in it. Each
+day is read as the one that ends at its stamp then, and `timeframe` is that of the feed.
+
+`exchange_bars_stamped_at_a_close` appears once per historical or live run, at site -1, when the
+exchange's own daily, weekly or monthly bars (#strategy_set_native_security_feed) are stamped where
+a session closes and the prices of the run's shorter bars don't tell whether they end there. Each is
+read as the bar that opens next (@ref mtf). If they end there, stamp them at their opening. Its
+arguments are `hint`, `session` and `timeframe`, that of the first such bars.
+
+`chart_bars_stamped_ahead` appears once per historical or live run, at site -1, when the chart is run
+from weekly or monthly bars that are stamped in the pause ahead of their session, and a request for
+days with lookahead reads the exchange's own (#strategy_set_native_security_feed), which are stamped
+at their opening. It can show the day before the chart bar then (@ref mtf). Stamp both files the same
+way. Its arguments are `hint`, `session` and `timeframe`, the chart's.
 
 `bars_on_unnamed_day` appears once per historical or live run, at site -1, when a chart
 bar opens inside the hours on a date that these don't name and the script requests a day
 or several days. Its arguments are `first_day` (`yyyy-mm-dd`), the first such date, `hint`
 and `session`. The date counts as a trading day, or for the next one where a night stands apart
-from the day, or for none where the list of all trading days leaves it out, too (@ref mtf). A
+from the day, or for none where the list of all trading days leaves it out, too (@ref mtf). Beside
+such a night it also appears if the data end on that date and a request with lookahead for weeks or
+months can show their last prices too early. With hours over midnight the date counts for the next
+trading day, too, where the run joins a chart of days from shorter bars and the date lies behind a
+day off that trades: the warning appears with the chart bar that holds both. A
 date in the list of single dates (#strategy_add_syminfo_session_correction) does not raise it.
 
 `chart_bars_from_usual_opening` appears once per historical or live run, at site -1, when the
@@ -294,6 +401,12 @@ list of all trading days (`symbol_calendar_days`) opens a day at another time th
 and the run joins its chart's bars from shorter ones, none of which opens then. They count from
 the usual opening on that day (@ref timeframes). Its arguments are `first_day` (`yyyy-mm-dd`),
 the first such day, and `hint`. A date in the list of single dates does not raise it.
+
+`listed_days_begin_late` appears once per historical or live run, at site -1, when the list of all
+trading days (`symbol_calendar_days`) begins behind the first bar and the chart or a request has bars
+of several days, weeks or months. The dates ahead of the list count by the usual hours
+(@ref timeframes). Its arguments are `first_bar` and `first_day` (`yyyy-mm-dd`), where the bars and
+the list begin, and `hint`. A day off ahead of the list in `session_holidays` keeps it silent.
 
 `bars_in_no_chart_bar` appears once per live run, at site -1, when a bar or a trade comes for a
 bar of the chart that has been calculated at the end of its date's own hours
@@ -422,7 +535,7 @@ is absent. TradingView's cap is 15,000. A value
 of `0` selects unlimited. Older strategy libraries keep their built-in
 lookback policy and must be rebuilt to accept a supplied limit.
 A caller embedding a strategy library can use
-`pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h:2649`)
+`pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h:2650`)
 before creating the strategy.
 
 The arrays, matrices and maps of a converted script end where TradingView's

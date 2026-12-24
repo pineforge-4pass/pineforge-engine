@@ -356,6 +356,35 @@ void outside_callers_keep_their_requests_apart() {
     CHECK(throws<std::invalid_argument>([&] { RuntimeCallerScope none(service, 0, false); }));
 }
 
+// One bar of a caller can end ahead of a row that an earlier one has read. The context stays
+// where it is then, and the bar gets its event without a row as ever. Without a caller a
+// context is never asked to go back.
+void a_row_that_was_read_stays_read() {
+    RuntimeContextService service;
+    std::array<Bar, 9> bars;
+    for (std::size_t i = 0; i < bars.size(); ++i) bars[i] = bar(i);
+    RuntimeBatchLease lease(bars.data(), bars.size());
+    service.bind_batch(lease);
+    service.accept_batch(4);
+    const auto make = [] { return std::make_unique<Asked>(); };
+    RuntimeContextHandle asked;
+    {
+        const RuntimeCallerScope ahead(service, 1, true);
+        asked = service.get_or_create({51, "of a caller", service.active_context()}, make);
+        service.advance(asked, 7);
+    }
+    {
+        const RuntimeCallerScope later(service, 1, false);
+        CHECK(!throws<std::out_of_range>([&] { service.advance(asked, 2); }));
+    }
+    const auto& read = dynamic_cast<const Asked&>(service.published(asked));
+    CHECK(read.total == 28);  // 1 + 2 + ... + 7
+    CHECK((read.without_row == std::vector<std::uint64_t>{7, 7}));
+    const auto alone = service.get_or_create({52, "of none", {}}, make);
+    service.advance(alone, 4);
+    CHECK(throws<std::out_of_range>([&] { service.advance(alone, 3); }));
+}
+
 // A context can give a bar out on its first row, or only on the first row of the next bar. A
 // scope in its replay stands for that bar. What the bar asks for belongs to the context as ever,
 // but reads the rows of the bar, and one event without a row follows them.
@@ -2608,6 +2637,7 @@ int main(int argc, char** argv) {
         factory_cycles_do_not_publish_a_partial_context();
         nested_discovery_keeps_references_and_keys_separate();
         outside_callers_keep_their_requests_apart();
+        a_row_that_was_read_stays_read();
         a_bar_given_out_reads_its_own_rows();
         exact_budget_and_default_none();
         service_copy_keeps_the_policy_and_drops_the_run();

@@ -730,10 +730,79 @@ bool stands_for_the_day_behind_a_day_off() {
     return ok;
 }
 
+// "A file can also stamp each bar where it ends" (docs/pages/mtf.md). A request has the same days from it as from a
+// file that stamps their openings. So each one opens behind the bar before it, also where the usual hours would open
+// it at another time: with the night in front of a day off or behind a Saturday, with what trades on a day off that
+// the run was told, and where a day goes on behind its usual close. But a date that the file leaves out isn't the
+// next one's, and neither is a print at the close. Trading on a day off counts for the next trading date, which "can be
+// one that the usual hours leave out" (docs/pages/timeframes.md).
+bool opens_behind_the_bar_before() {
+    struct Day {
+        int date;
+        std::vector<int> rows;  // in hours from the midnight of the date
+        int opens;              // the opening that its bar should have, in the same way
+        bool filed = true;      // whether the file has a bar for it
+        int closes = 0;         // the hour at which it ends, if that isn't the usual one
+    };
+    const std::vector<Day> behind_a_night{
+        {22, {-7, 9}, -7}, {24, {-31, 9}, -31}, {25, {-7, 9}, -7}, {28, {-55, 9}, -55}};
+    const struct {
+        const char *name, *hours;
+        int closes;  // the hour at which each day ends
+        bool told;   // whether the run knows that Wednesday, the 23rd, is off
+        std::vector<Day> days;
+    } scenes[]{{"a night in front of a day off", "1700-0100,0900-1500", 15, false, behind_a_night},
+               {"a night in front of a day off that was told", "1700-0100,0900-1500", 15, true, behind_a_night},
+               {"trading on a day off that was told", "1800-1700", 17, true,
+                {{21, {-6, 9}, -6}, {22, {-6, 9}, -6}, {24, {-30, -15, -6, 9}, -30}, {25, {-6, 9}, -6}}},
+               {"trading on a day off, in front of a date that the hours leave out", "1800-1700:2346", 17, true,
+                {{21, {-6, 9}, -6}, {22, {-6, 9}, -6}, {24, {-30, -15, -6, 9}, -30}, {25, {-6, 9}, -6}}},
+               {"a Saturday beside a night apart", "1700-0100,0900-1500", 15, false,
+                {{24, {-7, 9}, -7}, {25, {-7, 9}, -7}, {26, {-7, 9}, -7}, {28, {-31, 9}, -31}}},
+               {"a Saturday, hours over midnight", "1800-1700:23456", 17, false,
+                {{24, {-6, 9}, -6}, {25, {-6, 9}, -6}, {26, {-6, 9}, -6}, {28, {-6, 9}, -6}}},
+               {"a Saturday, hours by day", "0900-1600:23456", 16, false,
+                {{24, {9, 12}, 9}, {25, {9, 12}, 9}, {26, {9, 12}, 9}, {28, {9, 12}, 9}}},
+               {"a day that goes on behind its usual close", "0900-1500:23456", 15, false,
+                {{21, {9, 12}, 9}, {22, {9, 12}, 9}, {23, {9, 12, 16}, 9, true, 17}, {24, {9, 12}, 9}}},
+               {"a date that the file leaves out", "1800-1700", 17, false,
+                {{21, {-6, 9}, -6}, {22, {-6, 9}, -6}, {23, {-6, 9}, -6, false}, {24, {-6, 9}, -6}}},
+               {"a print at each close", "1800-1700", 17, false,
+                {{21, {-6, 9, 17}, -6}, {22, {-6, 9, 17}, -6}, {23, {-6, 9, 17}, -6}}}};
+    const auto at = [](int date, int hour) { return utc(date) + hour * 60 * minute; };
+    bool ok = true;
+    for (const auto& scene : scenes) {
+        std::vector<Bar> rows, bars;
+        std::vector<Stamp> want;
+        for (const auto& day_of : scene.days) {
+            for (const int hour : day_of.rows) rows.push_back({100, 100, 100, 100, 1, at(day_of.date, hour)});
+            if (!day_of.filed) continue;
+            bars.push_back({500, 600, 400, 500, 1, at(day_of.date, day_of.closes ? day_of.closes : scene.closes)});
+            want.push_back(at(day_of.date, day_of.opens));
+        }
+        SymInfo symbol;
+        symbol.timezone = "UTC";
+        symbol.session = scene.hours;
+        if (scene.told) symbol.session_holidays = {20300123};
+        const internal::TradingCalendarScope told(nullptr, nullptr, &symbol);
+        auto opened = internal::opened_rows(bars, CalendarPeriod::DAY, symbol.timezone, symbol.session, {}, rows.data(),
+                                            static_cast<int>(rows.size()), "", internal::RowStamps::own_close);
+        if (opened.empty()) opened = bars;  // every bar keeps its stamp
+        for (std::size_t i = 0; i < want.size(); ++i) {
+            if (opened[i].timestamp == want[i]) continue;
+            std::cerr << "FAIL days stamped where they end, " << scene.name << ", bar " << i + 1
+                      << ": expected the opening " << want[i] << ", got " << opened[i].timestamp << ", "
+                      << (opened[i].timestamp - want[i]) / (60 * minute) << " hours later\n";
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 // Hours without a close between two days: "There a daily bar stamped at 18:00 lasts from 18:00 to 18:00 [...]. So
 // Friday's bar ends with Friday, and the trading of a Sunday from 17:00 on belongs to Monday's" (docs/pages/mtf.md),
-// which is that of the 21st here. The row of 17:00 on any other evening stays in the bar before it, whether the file
-// stamps each of its bars at 18:00 or this one alone.
+// which is that of the 21st here, also where the file begins with it. The row of 17:00 on any other evening stays in
+// the bar before it, whether the file stamps each of its bars at 18:00 or this one alone.
 bool takes_a_sundays_first_hour() {
     constexpr int dates[]{17, 18, 21, 22, 23};
     const auto at = [](int date, int hour) { return utc(date) + hour * 60 * minute; };
@@ -742,30 +811,75 @@ bool takes_a_sundays_first_hour() {
         int late;  // the date whose bar alone is stamped at 18:00, or 0 for each of them
         bool row;  // whether the run has a row of 17:00 in front of such a stamp
         bool listed;
+        int first = 17;  // the date of the first bar on file
     } cases[]{{"each bar at 18:00", 0, true, false},
               {"each bar at 18:00, the days listed", 0, true, true},
               {"each bar at 18:00 and no row in front of it", 0, false, false},
               {"a single bar at 18:00", 22, true, false},
-              {"a single bar at 18:00 and no row in front of it", 22, false, false}};
+              {"a single bar at 18:00 and no row in front of it", 22, false, false},
+              {"each bar at 18:00, the first one a Monday's", 0, true, false, 21},
+              {"each bar at 18:00, the first one a Monday's, the days listed", 0, true, true, 21},
+              {"each bar at 18:00, the first one a Monday's and no row in front of it", 0, false, false, 21},
+              {"each bar at 18:00, the first one a Tuesday's", 0, true, false, 22}};
     bool ok = true;
     for (const auto& one : cases) {
         std::vector<Bar> rows, bars;
+        std::vector<int> filed;
         SessionDates list;
         for (const int date : dates) {
             const bool late = !one.late || date == one.late;
             for (const int hour : {17, 18, 34})
                 if (hour > 17 || one.row || !late) rows.push_back({100, 100, 100, 100, 1, at(date - 1, hour)});
-            bars.push_back({500, 600, 400, 500, 1, at(date - 1, late ? 18 : 17)});
             if (one.listed) list.emplace_back(at(date - 1, 17), at(date, 17));
+            if (date < one.first) continue;
+            bars.push_back({500, 600, 400, 500, 1, at(date - 1, late ? 18 : 17)});
+            filed.push_back(date);
         }
         auto opened = internal::opened_rows(bars, CalendarPeriod::DAY, "UTC", "1700-1700", list, rows.data(),
                                             static_cast<int>(rows.size()), "");
         if (opened.empty()) opened = bars;  // every bar keeps its stamp
-        for (std::size_t i = 0; i < std::size(dates); ++i) {
-            const Stamp want = dates[i] == 21 && one.row ? at(20, 17) : bars[i].timestamp;
+        for (std::size_t i = 0; i < filed.size(); ++i) {
+            const Stamp want = filed[i] == 21 && one.row ? at(20, 17) : bars[i].timestamp;
             if (opened[i].timestamp == want) continue;
             std::cerr << "FAIL hours without a close, " << one.name << ", bar " << i + 1 << ": expected the opening "
                       << want << ", got " << opened[i].timestamp << '\n';
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// A Saturday behind a night leads into the next date that the hours name, and the week or month on file that begins
+// with this date opens with it. The data can end with such a Saturday, and then no row shows what comes next. The next
+// bar on file can begin weeks later, with another month or behind a week without trading. If it opened with the
+// Saturday, the month in front of it would be over then, too: "With lookahead off, a chart bar sees the last period
+// that has ended by the chart bar's end" (docs/pages/mtf.md), and it would see the close from the end of the month.
+bool opens_with_a_saturday_in_front_of_it() {
+    const auto at = [](int date, int hour, int past) { return utc(date) + (hour * 60 + past) * minute; };
+    const struct {
+        const char* name;
+        CalendarPeriod unit;
+        int saturday;     // the last date with rows, behind its Thursday and its Friday
+        int dates[2];     // those that the file stamps, each at midnight
+        int evenings[2];  // the dates on whose evenings these bars open
+    } cases[]{{"a month behind a Saturday in the middle of another one", CalendarPeriod::MONTH, 26, {1, 32}, {0, 31}},
+              {"a week behind one without trading", CalendarPeriod::WEEK, 26, {21, 35}, {18, 32}},
+              {"a month whose first Monday is off", CalendarPeriod::MONTH, 89, {60, 92}, {59, 88}}};
+    bool ok = true;
+    for (const auto& one : cases) {
+        std::vector<Bar> rows, bars;
+        for (int date = one.saturday - 2; date <= one.saturday; ++date)
+            for (const Stamp row : {at(date - 1, 15, 0), at(date, 8, 45)}) rows.push_back({100, 100, 100, 100, 1, row});
+        for (const int date : one.dates) bars.push_back({500, 600, 400, 500, 1, utc(date)});
+        auto opened = internal::opened_rows(bars, one.unit, "UTC", "1500-0500,0845-1345:23456", {}, rows.data(),
+                                            static_cast<int>(rows.size()), "");
+        if (opened.empty()) opened = bars;  // every bar keeps its stamp
+        for (std::size_t i = 0; i < bars.size(); ++i) {
+            const Stamp want = at(one.evenings[i], 15, 0), got = opened[i].timestamp;
+            if (got == want) continue;
+            std::cerr << "FAIL the data end with a Saturday, " << one.name << ", bar " << i + 1
+                      << ": expected the opening " << want << ", got " << got << ", " << (want - got) / day
+                      << " days ahead of it\n";
             ok = false;
         }
     }
@@ -791,6 +905,41 @@ bool keeps_its_own_dates() {
         std::cerr << "FAIL stamps at the regular opening, bar " << i + 1 << ": expected the opening " << want
                   << ", got " << opened[i].timestamp << '\n';
         ok = false;
+    }
+    return ok;
+}
+
+// So does a file of months, also where one of them begins on a Sunday, as that of the 1st of September does here. Its
+// stamp lies on a date that the hours leave out, like the one for a Monday in a file that stamps its bars on the
+// evening before. If it counted for one, each of the other months would open with its second day, and the month before
+// would be over a day late: "With lookahead off, a chart bar sees the last period that has ended by the chart bar's
+// end" (docs/pages/mtf.md).
+bool months_keep_their_first_dates() {
+    const auto at = [](int date, int minutes) { return utc(date) + minutes * minute; };
+    constexpr int firsts[]{182, 213, 244, 274};  // of July to October
+    const struct {
+        const char *name, *hours;
+        int stamped, opens;  // in minutes from the midnight of a first date: the stamp on file and where its bar opens
+        int rows[2];         // the run's rows on each date that trades
+    } cases[]{{"an hour behind the opening of a night", "1700-1700", -360, -360, {-360, 540}},
+              {"at the regular opening", "0400-2000", 570, 240, {240, 600}}};
+    bool ok = true;
+    for (const auto& one : cases) {
+        std::vector<Bar> rows, bars;
+        for (const int date : {182, 183, 213, 214, 245, 246, 274, 275})
+            for (const int past : one.rows) rows.push_back({100, 100, 100, 100, 1, at(date, past)});
+        for (const int date : firsts) bars.push_back({500, 600, 400, 500, 1, at(date, one.stamped)});
+        auto opened = internal::opened_rows(bars, CalendarPeriod::MONTH, "UTC", one.hours, {}, rows.data(),
+                                            static_cast<int>(rows.size()), "");
+        if (opened.empty()) opened = bars;  // every bar keeps its stamp
+        for (std::size_t i = 0; i < std::size(firsts); ++i) {
+            const Stamp want = at(firsts[i], one.opens);
+            if (opened[i].timestamp == want) continue;
+            std::cerr << "FAIL months stamped " << one.name << ", bar " << i + 1 << ": expected the opening " << want
+                      << ", got " << opened[i].timestamp << ", " << (opened[i].timestamp - want) / (60 * minute)
+                      << " hours later\n";
+            ok = false;
+        }
     }
     return ok;
 }
@@ -970,8 +1119,11 @@ int main() {
     bool ok = leaves_the_next_session();
     ok &= begins_with_its_night();
     ok &= stands_for_the_day_behind_a_day_off();
+    ok &= opens_behind_the_bar_before();
     ok &= takes_a_sundays_first_hour();
+    ok &= opens_with_a_saturday_in_front_of_it();
     ok &= keeps_its_own_dates();
+    ok &= months_keep_their_first_dates();
     ok &= saturday_by_the_file();
     ok &= two_days_from_sundays_evening();
     ok &= charts_of_weeks_go_by_the_stamps();

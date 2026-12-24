@@ -38,7 +38,7 @@ def test_exact_existing_c_layout(wrapper):
     assert wrapper.CachePolicyC.reserved.offset == 24
 
 
-def test_run_json_total_memory(runtime, monkeypatch):
+def test_run_json_total_memory(runtime, monkeypatch, capsys):
     wrapper = load("memory_limit_run_json", PROJECT_DIR / "docker/run_json.py")
     key = "PINEFORGE_MEMORY_LIMIT_BYTES"
     monkeypatch.delenv(key, raising=False)
@@ -76,8 +76,15 @@ def test_run_json_total_memory(runtime, monkeypatch):
         with pytest.raises(wrapper.StrategyLibraryError):
             wrapper._apply_memory_limit(MissingSetterAPINegativeFixture(), state, args=argparse.Namespace(
                 memory_limit=1000000))
-        with pytest.raises(wrapper.RunFailure, match="minimum_bytes"):
-            apply("--memory-limit=1")
+        # expectation corrected: refused -> the smallest total in its place, because
+        # docs/pages/memory-management.md now says that the programs take it and go on.
+        capsys.readouterr()
+        apply("--memory-limit=1")
+        (_, first), (kind, least) = sent[3:]
+        assert (first, kind) == (1, 32) and least > 1
+        assert capsys.readouterr().err == (
+            "run_json: the memory limit of 1 bytes for the engine's stores is below the smallest one; "
+            f"they get {least} bytes\n")
     finally:
         runtime.ledger_fixture_free(state)
 

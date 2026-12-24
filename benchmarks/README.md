@@ -8,6 +8,25 @@ This directory compares **PineForge** with two open-source PineScript runtimes a
 
 The PyneCore harness is not part of this repository and is not distributed with it. `run_all.sh` runs the PyneCore leg only when `PYNECORE_HARNESS_DIR` names a directory holding `runners/run_pynecore.py` and `speed/time_pynecore.py`; otherwise it skips the leg with a message and the speed table is written without PyneCore. The PyneCore figures published here were measured on 2026-09-29 at engine `35db01c8` and are not re-measured by this repository.
 
+## The public 100, trade for trade
+
+Each engine's trades against TradingView's own list, by the rule behind our [scoreboard](../README.md#validation-scoreboard). Excellent means: no trade missing and none extra, every size the same, and in nine trades of ten the prices at most half a price step off and the profit at most what half a step is worth ([the limits](../docs/coverage.md#grading-profiles-and-sweep-limits)). Our rows run the C++ that is committed with the strategies since September on the engine of 2.0.0. The commands under [Reproduce](#reproduce) write them and vectorbt's row anew; every strategy stands in [`summary.md`](results/summary.md) and [`summary-told.md`](results/summary-told.md).
+
+| Engine | Version and day of its lists | Strategies | TradingView's trades | 🟢 excellent | 🟢 strong | 🟡 moderate | 🟠 weak |
+|---|---|---:|---:|---:|---:|---:|---:|
+| PineForge, told nothing | 2.0.0, 2026-12-25 | 100 | 139,665 | **85** | 7 | 2 | 6 |
+| PineForge, told the first bar and the market's smallest quantity, as in our own tests | 2.0.0, 2026-12-25 | 100 | 139,665 | 98 | 2 | 0 | 0 |
+| PyneCore | 6.10.3, 2026-09-29 | 100 | 139,665 | **81** | 10 | 2 | 7 |
+| vectorbt | 0.28.2, 2026-12-25 | 13 | 13,637 | **3** | 2 | 3 | 5 |
+
+- **Only our first row stands beside the other two on equal terms.** Every engine reads the same price file from its first bar, 19 October 2024. TradingView's runs began on 31 March 2025, eleven of them on 5 April. By then an account here has traded for five months and the averages are long since warm, so a size, a position or a signal can differ. That is why 14 strategies are below excellent on PineForge and on PyneCore alike: `001`, `002`, `003`, `014`, `023`, `032`, `034`, `041`, `042`, `054`, `059`, `065`, `069` and `080`.
+- **Our second row** knows two things more: the bar with which TradingView's run began, and that the market trades in steps of 0.0001, to which TradingView cuts each size. With them PineForge has all of these 14 right. The other engines had no such run here. A run of your own with `scripts/run_strategy.py` takes both from its `inputs.json`, as `ohlcv_start_ms` and, under `runtime_overrides`, `mincontract`.
+- **PyneCore** is below excellent in five more: `007`, `039`, `045`, `061` and `086`. It also cuts its sizes to steps of 0.001, ten times TradingView's: its converter works the step out from the volumes in the price file, and our harness doesn't correct it. That decides no grade here, because each strategy whose sizes differ does so by its start already.
+- **vectorbt** runs ports that we wrote by hand for 13 of the strategies. A fourteenth, for `061`, doesn't load: it needs a module of ours that isn't in the repository ([the provenance](results/speed.md#provenance)).
+- **Slots `043` and `072`** are the two that our second row misses, `072` in the first row as well. TradingView's own lists for them have changed since the benchmark was recorded: `043` has one trade less now, and of two equal highs `072` takes the newer one. PineForge gives the newer lists trade for trade. The older recordings stay, because all engines were measured by them; the next benchmark renews all hundred at once.
+
+The section below is the refresh of September: the speed of all engines, and their trades over all 201 slots. Don't set its grades beside the table above. They are by the limits of that time, in percent, and PineForge's orders waited there for the day on which TradingView's range opened, which PyneCore's didn't.
+
 ## Headline
 
 Last refresh **2026-09-29**. Versions: engine `main` `35db01c8` running the committed `generated.cpp` (codegen `121b3e6a`), PyneCore 6.10.3, PineTS 0.9.34 and vectorbt 0.28.2, on an AWS c7a.8xlarge (AMD EPYC 9R14, 32 cores, SMT off) running Ubuntu 24.04.
@@ -62,9 +81,11 @@ Every number in this section traces to a committed file or a pinned commit. The 
 
 ### Where the non-excellent rows come from
 
+These are the rows of September. For the public 100 of today, [`summary.md`](results/summary.md) and [`summary-told.md`](results/summary-told.md) name the reason of each.
+
 **PineForge.** Every slot grades excellent. Closed slot `181`, strong in the 2026-09-22 table with one extra long on the window's opening bars, lost that trade with the regenerated `generated.cpp`. Codegen `58e5f3e` converts every double-valued expression that enters an integer slot through the na-preserving cast: the script converted an `na` double to `int`, which C++ leaves undefined, and the old build booked one trade more than TradingView.
 
-**PyneCore.** It has 63 graded non-excellent rows. The per-row failing gates are in [`results/summary.md`](results/summary.md).
+**PyneCore.** It has 63 graded non-excellent rows. The per-row failing gates are in [`results/summary-2026-09-29.md`](results/summary-2026-09-29.md).
 
 - **32 rows** fail only on PnL (16) or only on the trade count (16). Their entries match TradingView's exactly and their exits within 0.0002 % (entry and exit p90). The difference is the window: PyneCore's broker trades from the feed's first bar, 2024-10-19, five months before TradingView's range opens.
   - With percent-of-equity sizing, PyneCore compounds P&L that TradingView never had. Slot `002`: quantity 536.418 against TradingView's 547.6178 on identical fills.
@@ -91,11 +112,18 @@ git submodule update --init benchmarks/assets
 
 # runtime, one strategy dylib per slot, Google Benchmark harness
 cmake -B build -S . -DPINEFORGE_BUILD_TESTS=ON -DPINEFORGE_BUILD_BENCH_STRATEGIES=ON -DPINEFORGE_BUILD_SPEED_BENCH=ON
-cmake --build build --target pineforge bench_strategies pineforge_bench -j
+cmake --build build --target pineforge bench_strategies pineforge_bench -j 4
 
-# parity for every engine, then the reports (add the speed sweep by dropping SKIP_SPEED=1)
+# PineForge's and vectorbt's trades, the indicators, then the reports (for the speed sweep, too, drop SKIP_SPEED=1)
 SKIP_BUILD=1 SKIP_SPEED=1 JOBS=8 bash benchmarks/run_all.sh
 cat benchmarks/results/summary.md
+```
+
+The same strategies on PineForge once more, told the first bar and the market's smallest quantity:
+
+```bash
+TELL_MARKET=1 SKIP_BUILD=1 SKIP_SPEED=1 SKIP_PINETS=1 SKIP_VECTORBT=1 SKIP_INDICATORS=1 JOBS=8 bash benchmarks/run_all.sh
+cat benchmarks/results/summary-told.md
 ```
 
 **Maintainers: the full 201 slots.** Fetch the closed root from the maintainers' private evidence store (a maintainer-only tool, with the campaign environment sourced). Its directory is gitignored, and every harness step picks it up when it exists:
@@ -135,6 +163,7 @@ PyneSys is not needed to reproduce: the committed `strategy_pyne.py` files are t
 **`run_all.sh` knobs:**
 
 - `SKIP_BUILD`, `SKIP_PINEFORGE`, `SKIP_PINETS`, `SKIP_VECTORBT`, `SKIP_INDICATORS`, `SKIP_SPEED` and `SKIP_REPORTS` skip their named steps. `SKIP_PYNE=1` skips only PyneCore strategy runs and the canonical indicator run; `.ohlcv` conversion and PyneCore timing still run when the harness is present.
+- `TELL_MARKET=1` tells PineForge's runs what our own tests tell them: the bar with which TradingView's run began and the market's smallest quantity. The reports are `results/summary-told.md` and `results/trade_comparison-told.md` then. Without it no run is told either, and `run_all.sh` also leaves out the first bar that six slots name in their own `inputs.json`.
 - `JOBS` runs parallel parity jobs. It never affects timing.
 - `SLOTS` narrows the loops to slot ranges, for example `1-50,120`.
 - `QUIET_LOAD_MAX` holds each timing batch until the host is quiet. Each batch's load is recorded in `_workdir/speed_loads.tsv` and in `speed.md`.
@@ -151,6 +180,8 @@ The harness writes these reports to [`results/`](results/):
 |---|---|---|
 | [`summary.md`](results/summary.md) | Per-strategy tier, the tallies per group, and every non-excellent row with its failing gates | PineForge, PyneCore, vectorbt vs TV |
 | [`trade_comparison.md`](results/trade_comparison.md) | Per-strategy metrics: emitted, in-window and matched trades; coverage; count Δ; entry, exit and PnL p90 | PineForge, PyneCore, vectorbt vs TV |
+| [`summary-told.md`](results/summary-told.md), [`trade_comparison-told.md`](results/trade_comparison-told.md) | The same for PineForge's runs with `TELL_MARKET=1` | PineForge vs TV |
+| [`summary-2026-09-29.md`](results/summary-2026-09-29.md), [`trade_comparison-2026-09-29.md`](results/trade_comparison-2026-09-29.md) | The refresh of September with the closed slots, graded by the limits of that time; not regenerated | PineForge, PyneCore, vectorbt vs TV |
 | [`indicator_comparison.md`](results/indicator_comparison.md) | Per-bar values of 10 indicators over the 53,929-bar feed | PineForge ↔ PyneCore ↔ PineTS |
 | [`speed.md`](results/speed.md) | Per-strategy wall time and bars/s, the host load at every timing batch, and the provenance | all four |
 | [`selection.md`](results/selection.md), [`selection.json`](results/selection.json) | The population manifest: slots, strata, bins, input shas and the replacement | — |
@@ -160,11 +191,11 @@ The harness writes these reports to [`results/`](results/):
 Each public slot, `benchmarks/assets/strategies/<NNN-slug>/`, holds:
 
 - `strategy.pine`: the corpus probe's PineScript source (Apache-2.0).
-- `generated.cpp`: the codegen output, compiled to `strategy.dylib` by CMake.
+- `generated.cpp`: the codegen output, compiled by CMake to `strategy.so`, on a Mac to `strategy.dylib`.
 - `strategy_pyne.py`: the PyneSys cloud-compiler output.
 - `tv_trades.csv`: TradingView's trade list, the ground truth.
 - `pineforge_trades.csv`, `pynecore_trades.csv` and `vectorbt_trades.csv`: the engines' outputs, regenerated by `run_all.sh`.
-- `inputs.json` (36 slots): the probe's runtime overrides and parity profile.
+- `inputs.json` (38 slots): the probe's runtime overrides and parity profile.
 - `strategy_vbt.py` (14 slots): a vectorbt port.
 
 ## Layout
@@ -212,7 +243,7 @@ For each slot:
 - aligns trades, then trims both lists to their common match window;
 - consolidates fragments and pairs range-end marks;
 - requires the exact trade count and at least 99 % coverage for *excellent*;
-- applies the strict or production threshold profile;
+- judges every strategy by one rule, in steps of the market, 0.01 for a price and 0.0001 for a quantity ([the limits](../docs/coverage.md#grading-profiles-and-sweep-limits));
 - honours the slot's `inputs.json` overrides.
 
 A slot where an engine produced no trade list, or whose run left an `_<engine>_error.log`, reads `n/a`, with the compile or runtime error that explains why.
@@ -239,7 +270,9 @@ The methodologies are mixed on purpose. In-process timing is the realistic cost 
 
 **The tapes' `strategy()` defaults.** TradingView changed three Pine v6 `strategy()` defaults on 2026-09-24: `initial_capital` 1,000,000 → 100,000, `default_qty_type` fixed → percent of equity, and `default_qty_value` 1 → 100. Every tape here was recorded before that, and the codegen declares the new values when a script omits them. The 64 slots whose script omits one of the three (2 public, 62 closed) pin the value the tape ran with in `inputs.json`'s `strategy_overrides`, as the corpus does. PyneCore's own defaults are the old values, so both engines run each tape's settings. Without the pins, the regenerated closed half grades 45 excellent and 42 weak: capital ten times smaller, and percent-of-equity orders where the script meant one contract.
 
-**What is not.** PineForge applies TradingView's trading window. Its runner, `scripts/run_strategy.py`, warms indicators on the pre-window bars but holds strategy orders until the tape's range opens; four closed slots whose TradingView exports carry earlier positions opt out through `run_strategy.args`. PyneCore's runner has no such gate and trades from the feed's first bar, which accounts for almost half of PyneCore's non-excellent rows (see above). A trimmed feed would buy window parity at the cost of indicator warm-up.
+**The start of a run.** Every engine trades from the first bar of its price file, about five months ahead of TradingView's range. With `TELL_MARKET=1` PineForge's runs begin where TradingView's did, and their sizes are cut to the market's smallest quantity. PyneCore and vectorbt have no such runs here, so the two rows of PineForge stand apart in the table.
+
+**What was not equal in September.** PineForge's runner held strategy orders until the tape's range opened, while it warmed the indicators on the bars before; four closed slots whose TradingView exports carry earlier positions opted out through `run_strategy.args`. PyneCore's runner has no such gate, which accounts for almost half of PyneCore's non-excellent rows (see above).
 
 This harness does not run PineTS strategies, although PineTS has shipped a `strategy.*` namespace since 0.9.17. On indicator outputs all three engines must agree within tight tolerances, and a divergence in either direction is flagged as a defect.
 

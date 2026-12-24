@@ -14,7 +14,9 @@
 // three days that holds the day it comes to: its opening, or for time_close() the close of its last day. The count
 // begins anew with each year. These are the weeks around Monday, 1 January 1973, in which that chart counts each
 // weekday. 1972 ends with a period of two days, and one step back from that Monday leaves it out: it names the period
-// of 25 December. From period to period it would be the one of the 28th. The prices and the day off are made up.
+// of 25 December. From period to period it would be the one of the 28th. A step of one day goes from trading day to
+// trading day as well: time("1D", timeframe_bars_back = 1) is recorded as the Friday in front of the week's Monday,
+// not as the opening of the week before. The prices and the day off are made up.
 
 namespace {
 using namespace pineforge;
@@ -59,7 +61,7 @@ struct Call {
 };
 std::vector<Call> calls() {
     std::vector<Call> all;
-    for (const int days : {2, 3, 4}) {
+    for (const int days : {1, 2, 3, 4}) {
         for (int steps = -2; steps <= 2; ++steps)
             for (const bool close : {false, true}) all.push_back({days, 0, steps, close});
         all.push_back({days, 1, 1, false});

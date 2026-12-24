@@ -53,6 +53,10 @@ private:
     std::string ending(const std::string& told = {}) const;
 };
 
+// For a total for the engine's stores that the engine has refused with this text: the smallest one,
+// which stands there, when the total is below it. Says so on standard error. Else 0.
+std::uint64_t smallest_total(std::uint64_t bytes, const char* refusal);
+
 // Gives every later thread the stack that LiveMemory counts for it.
 void steady_threads();
 

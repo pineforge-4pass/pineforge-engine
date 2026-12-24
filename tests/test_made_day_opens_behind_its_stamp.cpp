@@ -15,6 +15,10 @@
 // it doesn't show it, which would be a price of the next day, and the date itself shows it. So it is for a request
 // that the script makes during the run, as for one that is known before it. The dates, the hours and the prices are
 // made up. The exchange's prices lie a thousand above those of the rows, so each value tells where it comes from.
+//
+// By the list of all trading days a date can also open earlier than usual, at a time that the hours still count for the
+// date before. The bar on file with that stamp is the later date's all the same. If the exchange has no bar for the
+// date before, the chart bar of that one "still reads itself" (docs/pages/mtf.md).
 
 namespace {
 using namespace pineforge;
@@ -32,8 +36,11 @@ struct Late {
     int opens;
 };
 constexpr Late late_days[]{{9, "1830-1700", -330}, {16, "1930-1700", -270}, {17, "1930-1700", -270}};
+// With the list the exchange lacks a bar for the 10th of January, and the 11th opens half an hour earlier than usual.
+constexpr int lacking = 10, early = 11, early_opening = -390;
 
-int opening_of(int day) {
+int opening_of(int day, bool listed) {
+    if (listed) return day == early ? early_opening : usual_opening;
     for (const Late& late : late_days)
         if (late.day == day) return late.opens;
     return usual_opening;
@@ -82,26 +89,35 @@ private:
     Bar now_{};
 };
 
-bool check(bool lookahead) {
-    std::vector<Bar> rows, days;
+bool check(bool lookahead, bool listed) {
+    std::vector<Bar> rows, days, wanted;  // wanted by chart bar
     std::vector<int> dates;
+    SessionDates list;
     for (int day = 7; day <= 25; ++day) {
         const auto date = january(day);
         if ((date + 3) % 7 > 4) continue;
         const auto first = rows.size();
-        for (int at = opening_of(day); at < closes; at += 30) {
+        const int opens = opening_of(day, listed);
+        for (int at = opens; at < closes; at += 30) {
             const auto price = static_cast<double>(rows.size() + 1);
             rows.push_back({price, price, price, price, 1, (date * 1440 + at) * minute});
         }
-        const double low = 1000 + rows[first].open, high = 1000 + rows.back().close;
-        days.push_back({low, high, low, high, high - low + 1, (date * 1440 + usual_opening) * minute});
+        const bool on_file = !listed || day != lacking;
+        const double above = on_file ? 1000 : 0, low = above + rows[first].open, high = above + rows.back().close;
+        wanted.push_back({low, high, low, high, high - low + 1,
+                          (date * 1440 + (listed ? opens : usual_opening)) * minute});
+        if (on_file) days.push_back(wanted.back());
         dates.push_back(day);
+        list.emplace_back((date * 1440 + opens) * minute, (date * 1440 + closes) * minute);
     }
-    const auto name = std::string("\"D\" ") + (lookahead ? "with" : "without") + " lookahead";
+    const auto name = std::string("\"D\" ") + (lookahead ? "with" : "without") + " lookahead"
+        + (listed ? ", by the list" : "");
     Script script(lookahead);
     bool taken = script.set_native_security_feed("1D", days.data(), static_cast<int>(days.size()));
-    for (const Late& late : late_days)
-        taken = script.add_session_correction(20300100 + late.day, late.hours) && taken;
+    if (listed) taken = script.set_symbol_calendar(list) && taken;
+    else
+        for (const Late& late : late_days)
+            taken = script.add_session_correction(20300100 + late.day, late.hours) && taken;
     if (taken) script.run(rows.data(), static_cast<int>(rows.size()), "30", "1D");
     if (!taken || script.last_run_status() || !script.last_error().empty() || script.chart.size() != dates.size()) {
         std::cerr << "NOT COMPARED " << name << ": expected " << dates.size() << " chart bars, got "
@@ -111,7 +127,7 @@ bool check(bool lookahead) {
     bool ok = true;
     for (std::size_t i = 0; i < dates.size(); ++i) {
         const auto differs = [&](const char* way, const Bar& got) {
-            const Bar& want = days[i];
+            const Bar& want = wanted[i];
             if (got.open == want.open && got.high == want.high && got.low == want.low && got.close == want.close)
                 return;
             std::cerr << "FAIL " << name << ", " << way << ", on the chart bar of January " << dates[i]
@@ -119,7 +135,8 @@ bool check(bool lookahead) {
                       << " and " << got.close << '\n';
             ok = false;
         };
-        differs("known before the run", script.known[i]);
+        // Known before the run and with lookahead a date that the file lacks shows the bar before it.
+        if (!listed || dates[i] != lacking || !lookahead) differs("known before the run", script.known[i]);
         differs("made during the run", script.made[i]);
     }
     return ok;
@@ -127,6 +144,8 @@ bool check(bool lookahead) {
 }  // namespace
 
 int main() {
-    const bool without = check(false), with = check(true);
-    return without && with ? 0 : 1;
+    bool ok = true;
+    for (const bool listed : {false, true})
+        for (const bool lookahead : {false, true}) ok &= check(lookahead, listed);
+    return ok ? 0 : 1;
 }

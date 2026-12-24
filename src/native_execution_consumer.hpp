@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <exception>
 #include <functional>
 #include <limits>
@@ -285,18 +286,103 @@ public:
     // Ahead of all this, on every chart: hours can go on for a moment behind their close (last_moment).
     // What trades there belongs to the bar before it on every timeframe, and so a live run takes it. A
     // row within the day that opens there joins the row of that bar (native_calendar::rows_behind_close).
+    // `finer` are the finer bars that the provider holds beside its days, weeks or months, if there are any. Their
+    // prices tell whether these end at their stamps where the stamps can't (internal::row_stamps).
+    // `chart` are the bars of the chart itself that came in beside the rows, if they last longer than a day. Where the
+    // chart counts its days, each one begins with its first day, whatever stamp it has (internal::visit_first_days).
+    // So where that day opens ahead of the stamp, the bar gets this opening here. But the hours alone can have it on
+    // an evening further ahead, as that of a Monday on Friday's. Then the stamp stays, and the run reads the row of
+    // that day there. A week or a month with the stamp of a row goes to its opening with it.
+    // `beside` says whether it holds other bars of the symbol, of any timeframe. They are laid on the chart's, so a
+    // chart bar of several days, weeks or months has to begin with its first day then.
+    // `official` are the exchange's own days among them, or null. The first one tells where the data begin, if that is
+    // inside the first week or month of a file that stamps these at their closes. For the requests it opens there.
+    // `longer` are weeks or months that it holds beside its days. Where no finer bar tells whether these end at their
+    // stamps, the prices of the longer ones can (internal::told_by_longer_bars).
     std::pair<const Bar*, int> date_rows(const SymInfo& symbol, const SessionDates& trading_days,
                                          const std::string& input_tf, const std::string& script_tf,
-                                         bool closing_prints);
+                                         bool closing_prints, const internal::FinerBars& finer = {},
+                                         std::vector<Bar>* chart = nullptr, bool beside = false,
+                                         const std::vector<Bar>* official = nullptr,
+                                         const internal::LongerBars& longer = {});
     // Where the bars of a day or longer that the run reads are stamped, as date_rows has found it once. A run that
-    // joins them reads each at its opening. Empty where nobody has asked.
-    std::optional<internal::RowStamps> read_row_stamps() const noexcept {
-        if (dated_unit_ != CalendarPeriod::NONE) return internal::RowStamps::plain;
+    // joins them reads each at its opening, and so do its requests with `rows` where rows_for_requests has given
+    // them. Empty where nobody has asked.
+    std::optional<internal::RowStamps> read_row_stamps(const Bar* rows = nullptr) const noexcept {
+        const bool opened = rows && std::any_of(request_rows_.begin(), request_rows_.end(),
+            [rows](const RequestRows& read) { return !read.rows.empty() && read.rows.data() == rows; });
+        if (opened || dated_unit_ != CalendarPeriod::NONE) return internal::RowStamps::plain;
         return row_stamps_;
     }
+    // Whether they came in with the end of each bar for its stamp and are read at their openings, by the run or by its
+    // requests. Not where the stamps can be the closes in front of the bars just as well (date_rows).
+    bool rows_end_at_stamps() const noexcept {
+        return row_stamps_ == internal::RowStamps::own_close
+            && (own_unit_ != CalendarPeriod::NONE || dated_unit_ != CalendarPeriod::NONE);
+    }
+    // Whether each of them is a bar of several days, weeks or months with other bars of the symbol beside it. For the
+    // requests it opens behind the stamp of the bar in front of it then (internal::several_for_requests), and its own
+    // stamp alone tells where it ends.
+    bool several_end_at_stamps() const noexcept { return own_count_ > 1 && rows_end_at_stamps(); }
     // Whether a run that joins such bars has moved some to their openings, as from midnight. The hours or the lists
     // tell these openings then, and not the file.
     bool rows_moved_to_openings() const noexcept { return !dated_rows_.empty(); }
+    // Whether these are days that came with dates for stamps, as with midnights. Each lies on the opening of its date
+    // now, a Sunday's evening a whole day ahead of its session (internal::TradingPeriod::with_next_session).
+    bool days_laid_by_date() const noexcept {
+        return rows_moved_to_openings() && dated_unit_ == CalendarPeriod::DAY
+            && row_stamps_ == internal::RowStamps::plain;
+    }
+    // These days as they came, of a run that is loaded all those of its history. Else none. For the begin alone: later
+    // they can be gone.
+    std::vector<Bar> days_by_date() const {
+        if (!days_laid_by_date()) return {};
+        const auto& came = request_rows_.front();
+        const auto rows = load_bars_ ? rows_so_far() : std::pair<const Bar*, std::size_t>(came.from, came.count);
+        return {rows.first, rows.first + rows.second};
+    }
+    // Such bars can end at their stamps, and one of them ahead of the close that its day has by the hours. Then the day
+    // has closed early, also if nobody has told the run. Gives that stamp for a time behind it, up to the usual close.
+    std::optional<std::int64_t> untold_close(std::int64_t until) const noexcept {
+        const auto day = std::lower_bound(untold_closes_.begin(), untold_closes_.end(), until,
+            [](const auto& one, std::int64_t ms) { return one.second < ms; });
+        return day != untold_closes_.end() && day->first < until ? std::optional(day->first) : std::nullopt;
+    }
+    // The days of a file of last closes, without a list of all trading days: those that the finer bars beside it show,
+    // or the file itself. A date between two of them is off, also if nobody has told the run. Null where neither does.
+    const SessionDates* shown_days() const noexcept { return shown_days_.empty() ? nullptr : &shown_days_; }
+    // Whether the bars are stamped where a session closes, or behind that, and no price of other bars confirms that
+    // each ends there. The stamp can be the last close in front of its bar, or lie behind that one, just as well then.
+    bool closes_in_question() const noexcept { return closes_in_question_ != InQuestion::nothing; }
+    // Whether they lie behind the closes, with a night ahead of the next day, and the list of all trading days tells
+    // nothing either (internal::told_by_listed_days).
+    bool behind_closes_in_question() const noexcept { return closes_in_question_ == InQuestion::behind_closes; }
+    // Whether these are a few days that the run reads from the openings behind their stamps, although each can end at
+    // its stamp just as well (internal::closes_say_nothing).
+    bool ends_untold() const noexcept {
+        return closes_in_question() && row_stamps_ == internal::RowStamps::plain;
+    }
+    // Where the rows are chart bars of a day or longer themselves, they stay as they are for the script and the
+    // orders. Its requests read them from the opening of their trading on (internal::rows_for_requests), and so the
+    // ones that are made while the script runs. Gives `rows` back where none of them has another stamp then, as in
+    // every other run. The answer stands until the next begin.
+    const Bar* rows_for_requests(const SymInfo& symbol, const Bar* rows, std::size_t count) const;
+    // The same for the stamp of one row, also of a live one.
+    std::int64_t opening_for_requests(const SymInfo& symbol, std::int64_t stamp) const;
+    // The rows from which rows_for_requests has made these, with the stamps of their file. Null for any others. For the
+    // begin alone: later they can be gone.
+    const Bar* rows_before_openings(const Bar* rows) const noexcept {
+        const auto read = std::find_if(request_rows_.begin(), request_rows_.end(),
+            [rows](const RequestRows& held) { return !held.rows.empty() && held.rows.data() == rows; });
+        return read != request_rows_.end() ? read->from : nullptr;
+    }
+    // The same for any rows of the begin: also for those from which the run joins its chart, where date_rows has moved
+    // some. Rows that haven't moved are these themselves.
+    const Bar* rows_as_they_came(const Bar* rows) const noexcept {
+        if (!dated_rows_.empty() && rows == dated_rows_.data()) return request_rows_.back().from;
+        const Bar* const from = rows_before_openings(rows);
+        return from ? from : rows;
+    }
     // The rows that the begin has so far, or the whole history of a run that is loaded.
     std::pair<const Bar*, std::size_t> rows_so_far() const noexcept;
     // How many rows of its history the run has left out there, because they lie outside the hours.
@@ -335,12 +421,17 @@ public:
     // a part of the hours behind which a new grid begins, also holds what comes in its cell behind
     // that close.
     std::optional<native_calendar::NativeInterval> script_inputs(std::int64_t stamp) const;
+    // Whether the period of the chart that opens then is one of its bars. Where the chart counts its days, one that
+    // opened ahead of the run's rows isn't.
+    bool has_chart_bar(std::int64_t open) const noexcept;
     // Whether the chart bar that holds the input at `stamp` still counts for the requested
     // bar there (TimeframeAggregator::takes). `timezone` and `session` are the aggregator's.
     // A caller that has found the input on a day of the list of all trading days says so.
+    // One that asks for an input and the next one can hold the time in which nothing is listed
+    // (TradingCalendarScope::quiet_around) in `quiet` between the two, empty at first.
     bool chart_bar_counts(const TimeframeAggregator& requested, std::int64_t stamp,
                           const std::string& timezone, const std::string& session,
-                          bool on_listed_day = false) const;
+                          bool on_listed_day = false, internal::KeptAnswers::Stretch* quiet = nullptr) const;
     // The instant by which that list knows an input of `seconds` length. The chart bar that reaches
     // the close of a listed day can hold inputs behind it, and they count with the day's last
     // instant. So does the print at a close for a requested day, week or month. The chart bar in
@@ -391,7 +482,8 @@ public:
     // `slot` is that of the row at `stamp`: the same, ended where the row itself ends.
     native_calendar::NativeInterval ended_with_row(const native_calendar::NativeInterval& slot,
                                                    std::int64_t stamp) const {
-        return native_calendar::ended_with_row(slot, stamp, input_tf_, calendar_, listed_symbol());
+        return native_calendar::ended_with_row(slot, stamp, input_tf_, calendar_, listed_symbol(),
+                                               active_bar_views_.trading_days, calendar_memo_);
     }
     // Day edges a clipped opening bar shares with the bar after it.
     native_calendar::ClippedDayEdges script_clipped_day_edges(std::int64_t stamp) const {
@@ -870,6 +962,17 @@ public:
         std::int64_t calendar_open_for(std::int64_t stamp) const { return run_.calendar_open_for(stamp); }
         // Where the run's days are stamped. The rows have shown it when the run began.
         std::optional<internal::RowStamps> read_row_stamps() const noexcept { return run_.read_row_stamps(); }
+        bool rows_end_at_stamps() const noexcept { return run_.rows_end_at_stamps(); }
+        std::optional<std::int64_t> untold_close(std::int64_t until) const noexcept {
+            return run_.untold_close(until);
+        }
+        const SessionDates* shown_days() const noexcept { return run_.shown_days(); }
+        const Bar* rows_for_requests(const SymInfo& symbol, const Bar* rows, std::size_t count) const {
+            return run_.rows_for_requests(symbol, rows, count);
+        }
+        std::int64_t opening_for_requests(const SymInfo& symbol, std::int64_t stamp) const {
+            return run_.opening_for_requests(symbol, stamp);
+        }
         // The chart bars that end with a date which the hours leave out are listed ahead of the quiet bars.
         std::optional<std::int64_t> left_out_close(std::int64_t stamp) const { return run_.left_out_close(stamp); }
         const NativeCurrentPointView* current_point() const noexcept { return run_.current_point(); }
@@ -1285,6 +1388,12 @@ public:
     // One list of marks for the lots that are open where the input ends (engine_report.cpp). Its rows
     // lie in a file, and one window of them in memory.
     static std::uint64_t lot_marks_bytes() noexcept;
+    // The heads of the driver's own windows, which every run has from its begin on.
+    static std::uint64_t window_heads_bytes() noexcept;
+    // The names of a trace that a run finds in memory: so many of them, by the bytes for names, and
+    // none that is longer. One takes under 192 bytes there.
+    static constexpr std::size_t traced_name_chars = 64;
+    static constexpr std::size_t traced_names(std::size_t budget) noexcept { return budget / 192; }
     // Mix a digest now, keep it for a later reader, or mix the one that was kept.
     enum class Fold { Now, Later, Kept };
     struct ReportDriver; // the driver's own values as they were at a report point
@@ -2087,6 +2196,10 @@ private:
     // from the bars at begin and as a live bar opens, never folded, as the feed
     // store's own period stamps are not.
     DayLabels day_labels_;
+    // The first row of a day or longer that has shown on which evening the market opens a Monday
+    // (native_calendar::shown_evening): one of a live run's history, or else of its live rows. A
+    // week whose Monday has no row opens by it. Derived as the labels are, never folded.
+    std::optional<std::int64_t> shown_evening_;
     // The chart's bars that opened with trading on a day off that the run lists, and those of
     // several dates that end with such days: when each one opens and when the next one does
     // (native_calendar::early_days). A backtest reads the openings from its bars at the begin,
@@ -3400,10 +3513,38 @@ private:
     int begin_n_ = 0;
     bool begin_is_stream_ = false, run_is_stream_ = false;  // run_is_stream_ lasts the whole run
     // From date_rows: the timeframe of the rows that it reads, where they are stamped, as at the close of their
-    // own day (internal::row_stamps), and these rows where a stamp has moved.
+    // own day (internal::row_stamps), whether that is open, and these rows where a stamp has moved. Then the early
+    // closes that the stamps show, each with the usual one of its day (untold_close).
     CalendarPeriod dated_unit_ = CalendarPeriod::NONE;
     std::optional<internal::RowStamps> row_stamps_;
+    enum class InQuestion : unsigned char { nothing, at_closes, behind_closes };
+    InQuestion closes_in_question_ = InQuestion::nothing;
     std::vector<Bar> dated_rows_;
+    std::vector<std::pair<std::int64_t, std::int64_t>> untold_closes_;
+    // The timeframe of rows that are chart bars themselves, with the provider's list of all trading days, and the
+    // answers of rows_for_requests: the stamps that `count` rows from `from` on had, and these rows with their new
+    // ones. Both are empty where no stamp has moved. An answer stays where it is until the next begin, since a batch
+    // lends it to the requests that are made during the run. The rows at `from` can be gone by then. In a run that
+    // joins its chart from such rows and has moved some, the only answer says from which ones it has made them.
+    // Without that list the finer bars beside a file of last closes show its days, or the file itself (shown_days_).
+    // Weeks and months can carry dates alone (own_dates_, internal::stamps_are_dates). The history of a live run says
+    // it for all of its rows.
+    // `own_count_` is how many days, weeks or months each of the rows has where other bars lie beside them, else one.
+    // `own_begin_` is where the exchange's first day opens beside weeks or months at their closes (date_rows).
+    CalendarPeriod own_unit_ = CalendarPeriod::NONE;
+    bool own_dates_ = false;
+    int own_count_ = 1;
+    const SessionDates* own_days_ = nullptr;
+    std::optional<std::int64_t> own_begin_;
+    SessionDates shown_days_;
+    struct RequestRows {
+        const Bar* from;
+        std::size_t count;
+        std::int64_t last;  // the stamp of the last one
+        std::vector<Bar> rows;
+        std::vector<std::int64_t> stamps;
+    };
+    mutable std::deque<RequestRows> request_rows_;
     // And the rows that the hours hold, where others are left out, or have joined the row before them.
     detail::ScratchArray<Bar> kept_rows_;
     // Reads `count` rows from now on, which `write` puts into a list of the run's own.
@@ -4072,7 +4213,7 @@ private:
     // beside their tables for their names (memory_plan.cpp).
     detail::LiveMemory::Limits living_limits(const NativeStrategyHost& engine, int bars) const;
     // The names of a run with such a limit: whose they are (null: nobody has a long one),
-    // to count them, and to make room for them or end the run.
+    // to count them, and to make room for them.
     order_machine::Machine* named_book() const;
     void count_names(const NativeStrategyHost& engine, detail::LiveMemory& living) const;
     void settle_names(NativeStrategyHost& engine, detail::LiveMemory& living);
@@ -4174,6 +4315,8 @@ public:
         std::function<void(const std::function<void(std::string_view)>& write)>;
     void record_live_run_warning(int site_id, const std::string& code,
                                  const RunWarningArguments& arguments);
+    // Takes that warning back, if the run has it: another one tells the same and more.
+    void withdraw_run_warning(int site_id, const std::string& code);
     // The last bar before the trading day of `stamp`: its opening, the end of its chart
     // bar, and its trading date in days from 1 January 1970. None on hours round the clock.
     // A reader with a history of its own names the bar it read before as `previous`.

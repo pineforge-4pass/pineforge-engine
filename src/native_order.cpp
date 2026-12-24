@@ -3285,6 +3285,10 @@ std::uint64_t WorkingRequestCore::left_rows_bytes() noexcept {
     return BookSpill::kMostGone * sizeof(BookSpill::Gone);
 }
 
+std::uint64_t WorkingRequestCore::head_bytes() noexcept {
+    return sizeof(JournalStore) + sizeof(InstanceBinding);
+}
+
 WorkingRequestCore::PastCursor WorkingRequestCore::past_rows() const {
     book_spill_->check();
     PastCursor cursor;

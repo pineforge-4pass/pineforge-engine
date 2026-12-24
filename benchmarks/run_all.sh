@@ -25,6 +25,8 @@
 #   SKIP_REPORTS        — skip the compare.py / compare_indicators.py step
 #   SKIP_VECTORBT       — skip the vectorbt trades + timing (slots shipping strategy_vbt.py)
 #   SKIP_INDICATORS     — skip the canonical indicator runs (PineForge, PyneCore, PineTS)
+#   TELL_MARKET=1       — tell PineForge's runs what our own tests tell them: the first bar of TradingView's run
+#                         and the market's smallest quantity. Writes results/{summary,trade_comparison}-told.md
 #   JOBS                — parallel PineForge / PyneCore parity runs (default 1; timing never parallelizes further)
 #   SLOTS               — only these slot numbers in the parity loops, e.g. "1-50,120" (default: all)
 #   QUIET_LOAD_MAX      — before each timing batch, wait until the 1-minute load average is below
@@ -168,6 +170,29 @@ slot_dirs() {
     return 0
 }
 
+# The price file of a slot's PineForge run: the whole one, which PyneCore and vectorbt read, too. With
+# TELL_MARKET=1 it begins where TradingView began the public strategy's run, as the open corpus names it
+# (ohlcv_start_ms): on 31 March 2025, and on 5 April 2025 for the slots named here.
+LATER_SLOTS=" 037 039 043 068 069 071 072 074 077 078 088 "
+slot_bars() {
+    local slot start=1743379200000
+    slot="$(basename "$1")"; slot="${slot%%-*}"
+    if [[ "${TELL_MARKET:-0}" != "1" ]] || (( 10#${slot} > 100 )); then
+        printf '%s\n' "${SNAPSHOT_CSV}"
+        return 0
+    fi
+    if [[ "${LATER_SLOTS}" == *" ${slot} "* ]]; then start=1743811200000; fi
+    printf '%s\n' "${WORKDIR}/data/ETHUSDT_15-from-${start}.csv"
+}
+if [[ "${TELL_MARKET:-0}" == "1" ]]; then
+    for start in 1743379200000 1743811200000; do
+        awk -F, -v start="${start}" 'NR == 1 || $1 >= start' "${SNAPSHOT_CSV}" \
+            > "${WORKDIR}/data/ETHUSDT_15-from-${start}.csv"
+    done
+    # The smallest quantity on BINANCE:ETHUSDT.P, the market of every slot. TradingView cuts each size to it.
+    export PINEFORGE_VERIFY_QTY_STEP=0.0001
+fi
+
 # One parity run per slot. It removes the slot's previous trade list first; a
 # failure leaves <slot>/_<engine>_error.log (its stderr) and no trade list, and
 # compare.py reports the slot n/a with that error. A success removes the log.
@@ -183,8 +208,18 @@ run_pineforge_one() {
     fi
     # Per-slot run flags the graded TV run needs (e.g. --allow-trading-before-window).
     [[ -f "$s/run_strategy.args" ]] && read -r -a extra < "$s/run_strategy.args"
-    if python3 "${ROOT_DIR}/scripts/run_strategy.py" "$s" \
-            --ohlcv "${SNAPSHOT_CSV}" \
+    # What a slot's inputs.json names and its run isn't told. Slot 023 has a setting that 2.0.0 refuses: what
+    # it chose is the rule of every run now, an average on the chart is empty until it has its full length.
+    # And six slots name the first bar of TradingView's run; the runner passes over a word that begins with tv_.
+    if [[ -f "$s/inputs.json" ]]; then
+        local hide=(-e 's/"chart_ema_na_warmup": 1//')
+        [[ "${TELL_MARKET:-0}" == "1" ]] || hide+=(-e 's/"ohlcv_start_ms"/"tv_ohlcv_start_ms"/')
+        sed "${hide[@]}" "$s/inputs.json" > "${WORKDIR}/$(basename "$s")-inputs.json"
+        extra+=(--inputs-json "${WORKDIR}/$(basename "$s")-inputs.json")
+    fi
+    # The committed generated.cpp files are older than the export of a script's input names.
+    if python3 "${ROOT_DIR}/scripts/run_strategy.py" "$s" --old-library \
+            --ohlcv "$(slot_bars "$s")" \
             --output "$s/pineforge_trades.csv" ${extra[@]+"${extra[@]}"} \
             >/dev/null 2>"$s/_pineforge_error.log"; then
         rm -f "$s/_pineforge_error.log"
@@ -207,11 +242,11 @@ run_pynecore_one() {
         rm -f "$s/pynecore_trades.csv"
     fi
 }
-export -f run_pineforge_one run_pynecore_one
+export -f slot_bars run_pineforge_one run_pynecore_one
 export -f pynecore_harness_has pynecore_available skip_pynecore warn
 # The private harness finds this checkout through PINEFORGE_REPO_ROOT (it no longer sits inside it).
 export PINEFORGE_REPO_ROOT="${ROOT_DIR}"
-export ROOT_DIR BENCH_DIR SNAPSHOT_CSV PYNECORE_HARNESS_DIR
+export ROOT_DIR BENCH_DIR WORKDIR SNAPSHOT_CSV LATER_SLOTS PYNECORE_HARNESS_DIR
 
 # --- 3c) regenerate PineForge trades on the extended OHLCV ----------
 # Reads strategy.dylib built by cmake --target bench_strategies (step 1).
@@ -278,12 +313,18 @@ if [[ "${SKIP_PINEFORGE:-0}" != "1" && "${SKIP_INDICATORS:-0}" != "1" ]]; then
     if [[ ! -x "${CANON_BIN}" || "${BENCH_DIR}/runners/run_pineforge_canonical.cpp" -nt "${CANON_BIN}" \
           || "${ROOT_DIR}/build/lib/libpineforge.a" -nt "${CANON_BIN}" ]]; then
         log "building PineForge canonical indicator runner"
+        # The whole library goes in: Apple's linker and GNU's have a flag of their own for that.
+        if [[ "$(uname -s)" == Darwin ]]; then
+            whole_library=(-Wl,-force_load,"${ROOT_DIR}/build/lib/libpineforge.a")
+        else
+            whole_library=(-Wl,--whole-archive "${ROOT_DIR}/build/lib/libpineforge.a"
+                           -Wl,--no-whole-archive -ldl -pthread)
+        fi
         # -ffp-contract=off as libpineforge and every strategy target: the
         # ta::* arithmetic inlined here must round like TradingView's (no FMA).
         c++ -std=c++17 -O2 -ffp-contract=off -I "${ROOT_DIR}/include" \
             "${BENCH_DIR}/runners/run_pineforge_canonical.cpp" \
-            -L "${ROOT_DIR}/build/lib" \
-            -Wl,-force_load,"${ROOT_DIR}/build/lib/libpineforge.a" \
+            "${whole_library[@]}" \
             -o "${CANON_BIN}"
     fi
     log "running canonical indicators through PineForge"
@@ -402,7 +443,13 @@ fi
 
 if [[ "${SKIP_REPORTS:-0}" != "1" ]]; then
     log "generating trade-list comparison"
-    (cd "${BENCH_DIR}" && python3 compare.py)
+    COMPARE_ARGS=()
+    if [[ "${TELL_MARKET:-0}" == "1" ]]; then
+        COMPARE_ARGS=(--engines PineForge --pending "PyneCore=not told, see summary.md"
+                      --pending "vectorbt=not told, see summary.md"
+                      --summary-name summary-told.md --detail-name trade_comparison-told.md)
+    fi
+    (cd "${BENCH_DIR}" && python3 compare.py ${COMPARE_ARGS[@]+"${COMPARE_ARGS[@]}"})
     if ! pynecore_available runners/run_pynecore.py \
        && [[ ! -f "${STRATEGIES_DIR}/_indicators/canonical_pyne.csv" ]]; then
         warn "PyneCore indicator output not present; skipping the three-way indicator comparison"

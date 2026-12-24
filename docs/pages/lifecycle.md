@@ -86,7 +86,9 @@ The last bar is over in each of these cases:
   over where these close.
 - The days that the run was given leave no trading in it behind the last row. A
   week ends on Thursday when Friday is a holiday, and a bar of 60 minutes ends
-  with a day that closes early. `strategy_add_syminfo_session_holiday`,
+  with a day that closes early. A daily bar that the exchange has for a holiday
+  and the next trading date together ends with that date (@ref timeframes).
+  `strategy_add_syminfo_session_holiday`,
   `strategy_add_syminfo_session_correction` and a calendar of the trading days
   give them.
 - The chart's own bar was handed in with `strategy_set_chart_bars`, or a later

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch_memory.hpp"
 #include <pineforge/detail/feed_projection.hpp>
+#include <pineforge/detail/heap_files.hpp>
 #include <pineforge/detail/live_memory.hpp>
 #include <cerrno>
 #include <cinttypes>
@@ -11,6 +12,7 @@
 #include <new>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/uio.h>
 #include <unistd.h>
 #ifdef __GLIBC__
@@ -34,6 +36,9 @@ constexpr std::uint64_t stack_bytes = 8 * mib;
 // makes up, and more for the engine's stores. With the smallest stores a run
 // gives the same report, but it can take many times as long.
 constexpr std::uint64_t script_room = 16 * mib, store_room = 48 * mib;
+// What a run has to work in at the least, above the program and its bars. When it is full, the heap
+// goes to a work file and the run goes on. The largest matrices take 5 MB of it at once.
+constexpr std::uint64_t work_room = 12 * mib;
 // What a container holds beside the program: the shell that waits for it and the
 // system's own pages. A report channel adds the program that watches the run. The
 // files that the command names lie there too.
@@ -255,24 +260,124 @@ void read_peak(char (&peak)[24]) {
     if (const auto bytes = status_bytes("VmHWM:")) std::snprintf(peak, sizeof peak, "%" PRIu64, *bytes);
 }
 
+// Whether the pages of this file are memory, or can go back to a disk. Below an overlay the folder of
+// a file does not say so, but its mapped pages do: Linux counts them as RssShmem then, and as RssFile
+// on a disk. It can show them late, so up to 8 MiB are mapped until it does. Empty when it never does.
+// more(): whether the file has one MiB more.
+template<class More>
+std::optional<bool> pages_in_memory(int file, More more) {
+    const auto shared = status_bytes("RssShmem:"), usual = status_bytes("RssFile:");
+    std::optional<bool> in_memory;
+    if (file < 0 || !shared || !usual) return in_memory;
+    const auto page = static_cast<std::size_t>(::getpagesize());
+    vector<void*> views;
+    while (views.size() < 8 && more()) {
+        auto* view = ::mmap(nullptr, mib, PROT_READ, MAP_SHARED, file, static_cast<off_t>(views.size() * mib));
+        if (view == MAP_FAILED) break;
+        views.push_back(view);
+        for (std::size_t at = 0; at < mib; at += page) (void)static_cast<const volatile char*>(view)[at];
+        const auto memory = static_cast<std::int64_t>(status_bytes("RssShmem:").value_or(0) - *shared);
+        const auto disk = static_cast<std::int64_t>(status_bytes("RssFile:").value_or(0) - *usual);
+        // Less than half can be the program's own files, which are mapped too.
+        if (2 * std::max(memory, disk) < static_cast<std::int64_t>(views.size() * mib)) continue;
+        in_memory = memory > disk;
+        break;
+    }
+    for (auto* view : views) ::munmap(view, mib);
+    return in_memory;
+}
+
+// Whether this file lies on one of these disks, or on another one as its pages say. A file of less
+// than 1 MiB can't tell, and that counts as no.
+bool lies_on_disk(const fs::path& path, const std::set<dev_t>& disks) {
+    struct stat info{};
+    const int file = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (file < 0 || ::fstat(file, &info)) info = {};
+    auto pieces = static_cast<std::uint64_t>(info.st_size) / mib;
+    const bool found = (file >= 0 && disks.count(info.st_dev)) ||
+                       !pages_in_memory(file, [&] { return pieces && pieces--; }).value_or(true);
+    if (file >= 0) ::close(file);
+    return found;
+}
+
 // An allocation that fails in code that may not throw reaches no handler. Its
 // document is made while there is memory and written from here.
 struct LastWord {
     int output = -1;
-    string line;
+    string line, container; // for the limit of the caller, and for the one of the container while that stands
     std::terminate_handler next = nullptr;
 } last_word;
 void write_last_word() {
+    const auto& line = stands_in_container() ? last_word.container : last_word.line;
     try {
         if (const auto error = std::current_exception()) std::rethrow_exception(error);
     } catch (const std::bad_alloc&) {
-        try { write_all(last_word.output, last_word.line); } catch (...) {}
-        write_memory_record({}, "out_of_memory");
-        ::_exit(1);
+        if (!line.empty()) {
+            try { write_all(last_word.output, line); } catch (...) {}
+            write_memory_record({}, "out_of_memory");
+            ::_exit(1);
+        }
     } catch (...) {}
     last_word.next();
 }
+string make_last_word(int output, const string& words) {
+    last_word.output = output;
+    const auto next = std::set_terminate(write_last_word);
+    if (next != write_last_word) last_word.next = next;
+    return object({{"engine","pineforge"},{"error",words},{"code","out_of_memory"},{"args",object()}}).dump() + "\n";
+}
+
+// The limit of the container that a run has found by itself: the one of the system before it, and what the
+// run says where it ends there. Without words there is no such limit.
+struct FoundLimit {
+    std::uint64_t former = 0;
+    string words;
+} found;
 } // namespace
+
+bool can_stay_inside(const Options& o) {
+#if PINEFORGE_HEAP_FILES_NEW
+    return !o.disks.empty() && pineforge::detail::HeapFiles::possible(o.directory);
+#else
+    // Another allocator works here, such as a sanitizer's. Its memory can't go to files.
+    (void)o;
+    return false;
+#endif
+}
+std::optional<std::uint64_t> hold_in_container(const Options& o, std::uint64_t in_memory, std::uint64_t mapped_bars) {
+    const auto now = mapped();
+    const auto beside = sum({container_bytes, small_files_bytes, size_of(o.so), size_of(o.cpp),
+                             o.supervised ? channel_bytes : 0, in_memory});
+    const auto outside = sum({now.other, stack_bytes, reserve});
+    // In a container that is too small for this it keeps what it has, and 12 MiB for its next steps.
+    const auto limit = std::max(*o.found_limit > beside ? *o.found_limit - beside : 0,
+                                sum({outside, now.data, 12 * mib}));
+    // The system counts a mapped bar file as the program's own memory, although it can take the pages back at any
+    // time. So these come on top, and all that is held here is the rest.
+    const auto data = sum({limit - outside, mapped_bars});
+    struct rlimit other{};
+    check(!::getrlimit(RLIMIT_DATA, &other), "cannot read a limit of the system");
+    if (other.rlim_cur <= data) return std::nullopt;
+    found.words = "the run needed more memory than its container of " + in_mib(*o.found_limit) +
+        " has, and no more of it could go to files" + (o.directory.empty() ? string() : " in " + o.directory) +
+        "; give the run a larger container, or this disk more room";
+    last_word.container = make_last_word(o.output, found.words);
+    found.former = lower(RLIMIT_DATA, data);
+    pineforge::detail::HeapFiles::own_limit(found.former);
+#ifdef PINEFORGE_TEST_PROGRAM
+    diagnostic("held " + std::to_string(limit));
+#endif
+    return limit;
+}
+bool stands_in_container() { return !found.words.empty() && !pineforge::detail::HeapFiles::lifted(); }
+Failure out_of_container() {
+    struct rlimit data{};
+    if (!::getrlimit(RLIMIT_DATA, &data)) {
+        data.rlim_cur = found.former;
+        ::setrlimit(RLIMIT_DATA, &data);
+    }
+    return Failure(found.words, "out_of_memory");
+}
 
 std::optional<std::uint64_t> container_limit(const string& root) {
     // The older file writes that there is no limit as the most whole pages that its number can hold.
@@ -295,34 +400,24 @@ string in_mib(std::uint64_t bytes) {
     return std::to_string(bytes / mib) + " MiB (" + std::to_string(bytes) + " bytes)";
 }
 
-// Below an overlay a folder does not say that it is memory, but the pages of a mapped file do:
-// Linux counts them as RssShmem then, and as RssFile on a disk. It can show them late, so up to
-// 8 MiB are mapped until it does.
-bool files_in_memory(const string& directory) {
-    const auto shared = status_bytes("RssShmem:"), usual = status_bytes("RssFile:");
+std::optional<bool> files_in_memory(const string& directory, dev_t* device) {
+#ifdef PINEFORGE_TEST_PROGRAM
+    // A test stands for a container without a disk, on a machine that has one.
+    if (std::getenv("PF_BATCH_TEST_NO_DISK")) return true;
+#endif
+    struct stat info{};
+    if (device && !::stat(directory.c_str(), &info)) *device = info.st_dev;
     auto name = directory + "/pineforge-batch-XXXXXX";
-    const int file = shared && usual ? ::mkstemp(name.data()) : -1;
-    if (file < 0) return false;
+    const int file = ::mkstemp(name.data());
+    if (file < 0) return std::nullopt;
     ::unlink(name.c_str());
+    if (device && !::fstat(file, &info)) *device = info.st_dev;
     // Where the caller limits the size of files, a write fails here as on a full disk.
     const auto former = std::signal(SIGXFSZ, SIG_IGN);
-    const auto page = static_cast<std::size_t>(::getpagesize());
     const string block(mib, '\0');
-    vector<void*> views;
-    bool in_memory = false;
-    while (views.size() < 8 && ::write(file, block.data(), mib) == static_cast<ssize_t>(mib)) {
-        auto* view = ::mmap(nullptr, mib, PROT_READ, MAP_SHARED, file, static_cast<off_t>(views.size() * mib));
-        if (view == MAP_FAILED) break;
-        views.push_back(view);
-        for (std::size_t at = 0; at < mib; at += page) (void)static_cast<const volatile char*>(view)[at];
-        const auto memory = static_cast<std::int64_t>(status_bytes("RssShmem:").value_or(0) - *shared);
-        const auto disk = static_cast<std::int64_t>(status_bytes("RssFile:").value_or(0) - *usual);
-        // Less than half can be the program's own files, which are mapped too.
-        if (2 * std::max(memory, disk) < static_cast<std::int64_t>(views.size() * mib)) continue;
-        in_memory = memory > disk;
-        break;
-    }
-    for (auto* view : views) ::munmap(view, mib);
+    const auto in_memory = pages_in_memory(file, [&] {
+        return ::write(file, block.data(), mib) == static_cast<ssize_t>(mib);
+    });
     ::close(file);
     std::signal(SIGXFSZ, former);
     return in_memory;
@@ -344,12 +439,15 @@ void open_memory_record(const string& path) {
 }
 void write_memory_record(std::optional<std::int64_t> trades, const char* code) noexcept {
     if (memory_record.path.empty()) return;
-    char closed[24] = "null", peak[24] = "null";
+    char closed[24] = "null", peak[24] = "null", files[96] = "";
     if (trades) std::snprintf(closed, sizeof closed, "%" PRId64, *trades);
     read_peak(peak);
+    // Only a run whose memory went to files says so.
+    if (const auto moved = pineforge::detail::HeapFiles::moved(); moved.times)
+        std::snprintf(files, sizeof files, ",\"moved_bytes\":%" PRIu64 ",\"moves\":%" PRIu64, moved.bytes, moved.times);
     const char* const quote = code ? "\"" : "";
     const string_view line[] = {memory_record.sizes, peak, memory_record.bars, closed, memory_record.open,
-                                quote, code ? code : "null", quote, "}\n"};
+                                quote, code ? code : "null", quote, files, "}\n"};
     std::array<iovec, std::size(line)> pieces;
     ssize_t size = 0;
     for (std::size_t i = 0; i < pieces.size(); ++i) {
@@ -361,18 +459,19 @@ void write_memory_record(std::optional<std::int64_t> trades, const char* code) n
         std::fputs("pineforge-run: the memory record could not be written\n", stderr);
     if (file >= 0) ::close(file);
 }
-void ProcessMemory::note() const {
+void ProcessMemory::note(std::optional<std::uint64_t> held) const {
     const auto known = [&](std::uint64_t n) { return plan_ ? std::to_string(n) : string("null"); };
     auto feeds_of = array();
     for (const auto rows : symbol_bars) feeds_of.items.emplace_back(rows);
+    if (!held && knows_limit()) held = limit();
     memory_record.sizes = "{\"version\":1,\"number_bytes\":" + known(number()) + ",\"limit_bytes\":" +
-        (knows_limit() ? std::to_string(limit()) : "null") + ",\"peak_bytes\":";
+        (held ? std::to_string(*held) : "null") + ",\"peak_bytes\":";
     memory_record.bars = ",\"chart_bars\":" + std::to_string(counts[chart_bars]) +
         ",\"feed_bars\":" + feeds_of.dump() + ",\"trades\":";
     memory_record.open = ",\"open_places\":" + known(open_) + ",\"code\":";
 }
 
-BarFiles::BarFiles(const Options& o, const Inputs& in)
+BarFiles::BarFiles(const Options& o, const Inputs& in, bool sizes)
     : trade_work(trade_work_bytes), has_sink(o.rows_out || (!o.jailed && o.metrics.empty())),
       makes_no_file(o.jailed || o.rows_out) {
     const auto add = [&](Count kind, const FileSize& file) {
@@ -381,8 +480,10 @@ BarFiles::BarFiles(const Options& o, const Inputs& in)
         return file.rows;
     };
     const auto count = [&](const FileKind& kind, const fs::path& path, bool binary) {
-        const auto file = count_file(kind, path, binary);
-        if (!binary) csv_rows[path.string()] = file.rows;
+        const auto file = count_file(kind, path, binary || sizes);
+        if (binary) mapped_bytes += file.bytes;
+        else csv_rows[path.string()] = file.rows;
+        if (!o.disks.empty() && !lies_on_disk(path, o.disks)) memory_bytes += file.bytes;
         return file;
     };
     if (o.chart_bars) add(chart_bars, bars_alone(*o.chart_bars));
@@ -417,7 +518,10 @@ BarFiles::BarFiles(const Options& o, const Inputs& in)
             ++counts[feeds];
             if (name.kind == Value::Kind::String && !name.value.empty()) {
                 const auto path = fs::path(o.index).parent_path() / name.value;
-                rows += add(kind, count(index_file, path, path.extension() == ".bin"));
+                const bool binary = path.extension() == ".bin";
+                const auto own = add(kind, count(index_file, path, binary));
+                if (binary) mapped_bytes += product(feed_room_bytes, own); // its close times are a file too
+                rows += own;
             } else if (o.memory_plan) {
                 // A plan takes a number of bars in place of a file. In a run the loader refuses it.
                 if (!name.integral() || name.value.size() > 10 || name.integer() < 0 || name.integer() > INT32_MAX)
@@ -478,13 +582,15 @@ string BarFiles::trades_advice(std::int64_t made) const {
     return "; there is room for " + std::to_string(counts[closed_trades]) + " closed trades, and the run had made " +
         std::to_string(made) + ": say with --closed-trades how many it can make";
 }
+bool BarFiles::leave_room(std::uint64_t container) const { return container / 2 >= 1024 * mib + file_bytes; }
 
 ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles& bar_files)
     : BarFiles(bar_files), limit_(o.process_limit), store_limit_(o.memory_limit), made_area_(o.area),
-      container_limit_(o.container_limit), named_files_(size_of(o.so) + size_of(o.cpp)),
+      container_limit_(o.limited() ? o.container_limit : o.found_limit), // the caller's number stays
+      named_files_(size_of(o.so) + size_of(o.cpp)),
       limited_(o.limited()), contained_(o.contained()), recorded_(o.outputs),
       channel_(o.channel || o.supervised), jailed_(o.jailed), in_memory_(o.in_memory),
-      keeps_text_(o.keeps_text()) {
+      on_disk_(!o.disks.empty()), keeps_text_(o.keeps_text()) {
     const auto settings = o.inputs.dump().size() + o.overrides.dump().size();
     const auto now = mapped();
     const auto all = now.data + now.other, files = program_files();
@@ -492,11 +598,10 @@ ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles&
 #ifdef PINEFORGE_TEST_PROGRAM
     diagnostic("start bytes " + std::to_string(held));
 #endif
-    // The texts read so far belong to the report's part.
-    if (held > start_bytes + json_values * (size_of(o.index) + size_of(o.inventory) + settings))
-        throw Failure("the program holds " + std::to_string(held) + " bytes when it starts, more than the " +
-                      std::to_string(start_bytes) + " bytes that are counted for it", "harness_internal_error");
-    parts_[program].fixed = files + start_bytes + stack_bytes;
+    // The texts read so far belong to the report's part. A start that holds more than any before it
+    // counts with all of that.
+    const auto usual = start_bytes + json_values * (size_of(o.index) + size_of(o.inventory) + settings);
+    parts_[program].fixed = files + start_bytes + stack_bytes + (held > usual ? held - usual : 0);
 
     constexpr std::uint64_t row = sizeof(pf_bar_t), close = sizeof(int64_t);
     auto& bar = parts_[bars].each;
@@ -580,6 +685,8 @@ void ProcessMemory::add(const EngineMemory& asked) {
         smallest_stores_ = std::max(smallest_stores_, plan.store_minimum_bytes);
         open_ |= plan.open_places;
     }
+    // A smaller total gives way to that one (limit_stores in batch_run.cpp).
+    if (store_limit_) store_limit_ = std::max(*store_limit_, smallest_stores_);
     plan_ = asked.plans.back();
     // The area of a run in its container counts below, where the container is shared out.
     if (contained_ && jailed_) counts[area_bytes] = area(series_);
@@ -588,10 +695,14 @@ void ProcessMemory::add(const EngineMemory& asked) {
 }
 
 void ProcessMemory::count_containers() {
-    const auto all = sum({number(), container_share(), files()});
+    // With what lifts a container with room for these files to whole MiB, so that there both shares are
+    // the usual numbers.
+    const auto taken = [&](std::uint64_t bar_files, std::uint64_t in_memory) {
+        const auto all = sum({number(), container_share(), in_memory});
+        return sum({container_share(), bar_files, (mib - all % mib) % mib});
+    };
     usual_container_ = container(files());
-    // With what lifts this size to whole MiB, so that there both shares are the usual numbers.
-    taken_ = sum({container_share(), file_bytes, (mib - all % mib) % mib});
+    taken_ = taken(file_bytes, files());
     // An area of the size that a plan names follows the counts. One of another size stays as it is.
     const auto usual = counts;
     const bool follows = jailed_ && usual[area_bytes] == area(series_);
@@ -599,19 +710,29 @@ void ProcessMemory::count_containers() {
     for (const auto& part : parts_) memory += part.each[closed_trades];
     trade_container_ = sum({trade_files(), memory, (memory + spare_divisor - 1) / spare_divisor});
     if (follows) counts[area_bytes] = least_area_bytes;
-    refused_below_ = sum({taken_, minimum(), mib - 1}) / mib * mib;
+    refused_below_ = sum({taken_, floor(), mib - 1}) / mib * mib;
     counts[closed_trades] = 0;
     if (follows) counts[area_bytes] = area(series_);
     bare_container_ = container(files());
     counts = usual;
+    wanted_container_ = on_disk_ ? container(memory_bytes) : usual_container_;
+    if (on_disk_) taken_ = taken(memory_bytes, memory_bytes);
 }
 
-// First comes what no run can do without: the program's smallest number, the bar files and the
-// small files, and what lies beside the program. The program and the files share the rest, each
-// with the room that a plan names for it. Beside a report channel the files share theirs once
-// more: the program that watches the run keeps a copy of the report until it is whole. That copy
-// has a report's room and half of the small files.
+// First come the program with its smallest stores, the bar files and the small files, and what
+// lies beside the program. The program and the files share the rest, each with the room that a
+// plan names for it. In a container that is too small for the first part the program gets what is
+// left. Beside a report channel the files share theirs once more: the program that watches the run
+// keeps a copy of the report until it is whole. That copy has a report's room and half of the
+// small files. Files on a disk take no memory of the container, because the system can write their
+// pages back at any time: there the program has all of the rest.
 void ProcessMemory::share_container() {
+    if (on_disk_) {
+        limit_ = *container_limit_ > taken_ ? *container_limit_ - taken_ : 0;
+        smallest_container_ = sum({taken_, floor(), mib - 1}) / mib * mib;
+        return;
+    }
+    const auto asked = limit_; // by the caller, for the program alone
     const auto room = number() > minimum() ? number() - minimum() : 0;
     auto least = minimum(), trades = files() - file_bytes;
     if (jailed_) {
@@ -644,7 +765,12 @@ void ProcessMemory::share_container() {
         limit_ = left - files_get;
     }
     channel_share_ = small + copy_gets;
-    smallest_container_ = sum({taken_, least, mib - 1}) / mib * mib;
+    smallest_container_ = sum({taken_, floor(), mib - 1}) / mib * mib;
+    // What the program may not have the files get. A container that is too small is refused as such.
+    capped_ = asked && *asked < *limit_ && *container_limit_ >= smallest_container_;
+    if (!capped_) return;
+    file_share_ += *limit_ - *asked;
+    limit_ = asked;
 }
 
 std::uint64_t ProcessMemory::counted(const Part& part) const {
@@ -676,6 +802,13 @@ std::uint64_t ProcessMemory::spare() const {
     return bytes;
 }
 std::uint64_t ProcessMemory::minimum() const { return sum({others(), smallest_stores_}); }
+// A closed run has its scratch area too, and recorded outputs have their open files.
+std::uint64_t ProcessMemory::floor() const {
+    auto bytes = work_room;
+    for (const auto name : {program, bars, arena, outputs})
+        bytes = sum({bytes, parts_[name].fixed, counted(parts_[name])});
+    return std::min(bytes, minimum());
+}
 // What the number has above all the other parts.
 std::uint64_t ProcessMemory::store_share() const {
     return sum({store_limit_.value_or(smallest_stores_ + store_room), script_room});
@@ -725,7 +858,7 @@ Value ProcessMemory::document() const {
     }
     doc["spare"] = spare();
     doc["stores"] = known(stores());
-    doc["minimum_bytes"] = known(minimum());
+    doc["minimum_bytes"] = known(floor());
     doc["total_bytes"] = known(number());
     // Nobody knows before a run how many trades it will close. So this number and the one for a
     // container are there for the count, without a closed trade, and for each of them.
@@ -745,11 +878,12 @@ Value ProcessMemory::document() const {
     doc["container_refused_below_bytes"] = known(refused_below_);
     doc["container_disk_bytes"] = known(jailed_ || in_memory_ ? usual_container_ : container(0));
     if (jailed_) doc["scratch_area_bytes"] = named_area_ ? named_area_ : area(series_);
-    // What a container of this size leaves to the program and to its files.
+    // What a container of this size leaves to the program and to its files. Files on a disk have no share.
     if (contained_) {
+        const bool shared = knows_limit() && !on_disk_;
         doc["container_memory_limit"] = container_limit_ ? Value(*container_limit_) : Value{};
-        if (!jailed_) doc["work_file_limit"] = knows_limit() ? Value(file_share_) : Value{};
-        if (channel_) doc["report_channel_limit"] = knows_limit() ? Value(channel_share_) : Value{};
+        if (!jailed_) doc["work_file_limit"] = shared ? Value(file_share_) : Value{};
+        if (channel_) doc["report_channel_limit"] = shared ? Value(channel_share_) : Value{};
     }
     if (limited_) doc["process_memory_limit"] = knows_limit() ? Value(limit()) : Value{};
     if (!plan_) {
@@ -803,42 +937,50 @@ string ProcessMemory::parts(std::uint64_t stores) const {
         text += string(part_words[i]) + " " + std::to_string(parts_[i].fixed + counted(parts_[i])) + ", ";
     return text + "spare " + std::to_string(spare()) + ", stores " + std::to_string(stores);
 }
+string ProcessMemory::floor_parts() const {
+    if (floor() == minimum()) return parts(smallest_stores_);
+    string text;
+    for (const auto name : {program, bars, arena, outputs})
+        text += string(part_words[name]) + " " + std::to_string(parts_[name].fixed + counted(parts_[name])) + ", ";
+    return text + "room to work " + std::to_string(work_room);
+}
 string ProcessMemory::advice() const {
-    return (contained_ ? "; give the run a larger container" : "; raise --process-memory-limit") +
+    return (contained_ && !capped_ ? "; give the run a larger container" : "; raise --process-memory-limit") +
         (open_ ? "; not counted in full: " + open_places() : string());
 }
 string ProcessMemory::enough() const {
-    return " of " + in_mib(std::max(usual_container_, smallest_container_)) + " has room for " +
+    return " of " + in_mib(std::max(wanted_container_, smallest_container_)) + " has room for " +
         (open_ ? "all that is counted of this run" : "this run whatever its orders do") +
-        ", with up to " + std::to_string(counts[closed_trades]) + " closed trades";
+        (on_disk_ ? string() : ", with up to " + std::to_string(counts[closed_trades]) + " closed trades");
 }
 string ProcessMemory::larger() const {
-    if (!contained_) return {};
+    if (!contained_ || capped_) return {};
     // A closed run also needs an area of the right size, and only the plan names that.
     if (jailed_) return "; run the same command with --memory-plan: it names the size that holds this run";
-    return *container_limit_ < usual_container_ ? "; one" + enough() : string();
+    return *container_limit_ < wanted_container_ ? "; one" + enough() : string();
 }
 
 void ProcessMemory::admit() const {
-    if (contained_) {
-        if (*container_limit_ >= smallest_container_) return;
+    if (contained_ && *container_limit_ < smallest_container_) {
         // The size to order comes first. Between the last size here and that one a run starts, but it
-        // ends when its files or its orders need more than their share.
+        // ends when its files or its orders need more than their share. Beside a disk closed trades
+        // take nothing of a container.
+        const auto trades = ": without one it takes " + in_mib(std::max(bare_container_, smallest_container_)) +
+            ", and each adds up to " + std::to_string(trade_container_) + " bytes";
         throw Failure("the container has " + in_mib(*container_limit_) + ". One" + enough() +
-                      ": without one it takes " +
-                      in_mib(std::max(bare_container_, smallest_container_)) + ", and each adds up to " +
-                      std::to_string(trade_container_) + " bytes. Below " + in_mib(smallest_container_) +
-                      " the run does not start: " + parts(smallest_stores_) + ", bar files " +
-                      std::to_string(file_bytes) + ", small files " + std::to_string(small_files_bytes) +
+                      (on_disk_ ? string() : trades) + ". Below " + in_mib(smallest_container_) +
+                      " the run does not start: " + floor_parts() + ", bar files " +
+                      std::to_string(on_disk_ ? memory_bytes : file_bytes) + ", small files " +
+                      std::to_string(small_files_bytes) +
                       ", beside the program " + std::to_string(container_share() - small_files_bytes) + advice(),
                       "setting_rejected",
                       object({{"input","container_memory_limit"},{"reason","value_below_minimum"},
                               {"minimum_bytes",std::to_string(smallest_container_)}}));
     }
-    if (limit() >= minimum()) return;
-    const auto smallest = std::to_string(minimum());
+    if ((contained_ && !capped_) || limit() >= floor()) return;
+    const auto smallest = std::to_string(floor());
     throw Failure("the process memory limit of " + std::to_string(limit()) + " bytes is below the " + smallest +
-                  " bytes that this run needs: " + parts(smallest_stores_) + advice(), "setting_rejected",
+                  " bytes that this run needs: " + floor_parts() + advice(), "setting_rejected",
                   object({{"input","process_memory_limit"},{"reason","value_below_minimum"},{"minimum_bytes",smallest}}));
 }
 
@@ -848,15 +990,13 @@ void ProcessMemory::hold(int output) {
     // reads a limit of 0 as no limit.
     const auto taken = sum({mapped().other, stack_bytes, reserve, counts[area_bytes]});
     former_data_limit_ = lower(RLIMIT_DATA, limit() > taken ? limit() - taken : 1);
-    last_word = {output, object({{"engine","pineforge"},{"error",exhausted()},
-                                 {"code","out_of_memory"},{"args",object()}}).dump() + "\n",
-                 std::set_terminate(write_last_word)};
+    last_word.line = make_last_word(output, exhausted());
     held_ = true;
 }
 string ProcessMemory::exhausted(const string& told) const {
     return pineforge::detail::LiveMemory::names_sentence(told) + "the run needed more memory than its " +
-        (contained_ ? "share of " + in_mib(limit()) + " in a container of " + in_mib(*container_limit_)
-                    : "process memory limit of " + std::to_string(limit()) + " bytes") +
+        (contained_ && !capped_ ? "share of " + in_mib(limit()) + " in a container of " + in_mib(*container_limit_)
+                                : "process memory limit of " + std::to_string(limit()) + " bytes") +
         ", which was divided into " + parts(stores()) + advice() + larger();
 }
 Failure ProcessMemory::failure(const string& told) const {
@@ -908,3 +1048,9 @@ string file_sha(const string& path) {
     return hash.hex_digest();
 }
 } // namespace pineforge::batch
+
+// The program's own, for the engine's stays hidden in it. A loaded library finds this one first, so all of a
+// run's blocks come here.
+#if PINEFORGE_HEAP_FILES_NEW
+void* operator new(std::size_t bytes) { return pineforge::detail::HeapFiles::allocate(bytes); }
+#endif

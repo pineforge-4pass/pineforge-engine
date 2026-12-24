@@ -250,8 +250,8 @@ bool check_all_steps(const Hours& hours, int stamp, int file_ends, Told told) {
 }
 
 // Where a Friday is off, the week behind it opens on that Friday's evening as long as no bar shows Thursday's night,
-// and a step ahead of the data says so. A shorter timeframe, which goes on from there by its own length, stays in
-// that week.
+// and a step ahead of the data says so. Hours go on from there by their own length and stay in that week. Days are
+// counted, and the answer is the one that they come to.
 struct WeekStepper final : source::PineStrategyHost {
     std::vector<Stamp> last;
 
@@ -288,7 +288,10 @@ bool check_week_behind_a_friday_off() {
     // expectation corrected: Thursday's evening -> Friday's, because no bar shows the night in front of the day off
     // (docs/pages/timeframes.md, "on the evening right before its own date"), as recorded on TradingView.
     const Stamp opened = at(11, 17 * 60), closed = at(18, 15 * 60);
-    const std::vector<Stamp> want{opened, closed, opened, opened, closed};
+    // expectation corrected: two steps of "D" stay in the week -> they name its Wednesday, because days are counted on
+    // a chart of weeks as on any other (docs/pages/timeframes.md), as recorded on TradingView.
+    const Stamp third_opened = at(15, 17 * 60), third_closed = at(16, 15 * 60);
+    const std::vector<Stamp> want{opened, closed, opened, third_opened, third_closed};
     constexpr const char* names[]{"time(\"\", -1)", "time_close(\"\", -1)", "time(\"60\", -1, -2)",
                                   "time(\"D\", -1, -2)", "time_close(\"D\", -1, -2)"};
     for (std::size_t i = 0; i < want.size(); ++i) {

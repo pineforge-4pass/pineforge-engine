@@ -199,7 +199,8 @@ private:
 // those that the replay has given so far, so it reads every accepted one, and
 // frontier_before() finds its last. A caller that reads ahead also reads the rows of the
 // bound batch or source that are not accepted yet: its bar is given out before its last
-// row. A live history has none.
+// row. A live history has none. A row that was read for one bar of a caller stays read for
+// its later ones, also where such a bar ends ahead of that row.
 class RuntimeCallerScope {
 public:
     RuntimeCallerScope(RuntimeContextService&, std::uint64_t caller, bool reads_ahead);

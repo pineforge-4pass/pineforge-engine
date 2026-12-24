@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A script with ten requests keeps to its smallest limit, writes the same report and is fast with its number.
+"""A script with ten requests keeps to the limit that has room for all that its plan counts, writes the
+same report and is fast with its number.
 
 The chart and ten other symbols have one-minute bars in binary files. In the case "even" every
 symbol has every bar. In the case "uneven" one symbol lacks every seventh bar, one starts late
@@ -14,7 +15,7 @@ import time
 from kept_pages import compares_memory
 from test_batch_aux_security import HEADER, MINUTE, START, bar
 from test_batch_memory_limit import launch
-from test_batch_process_memory import LIMIT, feeds, measured, plan
+from test_batch_process_memory import LIMIT, all_in_memory, feeds, measured, plan
 
 BARS = 200_000
 SYMBOLS = 10
@@ -49,8 +50,8 @@ def run(case, runner, module, work):
     command = [runner, "--so", module, "--ohlcv-bin", chart, "--input-tf", "1", "--script-tf", "1",
                "--spill-dir", work, *index]
     document = plan(command)
-    # At the smallest limit the stores work from the disk, whatever its speed.
-    smallest, usual = document["minimum_bytes"], document["total_bytes"]
+    # With their smallest sizes the stores work from the disk, whatever its speed.
+    smallest, usual = all_in_memory(document), document["total_bytes"]
     sizes = (None, smallest, usual)
 
     seconds, peaks, reports = ({size: kind() for size in sizes} for kind in (list, list, set))

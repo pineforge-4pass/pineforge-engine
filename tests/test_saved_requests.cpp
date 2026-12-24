@@ -56,9 +56,10 @@ enum class Hours {
     Listed, // a share with trading hours, a short day and a holiday
     Nights, // a day and a night session: the bars tell which trading day a night belongs to
     Prints, // a share with one more bar at some closes, a late one behind it or neither
+    Ends,   // the days of the listed share, each stamped at its close
 };
 
-// The chart has 60 minutes.
+// The chart has 60 minutes, or the days that come in.
 struct Game {
     const char* name;
     std::vector<Request> requests;
@@ -67,6 +68,9 @@ struct Game {
     bool ticks = false;
     Hours hours = Hours::Always;
     int missing = 0; // the place of a bar that never comes in, if one is missing
+
+    std::string input() const { return hours == Hours::Ends ? "1D" : std::to_string(minutes); }
+    std::string chart() const { return hours == Hours::Ends ? "1D" : "60"; }
 };
 
 // What the script keeps for a request: an average of the requested closes and its value
@@ -134,7 +138,7 @@ public:
         set_syminfo_metadata("qty_step", 0.001);
         for (const auto& one : requests)
             if (one.unknown) set_symbol_facts(kUnknown, "valid", "false");
-        if (game.hours == Hours::Listed) {
+        if (game.hours == Hours::Listed || game.hours == Hours::Ends) {
             set_syminfo_type("stock");
             set_syminfo_timezone("America/New_York");
             set_syminfo_session("0930-1600");
@@ -274,6 +278,7 @@ std::vector<std::int64_t> times_of(const Game& game) {
         else if (day % 7 > 4) continue;
         // From 9:30 in New York to 16:00, to 13:00 on the 15th and not at all on the 20th.
         else if (game.hours == Hours::Listed) trade(870, day == 14 ? 870 : day == 9 ? 1080 : 1260);
+        else if (const int close = day == 9 ? 1080 : 1260; game.hours == Hours::Ends) trade(close, close + (day != 14));
         // From 9:00 to 16:00. From Monday to Thursday with the bar of 16:00, on Wednesday the next one, too.
         else if (game.hours == Hours::Prints) trade(540, day % 7 == 4 ? 960 : day % 7 == 2 ? 1080 : 1020);
         // From 8:45 to 13:45 and from 15:00 to 5:00, which is the next day of trading.
@@ -330,8 +335,7 @@ std::vector<Input> inputs_of(const Game& game, const std::vector<Bar>& bars) {
 }
 
 void begin(Script& run, const Game& game, const std::vector<Bar>& history) {
-    const bool begun = run.stream_begin(history.data(), static_cast<int>(history.size()),
-                                        std::to_string(game.minutes), "60");
+    const bool begun = run.stream_begin(history.data(), static_cast<int>(history.size()), game.input(), game.chart());
     require(begun, "the run did not begin: " + run.last_error());
 }
 void take(Script& run, const Input& input, std::size_t place) {
@@ -348,7 +352,7 @@ std::string saved(const Script& run, std::size_t place) {
 }
 void load(Script& run, const Game& game, const std::string& bytes, const std::vector<Bar>& history) {
     save::FileReader file(bytes);
-    save::load_run(run, history.data(), static_cast<int>(history.size()), std::to_string(game.minutes), "60", file);
+    save::load_run(run, history.data(), static_cast<int>(history.size()), game.input(), game.chart(), file);
     file.done();
 }
 
@@ -575,6 +579,10 @@ int main() {
     of_quarters_while_it_runs[12].timeframe = "30";
     of_quarters_while_it_runs[15].finer = false;
 
+    // On a chart of days. The run reads each of them from its opening on, and so does the load with the history.
+    std::vector<Request> of_days{{"W"}, {"M", false, true}, made("D", 0), made("W"), made("M"), made("2D"), made("D")};
+    of_days[3].lookahead = true;
+
     // In each of them the days and the week that are asked for end while the run is live. The bar
     // that is missing in one of them is the last quarter of an hour, and of four hours. There a
     // run is loaded before the next bar comes in.
@@ -585,6 +593,7 @@ int main() {
                              Game{"trading hours and listed days", of_hours, 45, 60, 60, false, Hours::Listed},
                              Game{"a day and a night session", of_hours, 150, 80, 60, false, Hours::Nights},
                              Game{"a bar at some closes", of_hours, 45, 70, 60, false, Hours::Prints},
+                             Game{"days stamped at their closes", of_days, 28, 15, 1440, false, Hours::Ends},
                              Game{"a symbol that isn't there", {unknown, Request{"240"}}},
                              Game{"made while it runs", while_it_runs, 150, 40},
                              Game{"made while it runs, four bars for one of the chart", of_quarters_while_it_runs, 235, 80, 15,

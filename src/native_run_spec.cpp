@@ -3,6 +3,7 @@
 #include <pineforge/market_driver.hpp>
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/order_rules.hpp>
+#include "native_calendar_memo.hpp"
 #include "native_feed_period.hpp"
 #include "native_price_grid.hpp"
 #include "native_run_spec_views.hpp"
@@ -825,9 +826,13 @@ NativeRunSpecValidation validate_run_spec_views(const NativeRunSpec& spec,
             return {Error::UnresolvedTimezone, active_field};
         active_field = Field::Session;
         for (const auto* hours : {&spec.session, &spec.regular_hours, &spec.extended_hours}) {
-            if (!native_calendar::parse_session(*hours, spec.timezone))
+            if (!native_calendar::parse_session(*hours, spec.timezone) || native_calendar::unreadable_entry(*hours))
                 return {Error::InvalidSession, active_field};
         }
+        active_field = Field::SessionCorrections;
+        for (const auto& row : spec.session_corrections)
+            if (!names_day_off(row.second) && native_calendar::unreadable_entry(row.second))
+                return {Error::InvalidSession, active_field};
         active_field = Field::ChartTimezone;
         if (!spec.chart_timezone.empty()
             && !native_calendar::parse_session("", spec.chart_timezone))

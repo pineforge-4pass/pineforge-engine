@@ -939,7 +939,7 @@ The packages have these names on Debian and Ubuntu. The script builds libcurl 8.
 WebSockets from its release archive, whose SHA-256 it checks. If your system's libcurl is new
 enough, leave out the script and `-DCURL_DIR`.
 
-The engine's own tests are several hundred programs more. For them configure with
+The engine's own tests are more than two thousand further programs. For them configure with
 `-DPINEFORGE_BUILD_TESTS=ON`, build again and call
 `ctest --test-dir build-live --output-on-failure`.
 

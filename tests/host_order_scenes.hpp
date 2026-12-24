@@ -53,6 +53,7 @@ struct Setup {
     bool smaller_bars = false; // five of the prices above are one bar of the chart
     bool prints = false;       // behind the first bar each one comes as four trades
     bool days = false;         // each bar has a day of its own
+    bool scaled = false;       // the symbol says how fine its prices are, as every real one does: as fine as its tick
 };
 inline constexpr Setup fifo{}, any{true}, on_close{false, true}, after_fills{false, false, true};
 
@@ -103,6 +104,10 @@ struct Host final : source::PineStrategyHost {
         configure_pine_strategy(config);
         set_syminfo_mintick(scene.setup.tick);
         set_syminfo_metadata("qty_step", 1);
+        if (scene.setup.scaled) {
+            set_syminfo_metadata("pricescale", 1 / scene.setup.tick);
+            set_syminfo_metadata("minmove", 1);
+        }
         fixture_retain_all_events();
     }
 

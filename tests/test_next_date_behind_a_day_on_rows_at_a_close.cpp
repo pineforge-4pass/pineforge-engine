@@ -10,13 +10,13 @@
 #include <utility>
 #include <vector>
 
-// Where a file stamps each daily bar at the end of its day, "a request for several days on a chart of such days, time
-// and timeframe.change count each bar for the next date that trades" (docs/pages/mtf.md). Behind a Friday that is told
-// as a day off this is the Saturday, if that one trades. Nobody has to tell the run: "a Saturday that trades counts by
-// its own bar" (the same page). And a day can close early without a word to the run: its bar is stamped inside the
-// usual hours then, ends its day all the same, and counts for the date behind it. So a request for "3D" holds three
-// bars each time, with lookahead and without it, and timeframe.change("3D") is true on every third one. The dates and
-// the prices are made up: a day trades at its number.
+// "A day counts as the date on which it trades, whether your file stamps it at its opening or at its close"
+// (docs/pages/mtf.md), so it does where a file stamps each daily bar at the end of its day. Behind a Friday that is
+// told as a day off a Saturday can trade. Nobody has to tell the run: "a Saturday that trades counts by its own bar"
+// (the same page). And a day can close early without a word to the run: its bar is stamped inside the usual hours then,
+// ends its day all the same, and is one date like the others. So a request for "3D" holds three bars each time, with
+// lookahead and without it, and timeframe.change("3D") is true on every third one: on the same dates as on TradingView,
+// whose days are stamped at their opening. The dates and the prices are made up: a day trades at its number.
 
 namespace {
 using namespace pineforge;
@@ -84,8 +84,8 @@ private:
 
 bool check(const Hours& hours, int days) {
     std::vector<Bar> rows;
-    std::vector<int> counts_for;  // the number of the next date that trades, among those of the year
-    int number = 0;
+    std::vector<int> counts_for;  // how many dates of the year trade before this one
+    int number = -1;
     for (Stamp date = on(1, 1); date <= last; ++date) {
         if (!trades(date)) continue;
         ++number;

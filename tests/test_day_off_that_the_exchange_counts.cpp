@@ -22,7 +22,8 @@
 // Everywhere else what trades on it "belongs to the next trading date" (the same page), as recorded on TradingView for
 // the holidays of futures: where the exchange has one bar for both, stamped on the day off, where it has none of the
 // day off, where its bars end before it, and where there are none at all. Where they end with the day off, nothing
-// tells yet whose bar the last one is. One more bar does.
+// tells yet whose bar the last one is. One more bar does. The chart's own rows can end with the day off, too, while the
+// exchange's bars go on. Then the week and the month before it end without that later date all the same.
 //
 // The days off are a Wednesday, a Friday that ends its week and its month, the Monday that begins the next ones, and a
 // Thursday with its Friday. Rows can be missing at the seam: the last one of a day off and the first one behind it.
@@ -118,7 +119,9 @@ struct Script final : source::PineStrategyHost {
     }
 };
 
-bool check(const Market& market, const std::vector<int>& off, Filed filed, bool holes, const std::string& chart) {
+// With `cut` the run has no row behind the last day off.
+bool check(const Market& market, const std::vector<int>& off, Filed filed, bool holes, const std::string& chart,
+           bool cut = false) {
     const auto is_off = [&](int date) { return std::find(off.begin(), off.end(), date) != off.end(); };
     const bool own = filed <= Filed::one_more;
     std::vector<Bar> input, days;
@@ -174,9 +177,9 @@ bool check(const Market& market, const std::vector<int>& off, Filed filed, bool 
         name += ' ' + std::to_string(date);
     }
     if (market.late_hours) ready = script.add_session_correction(written(late), market.late_hours) && ready;
-    script.run(input.data(), static_cast<int>(input.size()), std::to_string(length), chart);
+    script.run(input.data(), static_cast<int>(cut ? all_end : input.size()), std::to_string(length), chart);
     name += std::string(", the exchange has ") + filed_names[static_cast<int>(filed)] + ", hours " + market.hours
-        + (holes ? ", rows missing at the seam" : "") + ", chart " + chart;
+        + (holes ? ", rows missing at the seam" : cut ? ", no row behind them" : "") + ", chart " + chart;
     if (!ready || script.last_run_status() || !script.last_error().empty() || script.reads.empty()) {
         std::cerr << "NOT COMPARED [" << name << "]: expected a run, got " << script.reads.size()
                   << " chart bars, error '" << script.last_error() << "'\n";
@@ -226,8 +229,12 @@ int main() {
                                       Filed::lacks, Filed::before, Filed::none}) {
                 // The late opening matters where the day off has a bar that is stamped at an opening.
                 if (market.late_hours && filed != Filed::opening && filed != Filed::joined) continue;
-                for (const bool holes : {false, true})
-                    for (const char* chart : {"240", "D"}) ok &= check(market, off, filed, holes, chart);
+                const bool goes_on = filed == Filed::opening || filed == Filed::midnight || filed == Filed::joined
+                    || filed == Filed::lacks;
+                for (const char* chart : {"240", "D"}) {
+                    for (const bool holes : {false, true}) ok &= check(market, off, filed, holes, chart);
+                    if (goes_on) ok &= check(market, off, filed, false, chart, true);
+                }
             }
     return ok ? 0 : 1;
 }

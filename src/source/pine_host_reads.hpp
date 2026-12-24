@@ -24,6 +24,7 @@
 #include "pine_intent_state.hpp"
 #include "multi_day_periods.hpp"
 
+#include <pineforge/detail/live_memory.hpp>
 #include <pineforge/timeframe.hpp>
 
 #include <algorithm>
@@ -110,6 +111,26 @@ inline const NativeCurrentPointView* live_callback_point(const NativeStrategyHos
 inline const NativeCurrentPointView* callback_point(const NativeStrategyHost& host) {
     return live_callback_point(host);
 }
+
+// The requests read rows that came in with their closes for stamps at the openings of these bars, and so they ask
+// about times. The script asks with the stamps, and so does a request of the chart's own length while its expression
+// runs. Round the clock an opening is also the stamp of the row before it, so only who asks tells which one it is.
+class RequestTimes {
+public:
+    RequestTimes(const NativeStrategyHost& host, bool openings) noexcept
+        : before_(std::exchange(asking(), openings ? &host : nullptr)) {}
+    ~RequestTimes() { asking() = before_; }
+    RequestTimes(const RequestTimes&) = delete;
+    RequestTimes& operator=(const RequestTimes&) = delete;
+    static bool are_openings(const NativeStrategyHost& host) noexcept { return asking() == &host; }
+
+private:
+    static const NativeStrategyHost*& asking() noexcept {
+        static thread_local const NativeStrategyHost* host = nullptr;
+        return host;
+    }
+    const NativeStrategyHost* const before_;
+};
 
 // The latest open that a chart bar of this run can have, from the symbol's
 // "series_end_ms". A live run and a run over a range have an end of their own.
@@ -198,11 +219,11 @@ struct TimeframeChangeState : NativeHostState {
     struct CountedAnswer {
         std::size_t series = 0;
         int days = 0;  // 0: not used yet
-        bool by_days = false;  // whether the steps go by trading days (SteppedDays)
         std::int64_t steps = 0;
         SessionPeriod asked{};  // of the bars with this answer: a period, or one of its days (SteppedDays)
         std::optional<SessionPeriod> reached;  // where the steps end
         std::optional<std::int64_t> last;
+        bool last_by_hours = false;  // whether the days on file have no bar of that date
         SessionPeriod period{};              // the one of these bars
         std::optional<SessionPeriod> along;  // `steps` periods on from it
         int missing = 0;                     // the days that a year's end takes from the periods on that way
@@ -288,19 +309,24 @@ struct TimeframeChangeState : NativeHostState {
     // of them without early trading. Also whether the rows so far have shown trading outside the
     // hours (TradingCalendarScope::first_outside), and each close whose row belongs to the day that
     // ended there. And the first row of the newest day: behind the hours it says that this date trades in
-    // the evening alone.
+    // the evening alone. And whether the first night of a Monday lay on Friday's evening or on the one right
+    // in front of that Monday (PineStrategyHost::evening_on_file).
     struct LiveCloses {
         static constexpr auto none = std::numeric_limits<std::int64_t>::min();
         std::int64_t newest = none, close = none, until = none, day_before = none, first = none;
         bool outside = false;
         std::vector<std::int64_t> prints;
+        std::optional<bool> mondays_on_friday;
     } live_closes;
-    // The bars of a chart that was handed in beside a finer input, once a request takes them
-    // (PineStrategyHost::chart_bar_rows).
+    // The bars of a chart beside a finer input, once a request takes them or a second feed is cut by them
+    // (PineStrategyHost::chart_bar_rows). Empty if they are the ones that were handed in.
     std::vector<Bar> chart_rows;
+    std::vector<Bar> chart_openings;  // these with other stamps (PineStrategyHost::chart_bar_openings), if they differ
+    bool knows_chart_rows = false;  // whether anybody has asked
     // The rows of a second feed together with the chart bars for which it has none, once a request reads
     // them ahead (PineStrategyHost::rows_ahead). It is empty where each chart bar has rows.
-    std::optional<std::vector<Bar>> rows_ahead;
+    // It can be as long as that feed, so what finds no room under the run's limit lies in the work file.
+    std::optional<std::vector<Bar, ::pineforge::detail::Live<Bar>>> rows_ahead;
     // Reapplying a clamped order term on a declaration emits a warning.
     bool pending_clamp = false;
     // What the script declares as calc_on_every_tick, once a calculation of a live run has asked.

@@ -12,14 +12,21 @@
 
 // A chart of the exchange's own daily bars can hold one for a Saturday that trades to make up for a day off.
 // The hours leave that date out. With a night ahead of the day, as in 1500-0500,0845-1345, they give its bar
-// to Monday. Nobody tells the run of the date, but the next bar does: it opens before Monday is over. "Then
-// the Saturday counts as if the run had listed it with the usual hours" (docs/pages/mtf.md). Its week and its
-// month end with it, "2D" counts it as a date of its own, and Monday opens with the evening behind it. That
-// goes for time(), time_close(), timeframe.change() and time_tradingday, and for the price of a requested
-// week, month and pair, with lookahead and without, also where the script makes the request during the run.
-// A run that is told of the date reads the same on every bar.
-// The Monday behind it can be off, and the next bar is Tuesday's. "If Monday is off, a stamp at midnight tells it
-// by its date" (the same page).
+// to Monday, and so does TradingView: recorded there around eight such weekends, the Saturday has Monday's date,
+// and the new week and the new month open with it (test_saturday_behind_a_night.cpp). Nobody tells the run of the
+// date, but the next bar does: it opens before Monday is over. The chart keeps the two bars. Each of them closes on
+// its own date, and Monday opens with the evening behind the Saturday. "But the date is still Monday's:
+// `time_tradingday`, `2D`, the week and the month count the Saturday's bar with Monday" (docs/pages/mtf.md). That
+// goes for time(), time_close() and timeframe.change(), and for the price of a requested week, month and pair, with
+// lookahead and without, also where the script makes the request during the run.
+// The Monday behind it can be off, and the next bar is Tuesday's. "If Monday is off, a stamp at midnight tells it by
+// its date, and the Saturday counts as if the run had listed it" (the same page). A run that is told of the date
+// counts it for itself in any case. So it does beside hours without a night, where such a Saturday ends its own week
+// and month (test_saturday_ends_its_week.cpp), and beside a chart of shorter rows the exchange's file still makes a
+// date that has a bar in it a day of its own (test_saturday_beside_the_exchange_days.cpp).
+//
+// expectation corrected: the Saturday's own week, month, pair and date -> Monday's, because those eight weekends say
+// so, and the bar that a file has for the date changes nothing about whose it is.
 //
 // Several days are counted from the first trading date of the year. The bars end the days here, so a weekday
 // without one doesn't count among them. Such a Saturday tells nothing of the other dates, and that stays so.
@@ -85,12 +92,15 @@ struct Calendar {
     const Market& market;
     std::vector<Stamp> dates;
     int saturday_closes;
+    bool told = false;  // the run lists hours for each Saturday
 
     bool has_bar(Stamp date) const { return std::binary_search(dates.begin(), dates.end(), date); }
     bool trades(Stamp date) const { return weekday(date) < 5 || has_bar(date); }
+    // A Saturday that nobody tells counts for Monday, if that one has a bar.
+    bool goes_on(Stamp date) const { return !told && weekday(date) == 5 && has_bar(date) && has_bar(date + 2); }
     // Among several days.
     bool counts(Stamp date) const {
-        return date < dates.front() || date > dates.back() ? weekday(date) < 5 : has_bar(date);
+        return date < dates.front() || date > dates.back() ? weekday(date) < 5 : has_bar(date) && !goes_on(date);
     }
     // A day opens on the evening of the trading date before it.
     Stamp opening(Stamp date) const {
@@ -102,6 +112,8 @@ struct Calendar {
 
     Period period(Unit unit, Stamp date) const {
         if (unit == day) return {date, date};
+        if (goes_on(date)) date += 2;
+        Period held{};
         if (unit == pair) {
             int before = 0;
             for (Stamp one = on(1, 1); one < date; ++one) before += counts(one);
@@ -111,13 +123,16 @@ struct Calendar {
                 while (!counts(other));
                 return other;
             };
-            return before % 2 ? Period{beside(-1), date} : Period{date, beside(1)};
+            held = before % 2 ? Period{beside(-1), date} : Period{date, beside(1)};
+        } else {
+            const auto civil = native_calendar::native_civil_date(date);
+            held = unit == week ? Period{date - weekday(date), date - weekday(date) + 6}
+                                : Period{on(civil.month, 1), on(civil.month + 1, 1) - 1};
+            while (!trades(held.first)) ++held.first;
+            while (!trades(held.last) || goes_on(held.last)) --held.last;
         }
-        const auto civil = native_calendar::native_civil_date(date);
-        Period held = unit == week ? Period{date - weekday(date), date - weekday(date) + 6}
-                                   : Period{on(civil.month, 1), on(civil.month + 1, 1) - 1};
-        while (!trades(held.first)) ++held.first;
-        while (!trades(held.last)) --held.last;
+        // Where Monday begins it, the Saturday's bar is its first one.
+        if (goes_on(held.first - 2)) held.first -= 2;
         return held;
     }
     bool shares(Unit unit, std::size_t a, std::size_t b) const {
@@ -133,7 +148,7 @@ struct Calendar {
 struct Column {
     std::string name;
     bool time;       // printed as a time
-    bool by_dates;   // the dates give its value; a requested bar's own time is compared with a told run alone
+    bool by_dates;   // compared for every stamp; a requested bar's own time only where the bars open at theirs
     bool clock;      // read without a request
     bool history;    // read in runs over history alone
     bool told;       // read in a run that was told, too
@@ -171,15 +186,16 @@ Row wanted(const Calendar& calendar, std::size_t bar) {
         row.push_back(calendar.closing(held.last));
         row.push_back(bar > 0 && !calendar.shares(unit, bar - 1, bar));
     }
-    row.push_back(date * whole_day);
+    row.push_back((calendar.goes_on(date) ? date + 2 : date) * whole_day);
     for (const Unit unit : {week, month, pair}) {
         std::size_t whole = bar + 1, ahead = bar;
         while (whole > 0 && !calendar.ends(unit, whole - 1)) --whole;
         while (ahead + 1 < calendar.dates.size() && calendar.shares(unit, bar, ahead + 1)) ++ahead;
-        const auto last = whole ? calendar.period(unit, calendar.dates[whole - 1]).last : 0;
+        const auto over = whole ? calendar.period(unit, calendar.dates[whole - 1]) : Period{};
         const auto price = static_cast<Stamp>(whole) - 1;
-        row.insert(row.end(), {price, whole ? calendar.closing(last) : 0, last * whole_day,
-                               static_cast<Stamp>(ahead), price, 0, 0});
+        row.insert(row.end(), {price, whole ? calendar.closing(over.last) : 0, over.last * whole_day,
+                               static_cast<Stamp>(ahead), price, whole ? calendar.opening(over.first) : 0,
+                               calendar.opening(calendar.period(unit, date).first)});
     }
     return row;
 }
@@ -320,8 +336,9 @@ bool by_the_dates(const Market& market, Stamped stamped, const Scene& scene) {
     if (!run.taken) return false;
     const auto all = columns();
     const bool ends_with_saturday = weekday(run.dates.back()) == 5;
-    Calendar calendar{market, run.dates, scene.told == Told::a_short_day ? market.short_closes : market.closes};
-    if (ends_with_saturday) calendar.dates.back() += 2;  // it counts for Monday
+    Calendar calendar{market, run.dates, scene.told == Told::a_short_day ? market.short_closes : market.closes,
+                      scene.told != Told::nothing};
+    if (ends_with_saturday) calendar.dates.back() += 2;  // it counts for Monday, and closes with it
     bool ok = true;
     for (std::size_t bar = 0; bar < run.rows.size(); ++bar) {
         if (run.dates[bar] < first_read) continue;
@@ -329,25 +346,13 @@ bool by_the_dates(const Market& market, Stamped stamped, const Scene& scene) {
         for (std::size_t n = 0; n < all.size(); ++n) {
             const auto& column = all[n];
             const bool requested_pair = column.name.find("\"2D\"") != std::string::npos;
-            if (!column.by_dates || (ends_with_saturday && !column.clock) || (scene.live_from && column.history)
+            if ((!column.by_dates && stamped != Stamped::at_the_opening)
+                || (ends_with_saturday && !column.clock) || (scene.live_from && column.history)
                 || (scene.told != Told::nothing && !column.told)
                 || (scene.two_requests && !column.clock && (column.history || requested_pair))) continue;
             if (run.rows[bar][n] != want[n]) ok = fail(run, bar, column, want[n], run.rows[bar][n]);
         }
     }
-    return ok;
-}
-
-// A run that was told of the dates reads the same.
-bool as_told(const Market& market, Stamped stamped) {
-    const auto told = play(market, stamped, {"", Told::the_usual_hours}), run = play(market, stamped, {""});
-    if (!told.taken || !run.taken) return false;
-    const auto all = columns();
-    bool ok = true;
-    for (std::size_t bar = 0; bar < run.rows.size(); ++bar)
-        for (std::size_t n = 0; n < all.size() && run.dates[bar] >= first_read; ++n)
-            if (all[n].told && run.rows[bar][n] != told.rows[bar][n])
-                ok = fail(run, bar, all[n], told.rows[bar][n], run.rows[bar][n]);
     return ok;
 }
 
@@ -375,8 +380,8 @@ int main() {
             ok &= by_the_dates(market, stamped, {", a week and a month alone", Told::nothing, last_date, 0, 0, true});
             ok &= by_the_dates(market, stamped, {", a weekday without a bar", Told::nothing, last_date, a_wednesday});
             ok &= by_the_dates(market, stamped, {", the Saturday last", Told::nothing, saturdays[0]});
+            ok &= by_the_dates(market, stamped, {"", Told::the_usual_hours});
             ok &= by_the_dates(market, stamped, {"", Told::a_short_day});
-            ok &= as_told(market, stamped);
             ok &= stays_a_day_off(market, stamped);
             // The first live bar is that of the 17th of July.
             if (stamped == Stamped::at_the_opening)
@@ -384,7 +389,8 @@ int main() {
             else
                 ok &= by_the_dates(market, stamped, {", Monday off", Told::nothing, last_date, monday_behind});
         }
-        ok &= as_told(joined_market, stamped);
+        for (const Told told : {Told::nothing, Told::the_usual_hours})
+            ok &= by_the_dates(joined_market, stamped, {"", told});
     }
     return ok ? 0 : 1;
 }

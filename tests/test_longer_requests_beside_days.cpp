@@ -28,9 +28,9 @@ constexpr int weekday(Stamp date) { return static_cast<int>((date + 3) % 7); }  
 
 struct Market {
     const char* hours;
-    int opens;  // in minutes from the midnight that begins the date
+    int opens, closes;  // in minutes from the midnight that begins the date
 };
-constexpr Market markets[]{{"0930-1600", 570}, {"1800-1700:23456", -360}};
+constexpr Market markets[]{{"0930-1600", 570, 960}, {"1800-1700:23456", -360, 1020}};
 
 // Both years begin on a weekend, so their first week and their first trading day are the same everywhere.
 constexpr int first_year = 2022, last_year = 2023;
@@ -165,10 +165,13 @@ std::string text(const Shown& shown) {
 // The days beside the chart can begin on a Monday in June, or end on the Friday before. A week without them has only
 // its own bar. They can also go on behind the chart's last week, which ends in the middle of a month: no chart bar
 // knows them then. Or the chart's last week is still forming. The month ends inside it, and the weeks before don't
-// know its days.
-enum class Way { joined, beside, beside_from_june, beside_until_june, beside_and_behind, beside_forming };
+// know its days. A chart that is joined from its days can have hours beside them, too, and its own bars handed in.
+enum class Way { joined, beside, beside_from_june, beside_until_june, beside_and_behind, beside_forming,
+                 hours_and_bars, hours };
 const std::vector<std::pair<Way, const char*>> way_names{
     {Way::joined, "joined from its days"}, {Way::beside, "its own bars and the days"},
+    {Way::hours_and_bars, "joined from its days, with hours beside them and its own bars"},
+    {Way::hours, "joined from its days, with hours beside them"},
     {Way::beside_from_june, "its own bars and the days from June on"},
     {Way::beside_until_june, "its own bars and the days up to June"},
     {Way::beside_and_behind, "its own bars, and the days go on behind them"},
@@ -183,11 +186,15 @@ bool check(const Market& market, Way way, const std::string& chart, const std::v
     const Stamp behind = way == Way::beside_and_behind ? on(2023, 6, 17)
         : way == Way::beside_forming ? on(2023, 9, 2) : on(last_year + 1, 1, 1);
     const std::size_t end = bar_with(chart, first_from(behind) - 1).last + 1;  // of the chart, a whole bar
-    std::vector<Bar> days, bars;
+    std::vector<Bar> days, hours, bars;
     std::vector<Span> spans;  // of the chart bars
     for (std::size_t at = 0; at < dates.all.size(); ++at) {
         const double paid = price(at);
         days.push_back({paid - 0.25, paid + 1, paid - 1, paid, 1, opening(at)});
+        for (int from_open = 0; from_open < market.closes - market.opens; from_open += 60) {
+            const double close = from_open + 60 < market.closes - market.opens ? paid - 0.25 : paid;
+            hours.push_back({paid - 0.25, paid + 1, paid - 1, close, 1, opening(at) + from_open * minute});
+        }
         if (at >= end) continue;
         if (spans.empty() || spans.back().last < at) {
             spans.push_back(bar_with(chart, at));
@@ -204,22 +211,28 @@ bool check(const Market& market, Way way, const std::string& chart, const std::v
     for (const auto& timeframe : timeframes)
         for (const bool ahead : {true, false}) requests.push_back({timeframe, ahead});
 
-    const auto& rows = way == Way::joined ? days : bars;
+    const bool with_hours = way == Way::hours_and_bars || way == Way::hours;
+    const bool joined = way == Way::joined || with_hours;
+    const auto& rows = joined ? days : bars;
     Script script(requests, rows);
     script.set_syminfo_type("stock");
     script.set_syminfo_timezone("UTC");
     script.set_syminfo_session(market.hours);
-    const std::vector<Bar> beside(days.begin() + static_cast<std::ptrdiff_t>(from),
-                                  days.begin() + static_cast<std::ptrdiff_t>(until));
+    const std::vector<Bar> beside = with_hours ? hours
+        : std::vector<Bar>(days.begin() + static_cast<std::ptrdiff_t>(from),
+                           days.begin() + static_cast<std::ptrdiff_t>(until));
+    const char* const beside_tf = with_hours ? "60" : "1D";
     const auto named = std::find_if(way_names.begin(), way_names.end(),
                                     [&](const auto& one) { return one.first == way; });
     const std::string name = std::string("[") + market.hours + ", chart of " + chart + ", " + named->second + "] ";
-    if ((way != Way::joined && !script.set_aux_security_feed(beside.data(), static_cast<int>(beside.size()), "1D"))
+    if ((way != Way::joined
+         && !script.set_aux_security_feed(beside.data(), static_cast<int>(beside.size()), beside_tf))
+        || (way == Way::hours_and_bars && !script.set_chart_bars(bars.data(), static_cast<int>(bars.size())))
         || (way == Way::beside_forming && !script.set_realtime_tail(true, 0))) {
-        std::cerr << "NOT COMPARED " << name << "the days or the forming bar were refused\n";
+        std::cerr << "NOT COMPARED " << name << "the rows beside the chart or the forming bar were refused\n";
         return false;
     }
-    script.run(rows.data(), static_cast<int>(rows.size()), way == Way::joined ? "1D" : chart, chart);
+    script.run(rows.data(), static_cast<int>(rows.size()), joined ? "1D" : chart, chart);
     if (script.last_run_status() || !script.last_error().empty() || script.read.size() != spans.size()) {
         std::cerr << "NOT COMPARED " << name << "expected " << spans.size() << " chart bars without an error, got "
                   << script.read.size() << ", '" << script.last_error() << "'\n";
@@ -267,7 +280,7 @@ int main() {
     const std::vector<std::string> on_weeks{"1M", "3M", "12M", "2W", "14D", "7D", "5D"};
     bool ok = true;
     for (const auto& market : markets) {
-        for (const Way way : {Way::joined, Way::beside}) {
+        for (const Way way : {Way::joined, Way::beside, Way::hours_and_bars, Way::hours}) {
             ok = check(market, way, "1W", on_weeks) && ok;
             ok = check(market, way, "3D", {"1W", "1M", "5D"}) && ok;
             ok = check(market, way, "5D", {"1W", "1M", "3M", "8D"}) && ok;

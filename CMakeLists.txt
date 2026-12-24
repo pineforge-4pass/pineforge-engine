@@ -193,6 +193,8 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/detail/udt_graph.cpp
     src/scratch_arena.cpp
     src/live_memory.cpp
+    src/heap_files.cpp
+    src/heap_files_new.cpp
     src/run_quota.cpp
     src/script_store.cpp)
 add_library(pineforge_kernel STATIC ${PINEFORGE_KERNEL_SOURCES}) # kernel-only archive: libpineforge.a's kernel objects and flags, for consumers that never speak Pine

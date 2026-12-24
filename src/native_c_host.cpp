@@ -393,6 +393,7 @@ bool copy_native_symbol_metadata(const pf_native_run_spec_v1& in, NativeRunSpec&
     }
     if (in.session_holiday_count)
         out.session_holidays.assign(in.session_holidays, in.session_holidays + in.session_holiday_count);
+    take_days_off(out.session_corrections, out.session_holidays);
     return true;
 }
 }  // namespace pineforge

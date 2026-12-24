@@ -185,14 +185,14 @@ PF_MAGNIFIER_BACK_LOADED  = 5
 Each compiled PineForge strategy `.so` exports the public ABI symbols
 itself. Open it with `ctypes.CDLL`:
 
+<!-- expectation corrected: 9 -> 10 (the version below), because the order machine, native margin notice and pending order mirror require PF_ABI_VERSION 10. -->
+
 ```python
 lib = ctypes.CDLL("./my_strategy.so")
 
 # ABI guard — pf_report_t is CALLER-allocated, so running an old .so
 # against a different report layout can corrupt memory.
 # Verify the .so's module compatibility version before any run:
-# expectation corrected: 9 -> 10, because the order machine, native margin
-# notice and pending order mirror require PF_ABI_VERSION 10.
 EXPECTED_PF_ABI = 10  # PF_ABI_VERSION in <pineforge/pineforge.h>;
                       # a v0.13.1 .so answers 3 and needs that release's mirror
 try:

@@ -506,6 +506,41 @@ int main() try {
                   && returned(true, true, 8) == 0 && returned(false, false, 8) == 0,
               "what goes back of a closed trade");
     }
+    {
+        // The tables of a large book count in memory up to 64 MiB, with half of what they have above
+        // 256 MiB, and with 256 MiB at most. The rest counts in work files, so nothing of it is lost.
+        const auto plan = [](std::uint64_t orders) {
+            Program host(0, 0, orders);
+            return planned(host, 2);
+        };
+        const auto memory = [&](std::uint64_t orders) {
+            const auto counted = plan(orders);
+            return counted.position_bytes + counted.order_bytes;
+        };
+        const auto all = [&](std::uint64_t orders) { return memory(orders) + plan(orders).live_file_bytes; };
+        // From one power of two to the next each table and each file grows with the orders alone.
+        check(all(65536) - all(16384) == 6 * (all(16384) - all(8192)), "what is left out in memory counts in files");
+        check(memory(16384) > memory(8192) && memory(32768) == memory(16384), "64 MiB of the tables count in memory");
+        check(memory(120000) - memory(80000) == 10 * (memory(8000) - memory(6000)),
+              "half of what the tables have above 256 MiB counts in memory");
+        check(memory(1000000) == memory(500000), "no more than 256 MiB of the tables count in memory");
+
+        // Below that a script's orders and lots have the rows of their lists there, with the old block of
+        // each while it grows, and two turns for each order.
+        state(kMadeEntry, "10");
+        const auto script = [](std::uint64_t orders) {
+            Script host(1, orders);
+            return planned(host, 2);
+        };
+        const auto few = script(4095), many = script(8191);
+        constexpr std::uint64_t more = 8191 - 4095;
+        check(many.order_bytes - few.order_bytes
+                      >= more * (3 * om::OrderQueue::row_bytes + om::Machine::member_bytes()
+                                 + sizeof(native_order::RequestDefinition) + 2 * om::Machine::turn_bytes())
+                  && many.position_bytes - few.position_bytes
+                         >= more * 3 * (sizeof(om::Lot) + sizeof(om::Account::Lot) + sizeof(PyramidEntry)),
+              "the tables of a script's orders and lots count");
+    }
 
     {
         // What more orders add to the run of a program lies within the two parts that count

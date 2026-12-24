@@ -102,6 +102,10 @@ PF_SAVED_NOT(TimeframeAggregator, early_close_completes_, "from the start; that 
 PF_SAVED_NOT(TimeframeAggregator, hours_end_bars_, "from the start");
 PF_SAVED_NOT(TimeframeAggregator, row_stamps_, "from the start");
 PF_SAVED_NOT(TimeframeAggregator, days_by_own_date_, "from the start");
+PF_SAVED_NOT(TimeframeAggregator, days_laid_, "from the start");
+PF_SAVED_NOT(TimeframeAggregator, own_periods_, "from the start: the bars of an installed feed");
+PF_SAVED_NOT(TimeframeAggregator, all_on_file_, "from the start, together with own_periods_");
+PF_SAVED_NOT(TimeframeAggregator, cut_days_, "from the start: the days of an installed feed");
 PF_SAVED_NOT(TimeframeAggregator, week_count_, "from the start");
 
 template<>
@@ -270,7 +274,7 @@ PF_SAVED(Driver, requests_, next_timeline_ordinal_, decision_floor_ms_, has_floo
          closed_trade_prefix_, closed_trade_seal_bar_, precommit_digest_, partial_, partial_has_, calculating_bar_,
          calculating_bar_has_, partial_script_open_ms_,
          point_epoch_, recalc_epoch_, recalc_epoch_count_, recalculations_, recalculations_skipped_, issued_ranges_,
-         time_said_, told_ms_, inside_day_);
+         time_said_, told_ms_, inside_day_, shown_evening_);
 PF_SAVED_BY_HAND(Driver, state_, current_frame_, active_bar_views_, orders_, clock_);
 PF_SAVED_BY_HAND(Driver::RunClock, input); // of a run that takes the labels of its bars as they stand
 PF_SAVED_NONE(Driver::RunClock, "answers of the calendar that are kept to spare a question", script, script_before,
@@ -370,7 +374,16 @@ PF_SAVED_NOT(Driver, load_bars_, "nothing between two inputs");
 PF_SAVED_NOT(Driver, load_n_, "nothing between two inputs");
 PF_SAVED_NOT(Driver, dated_unit_, "from the start");
 PF_SAVED_NOT(Driver, row_stamps_, "from the start, which reads the whole history of a load");
+PF_SAVED_NOT(Driver, closes_in_question_, "from the start, which reads the whole history of a load");
 PF_SAVED_NOT(Driver, dated_rows_, "the begin alone reads them, and a load dates its history anew");
+PF_SAVED_NOT(Driver, untold_closes_, "from the start, which reads the whole history of a load");
+PF_SAVED_NOT(Driver, own_unit_, "from the start");
+PF_SAVED_NOT(Driver, own_dates_, "from the start, which reads the whole history of a load");
+PF_SAVED_NOT(Driver, own_count_, "from the start, and one in a live run, which has no bars beside its rows");
+PF_SAVED_NOT(Driver, own_days_, "from the start");
+PF_SAVED_NOT(Driver, own_begin_, "from the start, and none in a live run, which has no bars beside its rows");
+PF_SAVED_NOT(Driver, shown_days_, "from the start, and empty in a live run, which has no finer bars");
+PF_SAVED_NOT(Driver, request_rows_, "worked out from the history when a request asks");
 PF_SAVED_NOT(Driver, kept_rows_, "the begin alone reads them, and a load finds them anew");
 PF_SAVED_NOT(Driver, pump_bars_, "nothing between two inputs");
 PF_SAVED_NOT(Driver, pump_n_, "nothing between two inputs");

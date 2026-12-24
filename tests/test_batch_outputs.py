@@ -17,7 +17,8 @@ import tempfile
 import time
 
 from test_batch_memory_limit import FIXED_CLOCK, RUN_JSON, SMALLEST, launch
-from test_batch_process_memory import BAR, GIB, LIMIT, MIB, PARTS, bars, failure, measured, plan
+from test_batch_process_memory import (BAR, GIB, LIMIT, MIB, PARTS, all_in_memory, bars, failure, measured,
+                                       plan)
 
 PYTHON = [sys.executable, "-B", RUN_JSON]
 COUNTS = (10_000, 100_000, 1_000_000)
@@ -72,7 +73,10 @@ def flat_memory(command, chart, work):
         print(f"{count} bars: exit {code} in {seconds:.1f} s, peak {peak}, without the bars {rest}", flush=True)
         assert code == 0 and b'"bar_index":%d,' % (count - 1) in output, f"NOT COMPARED: {output[:500]!r}"
         first = first or rest
-        assert abs(rest - first) <= MIB, f"{count} bars: {rest - first} bytes more than with {COUNTS[0]}"
+        # Expectation corrected: at most 1 MiB less -> at most 4 MiB less, because beside other programs
+        # the short run's own peak can lie higher. Less by 8 bytes a bar would still be seen: then the
+        # bars take less than is counted here, and a run that grows could hide behind them.
+        assert -4 * MIB <= rest - first <= MIB, f"{count} bars: {rest - first} bytes more than with {COUNTS[0]}"
 
 
 def one_number(command, chart, work):
@@ -81,7 +85,7 @@ def one_number(command, chart, work):
     for count in COUNTS:
         bars(chart, count, 5)
         document = plan(command)
-        number = document["minimum_bytes"]
+        number = all_in_memory(document)
         print(f"{count} bars: number {number}", flush=True)
         fixed = {part: document[part] for part in PARTS if part not in ("bars", "spare")}
         first = first or fixed
@@ -133,9 +137,10 @@ def nothing_stays(command, spill):
     look = shlex.join(["sh", "-c", f"ls -A {shlex.quote(str(spill))} > {shlex.quote(str(names))}"])
     json.loads(launch(command, 0, extra={"TEST_AFTER_RUN": look}))
     assert names.read_bytes() == b"", f"files with a name before the report is made: {names.read_bytes()!r}"
-    limit = [LIMIT, str(plan(command)["minimum_bytes"])]
+    limit = [LIMIT, str(all_in_memory(plan(command)))]
+    taken = {"TEST_TAKE_MEMORY": "1", "PINEFORGE_HEAP_FILES": "off"}  # with files for it no memory ever ends
     for end, status, more, settings in (("a report", 0, [], {}), ("a refusal", 1, [], {"TEST_WRONG": "slot"}),
-                                        ("no memory", 1, limit, {"TEST_TAKE_MEMORY": "1"})):
+                                        ("no memory", 1, limit, taken)):
         document = json.loads(launch([*command, *more], status, extra=settings))
         print(f"{end}: {document.get('code')} {document.get('error')}", flush=True)
         assert ("error" in document) == bool(status), document

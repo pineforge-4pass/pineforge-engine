@@ -25,8 +25,21 @@ struct MemoryRun {
 // An id counts at the longest one that the bounded profile takes
 // (docs/pages/scratch-tables.md) when nothing proves a length.
 constexpr std::uint64_t kIdBytes = 64;
+// A usual session text is no longer than this.
+constexpr std::size_t kSessionChars = 64;
 // Orders, exits and lots that a script or a program makes up while it runs.
 constexpr std::uint64_t kMostMade = 1000;
+
+// The tables of orders, lots and exits are counted for all that can ever stand, and for one price that
+// reaches all of it. A full book at rest takes little more than a quarter of that. So this much of them
+// counts in memory, with half of what they have above the most that a run holds there, and never more than
+// this most. The rest counts in the work file, where a run with a limit puts the rows that find no room
+// (living_limits).
+constexpr std::uint64_t kFirstTables = 64 * 1024 * 1024;
+constexpr std::uint64_t tables_in_memory(std::uint64_t counted) noexcept {
+    constexpr std::uint64_t most = LiveMemory::default_limit;
+    return std::min({counted, kFirstTables + (counted - std::min(counted, most)) / 2, most});
+}
 
 // A bit of open_places names a place where the run can go above the count.
 struct OpenPlace {
@@ -44,6 +57,9 @@ struct OpenPlace {
 struct MemoryParts {
     std::uint64_t fixed = 0, feed = 0, request = 0, position = 0, order = 0, script = 0, list = 0;
     std::uint32_t open = 0;
+    // The tables of the lots and of the orders, all of them. At its end memory_parts adds to position and
+    // order what of them counts in memory, and the rest to live_files.
+    std::uint64_t lot_tables = 0, order_tables = 0;
     // The part of position and order whose tables lie in the run's living memory, and
     // beside it the names in their rows.
     std::uint64_t living = 0, names = 0;
@@ -208,5 +224,7 @@ inline namespace native_calendar_v2 {
 // The calendars that one thread keeps for session texts of up to `length`
 // characters (native_calendar.cpp). `made`: the script makes texts as it runs.
 std::uint64_t kept_calendar_bytes(std::size_t length, bool made);
+// One memory of trading days, for the hours of such a text.
+std::uint64_t day_memory_bytes(std::size_t length);
 }
 } // namespace pineforge::native_calendar

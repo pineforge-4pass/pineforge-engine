@@ -421,7 +421,7 @@ std::shared_ptr<TimeframeAggregator::PeriodSource> PineScheduler::count_chart_da
 #endif
     feeds.tz = host.syminfo_.timezone;
     feeds.session = host.syminfo_.session;
-    feeds.exchange_calendar = !host.hours_end_requests();
+    feeds.exchange_calendar = !host.hours_count_dates();
     auto dates = host.counted_date_source(feeds, state.spec->script_tf);
     if (!dates)
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
@@ -478,7 +478,7 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
     if ((needs_aggregation || retained_.is_stream) && host.symbol_calendar().empty()) {
         const auto& rows = retained_.bars;
         internal::EarlyOpenings shown;
-        internal::TradingCalendarScope::name_shown_dates(host.syminfo_, rows.data(), rows.size(), shown);
+        internal::TradingCalendarScope::name_shown_dates(host.syminfo_, rows.data(), rows.size(), shown, true);
         // Hours that name no days leave it to the exchange's daily bars to show a date that they leave out.
         const auto& hours = host.calendar_hours();
         for (const auto& feed : host.native_security_feeds_) {

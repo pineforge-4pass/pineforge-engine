@@ -340,6 +340,7 @@ pineforge::NativeRunSpec native_run_spec(const NativeConfigValues& native) {
     spec.country = native.country;
     spec.session_corrections = native.session_corrections;
     spec.session_holidays = native.session_holidays;
+    pineforge::take_days_off(spec.session_corrections, spec.session_holidays);
     spec.volumetype = native.volumetype;
     spec.timezone = native.timezone;
     spec.session = native.session;

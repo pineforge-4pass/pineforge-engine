@@ -21,7 +21,8 @@ bool expect(const char* label, double want, double got) {
 
 struct Script final : source::PineStrategyHost {
     OrderLink link{*this};
-    explicit Script(double tick) {
+    explicit Script(double tick, int slippage = 0) {
+        config_.slippage = slippage;
         syminfo_.mintick = syminfo_mintick_ = tick;
         set_syminfo_metadata("pricescale", 1); // so a tick of 10 is ten price steps
         set_syminfo_metadata("minmove", tick);
@@ -69,6 +70,26 @@ void trade(bool buy, double price, double points, bool attached, double high,
     }
     expect("account run-up", 2 * (high - 100), s.equity_extremes().runup);
     expect("account drawdown", 0, s.equity_extremes().drawdown);
+}
+
+// A lot from 100 and an exit whose trail starts at its call. The next bar opens 5 on and ends the lot there, both fills
+// with a slippage of 1. The run-up says whether the lot has seen that opening, or only the price that it has got.
+void left_at_opening(bool buy, double offset, double runup) {
+    Script s(1, /*slippage=*/1);
+    const double side = buy ? 1 : -1, on = 100 + side * 5;
+    s.link.bar({100, 100, 100, 100, 86'400'000, 0, 0}, [&](const auto&, bool) {
+        s.link.order("owner", buy, none, none, 1, {}, {}, 0);
+    });
+    s.link.bar({100, 100, 100, 100, 86'460'000, 1, 0}, [&](const auto&, bool) {
+        s.link.exit({"trail", "owner", none, 100, none, none, 100 - side * 5, none, none,
+                     none, offset, {}, {}, {}, {}, {}});
+    });
+    s.link.bar({on, on, on, on, 86'520'000, 2, 0}, [](const auto&, bool) {});
+    s.link.end();
+    if (!expect("NOT COMPARED: lots that left", 1, s.closed_trade_count())) return;
+    const auto row = s.closed_trade(0);
+    expect("left at", on - side, row.exit_price);
+    expect("run-up of the lot that left", runup, row.max_runup);
 }
 
 // One unit bought at 100, with a fee of 3 an order. Its exit has a limit and, unless `start` is
@@ -173,5 +194,14 @@ int main() {
     // A start of zero runs from the call and shows its zero there, so a lot that leaves at the next opening has seen it
     // (recorded, on shorts).
     trade(false, 0, none, false, 100, 100, 0, /*stop=*/100);
+    // With an offset of zero the stop stands at the best price. An opening beyond that is looked at first, and the lot
+    // leaves behind the look. An offset below zero puts the stop beyond the market: where the opening has not come that
+    // far, the lot leaves in its first round and has not seen it (recorded).
+    for (bool buy : {true, false}) {
+        left_at_opening(buy, 0, 4);
+        left_at_opening(buy, -4, 4);
+        left_at_opening(buy, -5, 3);
+        left_at_opening(buy, -endless, 3);
+    }
     return failures ? 1 : 0;
 }

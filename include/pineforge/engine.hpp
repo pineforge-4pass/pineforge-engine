@@ -2508,9 +2508,97 @@ protected:
         std::string tf;
         int64_t seconds = 0;  // full day/week duration; -1 for a monthly feed
         std::vector<Bar> bars;
+        // The stamps that these bars came with, where they have those of their dates for this run
+        // (internal::dates_of_stamps). Else empty. A later run begins with them again.
+        std::vector<int64_t> given;
+        void take_given_stamps() {
+            for (std::size_t i = 0; i < given.size(); ++i) bars[i].timestamp = given[i];
+            given.clear();
+        }
         // The same bars at the openings that they have among the run's rows, or beside rows of a
         // day with the stamps of these, where one of them has another stamp (open_native_feeds).
         std::vector<Bar> opened;
+        // The same as rows() with the prices of the run's rows, if they are from another source
+        // (internal::priced_as_rows). They only say where the last day on file ends (counted_from). Else empty.
+        std::vector<Bar> priced;
+        // The days that hold the session of a holiday as well, for which the file has no bar, and open with it
+        // (internal::sessions_without_bar).
+        std::vector<internal::SessionsWithoutBar::Joined> joined;
+        // When the other dates open that a file of days lacks, although shorter rows trade on them. The bar before
+        // lasts over them on file. But a week and a month count each of them by itself, and go by `days_of_weeks`: the
+        // chart's days with these among them. Null where there is none (prepare_chart_day_partition). Beside a chart of
+        // weeks or longer they are the holidays with which a chart bar ends, although a later day holds them on file.
+        std::vector<int64_t> alone;
+        std::shared_ptr<const NativeDayPartition> days_of_weeks;
+        // Those that leave out the trading on a day off in front of them, of which the run was told: when the date of
+        // each opens, with that trading, and when its own session does (internal::bars_behind_days_off). Where the week
+        // or the month before holds the day off itself (`late_ends`), the list alone says when the next one opens, if
+        // it still names that day.
+        std::vector<std::pair<int64_t, int64_t>> behind_days_off;
+        // Whether the file stamps each of them where it ends, as it does with the run's rows, or as the prices of
+        // shorter rows or longer ones tell it (internal::told_by_shorter_rows, internal::told_by_longer_bars).
+        bool ends_at_stamps = false;
+        // Whether the prices of rows that are longer, or weeks or months as these are, tell that each of them has the
+        // last close in front of it for its stamp, as Monday's day has Friday's (internal::told_by_rows). It counts for
+        // the session that opens behind it then.
+        bool behind_closes = false;
+        // Whether prices have told which rows of a day these are (internal::stamped_as_rows), or some of the bars
+        // open with a row of a later week or month (with_next_row). Then the stamps of the rows date the bars, and
+        // not their own ones.
+        bool dated_by_rows = false;
+        // The openings of those rows, each with the bar's own stamp, which a request goes on to show
+        // (internal::open_with_next_row).
+        std::vector<std::pair<int64_t, int64_t>> with_next_row;
+        // Which rows these bars hold where some of their stamps lie inside a date, and the first of these stamps
+        // (internal::file_cut). Only rows shorter than a day tell it.
+        internal::FileCut cut = internal::FileCut::none;
+        int64_t cut_stamp = 0;
+        // Where each of them lasts from its stamp up to the next one (FileCut::at_stamps), these bars themselves as the
+        // days, weeks or months of a request, up to their last prices (internal::periods_on_file, and among rows of a
+        // day periods_beside_days). Else null.
+        std::shared_ptr<const SessionDates> own_periods;
+        // From when on each of such days counts for a week or a month, where one of them is stamped behind the last row
+        // of a session that still trades (internal::count_by_first_rows). Else empty.
+        std::vector<int64_t> first_rows;
+        // The first row of the run beside these bars, which can lie ahead of them
+        // (TimeframeAggregator::open_with_rows_ahead).
+        int64_t rows_from = std::numeric_limits<int64_t>::max();
+        // Whether the chart's own days go by the hours beside them, as beside no file: each of them goes on in the
+        // next session, over a close, or its stamp is midnight, which stands for a date.
+        bool days_by_hours = false;
+        // Whether each of them holds its rows from the opening on that it has in `opened`, although its stamp lies
+        // hours behind that, as the midnight of another place. The prices of the run's rows tell it.
+        bool ahead_of_stamps = false;
+        // The first of these bars that the run counts for another trading day than the one with whose first price it
+        // opens, if most of those stamped at that time of the day are alike (opens_elsewhere).
+        std::optional<internal::OtherOpening> elsewhere;
+        // Where the hours leave no close between two days, each of them can hold most of the date that has its stamp.
+        // It is that date's then, and the date alone ends elsewhere: the days on the list of all trading days, or
+        // without one those on which the run's rows trade, as this file cuts them (internal::days_cut_by_file). Null
+        // where it cuts none, and beside `own_periods`.
+        std::shared_ptr<const SessionDates> cut_days;
+        // The same among rows of a day, for weeks or months that end with a Sunday's short day
+        // (internal::periods_among_days). Else null.
+        std::shared_ptr<const SessionDates> among_days;
+        // The same for weeks or months that are cut where these rows are (internal::cut_with_days), for a request of
+        // their own timeframe alone. If one of them opens inside the last session of the bar before, they are
+        // `own_periods`, too. Else null.
+        std::shared_ptr<const SessionDates> with_days;
+        // Else those of these weeks or months that close with trading on a date which the run was told is off, each up
+        // to the end of that trading (internal::late_ends). Null where there is none. Beside a chart of days or longer
+        // also the days that hold more than one session, as one that the exchange has joined with a holiday
+        // (internal::ends_of_joined_days).
+        std::shared_ptr<const SessionDates> late_ends;
+        // Beside neither `own_periods` nor `cut_days`: single bars that go on over their end by the list of all trading
+        // days (internal::periods_over_listed), or without it those on both sides of a night alone. On a chart within
+        // the day else the days that share one by the list or by an entry (internal::periods_in_joined_days). Null for
+        // none.
+        std::shared_ptr<const SessionDates> over_listed;
+        // The bar that holds `ms`, from its opening to its last price, if the hours and the list don't end it.
+        const SessionDates::value_type* lasting(int64_t ms) const {
+            const auto* const periods = own_periods ? own_periods.get() : over_listed.get();
+            return periods ? dated_session(*periods, ms) : nullptr;
+        }
         // Where a script's rows go on behind these bars: when the later days, weeks or months
         // open by the rows. No bar is on file for them.
         std::vector<int64_t> behind;
@@ -2519,7 +2607,17 @@ protected:
         // minutes of the local day bars within the day open.
         std::optional<std::vector<int64_t>> beside;
         std::bitset<1440> times;
+        // Whether the run's own weeks or months end with short days of this file, which count for the next ones here
+        // (internal::rows_end_with_short_days). In a file of weeks or months: whether these end with short days of a
+        // run that joins its chart from days.
+        bool short_days_end_rows = false;
         const std::vector<Bar>& rows() const { return opened.empty() ? bars : opened; }
+        // When the hours open the date of the last bar, if that one opens ahead of it (`joined`). No later bar shows
+        // then how far it goes.
+        std::optional<int64_t> last_date_opens() const {
+            return joined.empty() || joined.back().bar + 1 != bars.size() ? std::nullopt
+                                                                          : std::optional(joined.back().date_opens);
+        }
     };
     std::vector<NativeSecurityFeed> native_security_feeds_;
     int64_t diag_native_security_substitutions_ = 0;

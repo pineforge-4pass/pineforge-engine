@@ -173,7 +173,16 @@ Everything that needs a rate reads this one list, the account's money included:
 `account_currency_fx` is the short form for the pair from the chart's currency to
 the account's, and is read first where both are there. The points follow the rule
 above, each pair by its own days. A request with `currency =` takes the rate that
-stood when the requested bar opened.
+stood when the requested bar opened. A week or a month on a shorter chart takes that
+rate for its open, high and low, and for its close the one that stood when its last
+day opened. Inside `request.security()` the calls
+`request.currency_rate()`, `strategy.convert_to_account()` and
+`strategy.convert_to_symbol()` take the one from the requested bar's opening.
+
+Let the rates begin ahead of the first requested bar, which can open a week or a
+month before the chart does. A bar that opens before the first rate of its pair has
+na, with a warning: with `currency =` for its prices, with the three calls for the
+rate or the amount.
 
 The bundled programs take the same pairs as one list, `currency_rates`, with the
 times in Unix milliseconds:

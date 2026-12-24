@@ -5,7 +5,7 @@ Every engine's trade list is graded against the slot's TradingView tape with
 the canonical corpus rubric itself, ``scripts/verify_corpus.py::
 analyze_strategy`` — the single source of truth for the tiers (align-then-trim
 common match window, fragment consolidation, range-end mark pairing, the
-exact-count and coverage gates, strict/production threshold profiles and the
+exact-count and coverage gates, one rule of limits in steps of the market and the
 ``inputs.json`` overrides). The rubric reads ``<dir>/engine_trades.csv``, so
 each engine's CSV is graded in a scratch directory that links the slot's
 ``strategy.pine``, ``inputs.json`` and tape next to that CSV.
@@ -173,6 +173,11 @@ def na_reason(engine: str, slot: Path, csv_name: str, errors: dict[int, str]) ->
     return "no strategy_vbt.py port" if not (slot / "strategy_vbt.py").exists() else f"no {csv_name}"
 
 
+# Every slot runs on one market, BINANCE:ETHUSDT.P. The check judges in its steps, and a
+# folder outside the corpus has to name them itself.
+MARKET_UNITS = {"mintick": 0.01, "point_value": 1, "qty_step": 0.0001}
+
+
 def grade(slot: Path, engine: str, csv_name: str, scratch: Path, errors: dict[int, str]) -> Grade:
     src = slot / csv_name
     if not src.exists() or (slot / f"_{engine.lower()}_error.log").exists():
@@ -180,9 +185,10 @@ def grade(slot: Path, engine: str, csv_name: str, scratch: Path, errors: dict[in
     d = scratch / engine / slot.name
     d.mkdir(parents=True, exist_ok=True)
     meta = verify_corpus.load_strategy_metadata(slot)
-    for name in ("strategy.pine", "inputs.json", str(meta.get("tv_trades_csv", "tv_trades.csv"))):
+    for name in ("strategy.pine", str(meta.get("tv_trades_csv", "tv_trades.csv"))):
         if (slot / name).exists():
             (d / name).symlink_to((slot / name).resolve())
+    (d / "inputs.json").write_text(json.dumps({**MARKET_UNITS, **meta}), encoding="utf-8")
     if engine == "vectorbt":
         emitted = vectorbt_as_tv_schema(src, d / "engine_trades.csv")
     else:
@@ -230,6 +236,7 @@ def failing_gates(r: "verify_corpus.VerificationResult") -> str:
         (r.entry_ok, f"entry p90 {r.entry_p90 * 100:.4f}%"),
         (r.exit_ok, f"exit p90 {r.exit_p90 * 100:.4f}%"),
         (r.pnl_ok, f"pnl p90 {r.pnl_p90 * 100:.4f}%"),
+        (r.qty_ok, f"other sizes {len(r.qty_mismatches)}"),
         (r.coverage_ok, f"coverage {r.coverage * 100:.1f}%"),
         (r.distinct_entry_identity_ok,
          f"distinct-entry multiplicity Δ {r.distinct_entry_mismatches}")) if not ok]
@@ -325,7 +332,7 @@ def main() -> int:
         "vectorbt on the same 53,929-bar Binance ETH/USDT-USDT 15m feed and is graded against its "
         "TradingView tape by the canonical corpus rubric, `scripts/verify_corpus.py::analyze_strategy` "
         "(align-then-trim common window, fragment consolidation, range-end mark pairing, exact-count "
-        "and ≥99% coverage gates for *excellent*, strict/production threshold profiles, `inputs.json` "
+        "and ≥99% coverage gates for *excellent*, prices within half a tick, sizes within half a step, `inputs.json` "
         "overrides). PineTS runs only the canonical indicator script here and is excluded.\n",
     ]
     for name, group, tv_raw, grades in rows:

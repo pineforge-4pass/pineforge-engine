@@ -14,8 +14,9 @@
 // (docs/pages/mtf.md). So a chart of several days, of weeks or of months that a run joins from daily bars is the same
 // one from both files: each of its bars has the same first and last day, the same time and the same close, and so do
 // the requests on it, known before the run, made while it runs, or inside a requested day. The trades are the same,
-// too. It is so over history and live, with nothing told, with all trading days listed, with a day off and an early
-// close told by entries, with an early close that nobody told, and where a Saturday trades.
+// too. It is so over history and live, with nothing told, with all trading days listed, with a day off and two early
+// closes told by entries, with an early close that nobody told, and where a Saturday trades. A file can also have
+// nothing but such short days, told by entries or by the list. No other stamp shows then that the days end at theirs.
 //
 // The file stamped at the openings is the measure. The dates and the prices are made up: a day trades at its number.
 
@@ -32,9 +33,10 @@ constexpr Stamp first = on(2029, 12, 3), last = on(2030, 3, 8), listed_until = o
 constexpr std::size_t known = 15;
 constexpr Stamp day_off = on(2030, 1, 16), saturday = on(2030, 1, 19), short_day = on(2030, 2, 13);
 
-enum Told { nothing, all_days, entries, short_day_untold, saturday_untold };
-constexpr const char* told_names[]{"nothing told", "all days listed", "a day off and an early close by entry",
-                                   "an early close that nobody told", "a Saturday that trades"};
+enum Told { nothing, all_days, entries, listed, short_day_untold, saturday_untold };
+constexpr const char* told_names[]{"nothing told", "all days listed", "a day off and two early closes by entry",
+                                   "a day off and two early closes by the list", "an early close that nobody told",
+                                   "a Saturday that trades"};
 
 struct Market {
     const char *hours, *type;
@@ -51,8 +53,9 @@ struct Scene {
     const Market& market;
     Told told;
 
+    bool by_name() const { return told == entries || told == listed; }
     bool trades(Stamp date) const {
-        if (told == entries && date == day_off) return false;
+        if (by_name() && date == day_off) return false;
         return (date + 3) % 7 < 5 || (told == saturday_untold && date == saturday);
     }
     Stamp opening(Stamp date) const {
@@ -62,7 +65,8 @@ struct Scene {
         return at(date, market.opens);
     }
     Stamp closing(Stamp date) const {
-        const bool early = date == short_day && (told == entries || told == short_day_untold);
+        const bool early = date == short_day ? by_name() || told == short_day_untold
+                                             : date == short_day + 1 && by_name();
         return at(date, early ? market.closes_early : market.closes);
     }
 };
@@ -164,39 +168,45 @@ private:
     std::vector<Bar> shown_;
 };
 
-// Whether the run took the whole file.
-bool play(Script& script, const Scene& scene, const char* chart, bool at_closes, bool live) {
+// Whether the run took the whole file. One of `short_days` has these alone, and a live run goes on behind them.
+bool play(Script& script, const Scene& scene, const char* chart, bool at_closes, bool live, std::size_t short_days) {
     std::vector<Bar> rows;
     std::vector<std::pair<Stamp, Stamp>> list;
     for (Stamp date = first; date <= listed_until; ++date) {
         if (!scene.trades(date)) continue;
         list.emplace_back(scene.opening(date), scene.closing(date));
-        if (date > last) continue;
+        if (date > last || (short_days && date < short_day)) continue;
         const auto number = static_cast<double>(rows.size() + 1);
         rows.push_back({number, number, number, number, 1, at_closes ? list.back().second : list.back().first});
     }
-    bool taken = scene.told != all_days || script.set_symbol_calendar(list);
+    bool taken = (scene.told != all_days && scene.told != listed) || script.set_symbol_calendar(list);
     if (scene.told == entries)
         taken = script.add_session_holiday(20300116)
-            && script.add_session_correction(20300213, scene.market.short_hours);
+            && script.add_session_correction(20300213, scene.market.short_hours)
+            && script.add_session_correction(20300214, scene.market.short_hours);
     if (!taken) return false;
+    const std::size_t begins_with = short_days ? short_days : known;
     if (live) {
-        taken = script.stream_begin(rows.data(), static_cast<int>(known), "1D", chart);
-        for (auto i = known; taken && i < rows.size(); ++i) taken = script.stream_push_bar(rows[i]);
+        taken = script.stream_begin(rows.data(), static_cast<int>(begins_with), "1D", chart);
+        for (auto i = begins_with; taken && i < rows.size(); ++i) taken = script.stream_push_bar(rows[i]);
         taken = taken && script.stream_end();
     } else {
-        script.run(rows.data(), static_cast<int>(rows.size()), "1D", chart);
+        script.run(rows.data(), static_cast<int>(short_days ? short_days : rows.size()), "1D", chart);
         taken = !script.last_run_status();
     }
     return taken && script.last_error().empty();
 }
 
-bool check(const Scene& scene, const char* chart, bool live) {
+bool check(const Scene& scene, const char* chart, bool live, std::size_t short_days = 0) {
     const std::string name = std::string(scene.market.hours) + ", " + told_names[scene.told] + ", a chart of " + chart
-        + (live ? ", live" : ", over history");
+        + (live ? ", live" : ", over history")
+        + (short_days ? ", from short days alone: " + std::to_string(short_days) : "");
     Script wanted(scene.market), got(scene.market);
-    const bool taken = play(wanted, scene, chart, false, live);
-    if (!taken || wanted.looks.size() < 2 || !play(got, scene, chart, true, live)) {
+    // A chart bar that isn't over is not shown over history. The two short days are one of two days.
+    const bool over = live || (short_days == 2 && chart == std::string("2D"));
+    const std::size_t least = !short_days ? 2 : over ? 1 : 0;
+    const bool taken = play(wanted, scene, chart, false, live, short_days);
+    if (!taken || wanted.looks.size() < least || !play(got, scene, chart, true, live, short_days)) {
         std::cerr << "NOT COMPARED [" << name << "]: " << wanted.looks.size() << " bars with '" << wanted.last_error()
                   << "' from the openings, " << got.looks.size() << " with '" << got.last_error()
                   << "' from the closes\n";
@@ -232,6 +242,12 @@ bool check(const Scene& scene, const char* chart, bool live) {
 
 int main() {
     bool ok = true;
+    for (const Market& market : markets)
+        for (const Told told : {entries, listed})
+            for (const char* chart : {"2D", "3D", "W", "M"})
+                for (const bool live : {false, true})
+                    for (const int short_days : {1, 2})
+                        ok &= check({market, told}, chart, live, static_cast<std::size_t>(short_days));
     for (const Market& market : markets)
         for (const Told told : {nothing, all_days, entries, short_day_untold, saturday_untold}) {
             const bool saturday_trades = told == saturday_untold;

@@ -7,6 +7,7 @@
 // that number sets a bit of open_places.
 #include "pine_memory_plan.hpp"
 #include "order_link_run.hpp"
+#include "pine_host_reads.hpp"
 #include "../engine_settlement_stage.hpp"
 #include "../native_execution_consumer.hpp"
 #include "../native_feed_period.hpp"
@@ -53,6 +54,7 @@ using ::pineforge::detail::kept_rows;
 using ::pineforge::detail::kIdBytes;
 using ::pineforge::detail::kMostMade;
 using ::pineforge::detail::kPlacedExit;
+using ::pineforge::detail::kSessionChars;
 using ::pineforge::detail::kStarted;
 using ::pineforge::detail::kTradeNames;
 using ::pineforge::detail::list_rows;
@@ -77,8 +79,6 @@ using ::pineforge::detail::turn_bytes;
 constexpr std::uint64_t kMostPlaces = 64;
 // The most that a PeriodsInHand holds, but for the few of the exchange's bars in which a chart has none.
 constexpr std::uint64_t kMostPeriods = 3;
-// A usual session text is no longer than this.
-constexpr std::size_t kSessionChars = 64;
 // The longest name of a time zone.
 constexpr std::size_t kZoneChars = 32;
 
@@ -267,6 +267,16 @@ void PineMemoryPlan::count(const void* owner, const MemoryRun& run, MemoryParts&
     // A setting that comes while the run works waits for its end. The kernel counts those that wait in
     // memory, and this is for the others, which go to a file.
     parts.fixed = plus(parts.fixed, SettingEdits::stream_bytes());
+    // The script's own machine and the calls before it have eleven pools, and what the script asks about its
+    // timeframe has a block. The hours of a symbol are also asked about as if they were open on every day, and
+    // for that each of them has a second memory of days beside its kept calendar (hours_on_any_day).
+    const auto hours = [](const auto& symbol) {
+        return std::uint64_t{1} + !symbol.regular_hours.empty() + !symbol.extended_hours.empty();
+    };
+    auto asked = hours(host.syminfo_);
+    for (const auto& symbol : host.symbol_facts_) asked += hours(symbol.second);
+    parts.fixed = plus(parts.fixed, 11 * sizeof(order_machine::storage::Pool), sizeof(detail::TimeframeChangeState),
+                       times(asked, native_calendar::day_memory_bytes(kSessionChars)));
     parts.pattern_bytes = sites.longest_pattern;
     parts.list = sites.list_bytes;
     if (sites.lists_left_out) parts.open |= OpenPlace::lists;
@@ -489,11 +499,12 @@ void PineMemoryPlan::positions_and_orders(const PineStrategyHost& host, const Me
         times(name, plus(lots, times(4, plus(times(2, standing), terms)), terms)),
         times(times(2, close_name), plus(times(times(2, lots), closes), closes, close_calls)));
     const auto turns = turn_bytes(plus(waiting, standing));
-    parts.living = plus(orders, turns, held);
+    parts.order_tables = plus(orders, turns);
+    parts.lot_tables = held;
     parts.names = plus(order_names, names);
-    parts.position = plus(held, names);
+    parts.position = names;
     // An order that this calculation has placed has two texts in its request.
-    parts.order = plus(orders, turns, order_names, times(times(waiting, 2), text_block(parts.label_bytes)));
+    parts.order = plus(order_names, times(times(waiting, 2), text_block(parts.label_bytes)));
 
     // What the same orders, lots and exits have in work files. Every order can open a lot with all
     // of its exits. A close by itself on a lot has the engine's id, which can be the longest name.
@@ -579,6 +590,13 @@ void PineMemoryPlan::feeds(const PineStrategyHost& host, MemoryParts& parts) {
     const auto days = std::max<std::uint64_t>(host.symbol_calendar_.size(),
         static_cast<std::uint64_t>(std::max<long long>(0, host.symbol_calendar_days_)));
     feed = plus(feed, times(plus(days, openings(host.syminfo_, host.syminfo_.session)), day));
+    // The bars of a file can be days, weeks or months by themselves (NativeSecurityFeed::own_periods). Or it can cut
+    // that list, or without one the days on which the rows trade, about as many as it has bars. Then these are there
+    // once more (NativeSecurityFeed::cut_days).
+    for (const auto& own : host.native_security_feeds_)
+        if (calendar_period_for(own.tf) != CalendarPeriod::NONE)
+            feed = plus(feed, times(plus(std::max<std::uint64_t>(days, own.bars.size()), 1),
+                                    sizeof(SessionDates::value_type)));
     for (const auto* field : {host.symbol_calendar_opens_.get(), host.symbol_calendar_closes_.get()})
         if (field) feed = plus(feed, sizeof(*field), field->resident_bytes());
 
@@ -619,13 +637,19 @@ void PineMemoryPlan::requests(const PineStrategyHost& host, const MemoryRun& run
     // stand beside a finer input, the chart's own bars.
     const auto input = internal::native_feed_period(run.input_tf);
     const auto script = internal::native_feed_period(run.script_tf);
+    const bool beside = host.scheduler_uses_aux_security_feed();
     if (input && script && input != script) {
-        if (host.chart_bars_.empty()) return;
-        // Without a second feed the requests have a copy of them, with those that the run makes
-        // from its input: at most one for each bar of it.
-        if (!host.scheduler_uses_aux_security_feed())
-            parts.feed = plus(parts.feed, times(plus(host.chart_bars_.size(), run.bars), sizeof(Bar)));
-        else parts.chart_rows = host.chart_bars_.size();
+        if (host.chart_bars_.empty() && !beside) return;
+        // The requests have a copy of them, with those that the run makes from its input: at most
+        // one for each bar of it. Beside a second feed they can have two more with other stamps.
+        const auto chart = plus(host.chart_bars_.size(), run.bars);
+        parts.feed = plus(parts.feed, times(chart, (beside ? 3 : 1) * sizeof(Bar)));
+        if (beside) parts.chart_rows = chart;
+    } else if (beside && calendar_period_for(run.script_tf.empty() ? run.input_tf : run.script_tf)
+                             != CalendarPeriod::NONE) {
+        // Where the input is the chart itself, one of days, weeks or months can have a copy with other stamps
+        // (ChartClock::from_nights).
+        parts.feed = plus(parts.feed, times(run.bars, sizeof(Bar)));
     }
     if (!run.bars) return;
     const auto document = stated(host, "strategy_capabilities",

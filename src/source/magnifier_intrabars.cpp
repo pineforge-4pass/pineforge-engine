@@ -147,6 +147,21 @@ std::optional<cal::SessionCalendar> any_day_hours(const std::optional<cal::Sessi
     return usual->without_day_mask();
 }
 
+// Hours with a night in front of the day that name their days put the night of a Monday on Friday's evening. A market
+// can trade it on Sunday's, and its bars are in the chart bar of that Monday. For the time of such a bar, which lies
+// outside the hours: the end of that Monday. Up to there the same hours on any day (cal::hours_on_any_day) say where
+// each bar lies. Nothing for a time that has no hours of its date behind it: neither on a date that these leave out,
+// such as a Sunday that trades by day, nor behind the close of a date that has hours of its own.
+std::optional<std::int64_t> night_by_clock(const cal::SessionCalendar& calendar, std::int64_t t,
+                                           cal::SessionDayMemo& memo) {
+    if (cal::in_session(calendar, t, memo) || !cal::in_session_by_clock(calendar, t, memo)) return std::nullopt;
+    const auto usual = cal::session_day_at(calendar, t, memo);
+    if (!usual || usual->spans.empty() || t >= usual->spans.front().first) return std::nullopt;
+    const auto clock = cal::hours_on_any_day(calendar, memo);
+    const auto day = cal::session_day_at(clock.calendar, t, clock.memo);
+    return day && day->ordinal == usual->ordinal ? std::optional(day->next_origin_ms) : std::nullopt;
+}
+
 }  // namespace
 
 std::string tradingview_intrabar_timeframe(std::string_view chart_tf) {
@@ -309,6 +324,12 @@ void visit_history_tick_window(
         const auto opens = uncovered ? next_chart->timestamp : first->timestamp;
         const auto* calendar = &*usual;
         auto* days = &usual_memo;
+        // The path has smaller bars in a Monday's night on Sunday's evening, too.
+        if (magnified && chart->is_fixed() && night_by_clock(*usual, opens, usual_memo)) {
+            const auto clock = cal::hours_on_any_day(*usual, usual_memo);
+            calendar = &clock.calendar;
+            days = &clock.memo;
+        }
         auto b = chart_bar(*calendar, opens, *days);
         const auto otherwise = [&](const auto& find, const cal::SessionCalendar& hours, cal::SessionDayMemo& other) {
             if (b) return;
@@ -849,7 +870,9 @@ class MagnifierPathSource final : public NativeLowerPathSource {
         int at = 0;
         bool failed = false;
         cal::SessionDayMemo memo, any_day_memo, beside_memo;
-        InputOwners owners, any_day_owners, beside_owners;
+        InputOwners owners, any_day_owners, beside_owners, clock_owners;
+        // Up to here a date goes by the clock, because its night has come on the evening before it (night_by_clock).
+        std::int64_t clock_until = std::numeric_limits<std::int64_t>::min();
 
         explicit Rows(const MagnifierPathSource* value) : source(value) {
             memo.own_hours(*source->calendar_, source->own_hours_);
@@ -860,18 +883,27 @@ class MagnifierPathSource final : public NativeLowerPathSource {
             while (at < source->n_) {
                 const int index = at++;
                 const auto t = source->input_[index].timestamp;
-                const auto place = [&](const std::optional<cal::SessionCalendar>& hours,
-                                       InputOwners& found, cal::SessionDayMemo& days) {
-                    if (!hours || !found.locate(*hours, *source->input_tf_, *source->slot_tf_,
-                                                *source->chart_tf_, t, days)) return false;
+                const auto place = [&](const cal::SessionCalendar& hours, InputOwners& found,
+                                       cal::SessionDayMemo& days) {
+                    if (!found.locate(hours, *source->input_tf_, *source->slot_tf_, *source->chart_tf_, t, days))
+                        return false;
                     row = {found.chart->open_ms, found.slot_key(*source->input_tf_, *source->slot_tf_, t),
                            found.owner->open_ms, index};
                     return true;
                 };
-                if (place(source->calendar_, owners, memo)
-                    || place(source->any_day_, any_day_owners, any_day_memo)) return true;
+                const auto place_by_clock = [&] {
+                    const auto hours = cal::hours_on_any_day(*source->calendar_, memo);
+                    return place(hours.calendar, clock_owners, hours.memo);
+                };
+                if (t < clock_until && place_by_clock()) return true;
+                if (place(*source->calendar_, owners, memo)
+                    || (source->any_day_ && place(*source->any_day_, any_day_owners, any_day_memo))) return true;
                 // A bar that came beside a date's own hours is walked with its chart bar.
-                if (beside_memo.has_own_hours() && place(source->calendar_, beside_owners, beside_memo)) return true;
+                if (beside_memo.has_own_hours() && place(*source->calendar_, beside_owners, beside_memo)) return true;
+                if (const auto until = night_by_clock(*source->calendar_, t, memo)) {
+                    clock_until = *until;
+                    if (place_by_clock()) return true;
+                }
                 // Skip a known session break. An unresolved calendar still needs the raw feed.
                 const auto day = cal::session_day_at(*source->calendar_, t, memo);
                 if (day && !day->in_session_at(t)) continue;

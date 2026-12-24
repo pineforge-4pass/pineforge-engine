@@ -65,9 +65,9 @@ Some words have a fixed value there: `ask` and `bid` are `na` on every bar, `tim
 | `label` | type | ✅ Runtime | `Label` handle, geometry and text as data in `drawing.hpp` | Visual setters are accepted no-ops |
 | `line` | type | ✅ Runtime | `Line` handle, geometry as data in `drawing.hpp` | Visual setters are accepted no-ops |
 | `linefill` | type | ✅ Runtime | `Linefill` handle in `drawing.hpp` | |
-| `map` | type | ✅ Runtime | `PineMap<K,V>` in `map.hpp`, emitted by the transpiler | End-to-end for supported string-key/primitive-value maps; unsupported history, nested map-bearing matrices, and ambiguous inferred specializations fail closed |
+| `map` | type | ✅ Runtime | `PineMap<K,V>` in `map.hpp`, emitted by the transpiler | End-to-end with keys of a simple type or an enum and values of any type that an array holds, with a history (`m[1]`), too; maps of arrays, maps or matrices and ambiguous inferred specializations fail closed |
 | `matrix` | type | ✅ Runtime | `matrix.hpp` / `generic_matrix.hpp` | |
-| `polyline` | type | ⏭️ Parse-and-skip | Drawing object; no runtime | |
+| `polyline` | type | 🔧 Transpiler | A handle in the generated code that knows whether the polyline still stands | Nothing is drawn |
 | `series` | type/qualifier | ✅ Runtime | `series.hpp` — `Series<T>` ring buffer | |
 | `simple` | type/qualifier | 🔧 Transpiler | Compile-time qualifier; transpiler handles | |
 | `string` | type | 🔧 Transpiler | C++ `std::string` | |
@@ -150,12 +150,12 @@ Some words have a fixed value there: `ask` and `bid` are `na` on every bar, `tim
 
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
-| `box.all` | var | ⏭️ Parse-and-skip | Drawing; no runtime | |
-| `label.all` | var | ⏭️ Parse-and-skip | Drawing; no runtime | |
-| `line.all` | var | ⏭️ Parse-and-skip | Drawing; no runtime | |
-| `linefill.all` | var | ⏭️ Parse-and-skip | Drawing; no runtime | |
-| `polyline.all` | var | ⏭️ Parse-and-skip | Drawing; no runtime | |
-| `table.all` | var | ⏭️ Parse-and-skip | Drawing; no runtime | |
+| `box.all` | var | 🔧 Transpiler | Each reading makes an array of the boxes that stand, oldest first | An array like every other one |
+| `label.all` | var | 🔧 Transpiler | The same for labels | The same |
+| `line.all` | var | 🔧 Transpiler | The same for lines | The same |
+| `linefill.all` | var | 🔧 Transpiler | The same for linefills | The same |
+| `polyline.all` | var | 🔧 Transpiler | The same for polylines | The same |
+| `table.all` | var | 🔧 Transpiler | The same for tables | At most one table for each of the nine places of the chart |
 
 ### Variables — session
 
@@ -163,7 +163,7 @@ Some words have a fixed value there: `ask` and `bid` are `na` on every bar, `tim
 |---|---|---|---|---|
 | `session.isfirstbar` | var | ✅ Runtime | `session_isfirstbar_` on the Pine host, worked out by `SessionFlags::update` (`src/source/pine_strategy_host.cpp`) when the script reads it, from the kernel's `NativeDecisionContext::opens_session_day`, widened on an extended-hours chart to the first pre-market bar of the day; the first bar of a session DAY — its predecessor was out of session or belonged to another session day; on a 1D+ chart every bar (the bar is its whole session). Inside a `request.security` payload this flag and the three below speak of the requested bar, whatever the request's `lookahead` and timeframe and the chart's hours are | |
 | `session.isfirstbar_regular` | var | ✅ Runtime | The regular session day's first bar, `PineStrategyHost::session_isfirstbar_regular_` (the kernel's `opens_session_day`); on an extended-hours chart `session.isfirstbar` is the pre-market's first bar instead. The transpiler lowers it to that member | |
-| `session.islastbar` | var | ✅ Runtime | `session_islastbar_` on the Pine host, worked out by `SessionFlags::update` when the script reads it: the bar that reaches the end of its day by the timetable, as recorded on TradingView. On an extended-hours chart that is the end of the post-market; a day that brings no bar there has none. The end comes from a list of days and, on a day the list does not name, from the usual hours. Such a list is a session correction, a session holiday or TradingView's calendar for the symbol (`PineStrategyHost::set_symbol_calendar`, the harness's `PINEFORGE_RUN_SESSION_CALENDAR`), which can go on past an early close of the feed. Without a list of days, on a chart of the usual hours, it is the last bar before the next day. On a 1D+ chart every bar (the bar is its whole session) | |
+| `session.islastbar` | var | ✅ Runtime | `session_islastbar_` on the Pine host, worked out by `SessionFlags::update` when the script reads it: the bar that reaches the end of its day by the timetable, as recorded on TradingView. On an extended-hours chart that is the end of the post-market; a day that brings no bar there has none. The end comes from a list of days and, on a day the list does not name, from the usual hours. Such a list is a session correction, a session holiday or TradingView's calendar for the symbol (`PineStrategyHost::set_symbol_calendar`, the harness's `PINEFORGE_RUN_SESSION_CALENDAR`), which can go on past an early close of the feed. Without a list of days, on a chart of the usual hours of a market that closes, it is the last bar before the next day; on a market that never closes the hours alone tell it. On a 1D+ chart every bar (the bar is its whole session) | |
 | `session.islastbar_regular` | var | ✅ Runtime | The regular session day's last bar by the same rule, `PineStrategyHost::session_islastbar_regular_`; on an extended-hours chart `session.islastbar` is the bar that reaches the end of the post-market instead. The transpiler lowers it to that member | |
 | `session.ismarket` | var | ✅ Runtime | `session_ismarket_` on the Pine host, worked out by `SessionFlags::update` when the script reads it, from the kernel's `in_session`: a bar is read at the first instant of its interval that trades. A chart bar that opens inside a break and holds the reopening is in market, whether a `U` or a comma tells the break, and so are a weekday-masked overnight session's Sunday open (`1700-1600:23456`) and every bar of `0000-2400`; always true on a 1D+ chart. Inside a `request.security` payload it is the requested bar's own flag, for every symbol and timeframe, with lookahead and on an extended-hours chart too, as are the four flags above. A requested bar that opens inside a break and holds the reopening is in market only where a `U` tells the break: with `0900-1130,1230-1500` the hourly bar of 12:00 is not. The transpiler lowers it to that member | |
 | `session.ispostmarket` | var | ✅ Runtime | `pine_session_ispostmarket(...)` — from the session day's last close over every window to the end of the symbol's `extended_hours` on that date, or to 20:00 local without them, on a bar not in session; none for a session that spans 24 hours or wraps midnight; always false on a 1D+ chart | |
@@ -551,7 +551,7 @@ All **❌ Unsupported** but one (`UNSUPPORTED_NAMESPACES` in `support_checker.py
 |---|---|---|---|---|
 | `input()` | fn | ✅ Runtime | `get_input_*()` typed getters on engine | |
 | `input.bool()` | fn | ✅ Runtime | `get_input_bool()` | |
-| `input.color()` | fn | ✅ Runtime | `get_input_int64()` with packed-ARGB defval (`0xAARRGGBB` overflows int32) | Defval must be `color.<const>` / `color.new(...)` / `color.rgb(...)` — others reject |
+| `input.color()` | fn | ✅ Runtime | `get_input_int64()` with packed-ARGB defval (`0xAARRGGBB` overflows int32) | Defval must be `color.<const>`, a literal such as `#ff0000`, `color.new(...)` or `color.rgb(...)`, also under a name — others reject |
 | `input.enum()` | fn | ✅ Runtime | `get_input_int()` with enum table | |
 | `input.float()` | fn | ✅ Runtime | `get_input_double()` | |
 | `input.int()` | fn | ✅ Runtime | `get_input_int()` | |
@@ -595,10 +595,10 @@ ordering, typed missing results, `put_all`, a per-map pair limit
 (50,000 by default, as on TradingView; a setting changes it), pair loops,
 and primitive-value snapshot/restore. Codegen propagates supported map types
 through variables, UDT fields, parameters, returns, wrappers, and `na`, while
-preserving once-only receiver/key/value evaluation. It fails closed for
-map-bearing history, nested map-bearing matrices, incompatible inferred
-specializations, and other paths whose rollback or type semantics are not yet
-safe; ✅ here is not a claim that those rejected boundaries are supported.
+preserving once-only receiver/key/value evaluation. It refuses a map whose values are arrays, maps
+or matrices; a matrix of maps; a function that reads an earlier value of an untyped parameter and
+gets a map in one call and something else in another; and a map's earlier value in a request that
+can't run the script's lines on its own bars. ✅ here is not a claim that those are supported.
 
 ### Functions — math.*
 
@@ -631,12 +631,12 @@ safe; ✅ here is not a claim that those rejected boundaries are supported.
 
 ### Functions — matrix.* (44 entries)
 
-All **✅ Runtime** — backed by `PineMatrix` (`matrix.hpp` / `matrix.cpp`) for float matrices, and `PineGenericMatrix<T>` (`generic_matrix.hpp`) for int/bool/string/color element types. Numeric methods (`det`, `inv`, `pinv`, `eigenvalues`, etc.) are float-only.
+All **✅ Runtime** — backed by `PineMatrix` (`matrix.hpp` / `matrix.cpp`) for float matrices, and `PineGenericMatrix<T>` (`generic_matrix.hpp`) for every other type that an array holds. Numeric methods (`det`, `inv`, `pinv`, `eigenvalues`, etc.) take a matrix of `float` or of `int`; one of another type is refused.
 
 | Identifier | Notes |
 |---|---|
 | `matrix.new<type>()` | ✅ Runtime; `<float>` → `PineMatrix`, other types → `PineGenericMatrix<T>` |
-| `matrix.det()` / `matrix.inv()` / `matrix.pinv()` / `matrix.eigenvalues()` / `matrix.eigenvectors()` | ✅ Runtime float-only |
+| `matrix.det()` / `matrix.inv()` / `matrix.pinv()` / `matrix.eigenvalues()` / `matrix.eigenvectors()` | ✅ Runtime, for a matrix of `float` or of `int` |
 | `matrix.kron()` | ✅ Runtime |
 | All structural ops (add_row, remove_row, reshape, transpose, etc.) | ✅ Runtime |
 
@@ -663,8 +663,8 @@ All **✅ Runtime** — backed by `PineMatrix` (`matrix.hpp` / `matrix.cpp`) for
 
 | Identifier | Kind | Status | Backing | Notes |
 |---|---|---|---|---|
-| `polyline.delete()` | fn | ⏭️ Parse-and-skip | Drawing; no runtime | |
-| `polyline.new()` | fn | ⏭️ Parse-and-skip | Drawing; no runtime | |
+| `polyline.delete()` | fn | 🔧 Transpiler | Ends the handle | |
+| `polyline.new()` | fn | 🔧 Transpiler | Makes a handle | Nothing is drawn |
 
 ### Functions — request.*
 
@@ -837,7 +837,7 @@ All **✅ Runtime** — backed by `PineMatrix` (`matrix.hpp` / `matrix.cpp`) for
 
 ### Functions — table.* (20 entries)
 
-All **⏭️ Parse-and-skip** — table drawing methods; no runtime backing.
+All **⏭️ Parse-and-skip** — table drawing methods; no runtime backing. Where a script asks which tables stand, as with `table.all`, the generated code follows the calls that make, move or delete one.
 
 ### Functions — ticker.*
 

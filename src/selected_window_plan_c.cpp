@@ -185,6 +185,7 @@ pineforge::SymInfo symbol_of(const pineforge::SelectedPlanRequest& request,
         symbol.session_holidays.assign(days.holidays, days.holidays + days.holiday_count);
     for (std::uint64_t i = 0; i < days.correction_count; ++i)
         symbol.session_corrections.emplace_back(days.corrections[i].yyyymmdd, days.corrections[i].session);
+    pineforge::take_days_off(symbol.session_corrections, symbol.session_holidays);
     return symbol;
 }
 
@@ -250,7 +251,7 @@ pineforge::SelectedPrimaryPlan plan_with_days(const pineforge::SelectedPlanReque
             feeds.exchange_calendar = n != 0 && trading_days.empty()
                 && pineforge::internal::trades_in_listed_sessions(symbol.type)
                 && !(hours && nc::fills_the_day(*hours))
-                && source::held_dates_count(feeds, symbol, request.input_tf);
+                && source::held_dates_count(feeds, told, request.input_tf);
             feeds.begins_on_day_off = source::begin_on_one_of(told, feeds);
             Bars ordinary = source::make_multi_day_period_source(feeds);
             if (!ordinary) return nullptr;

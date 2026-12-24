@@ -5,6 +5,8 @@
 #include "out_of_memory.hpp"
 #include "report_delta.hpp"
 
+#include <pineforge/detail/waiting_pages.hpp>
+
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -249,6 +251,9 @@ private:
             if (wrote <= 0) return fail(landed, wrote < 0 ? errno : 0);
             landed += static_cast<std::size_t>(wrote);
             written_ += static_cast<std::uint64_t>(wrote);
+            // An error here is one of bytes that had landed, and nobody has them any more.
+            if (const int lost = pineforge::detail::pages_written(descriptor_, static_cast<std::uint64_t>(wrote)))
+                throw std::runtime_error(std::string("cumulative report spool write failed: ") + std::strerror(lost));
         }
         return landed;
     }

@@ -417,12 +417,17 @@ void complete_clock_contract() {
         expect_refusal(spec, Error::IncompatibleTimeframes, Field::ScriptTimeframe);
     }
     for (const char* session : {"", "24x7", "0000-2400", "1700-1700", "1800-1700:23456",
-            "0930-1130,1300-1600:23456", "1300-1600,0900-1500", "0230-0245"}) {
+            "0930-1130,1300-1600:23456", "1300-1600,0900-1500", "0230-0245",
+            "0930-1600:23456#20300105/#20300204/0930-1600:23456"}) {  // closed for a month
         auto spec = complete_spec(); spec.session = session; spec.timezone = "America/New_York";
         expect_acceptance(spec);
     }
+    // One with a date or a weekday has an entry that can't be read, or trades no more from the last date on.
     for (const char* session : {"bad", "2400-0100", "0930-2500", "0930-1600:0",
-            "0930-1600:8", "0930-1600:", "0930-1600,", "0930-1600,,1300-1400"}) {
+            "0930-1600:8", "0930-1600:", "0930-1600,", "0930-1600,,1300-1400",
+            "0930-1600:23456#20300105/|", "0930-1600#20300104/0930-1300#20300105/0930-16oo",
+            "0930-16oo#20300104/0930-1300#20300105/0930-1600", "0930-1600#20300104/0930-13oo#20300105/0930-1600",
+            "0930-1600#20300230/0930-1300#20300401/0930-1600", "0930-1600:2345|0930-13oo:6"}) {
         for (auto text : {&NativeRunSpec::session, &NativeRunSpec::regular_hours,
                           &NativeRunSpec::extended_hours}) {
             auto spec = complete_spec();
@@ -430,6 +435,13 @@ void complete_clock_contract() {
             spec.fee_value = -0.0;
             expect_refusal(spec, Error::InvalidSession, Field::Session);
         }
+    }
+    {
+        auto spec = complete_spec();
+        spec.session_corrections = {{20300104, "0930-1300"}};
+        expect_acceptance(spec);
+        spec.session_corrections.emplace_back(20300107, "0930-13oo");
+        expect_refusal(spec, Error::InvalidSession, Field::SessionCorrections);
     }
     for (const char* zone : {"UTC", "Etc/UTC", "America/New_York", "Asia/Taipei",
                             "UTC+05:30", "GMT-4"}) {

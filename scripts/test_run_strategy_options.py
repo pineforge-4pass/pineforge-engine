@@ -151,8 +151,8 @@ class InputTests(unittest.TestCase):
         self.assertEqual(options["syminfo_variable_tick_size"], "0.05 10 0.1")
 
 
-class OldSettingNameTests(unittest.TestCase):
-    """The setting names of 1.x that an inputs.json may still give."""
+class SettingNameTests(unittest.TestCase):
+    """The names of an inputs.json go to the engine as they are, the ones of 1.x too."""
 
     def options(self, runtime):
         said = io.StringIO()
@@ -167,46 +167,21 @@ class OldSettingNameTests(unittest.TestCase):
         self.assertEqual((flat["syminfo_metadata"], flat_said), (table["syminfo_metadata"], said))
         return table["syminfo_metadata"], said
 
-    def test_a_setting_without_effect_is_left_out_and_said(self):
-        for name in ("security_chart_only_range", "chart_ema_na_warmup"):
-            with self.subTest(name=name):
-                taken, said = self.take({name: 1, "series_origin_ms": 60_000})
-                self.assertEqual(taken, {"series_origin_ms": 60_000})
-                self.assertEqual(len(said), 1)
-                self.assertIn(name, said[0])
-
-    def test_a_renamed_setting_gets_its_new_name_and_is_said(self):
-        taken, said = self.take({"security_range_start_na_warmup": 120_000})
-        self.assertEqual(taken, {"security_range_start_ms": 120_000})
-        self.assertEqual(len(said), 1)
-        self.assertRegex(said[0], "security_range_start_na_warmup.*security_range_start_ms")
-
-    def test_a_range_start_of_zero_still_means_the_first_loaded_bar(self):
-        self.assertEqual(self.take({"security_range_start_na_warmup": 0})[0],
-                         {"security_range_start_ms": None})
-
-    def test_the_new_name_is_untouched_and_counts_beside_the_old_one(self):
-        self.assertEqual(self.take({"security_range_start_ms": 60_000}),
-                         ({"security_range_start_ms": 60_000}, []))
-        for given in ({"security_range_start_ms": 60_000, "security_range_start_na_warmup": 120_000},
-                      {"security_range_start_na_warmup": 120_000, "security_range_start_ms": 60_000}):
-            with self.subTest(first=next(iter(given))):
-                taken, said = self.take(given)
-                self.assertEqual(taken, {"security_range_start_ms": 60_000})
-                self.assertEqual(len(said), 1)
-
-    def test_the_text_that_split_a_session_into_days_is_left_out_and_said(self):
-        # A comma in the session text always begins a day now.
+    def test_a_name_of_1x_goes_to_the_engine_which_refuses_it(self):
+        # expectation corrected: left out or renamed, with a note -> handed over as it is,
+        # because 2.0.0 has none of these settings. tests/test_removed_settings.cpp holds the
+        # engine's refusal of every one of them, as a number and as a text.
+        for given in ({"security_chart_only_range": 1}, {"chart_ema_na_warmup": 0},
+                      {"security_range_start_na_warmup": 120_000}, {"session_legs": 1},
+                      {"security_range_start_na_warmup": 0, "security_range_start_ms": 60_000}):
+            with self.subTest(name=next(iter(given))):
+                self.assertEqual(self.take(given), (given, []))
         options, said = self.options({"session": "1500-0500,0845-1345", "session_legs": "leg"})
-        self.assertIsNone(options["syminfo_strings"])
-        self.assertEqual(len(said), 1)
-        self.assertIn("session_legs", said[0])
+        self.assertEqual((options["syminfo_strings"], said), ({"session_legs": "leg"}, []))
 
     def test_every_other_name_goes_to_the_engine_as_it_is(self):
         # The engine refuses what it no longer knows (tests/test_removed_settings.cpp).
-        # expectation corrected: session_legs is handed over -> it is left out, because
-        # an inputs.json of 1.x gave it for what every run does now.
-        given = {"day_starts_before_first_trade": 1, "series_end_ms": 1,
+        given = {"day_starts_before_first_trade": 1, "series_end_ms": 1, "security_range_start_ms": 60_000,
                  "margin_zero_cover_full_liquidation": 1, "no_setting_of_ours": 2}
         self.assertEqual(self.take(given), (given, []))
 
@@ -249,15 +224,6 @@ class RuntimeTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, "variable_tick_size"):
                 self.execute(syminfo_variable_tick_size=text)
         setter.assert_called_once()
-
-    def test_requested_series_begin_with_the_first_loaded_bar(self):
-        bars = (runner.BarC(timestamp=60_000), runner.BarC(timestamp=120_000))
-        with patch.dict(os.environ, {runner.REPORT_SINK_ENV: "0"}):
-            self.strategy.run(Path("bars.csv"), preloaded_bars=(bars, 2), syminfo_metadata={
-                "series_origin_ms": 120_000, "security_range_start_ms": None})
-        self.assertEqual(
-            [call.args[1:] for call in self.lib.strategy_set_syminfo_metadata.call_args_list],
-            [(b"series_origin_ms", 120_000.0), (b"security_range_start_ms", 60_000.0)])
 
     def test_terminal_time_before_epoch_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "report_terminal_quote"):

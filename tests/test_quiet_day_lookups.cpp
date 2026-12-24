@@ -20,9 +20,10 @@
 // part is looked up once, too. Where a day has only two bars, nothing is worked
 // out for a third one, and ta.vwap reads the date that the first one found. A symbol
 // that lists a holiday and a short day in each month needs no more lookups than one
-// that lists none. On a date that the hours leave out, such as a Saturday that trades,
-// the bars of one window are alike from the second one on. On a chart of days weeks and
-// months, or several of them, are looked up for their first bar alone. The hours, dates
+// that lists none, and the bars of the short day are alike, too. On a date that the
+// hours leave out, such as a Saturday that trades, the bars of one window are alike
+// from the second one on. On a chart of days weeks and months, or several of them, are
+// looked up for their first bar alone. The hours, dates
 // and prices are made up.
 
 namespace {
@@ -350,7 +351,7 @@ bool weeks_back(bool listed) {
     const Bar bar{100, 100, 100, 100, 1, first + 21 * day_ms + 12 * 60 * minute};
     WeeklyReader host;
     host.set_syminfo_timezone("UTC");
-    host.set_syminfo_session("0930-1600:23456#20240113/x");
+    host.set_syminfo_session("0930-1600:23456#20240113/#20240129/0930-1600:23456");
     if (listed && (!host.add_session_holiday(20240115) || !host.add_session_holiday(20240117))) {
         std::cerr << "NOT COMPARED weeks back: expected two accepted holidays, got a refusal\n";
         return false;
@@ -387,7 +388,7 @@ bool changed_dates() {
     symbol.session = "x#20240116/0930-1600:2#20240117/x";
     symbol.session_holidays = {20240115};
     symbol.session_corrections.emplace_back(20240115, "0900-1200:3");
-    const auto hours = native_calendar::parse_session(symbol.session, symbol.timezone);
+    const auto hours = native_calendar::parse_session(symbol.session, symbol.timezone, native_calendar::as_written);
     if (!hours) {
         std::cerr << "NOT COMPARED closed calendar: expected readable hours, got '" << symbol.session << "'\n";
         return false;
@@ -412,6 +413,45 @@ bool changed_dates() {
     symbol.session_corrections.front().second = "0900-1200:2";
     return check(jan15 + 9 * 60 * minute, jan15 + 12 * 60 * minute);
 }
+
+// On a date with hours of its own every bar asks for its day. The lists are searched where the answer can change, and
+// not for each bar: those of a minute need no more lookups than those of five. The bars behind the date are the next
+// one's, also in its evening, and nothing is listed for them. The times are minutes from the midnight of the date.
+bool short_day(const char* usual, const char* own, int opens, int closes, int opens_next) {
+    SymInfo symbol;
+    symbol.timezone = "UTC";
+    symbol.session = usual;
+    symbol.session_corrections.emplace_back(20300306, own);
+    const auto hours = native_calendar::parse_session(symbol.session, symbol.timezone);
+    if (!hours) {
+        std::cerr << "NOT COMPARED a short day: expected readable hours, got '" << usual << "'\n";
+        return false;
+    }
+    int listed = 0;
+    const auto lookups = [&](int step) {
+        const tz_util::ZoneRestoreScope call;
+        internal::EarlyOpenings owner;
+        owner.hours = &*hours;
+        const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol, &owner);
+        const auto before = tz_util::ZoneRestoreScope::calendar_lookups_for_test;
+        const auto ask = [&](int from, int until) {
+            for (Stamp at = from; at < until; at += step)
+                listed += internal::TradingCalendarScope::corrected_day(monday + 2 * day_ms + at * minute,
+                                                                        symbol.timezone, symbol.session).has_value();
+        };
+        ask(opens, closes);
+        ask(opens_next, 1440 + closes);
+        return tz_util::ZoneRestoreScope::calendar_lookups_for_test - before;
+    };
+    const auto five = lookups(5), one = lookups(1);
+    const int want = (closes - opens) / 5 + closes - opens;  // each bar of the date, and no other one
+    const bool same = listed == want && five && one <= five;
+    if (!same)
+        std::cerr << "FAIL a short day of " << own << " beside " << usual << ": expected " << want
+                  << " listed bars and no more lookups with bars of a minute than with bars of five, got " << listed
+                  << ", " << one << " and " << five << '\n';
+    return same;
+}
 }  // namespace
 
 int main() {
@@ -421,6 +461,8 @@ int main() {
     ok &= weeks_back(false);
     ok &= weeks_back(true);
     ok &= changed_dates();
+    ok &= short_day("1800-1700", "1800-1300", -360, 1020, 1080);
+    ok &= short_day("0930-1600", "0930-1300", 570, 960, 2010);
     for (const auto shape : {LongerChange, Openings, Closes}) ok = night_apart(shape, most) && ok;
     for (const auto shape : {Change, FinerInput, FinerFeed, LongerChange, Openings, Closes, Average}) {
         const auto plain = count(shape, false), listed = count(shape, true);

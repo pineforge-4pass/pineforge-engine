@@ -689,8 +689,8 @@ struct TradeLedger::State : Front {
     // goes, and only one who comes back makes the ledger keep more: see visit(). Each kept page has
     // the place of its number in the table. The table goes round, but not while a row is at hand.
     static constexpr size_type kFewPages = 3;
-    static constexpr size_type kMostPages = kDefaultLedgerCacheMaxBytes
-        / (kCachePageSlots * kLedgerEntryBytes + sizeof(CachePage));
+    // So many whole pages fit into the ledger's size.
+    size_type most_pages() const noexcept { return cache_rows / kCachePageSlots; }
     static constexpr size_type kNowhere = std::numeric_limits<size_type>::max() - 1;
     struct OldPage { CachePage rows; size_type page; };
     bool cache_grows = false;
@@ -777,7 +777,7 @@ struct TradeLedger::State : Front {
         const auto pages = last_page() + 2;
         return pages > kept_pages ? pages - kept_pages : 0;
     }
-    size_type place_of(size_type page) const noexcept { return cache_grows ? page % kMostPages : page; }
+    size_type place_of(size_type page) const noexcept { return page < most_pages() ? page : page % most_pages(); }
     CachePage page_here(size_type page) const noexcept {
         if (keeps(page)) return cache[place_of(page)];
         for (const auto& old : old_pages)
@@ -852,9 +852,9 @@ struct TradeLedger::State : Front {
         const auto* entry = cache_entry(global);
         return entry && current(*entry) && entry->global == global;
     }
-    // Keep so many of the newest pages from now on, as far as the default size goes.
+    // Keep so many of the newest pages from now on, as far as the ledger's size goes.
     void keep(size_type pages) const noexcept {
-        kept_pages = std::min(pages, kMostPages - old_pages.size());
+        kept_pages = std::min(pages, most_pages() - old_pages.size());
         crossings = lost = 0;
         gone_first = kNowhere;
         gone_last = 0;
@@ -2123,9 +2123,9 @@ TradeLedger::size_type TradeLedger::cache_rows_for_capacity(CacheCapacity capaci
     return complete_pages * kCachePageSlots + partial_rows;
 }
 
-void TradeLedger::set_cache_auto() {
-    set_ledger_cache_max_bytes(kDefaultLedgerCacheMaxBytes);
-    state_->cache_grows = true;
+void TradeLedger::set_cache_auto(size_type most) {
+    set_ledger_cache_max_bytes(most);
+    state_->cache_grows = state_->most_pages() >= State::kFewPages + state_->old_pages.size();
 }
 
 void TradeLedger::set_ledger_cache_max_bytes(size_type bytes) {

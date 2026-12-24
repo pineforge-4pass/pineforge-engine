@@ -36,6 +36,7 @@ class pf_trade_t(ctypes.Structure):
         ("entry_bar_index", ctypes.c_int32),
         ("exit_bar_index", ctypes.c_int32),
         ("open_at_end", ctypes.c_int32),   # ABI v3: range-end close row
+        ("entry_commission", ctypes.c_double),  # ABI v9: the paid entry share of the commission
     ]
 
 class pf_trade_stats_t(ctypes.Structure):

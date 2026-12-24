@@ -1,4 +1,5 @@
 #include <pineforge/native_calendar.hpp>
+#include <pineforge/selected_window_plan.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
@@ -23,10 +24,12 @@
 // same over history, at every tick of it, and live. Only a live week or month is over on Friday, unless
 // the run was told that it goes on. The bars of another symbol keep to the same chart bars. A week and a
 // month joined from the market's daily bars hold the dates of these bars, stamped at the opening of each
-// day or at midnight, over history and in a live run that was told. There hours that name no days leave
-// the Saturday its own bar, and with it its own week and month. The dates and the prices are made up: a row
-// trades at its number, and its volume is 1. So are the Saturday's rows by day: within the day TradingView has
-// no bar there, and Monday's date is the only one that fits those on both sides.
+// day or at midnight, over history and in a live run that was told. The exchange's own daily file beside the run
+// can hold a bar for the Saturday. "On hours that name no days a chart that the run joins follows such a bar, too"
+// (docs/pages/mtf.md), and this is a day of its own then. Where the Monday behind it is the last date of
+// the month, that month is still one bar and holds both, and the plan of a chosen range counts it once. The dates
+// and the prices are made up: a row trades at its number, and its volume is 1. So are the Saturday's rows by day:
+// within the day TradingView has no bar there, and Monday's date is the only one that fits those on both sides.
 
 namespace {
 using namespace pineforge;
@@ -56,9 +59,9 @@ struct Hours {
 };
 constexpr Hours markets[]{{"1500-0500,0845-1345", 900, 1740, 525, 825}, {"1700-0100,0900-1500", 1020, 1500, 540, 900}};
 
-enum Told { Nothing, OwnHours, OwnHoursAndDays, AllDays };
+enum Told { Nothing, OwnHours, OwnHoursAndDays, AllDays, OnFile };
 constexpr const char* words[]{"nobody says so", "hours of its own", "hours of its own on any day",
-                              "all trading days listed"};
+                              "all trading days listed", "a bar on the exchange's own daily file"};
 enum Way { AllRows, EveryTick, Live };
 constexpr const char* ways[]{"", ", at every tick", ", live"};
 enum Input { Hourly, DaysAtTheOpening, DaysAtMidnight };
@@ -80,13 +83,12 @@ struct Setup {
             + ways[way] + (later ? ", begun " + std::to_string(later) + " rows later" : "");
     }
     // Then the Saturday's rows count for the Monday behind it.
-    // expectation corrected: on hours that name no days a bar of its own -> Monday's bar, from shorter rows with a
-    // Monday that trades, because one daily bar over both dates is recorded.
+    // expectation corrected: on hours that name no days a bar of its own -> Monday's bar, with a Monday that trades,
+    // because one daily bar over both dates is recorded, and the new week and the new month open with it.
     bool goes_on() const {
         if (told != Nothing) return false;
-        if (!weekend.listed)
-            return std::count(weekend.off.begin(), weekend.off.end(), weekend.saturdays.front() + 2) == 0;
-        return named || (way == Live && chart != "1D") || (input == Hourly && weekend.off.empty());
+        return std::count(weekend.off.begin(), weekend.off.end(), weekend.saturdays.front() + 2) == 0
+            || (weekend.listed && way == Live && chart != "1D");
     }
 };
 
@@ -192,6 +194,8 @@ bool tell(source::PineStrategyHost& host, const Setup& setup, const Tape& tape) 
     host.set_syminfo_session(setup.session());
     host.set_syminfo_type("futures");
     if (setup.told == AllDays) return host.set_symbol_calendar(tape.days);
+    if (setup.told == OnFile)
+        return host.set_native_security_feed("D", tape.rows.data(), static_cast<int>(tape.rows.size()));
     bool taken = true;
     if (setup.weekend.listed)
         for (const auto date : setup.weekend.off) taken = host.add_session_holiday(number(date)) && taken;
@@ -321,6 +325,52 @@ bool check(const Setup& setup) {
     return true;
 }
 
+// The exchange's own daily file has the same bars as the run, one for the Saturday among them. A chart bar is told by
+// the first and the last of its days.
+bool check_file(const Setup& setup) {
+    const auto tape = tape_of(setup);
+    Chart chart(setup, tape);
+    if (chart.taken) chart.run(tape.rows.data(), static_cast<int>(tape.rows.size()), "1D", setup.chart);
+    const auto days_of = [](const std::vector<Bar>& bars) {
+        std::string out;
+        for (const Bar& bar : bars)
+            out += ' ' + std::to_string(static_cast<int>(bar.open)) + '-' + std::to_string(static_cast<int>(bar.close));
+        return out;
+    };
+    const auto want = days_of(tape.bars), got = days_of(chart.seen);
+    if (chart.taken && chart.last_run_status() == 0 && chart.last_error().empty() && got == want) return true;
+    std::cerr << "FAIL " << setup.name() << ": expected the bars" << want << ", got" << got << " and '"
+              << chart.last_error() << "'\n";
+    return false;
+}
+
+// The plan of a range that holds all of these rows counts the same chart bars. Nobody tells it of the Saturday, but it
+// hears of the days off that the run lists.
+bool check_plan(const Setup& setup) {
+    const auto tape = tape_of(setup);
+    const auto& rows = tape.rows;
+    const SessionDates none_listed;
+    SymInfo symbol;
+    symbol.timezone = "Etc/GMT-8";
+    symbol.session = setup.session();
+    if (setup.weekend.listed)
+        for (const auto date : setup.weekend.off) symbol.session_holidays.push_back(number(date));
+    SelectedPlanRequest request{};
+    request.start_ms = request.fed_start_ms = rows.front().timestamp;
+    request.end_ms = rows.back().timestamp + 7 * 1440 * minute;
+    request.input_tf = setup.input == Hourly ? "60" : "1D";
+    request.script_tf = setup.chart;
+    request.engine_timezone = symbol.timezone;
+    request.session = symbol.session;
+    request.hours_alone = true;  // as the run of a script takes its rows
+    const auto plan = plan_selected_primary_with_days(rows.data(), rows.size(), request, {symbol, none_listed, {}});
+    if (plan.status == SelectedPlanStatus::Ok && plan.supplied_script_bars == tape.bars.size()) return true;
+    std::cerr << "FAIL " << setup.name() << ", the plan of a range: expected " << tape.bars.size()
+              << " chart bars, got " << plan.supplied_script_bars << ", status " << static_cast<int>(plan.status)
+              << " '" << plan.option << "'\n";
+    return false;
+}
+
 // A symbol that trades round the clock, with bars of two hours: as an array of those inside each
 // chart bar, and without lookahead the last one that the chart bar's close has reached.
 constexpr Stamp two_hours = 120 * minute;
@@ -407,6 +457,7 @@ int main() {
         {"two Saturdays in a row", {on(7, 13), on(7, 20)}, on(8, 30)},
         {"a Saturday whose evening counts for Tuesday, Monday being off", {on(7, 13)}, on(8, 30), true, {on(7, 15)}},
         {"a Saturday that ends its month", {on(8, 31)}, on(9, 27)},
+        {"a Saturday, and the Monday behind it ends the month", {on(9, 28)}, on(10, 11)},
         {"a file that ends with a Saturday", {on(8, 31)}, on(8, 31)},
         {"a Saturday behind two days off", {on(7, 13)}, on(8, 30), false, {on(7, 11), on(7, 12)}},
     };
@@ -432,8 +483,11 @@ int main() {
                             // Saturday's and Monday's bar both begin on Friday's evening. The last one alone
                             // doesn't show whose it is.
                             const bool alone = weekend.saturdays.back() == weekend.last;
-                            if (told != Nothing || named || !alone)
-                                ok &= check({weekend, hours, named, told, chart, AllRows, input});
+                            ok &= check({weekend, hours, named, told, chart, AllRows, input});
+                            if (told == Nothing && !alone && weekend.off.empty()) {
+                                ok &= check_plan({weekend, hours, named, told, chart, AllRows, input});
+                                if (!named) ok &= check_file({weekend, hours, named, OnFile, chart, AllRows, input});
+                            }
                             if (told == Nothing || named) continue;
                             // The first live row is that of the day before the Saturday, its own or the next one.
                             for (const std::size_t later : {0, 1, 2})
@@ -455,6 +509,23 @@ int main() {
                     ok &= check({weekend, hours, named, Nothing, chart, AllRows});
                     ok &= check({weekend, hours, named, Nothing, chart, EveryTick});
                     if (chart != "1M") ok &= check_beside({weekend, hours, named, Nothing, chart, AllRows});
+                }
+    // The run is told of the days off beside a Saturday, but not that this one trades. Its rows show that. So it is a
+    // day of its own, also with Friday off, and with the whole week behind it off it ends its own week. The evening
+    // behind it is the first one of the next date that trades, and that date is one bar with it.
+    const std::vector<Case> beside_days_off{
+        {"a Saturday between a Friday and a Monday off", {on(7, 13)}, on(8, 30), true, {on(7, 12), on(7, 15)}},
+        {"a Saturday in front of a week off", {on(7, 13)}, on(8, 30), true,
+         {on(7, 15), on(7, 16), on(7, 17), on(7, 18), on(7, 19)}},
+    };
+    for (const auto& weekend : beside_days_off)
+        for (const auto& hours : markets)
+            for (const bool named : {false, true})
+                for (const std::string chart : {"1D", "1W"}) {
+                    ok &= check({weekend, hours, named, Nothing, chart, AllRows});
+                    ok &= check({weekend, hours, named, Nothing, chart, EveryTick});
+                    ok &= check_beside({weekend, hours, named, Nothing, chart, AllRows});
+                    ok &= check_plan({weekend, hours, named, Nothing, chart, AllRows});
                 }
     return ok ? 0 : 1;
 }

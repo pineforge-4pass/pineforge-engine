@@ -36,10 +36,10 @@ public:
         set_broker_state_hash_recording(true);
     }
     pf_strategy_t handle() { return static_cast<BacktestEngine*>(this); }
-    int set(std::uint64_t bytes, std::uint64_t receipts = 0) {
-        const pf_cache_policy_entry_v1 entries[] = {
-            {total_kind, 0, bytes}, {PF_CACHE_KIND_RECEIPT_TAIL_PAGES, 0, receipts}};
-        const pf_cache_policy_v1 policy{sizeof(policy), 1, receipts ? 2u : 1u, entries, {}};
+    // `own`: the size that one store gets by its name beside the total.
+    int set(std::uint64_t bytes, std::uint64_t own = 0, pf_cache_kind_t store = PF_CACHE_KIND_RECEIPT_TAIL_PAGES) {
+        const pf_cache_policy_entry_v1 entries[] = {{total_kind, 0, bytes}, {store, 0, own}};
+        const pf_cache_policy_v1 policy{sizeof(policy), 1, own ? 2u : 1u, entries, {}};
         return strategy_set_cache_policy_v1(handle(), &policy);
     }
     void on_source_bar(const Bar& bar) override {
@@ -47,12 +47,16 @@ public:
         if (loops) return make_maps();
         strategy_entry(bar_index_ % 2 ? "right" : "left", bar_index_ % 2 == 0);
         trace("value", bar.close);
-        if (trades_.size() > TradeLedger::kResidentRows) {
+        if (reads_trades && trades_.size() > TradeLedger::kResidentRows) {
             trace("earliest", trades_.read(0).pnl);
-            const auto held = trades_.cache_resident_bytes();
-            const auto fixed = TradeLedger::resident_cache_bytes(0);
-            if (held > fixed) ledger_peak = std::max(ledger_peak, held - fixed);
+            ledger_peak = std::max(ledger_peak, ledger_held());
         }
+    }
+    // What the ledger of closed trades keeps in memory above its fixed part.
+    std::size_t ledger_held() const {
+        const auto held = trades_.cache_resident_bytes();
+        const auto fixed = TradeLedger::resident_cache_bytes(0);
+        return held > fixed ? held - fixed : 0;
     }
     // A script whose loop makes a new map in every pass.
     void make_maps() {
@@ -64,7 +68,7 @@ public:
         }
         script_pages = detail::map_current_store()->store->stats().pages_spilled;
     }
-    bool loops = false;
+    bool loops = false, reads_trades = true;
     std::uint64_t script_pages = std::numeric_limits<std::uint64_t>::max();
     std::size_t ledger_peak = 0;
     std::shared_ptr<detail::ScratchRun> run_store;
@@ -213,6 +217,28 @@ void check_small_maps(std::uint64_t floor) {
             std::to_string(engine.script_pages) + " pages of the script's file");
 }
 
+// The ledger's share of a total is the most that it may take, no size that it fills. So the rows of a report leave
+// nothing in it when nobody else has read a trade, as in a run without a total. A size that the host names for the
+// ledger is filled, beside a total too: there each of these rows stays.
+void check_rows_of_a_report(const std::vector<Bar>& bars, std::uint64_t named) {
+    Example engine;
+    engine.reads_trades = false;
+    engine.set_broker_state_hash_recording(false);
+    require(engine.set(64 * 1024 * 1024, named, PF_CACHE_KIND_LEDGER_CACHE) == 0,
+            "NOT COMPARED refused total for the rows of a report");
+    const Result result(engine, bars);
+    const auto rows = engine.closed_trade_count();
+    require(rows > TradeLedger::kResidentRows, "NOT COMPARED trades=" + std::to_string(rows));
+    // The writer of a report asks for them in this way, whole and one by one.
+    for (std::size_t i = 0; i < rows; ++i)
+        require(engine.get_report_trade(static_cast<int>(i)).exit_time == result.report.trades[i].exit_time,
+                "another row " + std::to_string(i));
+    const auto held = engine.ledger_held();
+    require(named ? held >= rows * TradeLedger::kLedgerEntryBytes : held == 0,
+            "the " + std::to_string(rows) + " rows of a report left " + std::to_string(held) +
+            " bytes in the ledger's " + (named ? "own size" : "share"));
+}
+
 // Compare floating point fields as bytes (including NaNs), never structure
 // padding, pointer addresses or the filename of a mapped array.
 void compare(const ReportC& a, const ReportC& b, std::int64_t bars) {
@@ -327,6 +353,8 @@ int main() try {
     Example normal;
     Result reference(normal, bars);
     compare(reference.report, limited.report, bars.size());
+    check_rows_of_a_report(bars, 0);
+    check_rows_of_a_report(bars, 2 * 1024 * 1024);
     return 0;
 } catch (const std::exception& error) {
     std::cerr << "FAIL " << error.what() << '\n';

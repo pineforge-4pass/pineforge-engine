@@ -49,6 +49,7 @@
  *     pf_report_scratch_arena_stats, pf_report_cache_stats,
  *     strategy_require_report_scratch_arena_v1,
  *     strategy_report_sink_diagnostics_v1, strategy_memory_plan_v1, pf_bar_csv_read_v1, pf_report_rows_take_v1,
+ *     pf_heap_files_v1, pf_heap_files_own_limit_v1,
  *     pf_run_abort_install_sigterm_v1, pf_run_abort_requested_v1,
  *     pf_run_abort_restore_sigterm_v1 — the
  *     authoritative list is EXPECTED_RUNTIME in scripts/check_c_abi_runtime.py (CI). Other
@@ -1876,6 +1877,27 @@ PF_API int strategy_memory_plan_v1(pf_strategy_t strategy, const pf_memory_plan_
                                    pf_memory_plan_v1* plan) {
     return pineforge::native_memory_plan_v1(
         pineforge::as_strategy(strategy), input, plan);
+}
+} // extern "C"
+
+// What happens when there are no more. heap_files.cpp owns it.
+#include <pineforge/detail/heap_files.hpp>
+
+extern "C" {
+PF_API int pf_heap_files_v1(const char* directory, uint64_t* moved_bytes, uint64_t* moves, int* lifted) {
+    using pineforge::detail::HeapFiles;
+    const auto moved = HeapFiles::moved();
+    if (moved_bytes) *moved_bytes = moved.bytes;
+    if (moves) *moves = moved.times;
+    if (lifted) *lifted = HeapFiles::lifted();
+    try {
+        return directory && HeapFiles::possible(directory);
+    } catch (...) { // no memory for the name of the folder
+        return 0;
+    }
+}
+PF_API void pf_heap_files_own_limit_v1(uint64_t former) {
+    pineforge::detail::HeapFiles::own_limit(former);
 }
 } // extern "C"
 

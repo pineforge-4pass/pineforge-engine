@@ -76,7 +76,7 @@ const Row admitted[] = {
     {"exit.oca_name", Door::Exit, Arg::OcaName, "exit.oca_name", true},
     // Recorded on TradingView (2026-12-15): an infinite exit limit is admitted.
     {"exit.limit_price", Door::Exit, Arg::Limit, "exit.limit_price", false},
-    // Recorded on TradingView (2026-12-15): a negative infinite offset acts as zero.
+    // Recorded on TradingView (2026-12-15): a negative infinite offset is admitted.
     {"exit.trail_offset", Door::Exit, Arg::TrailOffset, "exit.trail_offset", false},
     // Recorded on TradingView (2026-12-15): a negative infinite start is never reached.
     {"exit.trail_price", Door::Exit, Arg::TrailPrice, "exit.trail_price", false},
@@ -572,8 +572,8 @@ void trail_sales() {
         // "From then on it keeps the best price it has looked at, and its stop lies the offset behind that, on the tick farther from the market."
         const auto& [time, price, text] = *zero;
         CHECK(sale("one tick", 2, 1) == Sale(time, price - (trail_first ? 1 : 0), text));
-        // Recorded on TradingView (2026-12-15): a negative, missing or
-        // negative infinite offset works like zero.
+        // Recorded on TradingView (2026-12-15): here a negative, missing or
+        // negative infinite offset sells like zero.
         CHECK(sale("negative offset", 2, -2) == *zero);
         CHECK(sale("missing offset", 2, kNaN) == *zero);
         CHECK(sale("negative infinite offset", 2, -kInf) == *zero);

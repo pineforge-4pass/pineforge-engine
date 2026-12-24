@@ -3,6 +3,7 @@
 #include <pineforge/detail/run_quota.hpp>
 #include <pineforge/detail/scratch_arena.hpp>
 #include <pineforge/detail/scratch_directory.hpp>
+#include <pineforge/detail/waiting_pages.hpp>
 
 #include <algorithm>
 #include <cerrno>

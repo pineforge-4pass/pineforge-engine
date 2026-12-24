@@ -470,6 +470,24 @@ void requested_trading_hours() {
                 CHECK(std::string(strategy_get_last_error_code(s)) == "symbol_metadata_rejected");
                 CHECK(std::string(strategy_get_last_error_args(s)) == R"({"field":"session"})");
             }
+            // Nor are these taken, which have none behind their last date.
+            CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", "0930-1600#20300105/") == -1);
+            CHECK(std::string(strategy_get_last_error(s)) ==
+                  "strategy_set_symbol_facts: invalid session '0930-1600#20300105/': nothing trades from the last "
+                  "date on. Leave the last date out of the hours, or write hours for it");
+            // Nor those with a typing error in one of their dates.
+            const char* const typed = "0930-1600#20300105/0930-13oo#20300108/0930-1600";
+            CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", typed) == -1);
+            CHECK(std::string(strategy_get_last_error(s)) ==
+                  std::string("strategy_set_symbol_facts: invalid session '") + typed
+                      + "': the part '20300105/0930-13oo' can't be read. Write a date and its hours as in "
+                        "20251128/0930-1300, and no hours behind the slash where nothing trades");
+            // Nor the hours of a single date with one.
+            CHECK(strategy_set_symbol_facts(s, "SYN:A", "session_corrections", "20300107=0930-13oo") == -1);
+            CHECK(std::string(strategy_get_last_error(s)) ==
+                  "strategy_set_symbol_facts: invalid session_corrections: the hours '0930-13oo' of 20300107 can't be "
+                  "read. Write hours as in 0930-1300");
+            CHECK(std::string(strategy_get_last_error_args(s)) == R"({"field":"session_corrections"})");
         }
 
         std::vector<pf_bar_t> bars;

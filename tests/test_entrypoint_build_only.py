@@ -115,7 +115,7 @@ COMPILER = '''import os
 from pathlib import Path
 import sys
 
-Path(os.environ["STUB_COMPILED"]).write_text("compiler entered\\n")
+Path(os.environ["STUB_COMPILED"]).write_text("\\n".join(sys.argv[1:]))
 if os.environ.get("STUB_FAILURE") == "compile":
     raise SystemExit(17)
 arguments = sys.argv[1:]
@@ -148,6 +148,8 @@ document = {{"argv": sys.argv,
              "cwd": os.getcwd()}}
 with open(os.environ["STUB_OBSERVED"], "a", encoding="ascii") as handle:
     handle.write(json.dumps(document, ensure_ascii=True, sort_keys=True, separators=(",", ":")) + "\\n")
+if "STUB_ENGINE_SIGNAL" in os.environ:
+    os.kill(os.getpid(), int(os.environ["STUB_ENGINE_SIGNAL"]))
 sys.stdout.write({report!r})
 raise SystemExit(int(os.environ.get("STUB_ENGINE_STATUS", "0")))
 '''
@@ -558,14 +560,9 @@ def test_full_run_is_unchanged(tmp_path, mode, engine_status, base_entrypoint_so
     assert len(box.records()) == 2
 
 
-@pytest.mark.parametrize("newer,older,said", [
-    ("536870912", "", True), ("", "536870912", True), ("1073741823", "", True),
-    ("1073741824", "", False), ("max", "", False), ("", "9223372036854771712", False), ("", "", False),
-], ids=["newer-file", "older-file", "below", "enough", "no-limit", "older-no-limit", "no-file"])
-def test_a_small_container_is_told_what_compiling_takes(tmp_path, newer, older, said):
-    box = Box(tmp_path)
-    # The script reads the container's limit with cat. This one answers in its place, or fails like it.
-    # The script's own texts go through the usual cat.
+def shows_a_container(box):
+    """The script reads the container's limit with cat. This one answers in its place with STUB_NEWER or
+    STUB_OLDER, or fails like it. The script's own texts go through the usual cat."""
     reader = box.bin / "cat"
     reader.write_text('#!/bin/sh\n'
                       'case "$1" in\n'
@@ -575,15 +572,58 @@ def test_a_small_container_is_told_what_compiling_takes(tmp_path, newer, older, 
                       'esac\n'
                       '[ -n "$answer" ] && echo "$answer"\n')
     reader.chmod(0o755)
+
+
+@pytest.mark.parametrize("newer,older,end,said", [
+    ("536870912", "", {"STUB_ENGINE_SIGNAL": "9"}, True), ("", "536870912", {"STUB_ENGINE_SIGNAL": "9"}, True),
+    ("max", "", {"STUB_ENGINE_SIGNAL": "9"}, False),
+    ("", "9223372036854771712", {"STUB_ENGINE_SIGNAL": "9"}, False),
+    ("536870912", "", {"STUB_ENGINE_SIGNAL": "15"}, False), ("536870912", "", {"STUB_ENGINE_STATUS": "1"}, False),
+], ids=["newer-file", "older-file", "no-limit", "older-no-limit", "another-signal", "a-failed-run"])
+def test_a_run_that_the_system_has_ended_gets_its_sentence(tmp_path, newer, older, end, said):
+    """The system ends the largest program of a container without memory left, and that one can't say so."""
+    box = Box(tmp_path)
+    shows_a_container(box)
+    result = box.run({"STUB_NEWER": newer, "STUB_OLDER": older, **end})
+    lines = result.stderr.decode().splitlines()
+    assert result.returncode == 4 and lines[-1] == "[pineforge] backtest failed", lines
+    told = [line for line in lines if "signal 9" in line]
+    assert len(told) == said, lines
+    if said:
+        assert lines[-2] == told[0] and "this one has 512 MiB" in told[0], lines
+        assert "PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES=auto" in told[0]
+
+
+@pytest.mark.parametrize("guard", [
+    pytest.param({}, id="plain"),
+    pytest.param({"PINEFORGE_COMPILE_WALL_MS": "9007199254740990"}, id="guarded",
+                 marks=pytest.mark.skipif(
+                     sys.platform != "linux", reason="the compile guards are Linux only")),
+])
+@pytest.mark.parametrize("newer,older,small,said", [
+    ("268435456", "", True, True), ("", "268435456", True, True), ("402653183", "", True, True),
+    ("402653184", "", True, False), ("1073741823", "", True, False), ("1073741824", "", False, False),
+    ("max", "", False, False), ("", "9223372036854771712", False, False), ("", "", False, False),
+], ids=["newer-file", "older-file", "too-small", "384-MiB", "small", "1-GiB", "no-limit", "older-no-limit",
+        "no-file"])
+def test_a_small_container_is_told_what_compiling_takes(tmp_path, newer, older, small, said, guard):
+    box = Box(tmp_path)
+    shows_a_container(box)
     # Whatever the size is, the strategy is compiled and the run gives its report.
-    result = assert_full_control(box, {"STUB_NEWER": newer, "STUB_OLDER": older})
+    result = assert_full_control(box, {"STUB_NEWER": newer, "STUB_OLDER": older, **guard})
     lines = result.stderr.decode().splitlines()
     told = [line for line in lines if "MiB" in line]
     assert len(told) == (1 if said else 0), lines
     if said:
         assert lines.index(told[0]) < lines.index("[pineforge] compiling strategy.cpp ..."), lines
-        assert f"{int(newer or older) // 1048576} MiB" in told[0]
-        assert "700 to 850 MB" in told[0] and "PINEFORGE_BUILD_ONLY=1" in told[0]
+        assert f"the container has {int(newer or older) // 1048576} MiB" in told[0]
+        assert "about 384 MiB" in told[0] and "PINEFORGE_BUILD_ONLY=1" in told[0]
+    # In a small one the compiler clears up its memory earlier. Everywhere else it is called as before.
+    earlier = ["--param", "ggc-min-expand=5", "--param", "ggc-min-heapsize=8192"] if small else []
+    arguments = box.compiled.read_text().splitlines()
+    assert arguments[:7 + len(earlier)] == [
+        "-std=c++17", "-O2", "-ffp-contract=off", "-fPIC", "-shared", *earlier,
+        f"-I{box.prefix}/include", "-I/usr/include/eigen3"]
 
 
 def test_status_mapping_is_documented_not_hidden(tmp_path):

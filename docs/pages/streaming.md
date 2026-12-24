@@ -100,8 +100,13 @@ session. With the minute written as extended hours, `0845-1345E0845-1346`, nothi
 When the market is closed for a day or for part of it and the list doesn't say so,
 batch knows from the next bar that the period is over. A stream has no such bar
 yet, and refuses it when it comes, because bars could have been lost before it. So
-give the list (`session_holidays`, `session_corrections`) before the stream begins. The
-list of all trading days (`symbol_calendar_days`, see @ref live_surface) says it as well.
+give the list (`session_holidays`, `session_corrections`) before the stream begins. Name every
+day off in it: else a week that begins with one can show an earlier `time` than its first
+trading day. The list of all trading days (`symbol_calendar_days`, see @ref live_surface) says
+it as well.
+An exchange can have one daily bar for a holiday and the next trading date. This date can
+also bring a bar of its own, so a chart bar that ends with it waits for the next row, or
+for the time of the close (#strategy_stream_advance_time).
 
 For overnight hours such as `1800-1700`, supply the exchange's trading days
 before #strategy_stream_begin. Include days off with #strategy_add_syminfo_session_holiday.
@@ -256,7 +261,11 @@ follows the same rule as every other chart: bars of the closed market are refuse
   confirmed bar is missing only where the session and the run's lists of days
   off, of short days and of all trading days have one, and the refusal names the
   first missing bar. With none missing, it names the bar itself if that lies
-  outside the hours and on no day of the list of all trading days. A
+  outside the hours and on no day of the list of all trading days. Hours with a
+  night apart from the day that name their days, such as
+  `1900-0745,0830-1320:23456`, put Monday's night on Friday's evening. If the
+  market trades it on Sunday's evening, leave the day numbers out: otherwise a
+  run on bars of minutes stops at the first bar behind the weekend. A
   bar of days, weeks or months carries the opening of its first day with trading
   by session and lists. A feed can also stamp every bar of weeks or months with
   another time, such as midnight: the bar is then the one of the first trading

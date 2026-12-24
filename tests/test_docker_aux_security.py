@@ -45,7 +45,7 @@ def feeds(tmp_path, monkeypatch):
     return chart, aux
 
 
-@pytest.mark.parametrize("end", ["unbounded", "inclusive", "exclusive"])
+@pytest.mark.parametrize("end", ["unbounded", "bounded"])
 def test_docker_aux_staging(tmp_path, feeds, monkeypatch, end):
     chart, aux = feeds
     (tmp_path / "generated.cpp").write_text("// strategy\n")
@@ -63,8 +63,6 @@ def test_docker_aux_staging(tmp_path, feeds, monkeypatch, end):
             "1,Entry long,1970-01-01 02:00,,5\n")
         provenance = {"rangeMode": "trimmed-chart-window", "requestedRange": span,
                       "returnedRange": span}
-        if end == "exclusive":
-            provenance["openTradeNumbers"] = []
         (tmp_path / "metrics.json").write_text(json.dumps({"rangeProvenance": provenance}))
     inputs.write_text(json.dumps(params))
     monkeypatch.setattr(sys, "argv", argv)
@@ -86,11 +84,11 @@ def test_docker_aux_staging(tmp_path, feeds, monkeypatch, end):
                                            aux_security_ohlcv_csv=aux)
             launch.assert_not_called()
     else:
-        # Keep history before chart start and the whole last included chart bar.
+        # Keep history before chart start and the whole last chart bar: it opens at 10800000,
+        # where the range ends, and has an hour.
         staged = tmp_path / "staged.csv"
         staged.write_bytes(data)
-        before = 14400000 if end == "inclusive" else 10800000
-        expected, n, *_ = run_strategy._load_aux_bars_snapshot(aux, before_ms=before)
+        expected, n, *_ = run_strategy._load_aux_bars_snapshot(aux, before_ms=14400000)
         installed, count, _ = run_json.load_bars(staged)
         assert count == n > 0, f"NOT COMPARED: staged={count} ctypes={n} bars"
         assert bytes(installed) == bytes(expected)

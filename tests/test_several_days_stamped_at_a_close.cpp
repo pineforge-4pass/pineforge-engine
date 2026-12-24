@@ -18,6 +18,10 @@
 // for the month of its own date. In a request for days on such a chart each bar has the opening of its day for
 // its time, as from the days stamped at 09:30, that Saturday's, too. The dates and the prices are made up: a day
 // trades at its number.
+//
+// A file can also stamp each day where it closes, but a day ahead. "Between two sessions" a stamp is that of "the one
+// that opens next" (the same page). So a Monday that closes at 13:00 has its bar on the Sunday at 13:00, and is a day
+// of its own like all the others. This form of a file is made up, too: no market is known to have it.
 
 namespace {
 using namespace pineforge;
@@ -34,16 +38,18 @@ constexpr Stamp local(Stamp date, int minutes) {
 // The year begins with a Monday, and the bars with its 31st weekday, so a bar of 2, 3 or 5 days opens there.
 // March ends with a Saturday.
 constexpr Stamp first = on(2, 12), day_off = on(3, 8), saturday = on(3, 31), last = on(4, 13);
+constexpr Stamp short_monday = on(3, 19);  // and the first one, in a file that is stamped a day ahead
 
 enum Told { nothing, one_day_off, all_days };
 constexpr const char* told_names[]{"nothing told", "the day off told", "all trading days listed"};
+enum Stamped { at_opening, at_close, a_day_ahead };
 
 struct Run {
     const char* hours;
     std::string chart;
     Told told;
     bool weekend;   // whether the Saturday trades
-    bool at_close;  // whether the days are stamped at 16:00, else at 09:30
+    Stamped stamped;
 
     bool trades(Stamp date) const {
         return date == saturday ? weekend : weekday(date) < 5 && date != day_off;
@@ -55,8 +61,12 @@ struct Run {
         for (Stamp day = on(1, 1); day < date; ++day) place += trades(day);
         return place / (chart[0] - '0');
     }
+    int closes(Stamp date) const {
+        return stamped == a_day_ahead && (date == first || date == short_monday) ? 780 : 960;
+    }
     std::string name() const {
-        return "[" + chart + " of days stamped at " + (at_close ? "16:00" : "09:30") + " beside " + hours + ", "
+        constexpr const char* names[]{"at 09:30", "at 16:00", "a day ahead of their close"};
+        return "[" + chart + " of days stamped " + names[stamped] + " beside " + hours + ", "
             + told_names[told] + (weekend ? ", with a Saturday]" : "]");
     }
 };
@@ -83,11 +93,13 @@ bool check(const Run& run) {
     std::vector<std::pair<Stamp, Stamp>> listed;
     for (Stamp date = first; date <= on(6, 29); ++date) {
         if (!run.trades(date)) continue;
-        listed.emplace_back(local(date, 570), local(date, 960));
+        listed.emplace_back(local(date, 570), local(date, run.closes(date)));
         if (date > last) continue;
         const int number = static_cast<int>(rows.size()) + 1;
         const double price = number;
-        rows.push_back({price, price, price, price, 1, run.at_close ? listed.back().second : listed.back().first});
+        const auto stamp = run.stamped == at_opening ? listed.back().first
+            : run.stamped == at_close ? listed.back().second : local(date - 1, run.closes(date));
+        rows.push_back({price, price, price, price, 1, stamp});
         Stamp before = date - 1;
         while (!run.trades(before)) --before;
         if (date == first || run.period(date) != run.period(before)) wanted.emplace_back(number, number);
@@ -145,6 +157,7 @@ int main() {
         for (const char* chart : {"2D", "3D", "5D", "1M"})
             for (const Told told : {nothing, one_day_off, all_days})
                 for (const bool weekend : {false, true})
-                    for (const bool at_close : {false, true}) ok &= check({hours, chart, told, weekend, at_close});
+                    for (const Stamped stamped : {at_opening, at_close, a_day_ahead})
+                        ok &= check({hours, chart, told, weekend, stamped});
     return ok ? 0 : 1;
 }

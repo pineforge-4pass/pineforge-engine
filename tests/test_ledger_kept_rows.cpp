@@ -29,6 +29,8 @@ constexpr Size page = TradeLedger::kCachePageSlots;
 constexpr Size table = (default_cache_rows() + page - 1) / page * sizeof(void*);
 // What so many pages of rows take, with the table of their places.
 constexpr Size room(Size pages) { return table + pages * page * TradeLedger::kLedgerEntryBytes; }
+// The size that has room for so many pages with their places, and for nothing else.
+constexpr Size share(Size pages) { return pages * (page * TradeLedger::kLedgerEntryBytes + sizeof(void*)); }
 
 // Reads as a program does: a row at hand without a word to the ledger, any other through it.
 struct Program final : Host {
@@ -41,9 +43,9 @@ struct Run {
     TradeLedger& ledger = program.ledger();
     std::vector<int> numbers; // the ledger's row i is row(numbers[i])
 
-    Run() {
+    explicit Run(Size most = TradeLedger::kDefaultLedgerCacheMaxBytes) {
         ledger.set_scratch_directory(".");
-        ledger.set_cache_auto();
+        ledger.set_cache_auto(most);
     }
     void book(Size count, int first = 0) {
         for (Size i = 0; i < count; ++i) {
@@ -72,10 +74,13 @@ struct Run {
 };
 
 void rows_for_a_report() {
-    Run run;
-    run.book(5 * page);
-    for (Size i = 0; i < run.numbers.size(); ++i) same_trade(Probe::report_row(run.ledger, i), row(run.numbers[i]));
-    CHECK(run.taken() == 0);
+    for (const Size most : {TradeLedger::kDefaultLedgerCacheMaxBytes, share(10)}) {
+        Run run(most);
+        run.book(5 * page);
+        for (Size i = 0; i < run.numbers.size(); ++i)
+            same_trade(Probe::report_row(run.ledger, i), row(run.numbers[i]));
+        CHECK(run.taken() == 0);
+    }
 }
 
 void a_reader_of_the_newest_rows() {
@@ -268,6 +273,28 @@ void more_rows_than_there_is_room_for() {
     CHECK(run.taken() <= TradeLedger::kDefaultLedgerCacheMaxBytes);
 }
 
+// One limit for all stores leaves the ledger a share. A reader of the newest rows takes no more of it than of the
+// default, and one who comes back to all rows gets the whole share and never more. The smallest two have no room for
+// three pages of new rows and two of old ones.
+void a_share_of_one_limit() {
+    Run newest(share(10));
+    for (int i = 0; i < 100; ++i) {
+        newest.book(100);
+        newest.read_the_last(100);
+    }
+    CHECK(newest.taken() == 10 * sizeof(void*) + 3 * page * TradeLedger::kLedgerEntryBytes);
+    for (const Size pages : {Size{1}, Size{4}, Size{5}, Size{10}}) {
+        Run run(share(pages));
+        run.book(40 * page);
+        for (int i = 0; i < 3; ++i) run.walk();
+        CHECK(run.taken() == share(pages));
+        run.book(3 * page);
+        run.walk();
+        for (Size i = 0; i < run.numbers.size(); i += 97) run.read(i);
+        CHECK(run.taken() == share(pages));
+    }
+}
+
 void a_size_that_somebody_sets() {
     Run run;
     run.ledger.set_cache_rows(10 * page);
@@ -292,6 +319,7 @@ int main() {
     test("a lent text stays", a_lent_text_stays);
     test("every reader gets the row's own values", every_reader_gets_the_rows_own_values);
     test("more rows than there is room for", more_rows_than_there_is_room_for);
+    test("a share of one limit for all stores", a_share_of_one_limit);
     test("a size that somebody sets", a_size_that_somebody_sets);
     std::printf("test_ledger_kept_rows: %d checks, %d failures\n", r4_test::checks, r4_test::failures);
     return r4_test::failures ? 1 : 0;
