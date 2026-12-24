@@ -12,7 +12,8 @@ name: Release
 # rehearse: it computes the version, stamps and resets the run-failure
 # catalog diff, builds, installs, verifies and packs every tarball (the
 # tarballs and the catalog assets are kept as workflow artifacts), and
-# commits, tags, releases, uploads and dispatches nothing.
+# commits, tags, releases, uploads and dispatches nothing. Tick `counted` to
+# compile the x86_64 libraries from counts of a training run (docs/ci.md).
 #
 # The run-failure catalog (docker/run_failure_codes.json) ships as release
 # assets: run_failure_codes-<tag>.json, the catalog itself, and
@@ -62,6 +63,11 @@ on:
         default: ''
       dry_run:
         description: 'Rehearse: build and verify the tarballs; commit, tag, release, upload and dispatch nothing'
+        required: false
+        type: boolean
+        default: false
+      counted:
+        description: 'Compile the x86_64 libraries from counts of a training run'
         required: false
         type: boolean
         default: false
@@ -456,6 +462,7 @@ jobs:
           NEXT: ${{ needs.release.outputs.version }}
           TAG: ${{ needs.release.outputs.tag }}
           DRY_RUN: ${{ inputs.dry_run }}
+          COUNTED: ${{ inputs.counted }}
         run: |
           set -euo pipefail
           test -f .github/engine-toolchain-image.txt
@@ -465,7 +472,7 @@ jobs:
           [[ "${ENGINE_TOOLCHAIN_IMAGE}" =~ ^us-central1-docker\.pkg\.dev/gen-lang-client-0864094636/engine-release-toolchains/engine-toolchain-bookworm@sha256:[0-9a-f]{64}$ ]]
           export ENGINE_TOOLCHAIN_IMAGE
           bash scripts/build_prebuilt_bookworm.sh \
-            "${GITHUB_WORKSPACE}" "${RUNNER_TEMP}" "${SOURCE_SHA}" "${NEXT}" "${TAG}" "${DRY_RUN}"
+            "${GITHUB_WORKSPACE}" "${RUNNER_TEMP}" "${SOURCE_SHA}" "${NEXT}" "${TAG}" "${DRY_RUN}" "${COUNTED}"
 
       - name: Verify the staged version
         env:

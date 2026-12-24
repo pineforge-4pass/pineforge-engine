@@ -2143,6 +2143,7 @@ context evidence is absent. An empty single-object payload still refuses.
 Prebuilt jobs build the sha emitted after the release job's atomic push and assert that the release tag still resolves to it before building.
 A missing/malformed sha or changed tag fails. Dry runs build `github.sha` and skip the tag assertion because no tag exists.
 A separate tag ruleset forbids updates and deletion of `v*` tags; see "Release tag immutability and recovery" below.
+With `counted` ticked, the x86_64 job builds its libraries twice: the first ones count which way their branches go while the training programs run (`cmake/PineForgeProfile.cmake`), the second ones are compiled from the counts. Then the training programs run once more; if one of their reports has changed, nothing is packed. The container gets two more mounts for it, new folders of the run as `/tmp` and `/var/tmp`. Without the tick the job does none of this, and the arm64 job never does. The C++ tests are no part of it: with `tested` as its last word the same script also runs all of them against these libraries, which takes hours.
 After packing, x86_64 checks the emitted tarball's SHA-256 sidecar and unpacks those exact bytes in the pinned Bookworm environment before upload.
 It compiles and runs unchanged `examples/native/hello_kernel.cpp` against the extracted headers and full `libpineforge.a`; configure, link and run diagnostics retain their actual exit status.
 This archive consumer does not establish an arm64 support-floor result.
@@ -2158,7 +2159,7 @@ refused for every workflow, script and token.
 Any recovery that requires deleting or moving a `v*` tag now requires a
 human administrator to explicitly edit ruleset `25591564`; nothing in this
 repository may assume it can re-tag. The workflow's
-["Refuse if tag already exists" step in `release.yml`](../.github/workflows/release.yml#L140)
+["Refuse if tag already exists" step in `release.yml`](../.github/workflows/release.yml#L169)
 also refuses an existing tag before creating one.
 
 #### Allowed status creators
